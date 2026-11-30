@@ -1551,8 +1551,11 @@ fn write_workbench_plugin_package(data_dir: &std::path::Path, name: &str) {
     fs::create_dir_all(package_root.join("assets")).expect("create workbench assets");
     fs::write(package_root.join("logo.svg"), PACKAGE_LOGO).expect("write plugin logo");
     fs::write(package_root.join("main.js"), "export {};\n").expect("write plugin entrypoint");
-    fs::write(package_root.join("assets").join("index.html"), "<html></html>")
-        .expect("write workbench page");
+    fs::write(
+        package_root.join("assets").join("index.html"),
+        "<html></html>",
+    )
+    .expect("write workbench page");
     fs::write(
         package_root.join("orax.toml"),
         format!(
