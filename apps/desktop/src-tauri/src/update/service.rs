@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
@@ -141,39 +141,7 @@ impl UpdateHost for TauriUpdateHost {
             .network_proxy_policy()
             .await
             .map_err(|error| UpdateError::ProxySettings(error.to_string()))?;
-        let config = updater_config(&self.app)?;
-        preflight_proxy_targets(&policy, &config.endpoints)?;
-        let route = policy.clone();
-        let redirects = UpdateRedirects::default();
-        let observed_redirects = redirects.clone();
-        let updater = self
-            .app
-            .updater_builder()
-            .no_proxy()
-            .configure_client(move |builder| {
-                let observed_redirects = observed_redirects.clone();
-                crate::network_proxy::configure_client_with_redirects(
-                    builder,
-                    &route,
-                    move |initial, target| observed_redirects.record(initial, target),
-                )
-            })
-            .build()
-            .map_err(UpdateError::Updater)?;
-        updater
-            .check()
-            .await
-            .map_err(|error| redirects.request_error(error, None))
-            .map(|update| {
-                update.map(|update| {
-                    redirects.clear();
-                    RoutedUpdate {
-                        update,
-                        policy,
-                        redirects,
-                    }
-                })
-            })
+        check_routed_update(&self.app, policy).await
     }
 
     fn publish(&self, status: DesktopUpdateStatus) {
@@ -183,8 +151,49 @@ impl UpdateHost for TauriUpdateHost {
     }
 }
 
+/// Checks the configured manifests and carries this check's routing policy into the package.
+async fn check_routed_update<R: Runtime>(
+    app: &AppHandle<R>,
+    policy: HostProxy,
+) -> Result<Option<RoutedUpdate>, UpdateError> {
+    let config = updater_config(app)?;
+    preflight_proxy_targets(&policy, &config.endpoints)?;
+    let route = policy.clone();
+    let redirects = UpdateRedirects::default();
+    let observed_redirects = redirects.clone();
+    let updater = app
+        .updater_builder()
+        .no_proxy()
+        .configure_client(move |builder| {
+            let observed_redirects = observed_redirects.clone();
+            crate::network_proxy::configure_client_with_redirects(
+                builder,
+                &route,
+                move |initial, target| observed_redirects.record(initial, target),
+            )
+        })
+        .build()
+        .map_err(UpdateError::Updater)?;
+    updater
+        .check()
+        .await
+        .map_err(|error| redirects.request_error(error, None))
+        .map(|update| {
+            update.map(|update| {
+                redirects.clear();
+                RoutedUpdate {
+                    update,
+                    policy,
+                    redirects,
+                }
+            })
+        })
+}
+
 /// Reads the release transport configuration from its Tauri source of truth.
-fn updater_config(app: &AppHandle) -> Result<tauri_plugin_updater::Config, UpdateError> {
+fn updater_config<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<tauri_plugin_updater::Config, UpdateError> {
     let config = app
         .config()
         .plugins
@@ -325,38 +334,251 @@ fn network_update_error(error: tauri_plugin_updater::Error) -> UpdateError {
 #[cfg(test)]
 mod proxy_tests {
     use super::*;
-    use crate::update::{FailedOperation, state::RuntimeUpdateState};
+    use crate::update::FailedOperation;
+    use crate::update::tests::{TestVerifier, open_store};
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
-    /// The updater status keeps the route failures produced by manifest and package preflight.
+    /// A routable loopback manifest does not hide a later unroutable manifest.
     #[test]
-    fn updater_preflight_reasons_survive_in_the_failure_status() {
-        let loopback = Url::parse("http://127.0.0.1/manifest").unwrap();
-        let manifest = Url::parse("https://manifest.example.test/update.json").unwrap();
-        let package = Url::parse("https://package.example.test/update.zip").unwrap();
-        let manifest_policy = HostProxy::unavailable_system(HostProxyError::Automatic);
-        let package_policy = HostProxy::unavailable_system(HostProxyError::SystemRead);
-        for (result, expected) in [
-            (
-                preflight_proxy_targets(&manifest_policy, [&loopback, &manifest]),
-                "automatic system proxy configuration (PAC/WPAD) is unsupported",
-            ),
-            (
-                preflight_proxy_targets(&package_policy, [&package]),
-                "could not read the system proxy settings",
-            ),
-        ] {
-            let error = result.unwrap_err();
-            let status = RuntimeUpdateState::<()>::after_failed_check(None, &error).status();
-            assert!(matches!(
-                status,
+    fn proxy_preflight_checks_later_manifest_targets() {
+        let loopback = Url::parse("http://127.0.0.1/update.json").unwrap();
+        let remote = Url::parse("https://manifest.example.test/update.json").unwrap();
+        let policy = HostProxy::unavailable_system(HostProxyError::Automatic);
+
+        preflight_proxy_targets(&policy, [&loopback]).unwrap();
+        assert!(matches!(
+            preflight_proxy_targets(&policy, [&loopback, &remote]),
+            Err(UpdateError::Proxy(HostProxyError::Automatic))
+        ));
+    }
+
+    /// Supplies a deterministic OS policy and records the actual engine publications.
+    struct ProxyTestHost {
+        app: AppHandle<MockRuntime>,
+        policy: HostProxy,
+        published: Mutex<Vec<DesktopUpdateStatus>>,
+    }
+
+    impl UpdateHost for ProxyTestHost {
+        type Release = RoutedUpdate;
+
+        /// Keeps the locally served manifest newer than the running build.
+        fn running_version(&self) -> Version {
+            self.app.package_info().version.clone()
+        }
+
+        /// Reaches package download regardless of the platform running the tests.
+        fn install_support(&self) -> InstallSupport {
+            InstallSupport::SelfUpdating
+        }
+
+        /// Runs the production manifest transport with the fixture's proxy policy.
+        async fn check(&self) -> Result<Option<RoutedUpdate>, UpdateError> {
+            check_routed_update(&self.app, self.policy.clone()).await
+        }
+
+        /// Captures the same status values the Desktop host forwards to its webview.
+        fn publish(&self, status: DesktopUpdateStatus) {
+            self.published.lock().unwrap().push(status);
+        }
+    }
+
+    /// Runs a genuine Tauri manifest check and returns what the update engine published.
+    async fn published_proxy_statuses(
+        manifest_url: &str,
+        policy: HostProxy,
+    ) -> Vec<DesktopUpdateStatus> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut context = mock_context(noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".to_owned(),
+            json!({
+                "endpoints": [manifest_url],
+                "pubkey": "",
+                "dangerousInsecureTransportProtocol": true,
+            }),
+        );
+        let app = mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let engine = UpdateEngine::new(
+            ProxyTestHost {
+                app: app.handle().clone(),
+                policy,
+                published: Mutex::default(),
+            },
+            open_store(home.path()),
+            TestVerifier,
+        );
+        engine.check_and_download().await;
+        let published = std::mem::take(&mut *engine.host().published.lock().unwrap());
+        assert_eq!(published.last(), Some(&engine.status()));
+        published
+    }
+
+    /// Serves the updater a newer release with a package at the fixture's chosen URL.
+    fn updater_manifest_response(package_url: &str) -> String {
+        let body = json!({
+            "version": "9.9.9",
+            "url": package_url,
+            "signature": "fixture",
+        })
+        .to_string();
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// An unroutable manifest publishes the specific cause without announcing a download.
+    #[tokio::test]
+    async fn manifest_proxy_preflight_publishes_failure() {
+        let published = published_proxy_statuses(
+            "https://manifest.example.test/update.json",
+            HostProxy::unavailable_system(HostProxyError::Automatic),
+        )
+        .await;
+        assert_eq!(
+            published,
+            vec![
+                DesktopUpdateStatus::Checking,
                 DesktopUpdateStatus::Failed {
                     operation: FailedOperation::Check,
-                    message,
-                } if message == expected
-            ));
+                    message: "automatic system proxy configuration (PAC/WPAD) is unsupported"
+                        .to_owned(),
+                },
+            ]
+        );
+    }
+
+    /// A loopback manifest succeeds, but its unroutable package publishes the package failure.
+    #[tokio::test]
+    async fn package_proxy_preflight_publishes_failure_after_manifest() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/update.json", manifest.local_addr().unwrap());
+        let response = updater_manifest_response("https://package.example.test/update.zip");
+        let request = tokio::spawn(proxy_exchange(manifest, response));
+        let published = tokio::time::timeout(
+            Duration::from_secs(5),
+            published_proxy_statuses(
+                &url,
+                HostProxy::unavailable_system(HostProxyError::SystemRead),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            published,
+            vec![
+                DesktopUpdateStatus::Checking,
+                DesktopUpdateStatus::Downloading {
+                    version: "9.9.9".to_owned(),
+                    downloaded: 0,
+                    total: None,
+                },
+                DesktopUpdateStatus::Failed {
+                    operation: FailedOperation::Check,
+                    message: "could not read the system proxy settings".to_owned(),
+                },
+            ]
+        );
+        let request = tokio::time::timeout(Duration::from_secs(5), request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.starts_with("GET /update.json "));
+    }
+
+    /// The actual updater check publishes the redirected manifest target without URL secrets.
+    #[tokio::test]
+    async fn manifest_redirect_failure_is_published_with_a_sanitized_target() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
+        let (published, manifest_request) =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    published_proxy_statuses(&manifest_url, HostProxy::direct()),
+                    proxy_exchange(manifest, String::from(
+                        "HTTP/1.1 302 Found\r\nLocation: https://test-user:test-password@manifest.example.test/update.json?token=test-token#test-fragment\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(manifest_request.starts_with("GET /update.json "));
+        let [
+            DesktopUpdateStatus::Checking,
+            DesktopUpdateStatus::Failed { operation, message },
+        ] = published.as_slice()
+        else {
+            panic!("the credential-bearing redirect did not fail: {published:?}");
+        };
+        assert_eq!(*operation, FailedOperation::Check);
+        assert!(
+            message.starts_with(
+                "update request failed at https://manifest.example.test/update.json: "
+            ),
+            "{message}"
+        );
+        assert!(message.contains("unsafe HTTP redirect"), "{message}");
+        for secret in ["test-user", "test-password", "test-token", "test-fragment"] {
+            assert!(!message.contains(secret), "{message}");
         }
+    }
+
+    /// The actual package download reports the final target when a redirected body is truncated.
+    #[tokio::test]
+    async fn package_redirect_body_failure_is_published_with_a_sanitized_target() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let package = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
+        let package_url = format!("http://{}/initial.zip", package.local_addr().unwrap());
+        let download_address = destination.local_addr().unwrap();
+        let (published, manifest_request, package_request, download_request) =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    published_proxy_statuses(&manifest_url, HostProxy::direct()),
+                    proxy_exchange(manifest, updater_manifest_response(&package_url)),
+                    proxy_exchange(package, format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{download_address}/actual.zip?token=test-token#test-fragment\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )),
+                    proxy_exchange(destination, String::from(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort",
+                    )),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(manifest_request.starts_with("GET /update.json "));
+        assert!(package_request.starts_with("GET /initial.zip "));
+        assert!(download_request.starts_with("GET /actual.zip?"));
+        assert!(matches!(
+            published.first(),
+            Some(DesktopUpdateStatus::Checking)
+        ));
+        assert!(matches!(
+            published.get(1),
+            Some(DesktopUpdateStatus::Downloading { .. })
+        ));
+        let Some(DesktopUpdateStatus::Failed { operation, message }) = published.last() else {
+            panic!("the truncated download did not fail: {published:?}");
+        };
+        assert_eq!(*operation, FailedOperation::Check);
+        assert!(
+            message.starts_with(&format!(
+                "update request failed at http://{download_address}/actual.zip: "
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("test-token"), "{message}");
+        assert!(!message.contains("test-fragment"), "{message}");
     }
 
     /// Mirrors the updater's ring initialization before building a test transport.

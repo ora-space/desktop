@@ -45,6 +45,11 @@ const DEFAULT_DESKTOP_LOG_LEVEL: LogLevel = LogLevel::Info;
 /// The directory name under the user home where Ora-owned plugins and worktrees live.
 const ORA_HOME_DIRECTORY_NAME: &str = ".ora";
 
+/// Shares the backend's persisted settings with Tauri commands that only need Settings.
+fn register_settings_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>, backend: &Backend) {
+    app.manage(backend.settings().clone());
+}
+
 /// Starts the Tauri application with the persisted shared Backend and command adapters.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -113,6 +118,7 @@ pub fn run() {
                         reaper_path = %state.binary_paths.reaper_path().display(),
                     );
                     surface::install(&handle, &state.surfaces, &state.backend);
+                    register_settings_state(&handle, &state.backend);
                     handle.manage(state);
                     handle.manage(guard);
                     let _ = handle.emit_to("main", "ora-app-ready", ());

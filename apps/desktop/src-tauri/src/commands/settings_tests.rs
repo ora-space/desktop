@@ -11,69 +11,110 @@ use ora_runtime_settings::{
 };
 use pretty_assertions::assert_eq;
 
-/// Manual lookup uses the saved endpoint even when Direct is the effective mode.
-#[tokio::test]
-async fn manual_lookup_loads_and_validates_the_retained_endpoint() {
+/// A manual draft can load a retained endpoint through IPC without changing the effective mode.
+#[test]
+fn proxy_settings_ipc_loads_and_reports_corrupt_retained_endpoint() {
     use ora_application::{NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings};
-    use ora_contracts::{
-        GetProxySettingsRequest, GetProxySettingsResponse, ProxyMode, ProxySettings,
-    };
+    use ora_contracts::{GetProxySettingsResponse, ProxyMode, ProxySettings};
+    use serde_json::{Value, json};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
 
     let data = tempfile::tempdir().unwrap();
     let backend =
         ora_backend::Backend::open(crate::tests::test_backend_paths(data.path())).unwrap();
     let settings = backend.settings();
-    let endpoint = NetworkProxySettings {
-        host: "proxy.example.test".to_owned(),
-        port: 8080,
-        username: None,
-        password: None,
-    };
-    settings
-        .set_network_proxy_preferences(NetworkProxyPreferences {
-            mode: NetworkProxyMode::Manual,
-            manual: Some(endpoint.clone()),
-        })
-        .await
+    let host = "proxy.example.test".to_owned();
+    tauri::async_runtime::block_on(async {
+        settings
+            .set_network_proxy_preferences(NetworkProxyPreferences {
+                mode: NetworkProxyMode::Manual,
+                manual: Some(NetworkProxySettings {
+                    host: host.clone(),
+                    port: 8080,
+                    username: None,
+                    password: None,
+                }),
+            })
+            .await
+            .unwrap();
+        settings
+            .set_network_proxy_preferences(NetworkProxyPreferences {
+                mode: NetworkProxyMode::Direct,
+                manual: None,
+            })
+            .await
+            .unwrap();
+    });
+
+    let mut context = mock_context(noop_assets());
+    context.runtime_authority_mut().__allow_command(
+        "get_proxy_settings".to_owned(),
+        tauri::utils::acl::ExecutionContext::Local,
+    );
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![super::get_proxy_settings])
+        .build(context)
         .unwrap();
-    settings
-        .set_network_proxy_preferences(NetworkProxyPreferences {
-            mode: NetworkProxyMode::Direct,
-            manual: None,
-        })
-        .await
+    crate::register_settings_state(app.handle(), &backend);
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        .build()
         .unwrap();
-    let manual = GetProxySettingsRequest {
-        load_manual: Some(true),
+    let invoke = |request: Value| {
+        get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "get_proxy_settings".to_owned(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                // Use the platform's local protocol origin so the ACL treats the request as local.
+                url: if cfg!(windows) {
+                    "https://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: tauri::ipc::InvokeBody::Json(json!({ "request": request })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_owned(),
+            },
+        )
+        .map(|body| body.deserialize::<GetProxySettingsResponse>().unwrap())
     };
+    let manual = json!({ "loadManual": true });
     assert_eq!(
-        super::read_proxy_settings(settings, manual).await.unwrap(),
-        GetProxySettingsResponse {
+        invoke(manual.clone()),
+        Ok(GetProxySettingsResponse {
             mode: None,
             settings: Some(ProxySettings {
-                host: endpoint.host,
-                port: endpoint.port,
+                host,
+                port: 8080,
                 username: None,
                 password: None,
             }),
-        }
+        })
     );
 
     let db = rusqlite::Connection::open(data.path().join("ora.sqlite3")).unwrap();
-    db.execute(
-        "UPDATE user_config SET value = 'invalid-json' WHERE key = 'network_proxy_settings'",
-        [],
-    )
-    .unwrap();
-    assert!(super::read_proxy_settings(settings, manual).await.is_err());
     assert_eq!(
-        super::read_proxy_settings(settings, GetProxySettingsRequest::default())
-            .await
-            .unwrap(),
-        GetProxySettingsResponse {
+        db.execute(
+            "UPDATE user_config SET value = 'invalid-json' WHERE key = 'network_proxy_settings'",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    let public: ContractError = serde_json::from_value(invoke(manual).unwrap_err()).unwrap();
+    assert_eq!(
+        public.error,
+        PublicError::InternalError(EmptyErrorParams {})
+    );
+    assert_eq!(
+        invoke(json!({})),
+        Ok(GetProxySettingsResponse {
             mode: Some(ProxyMode::Direct),
             settings: None,
-        }
+        })
     );
 }
 
