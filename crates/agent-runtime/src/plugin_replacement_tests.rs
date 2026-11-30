@@ -1,7 +1,9 @@
 //! Replaces a plugin at the host boundary while keeping the real supervisor and session actor.
 
 use super::{PipeProcess, PipeSpawner, prompt};
-use crate::host::{AgentAttach, AgentPluginAttachment, AgentRuntimeHost, SessionSetup, WorkspaceDirectory};
+use crate::host::{
+    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, SessionSetup, WorkspaceDirectory,
+};
 use crate::session_setup::{AgentSessionMcpCapabilities, SessionMcpRevision, SessionMcpSnapshot};
 use crate::test_host::{NeverFails, RecordedEvents};
 use crate::{
@@ -25,6 +27,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -758,15 +761,21 @@ mod default_mcp {
     }
 }
 
-/// Resolves a fixed MCP snapshot carrying one sentinel String value, for redaction delivery tests.
+/// Resolves an MCP snapshot carrying one sentinel String value, for redaction delivery tests.
 #[derive(Clone, Default)]
 struct SentinelMcp {
     selection: SessionMcpSelection,
+    desired: Arc<AtomicU64>,
+    loaded: Arc<AtomicU64>,
 }
 
 impl SessionSetup for SentinelMcp {
     fn with_selection(&self, selection: SessionMcpSelection) -> Self {
-        Self { selection }
+        Self {
+            selection,
+            desired: Arc::clone(&self.desired),
+            loaded: Arc::clone(&self.loaded),
+        }
     }
 
     fn selection(&self) -> &SessionMcpSelection {
@@ -774,7 +783,10 @@ impl SessionSetup for SentinelMcp {
     }
 
     fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
-        Ok(SessionMcpRevision::default())
+        Ok(SessionMcpRevision::for_generation(
+            self.desired.load(Ordering::Acquire),
+            vec![],
+        ))
     }
 
     fn resolve_mcp(
@@ -784,7 +796,7 @@ impl SessionSetup for SentinelMcp {
     ) -> Result<SessionMcpSnapshot, RuntimeError> {
         Ok(SessionMcpSnapshot::new(
             Vec::new(),
-            SessionMcpRevision::default(),
+            self.desired_mcp_revision()?,
             vec!["mcp-sentinel".to_string()],
         ))
     }
@@ -793,6 +805,10 @@ impl SessionSetup for SentinelMcp {
 
     fn plugin_id_for_agent(&self, agent_ref: &AgentRef) -> Option<PluginId> {
         PluginId::parse(agent_ref.as_str()).ok()
+    }
+
+    fn mcp_loaded(&self, revision: &SessionMcpRevision) {
+        self.loaded.store(revision.generation(), Ordering::Release);
     }
 }
 
@@ -820,8 +836,12 @@ fn session_new_registers_mcp_values_before_delivery() {
             .block_on(async {
                 let directory = TempDir::new().unwrap();
                 let host = Arc::new(InstalledPlugin::default());
-                host.install(directory.path(), /*generation*/ 1, /*load_supported*/ false)
-                    .await;
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ false,
+                )
+                .await;
                 let redactions = RedactionRegistry::default();
                 let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
                 let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
@@ -857,6 +877,166 @@ fn session_new_registers_mcp_values_before_delivery() {
                         .iter()
                         .any(|value| value == "mcp-sentinel"),
                     "the MCP String value is registered before delivery",
+                );
+                scheduler.shutdown().await;
+            });
+    });
+}
+
+/// `session/load` registers the resolved MCP String values before the agent restores the session.
+#[test]
+fn session_load_registers_mcp_values_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ true,
+                )
+                .await;
+                let redactions = RedactionRegistry::default();
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: SentinelMcp::default(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                // The test attach launches the plugin runtime directly, so it does not run the
+                // lifecycle's `begin_generation`; simulate the launch's fresh generation.
+                let _receiver = redactions.begin_generation(&plugin_id, 1);
+                let session = manager
+                    .start_session(StartSessionRequest {
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: PLUGIN.to_string(),
+                        model: None,
+                    })
+                    .await
+                    .unwrap()
+                    .session
+                    .id;
+                // Replace the process so the existing session's channel is gone and the next prompt
+                // must restore it via `session/load`. The new generation's entry starts empty, so
+                // only the load delivery can re-register the sentinel.
+                manager.suspend_plugin_agent(PLUGIN);
+                host.stop_plugin(&plugin_id).await.unwrap();
+                host.install(
+                    directory.path(),
+                    /*generation*/ 2,
+                    /*load_supported*/ true,
+                )
+                .await;
+                let _receiver = redactions.begin_generation(&plugin_id, 2);
+                manager.resume_plugin_agent(PLUGIN);
+                manager.sync_plugin_agents();
+                manager.wait_for_agent(&agent).await.unwrap();
+                let mut stream = manager.prompt_session(prompt(&session)).await.unwrap();
+                while let Some(event) = stream.recv().await {
+                    if matches!(event.unwrap(), PromptSessionEvent::Completed { .. }) {
+                        break;
+                    }
+                }
+                assert!(
+                    redactions
+                        .registered(&plugin_id)
+                        .iter()
+                        .any(|value| value == "mcp-sentinel"),
+                    "the MCP String value is registered before the load delivery",
+                );
+                scheduler.shutdown().await;
+            });
+    });
+}
+
+/// A live `session/load` refresh registers the resolved MCP String values before delivery.
+#[test]
+fn session_refresh_registers_mcp_values_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ true,
+                )
+                .await;
+                let redactions = RedactionRegistry::default();
+                let desired = Arc::new(AtomicU64::new(0));
+                let session_setup = SentinelMcp {
+                    selection: SessionMcpSelection::Automatic,
+                    desired: desired.clone(),
+                    loaded: Arc::new(AtomicU64::new(0)),
+                };
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: session_setup.clone(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                // The test attach launches the plugin runtime directly, so it does not run the
+                // lifecycle's `begin_generation`; simulate the launch's fresh generation.
+                let _receiver = redactions.begin_generation(&plugin_id, 1);
+                let session = manager
+                    .start_session(StartSessionRequest {
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: PLUGIN.to_string(),
+                        model: None,
+                    })
+                    .await
+                    .unwrap()
+                    .session
+                    .id;
+                // A fresh generation clears the `session/new` registration so only the refresh
+                // delivery can re-register the sentinel before the agent reconnects its MCP set.
+                let _receiver = redactions.begin_generation(&plugin_id, 2);
+                desired.store(1, Ordering::Release);
+                // The next prompt observes the moved Desired revision and refreshes MCP first.
+                let mut stream = manager.prompt_session(prompt(&session)).await.unwrap();
+                while let Some(event) = stream.recv().await {
+                    if matches!(event.unwrap(), PromptSessionEvent::Completed { .. }) {
+                        break;
+                    }
+                }
+                assert!(
+                    redactions
+                        .registered(&plugin_id)
+                        .iter()
+                        .any(|value| value == "mcp-sentinel"),
+                    "the MCP String value is registered before the refresh delivery",
                 );
                 scheduler.shutdown().await;
             });
