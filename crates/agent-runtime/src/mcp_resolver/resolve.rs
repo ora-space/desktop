@@ -10,9 +10,11 @@ use agent_client_protocol_schema::v1::{
     EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerStdio,
 };
 use ora_plugin_config::{
+    CompiledMcpConfiguration, McpArgument, McpTransport, McpValueExpression,
     ResolveMcpBindingError, ResolvedMcpArgument, ResolvedMcpTransport, resolve_mcp_transport,
 };
 use ora_utils::path::CanonicalPathRoot;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const MAX_REVISION_RETRIES: usize = 3;
@@ -88,15 +90,18 @@ fn build_snapshot(
     for member in selected {
         servers.push(map_member(member, cwd, capabilities)?);
     }
-    // The raw `String` Setting values drive redaction (ADR D4): retraining them here keeps the
-    // original text rather than a rendered `Bearer <token>` payload, and excludes Number/Boolean
-    // settings and fixed args/cwd that were never user secrets.
+    // The raw `String` Setting values drive redaction (ADR D4): only the settings a transport
+    // actually references (args/env/url/headers) are registered, keeping the original text rather
+    // than a rendered `Bearer <token>` payload and excluding unbound settings that were never sent.
     let redactable_values = selected
         .iter()
-        .flat_map(|member| member.values.values())
-        .filter_map(|value| match value {
-            ora_plugin_config::SettingValue::String(value) => Some(value.clone()),
-            _ => None,
+        .flat_map(|member| {
+            referenced_setting_ids(&member.candidate.configuration)
+                .into_iter()
+                .filter_map(|id| match member.values.get(&id) {
+                    Some(ora_plugin_config::SettingValue::String(value)) => Some(value.clone()),
+                    _ => None,
+                })
         })
         .collect();
     Ok(SessionMcpSnapshot::new(
@@ -104,6 +109,30 @@ fn build_snapshot(
         revision_from_selected(selected),
         redactable_values,
     ))
+}
+
+/// Collects the Setting IDs a compiled MCP configuration references in its transport bindings, so
+/// only bound values are registered for redaction (ADR D4).
+fn referenced_setting_ids(configuration: &CompiledMcpConfiguration) -> BTreeSet<String> {
+    let expressions: Vec<&McpValueExpression> = match &configuration.transport {
+        McpTransport::Stdio(transport) => transport
+            .args
+            .iter()
+            .filter_map(|argument| match argument {
+                McpArgument::Value(expression) => Some(expression),
+                McpArgument::WorkspaceContext => None,
+            })
+            .chain(transport.env.values())
+            .collect(),
+        McpTransport::Http(transport) => transport.headers.values().collect(),
+    };
+    expressions
+        .into_iter()
+        .filter_map(|expression| match expression {
+            McpValueExpression::Setting { id, .. } => Some(id.clone()),
+            McpValueExpression::Literal(_) => None,
+        })
+        .collect()
 }
 
 /// Maps one validated member while keeping all failures free of runtime values.
@@ -201,4 +230,48 @@ pub fn revalidate_stdio_command(
     root.relative_path(&resolved)
         .map_err(|_| not_in_package())?;
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ora_plugin_config::McpStdioTransport;
+    use ora_utils::path::PortableRelativePath;
+    use pretty_assertions::assert_eq;
+    use std::collections::BTreeMap;
+
+    /// Only the settings a transport references are collected: a `--key=` prefix on the argument is
+    /// irrelevant to the collected id, and literals, the workspace placeholder and unbound settings
+    /// contribute nothing (ADR D4).
+    #[test]
+    fn referenced_setting_ids_collects_only_bound_settings() {
+        let configuration = CompiledMcpConfiguration {
+            schema_version: 1,
+            settings: None,
+            transport: McpTransport::Stdio(McpStdioTransport {
+                command: PortableRelativePath::parse("server.cmd").expect("relative path"),
+                args: vec![
+                    McpArgument::Value(McpValueExpression::Setting {
+                        id: "token".to_string(),
+                        prefix: "--key=".to_string(),
+                        suffix: String::new(),
+                    }),
+                    McpArgument::Value(McpValueExpression::Literal("static".to_string())),
+                    McpArgument::WorkspaceContext,
+                ],
+                env: BTreeMap::from([(
+                    "SERVER_TOKEN".to_string(),
+                    McpValueExpression::Setting {
+                        id: "token".to_string(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    },
+                )]),
+            }),
+        };
+        assert_eq!(
+            referenced_setting_ids(&configuration),
+            BTreeSet::from(["token".to_string()]),
+        );
+    }
 }

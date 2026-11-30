@@ -287,6 +287,36 @@ mod tests {
         );
     }
 
+    /// A plugin-supplied target whose text equals the host's raw target is still redacted: target
+    /// ownership comes from the explicit flag, not text equality (ADR D1).
+    #[test]
+    fn a_plugin_target_equal_to_the_host_name_is_still_redacted() {
+        let redactions = redactions(&["plugin.stderr"]);
+        let mut record = record("plain");
+        record.target = "plugin.stderr".to_string();
+        record.target_host_owned = false;
+        redact_record(&mut record, &redactions);
+        assert_eq!(record.target, "[REDACTED]");
+    }
+
+    /// Nested `error` object keys collapse with the same order-independent rule as `context`.
+    #[test]
+    fn nested_error_keys_collapse_by_original_order() {
+        let redactions = redactions(&["12345678"]);
+        let mut record = record("plain");
+        let mut nested = Map::new();
+        nested.insert("abc[REDACTED]".to_string(), json!("second"));
+        nested.insert("abc12345678".to_string(), json!("first"));
+        let mut error = Map::new();
+        error.insert("details".to_string(), Value::Object(nested));
+        record.error = Some(error);
+        redact_record(&mut record, &redactions);
+        assert_eq!(
+            record.error.as_ref().unwrap()["details"]["abc[REDACTED]"],
+            json!("first"),
+        );
+    }
+
     /// An empty matcher leaves a record untouched, including key ordering.
     #[test]
     fn empty_redactions_are_a_noop() {
