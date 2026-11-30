@@ -179,6 +179,35 @@ it("keeps a moved draft editable and can close it before any preview", async () 
   expect(preview).not.toHaveBeenCalled();
 });
 
+it("previews the preserved draft only after returning to its execution", async () => {
+  const { user, open, select, preview } = setup(physical);
+  await open();
+  const iterations = await screen.findByRole("spinbutton");
+  fireEvent.change(iterations, { target: { value: "9" } });
+
+  select({ runId: "F", nodeRunId: "next" });
+  const previewButton = screen.getByRole("button", { name: "Preview changes" });
+  await user.click(previewButton);
+  expect(preview).not.toHaveBeenCalled();
+  expect(previewButton).toBeDisabled();
+  expect(iterations).toBeEnabled();
+  fireEvent.change(iterations, { target: { value: "10" } });
+  fireEvent.submit(iterations.closest("form")!);
+  expect(preview).not.toHaveBeenCalled();
+
+  select(physical);
+  expect(iterations).toHaveValue(10);
+  await user.click(previewButton);
+  expect(
+    await screen.findByRole("button", { name: "Confirm and resume" }),
+  ).toBeVisible();
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(preview.mock.calls[0]?.[0]).toMatchObject({
+    ...physical,
+    patch: [{ value: 10 }],
+  });
+});
+
 it("reloads context when the preview itself is stale", async () => {
   const { user, open, preview, context, commit } = setup(physical);
   await open();

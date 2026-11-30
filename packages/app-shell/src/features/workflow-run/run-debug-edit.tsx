@@ -124,7 +124,7 @@ export function RunDebugEdit({
   async function submit(
     edit: Parameters<typeof client.workflowRun.debugPreview>[0],
   ) {
-    if (lock.current) return;
+    if (selectionChanged || lock.current) return;
     lock.current = true;
     setBusy(true);
     setError(undefined);
@@ -214,6 +214,7 @@ export function RunDebugEdit({
           <RunNodeConfigForm
             {...input}
             target={target}
+            previewDisabled={selectionChanged}
             baseRevision={context.data.baseRevision}
             capabilities={createMockWorkflowCapabilities(
               i18n.resolvedLanguage === "en-US" ? "en-US" : "zh-CN",

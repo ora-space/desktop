@@ -71,6 +71,7 @@ export interface RunNodeConfigFormProps {
   >;
   onSubmit: (edit: PreviewWorkflowDebugRequest) => void;
   onCancel: () => void;
+  previewDisabled?: boolean;
 }
 
 export function RunNodeConfigForm(props: RunNodeConfigFormProps) {
@@ -99,6 +100,7 @@ function Draft({
   variables,
   memberOutputs = [],
   capabilities,
+  previewDisabled,
   onSubmit,
   onCancel,
 }: RunNodeConfigFormProps) {
@@ -314,7 +316,7 @@ function Draft({
       <Button type="button" variant="outline" onClick={onCancel}>
         {t("common.cancel")}
       </Button>
-      <Button type="submit" disabled={!patch.length}>
+      <Button type="submit" disabled={previewDisabled || !patch.length}>
         {t("settings.workflow.debug.review")}
       </Button>
     </form>
