@@ -382,6 +382,18 @@ fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
             )
             .unwrap();
         let destination = url::Url::parse("https://origin.example/").unwrap();
+        #[cfg(windows)]
+        let native_system_route = if std::env::var_os("ORA_TEST_REQUIRE_WINHTTP_PROXY").is_some() {
+            // A native test run supplies a static proxy through the current user's WinHTTP
+            // configuration. CI without that configuration still checks persistence and Direct.
+            let route = ora_utils::http::HostProxy::system()
+                .route(&destination)
+                .unwrap();
+            assert_eq!(route.origin, ProxyOrigin::System);
+            Some(route.endpoint)
+        } else {
+            None
+        };
         for (previous, mode, expected_route) in [
             (
                 "future-mode",
@@ -415,6 +427,17 @@ fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
                 expected,
             );
             let policy = settings.network_proxy_policy().await.unwrap();
+            #[cfg(windows)]
+            if mode == NetworkProxyMode::System
+                && let Some(expected_endpoint) = &native_system_route
+            {
+                let route = policy.route(&destination).unwrap();
+                assert_eq!(route.origin, ProxyOrigin::System);
+                assert!(
+                    route.endpoint == *expected_endpoint,
+                    "the recovered policy must retain the native proxy endpoint"
+                );
+            }
             if let Some(expected_route) = expected_route {
                 let route = policy.route(&destination).unwrap();
                 assert_eq!(

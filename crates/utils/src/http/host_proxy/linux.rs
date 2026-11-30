@@ -87,13 +87,20 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    /// Checks the real default GSettings backend in a fresh process, before GIO caches it.
+    /// Checks each environment fallback in a fresh process, before GIO caches the schema and backend.
     #[test]
-    fn host_proxy_gnome_memory_backend_uses_environment() {
+    fn host_proxy_uses_environment_without_persistent_gnome_settings() {
         use crate::http::{HostProxy, ProxyOrigin};
 
-        const CHILD: &str = "ORA_TEST_GNOME_PROXY_MEMORY_CHILD";
-        if std::env::var_os(CHILD).is_some() {
+        const CHILD: &str = "ORA_TEST_GNOME_PROXY_FALLBACK_CHILD";
+        if let Ok(context) = std::env::var(CHILD) {
+            if context == "missing-schema" {
+                assert!(
+                    gio::SettingsSchemaSource::default()
+                        .and_then(|source| source.lookup("org.gnome.system.proxy", true))
+                        .is_none()
+                );
+            }
             let route = HostProxy::system()
                 .route(&"https://example.test/".parse().unwrap())
                 .unwrap();
@@ -102,25 +109,44 @@ mod tests {
             return;
         }
         let name = format!(
-            "{}::host_proxy_gnome_memory_backend_uses_environment",
+            "{}::host_proxy_uses_environment_without_persistent_gnome_settings",
             module_path!()
         );
         let name = name.split_once("::").unwrap().1;
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name])
-            .env(CHILD, "1")
-            .env("XDG_CURRENT_DESKTOP", "GNOME")
-            .env("GSETTINGS_BACKEND", "memory")
-            .env("https_proxy", "http://127.0.0.1:3128")
-            .env_remove("no_proxy")
-            .env_remove("NO_PROXY")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}"
-        );
+        let profile = tempfile::tempdir().unwrap();
+        let keyfile = profile.path().join("glib-2.0").join("settings");
+        std::fs::create_dir_all(&keyfile).unwrap();
+        std::fs::write(keyfile.join("keyfile"), "[system/proxy]\nmode='auto'\n").unwrap();
+        let empty_data = tempfile::tempdir().unwrap();
+        for (context, desktop, backend) in [
+            ("memory", "GNOME", "memory"),
+            ("non-gnome", "KDE", "keyfile"),
+            ("missing-schema", "GNOME", "keyfile"),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", name])
+                .env(CHILD, context)
+                .env("XDG_CURRENT_DESKTOP", desktop)
+                .env("XDG_CONFIG_HOME", profile.path())
+                .env("GSETTINGS_BACKEND", backend)
+                .env("https_proxy", "http://127.0.0.1:3128")
+                .env_remove("no_proxy")
+                .env_remove("NO_PROXY");
+            if context == "missing-schema" {
+                child
+                    .env("XDG_DATA_DIRS", empty_data.path())
+                    .env("XDG_DATA_HOME", empty_data.path())
+                    .env_remove("GSETTINGS_SCHEMA_DIR");
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{context}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
     }
 
     /// Real GNOME automatic mode remains an error even with a usable environment fallback.
@@ -160,7 +186,7 @@ mod tests {
         );
     }
 
-    /// Exercises HTTP fallback, explicit HTTPS precedence and invalid ports through GSettings.
+    /// Exercises GNOME HTTPS precedence and validation of lower-priority GSettings entries.
     #[test]
     fn host_proxy_gnome_https_follows_http_until_an_override_is_enabled() {
         let schema = gio::SettingsSchemaSource::default()
@@ -173,6 +199,9 @@ mod tests {
         http.set_string("host", "http-proxy.example")
             .expect("HTTP host");
         http.set_int("port", 8080).expect("HTTP port");
+        let socks = settings.child("socks");
+        socks.set_int("port", 1080).unwrap();
+        socks.set_string("host", "socks-proxy.example").unwrap();
         let https = settings.child("https");
         assert_eq!(
             read_settings(&settings)
@@ -196,6 +225,25 @@ mod tests {
                 .https
                 .as_deref(),
             Some("http://https-proxy.example:8443/")
+        );
+        socks.set_int("port", 0).unwrap();
+        assert!(matches!(
+            read_settings(&settings),
+            Err(HostProxyError::InvalidGnomePort { protocol: "socks" })
+        ));
+        socks.set_int("port", 1080).unwrap();
+        https.set_string("host", "").unwrap();
+        http.set_string("host", "").unwrap();
+        let policy = super::super::HostProxy {
+            settings: read_settings(&settings),
+            origin: crate::http::ProxyOrigin::System,
+        };
+        let route = policy
+            .route(&"https://origin.example/".parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            route.endpoint.unwrap().as_str(),
+            "socks5h://socks-proxy.example:1080"
         );
     }
 }
