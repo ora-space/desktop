@@ -414,10 +414,15 @@ where
                 Some(ManagedPluginState::Stopped) | None => None,
                 // Launch normally owns this operation lock until Starting has resolved, so a
                 // Starting or Failed plugin can be marked stopped without touching a process.
-                Some(ManagedPluginState::Starting { .. })
-                | Some(ManagedPluginState::Failed { .. }) => {
+                Some(ManagedPluginState::Starting { attempt, .. }) => {
+                    let attempt = *attempt;
                     state.set_managed(&plugin_id, ManagedPluginState::Stopped);
-                    self.inner.redactions.end_generation(&plugin_id);
+                    self.inner.redactions.end_generation(&plugin_id, attempt);
+                    self.inner.publisher.publish_status_changed(&plugin_id);
+                    None
+                }
+                Some(ManagedPluginState::Failed { .. }) => {
+                    state.set_managed(&plugin_id, ManagedPluginState::Stopped);
                     self.inner.publisher.publish_status_changed(&plugin_id);
                     None
                 }
@@ -543,12 +548,18 @@ where
                     source,
                 })?;
         }
+        let attempt = match self.read_state().managed(&plugin_id) {
+            Some(ManagedPluginState::Starting { attempt, .. }) => Some(*attempt),
+            _ => None,
+        };
         {
             let mut state = self.write_state();
             state.installed.retain(|plugin| plugin.id != plugin_id);
             state.remove_managed(&plugin_id);
         }
-        self.inner.redactions.end_generation(&plugin_id);
+        if let Some(attempt) = attempt {
+            self.inner.redactions.end_generation(&plugin_id, attempt);
+        }
         self.inner.publisher.publish_status_changed(&plugin_id);
 
         if let Some(staged) = staged

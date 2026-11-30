@@ -25,6 +25,9 @@ pub struct RedactionRegistry {
 struct Entry {
     values: Vec<String>,
     bytes: usize,
+    /// The launch attempt this entry belongs to, so an end of an earlier attempt cannot delete a
+    /// newer generation's entry (ADR D2/D6).
+    attempt: u64,
     /// Whether a bound or build failure already stopped this generation from accepting more.
     stopped: bool,
     /// Whether the single per-generation host warning has already been logged.
@@ -36,7 +39,11 @@ impl RedactionRegistry {
     /// Starts a fresh generation for `plugin_id`: the previous generation's values are dropped and
     /// a receiver for the new, empty matcher is returned. Older receivers keep their own matcher,
     /// so a previous generation's reader finishes with the values it was launched with (ADR D2).
-    pub fn begin_generation(&self, plugin_id: &PluginId) -> watch::Receiver<Redactions> {
+    pub fn begin_generation(
+        &self,
+        plugin_id: &PluginId,
+        attempt: u64,
+    ) -> watch::Receiver<Redactions> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let (sender, receiver) = watch::channel(Redactions::default());
         inner.insert(
@@ -44,6 +51,7 @@ impl RedactionRegistry {
             Entry {
                 values: Vec::new(),
                 bytes: 0,
+                attempt,
                 stopped: false,
                 warned: false,
                 publisher: Some(sender),
@@ -52,11 +60,16 @@ impl RedactionRegistry {
         receiver
     }
 
-    /// Ends a plugin's generation and drops its held plaintext values, so a stopped or uninstalled
-    /// plugin no longer keeps them in memory (ADR D2/D6).
-    pub fn end_generation(&self, plugin_id: &PluginId) {
+    /// Ends only `attempt`'s generation, dropping its plaintext values. A newer generation's entry
+    /// is left untouched, so a late observer of an older attempt cannot clear it (ADR D2/D6).
+    pub fn end_generation(&self, plugin_id: &PluginId, attempt: u64) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.remove(plugin_id);
+        if inner
+            .get(plugin_id)
+            .is_some_and(|entry| entry.attempt == attempt)
+        {
+            inner.remove(plugin_id);
+        }
     }
 
     /// Registers each eligible value before delivery, appending it to the generation's matcher.
@@ -157,7 +170,7 @@ mod tests {
     #[test]
     fn registers_only_eligible_values() {
         let registry = RedactionRegistry::default();
-        let receiver = registry.begin_generation(&id());
+        let receiver = registry.begin_generation(&id(), 1);
         let accepted = registry.register(
             &id(),
             vec![
@@ -177,7 +190,7 @@ mod tests {
     #[test]
     fn stops_registering_once_over_budget() {
         let registry = RedactionRegistry::default();
-        let _receiver = registry.begin_generation(&id());
+        let _receiver = registry.begin_generation(&id(), 1);
         // One huge value over the byte budget stops the generation immediately.
         let huge = "x".repeat(MAX_REDACTION_BYTES + 1);
         let accepted = registry.register(&id(), std::iter::once(huge));
@@ -193,9 +206,9 @@ mod tests {
     #[test]
     fn begin_generation_resets_values() {
         let registry = RedactionRegistry::default();
-        let _first = registry.begin_generation(&id());
+        let _first = registry.begin_generation(&id(), 1);
         assert_eq!(registry.register(&id(), eligible_values()), 2);
-        let second = registry.begin_generation(&id());
+        let second = registry.begin_generation(&id(), 1);
         assert!(second.borrow().is_empty());
     }
 
@@ -210,13 +223,19 @@ mod tests {
         );
     }
 
-    /// Ending a generation drops its values, so a stopped or uninstalled plugin keeps no plaintext.
+    /// Ending one attempt's generation drops only that attempt's values, so a newer generation
+    /// keeps registering even when an older observer ends late (ADR D2/D6).
     #[test]
-    fn end_generation_drops_values() {
+    fn end_generation_drops_only_its_own_generation() {
         let registry = RedactionRegistry::default();
-        let _receiver = registry.begin_generation(&id());
+        let _first = registry.begin_generation(&id(), 1);
         assert_eq!(registry.register(&id(), eligible_values()), 2);
-        registry.end_generation(&id());
+        // A newer attempt begins before the older attempt observes its own end.
+        let _second = registry.begin_generation(&id(), 2);
+        registry.end_generation(&id(), 1);
+        // The newer generation is untouched and still registers.
+        assert_eq!(registry.register(&id(), eligible_values()), 2);
+        registry.end_generation(&id(), 2);
         assert_eq!(
             registry.register(&id(), eligible_values()),
             0,
@@ -228,7 +247,7 @@ mod tests {
     #[test]
     fn the_minimum_length_is_eligible_and_one_byte_less_is_not() {
         let registry = RedactionRegistry::default();
-        let _receiver = registry.begin_generation(&id());
+        let _receiver = registry.begin_generation(&id(), 1);
         assert_eq!(
             registry.register(&id(), ["12345678".to_string()]),
             1,
@@ -245,7 +264,7 @@ mod tests {
     #[test]
     fn the_count_bound_stops_at_the_257th_value() {
         let registry = RedactionRegistry::default();
-        let _receiver = registry.begin_generation(&id());
+        let _receiver = registry.begin_generation(&id(), 1);
         let first_256 = (0..MAX_REDACTION_VALUES)
             .map(|index| format!("secret_{index:03}"))
             .collect::<Vec<_>>();
@@ -258,6 +277,24 @@ mod tests {
             registry.register(&id(), eligible_values()),
             0,
             "the 257th value stops the generation",
+        );
+    }
+
+    /// Values accepted before the overflowing one in a single batch are kept and published.
+    #[test]
+    fn values_before_the_overflow_are_kept() {
+        let registry = RedactionRegistry::default();
+        let _receiver = registry.begin_generation(&id(), 1);
+        let accepted = registry.register(
+            &id(),
+            vec![
+                "secret_value_one".to_string(),
+                "x".repeat(MAX_REDACTION_BYTES + 1),
+            ],
+        );
+        assert_eq!(
+            accepted, 1,
+            "the value before the overflowing one is still accepted",
         );
     }
 }

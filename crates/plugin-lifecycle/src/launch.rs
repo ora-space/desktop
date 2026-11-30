@@ -79,7 +79,7 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
         host_session_id: inner.host_session_id.clone(),
         generation: attempt,
         level: inner.log_levels.subscribe(&plugin_id),
-        redactions: inner.redactions.begin_generation(&plugin_id),
+        redactions: inner.redactions.begin_generation(&plugin_id, attempt),
     };
     // Register host-injected environment secrets before the process is handed them, so the plugin
     // cannot leak them back through its own logs (ADR D4). Only Agent plugins receive a process
@@ -140,6 +140,7 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
         owns_attempt
     };
     if !transitioned {
+        inner.redactions.end_generation(&plugin_id, attempt);
         let _ = runtime.stop().await;
         return;
     }
@@ -221,7 +222,7 @@ pub(crate) fn transition_to_stopped<RuntimeLauncher, StatusPublisher, Notificati
         owns_attempt
     };
     if transitioned {
-        inner.redactions.end_generation(&plugin_id);
+        inner.redactions.end_generation(&plugin_id, attempt);
         inner.publisher.publish_status_changed(&plugin_id);
     }
 }
@@ -258,7 +259,7 @@ pub(crate) fn transition_to_failed<RuntimeLauncher, StatusPublisher, Notificatio
         owns_attempt
     };
     if transitioned {
-        inner.redactions.end_generation(&plugin_id);
+        inner.redactions.end_generation(&plugin_id, attempt);
         inner.publisher.publish_status_changed(&plugin_id);
     }
 }
