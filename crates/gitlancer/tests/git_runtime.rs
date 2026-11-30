@@ -349,36 +349,73 @@ fn runtime_reviews_a_large_patch_one_file_at_a_time() {
         .diff_file(unstaged.clone(), "empty [1].txt", /*old_path*/ None)
         .unwrap();
     assert!(empty.patch.contains("new file mode 100644"));
+    scaffold
+        .write_file(root, "untracked-dir/child.txt", "child\n")
+        .unwrap();
+    let directory = git
+        .diff_file(unstaged.clone(), "untracked-dir", /*old_path*/ None)
+        .unwrap();
+    assert!(directory.patch.is_empty());
     assert!(
         git.diff_file(unstaged, "../outside.txt", /*old_path*/ None)
             .is_err()
     );
 }
 
-/// Moves HEAD immediately before running a real diff command.
+/// Verifies tracked and untracked parts of one preview share the same size budget.
+#[test]
+fn file_preview_charges_untracked_output_to_the_remaining_budget() {
+    let scaffold = TestScaffold::new("preview-shared-budget").unwrap();
+    let root = scaffold.repo_path();
+    let part = "x".repeat(11 * 1024 * 1024);
+    scaffold.write_file(root, "large.txt", &part).unwrap();
+    scaffold.stage_all_and_commit("base").unwrap();
+    let base = CommitId::new(scaffold.run_git(["rev-parse", "HEAD"]).unwrap().trim());
+    scaffold.run_git(["rm", "--cached", "large.txt"]).unwrap();
+    let (git, repository) = runtime_repository(&scaffold);
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: root,
+        })
+        .unwrap();
+    let request = DiffRequest {
+        worktree: &worktree,
+        base_commit_id: Some(&base),
+        scope: DiffScope::Branch,
+    };
+    assert!(matches!(
+        git.diff_file(request, "large.txt", /*old_path*/ None),
+        Err(GitlancerError::DiffTooLarge { max_byte_count, .. })
+            if max_byte_count == 20 * 1024 * 1024
+    ));
+}
+
+/// Moves HEAD immediately before running a real diff command without changing the index.
 struct SwitchHeadBeforeDiff<'a> {
     scaffold: &'a TestScaffold,
     target: &'a str,
 }
 
 impl GitRunner for SwitchHeadBeforeDiff<'_> {
-    /// Simulates an external checkout after the reader has already resolved HEAD.
+    /// Simulates an external revision change after the reader has already resolved HEAD.
     fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
         if command.args.iter().any(|arg| arg == "diff") {
             self.scaffold
-                .run_git(["checkout", "--detach", self.target])
+                .run_git(["update-ref", "--no-deref", "HEAD", self.target])
                 .unwrap();
         }
         CliGitRunner.run(command)
     }
 }
 
-/// Verifies committed review reads use the same revision for the Git comparison and response.
+/// Verifies committed and staged review reads pin the revision for lists and nested renames.
 #[test]
-fn committed_review_pins_the_head_used_in_the_response() {
+fn review_pins_the_head_used_in_the_response() {
     let scaffold = TestScaffold::new("review-head-race").unwrap();
     let root = scaffold.repo_path();
     scaffold.write_file(root, "file.txt", "baseline\n").unwrap();
+    scaffold.write_file(root, "moved", "rename me\n").unwrap();
     scaffold.stage_all_and_commit("base").unwrap();
     let base = CommitId::new(scaffold.run_git(["rev-parse", "HEAD"]).unwrap().trim());
     scaffold
@@ -392,6 +429,10 @@ fn committed_review_pins_the_head_used_in_the_response() {
     scaffold
         .write_file(root, "new-file.txt", "added only in the new revision\n")
         .unwrap();
+    scaffold.run_git(["rm", "moved"]).unwrap();
+    scaffold
+        .write_file(root, "moved/child.txt", "rename me\n")
+        .unwrap();
     scaffold.stage_all_and_commit("new").unwrap();
     let new = scaffold.run_git(["rev-parse", "HEAD"]).unwrap();
     let (git, repository) = runtime_repository(&scaffold);
@@ -401,39 +442,48 @@ fn committed_review_pins_the_head_used_in_the_response() {
             candidate_path: root,
         })
         .unwrap();
-    let request = DiffRequest {
-        worktree: &worktree,
-        base_commit_id: Some(&base),
-        scope: DiffScope::Committed,
-    };
-
-    scaffold
-        .run_git(["checkout", "--detach", old.trim()])
-        .unwrap();
-    let expected_overview = git.diff_files(request.clone()).unwrap();
-    let expected_preview = git
-        .diff_file(request.clone(), "file.txt", /*old_path*/ None)
-        .unwrap();
     let switching_git = Git::new(SwitchHeadBeforeDiff {
         scaffold: &scaffold,
         target: new.trim(),
     });
-    assert_eq!(
-        switching_git.diff_files(request.clone()).unwrap(),
-        expected_overview
-    );
-    assert_eq!(scaffold.run_git(["rev-parse", "HEAD"]).unwrap(), new);
-
     scaffold
-        .run_git(["checkout", "--detach", old.trim()])
+        .run_git(["checkout", "--detach", new.trim()])
         .unwrap();
-    assert_eq!(
-        switching_git
-            .diff_file(request, "file.txt", /*old_path*/ None)
-            .unwrap(),
-        expected_preview
-    );
-    assert_eq!(scaffold.run_git(["rev-parse", "HEAD"]).unwrap(), new);
+    for (scope, preview_path, old_path) in [
+        (DiffScope::Committed, "file.txt", None),
+        (DiffScope::Staged, "moved/child.txt", Some("moved")),
+    ] {
+        let request = DiffRequest {
+            worktree: &worktree,
+            base_commit_id: Some(&base),
+            scope,
+        };
+        let reset_head = || {
+            scaffold
+                .run_git(["update-ref", "--no-deref", "HEAD", old.trim()])
+                .unwrap();
+        };
+        reset_head();
+        let expected_overview = git.diff_files(request.clone()).unwrap();
+        let expected_preview = git
+            .diff_file(request.clone(), preview_path, old_path)
+            .unwrap();
+        assert!(!expected_preview.patch.is_empty());
+        assert_eq!(
+            switching_git.diff_files(request.clone()).unwrap(),
+            expected_overview
+        );
+        assert_eq!(scaffold.run_git(["rev-parse", "HEAD"]).unwrap(), new);
+
+        reset_head();
+        assert_eq!(
+            switching_git
+                .diff_file(request, preview_path, old_path)
+                .unwrap(),
+            expected_preview
+        );
+        assert_eq!(scaffold.run_git(["rev-parse", "HEAD"]).unwrap(), new);
+    }
 }
 
 /// Verifies compact reads keep distant hunks separate despite the repository configuration.
@@ -538,9 +588,12 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
     scaffold
         .write_file(root, "replaced [1]", "deleted content\n")
         .unwrap();
+    let rename_content = "x".repeat(21 * 1024 * 1024);
+    scaffold.write_file(root, "moved", &rename_content).unwrap();
     scaffold
-        .write_file(root, "moved", "renamed content\n")
+        .write_file(root, "mode.txt", "same content\n")
         .unwrap();
+    std::fs::write(root.join("binary.dat"), b"\x00old").unwrap();
     scaffold.stage_all_and_commit("initial").unwrap();
 
     for path in ["replaced [1]", "moved"] {
@@ -551,12 +604,20 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
         .write_file(root, "replaced [1]/child.txt", "replacement child\n")
         .unwrap();
     scaffold
-        .write_file(root, "moved/renamed.txt", "renamed content\n")
+        .write_file(root, "moved/renamed.txt", &rename_content)
         .unwrap();
     scaffold
         .write_file(root, "moved/unrelated.txt", "unrelated child\n")
         .unwrap();
     scaffold.run_git(["add", "-A"]).unwrap();
+    scaffold
+        .run_git(["update-index", "--chmod=+x", "mode.txt"])
+        .unwrap();
+    std::fs::write(root.join("binary.dat"), b"\x00new").unwrap();
+    scaffold.write_file(root, "变更.txt", "new file\n").unwrap();
+    scaffold
+        .run_git(["add", "--", "binary.dat", "变更.txt"])
+        .unwrap();
 
     let (git, repository) = runtime_repository(&scaffold);
     let worktree = git
@@ -578,6 +639,32 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
     assert!(!deleted.patch.contains("replacement child"));
 
     let listing = git.diff_files(request.clone()).unwrap();
+    assert_eq!(
+        listing
+            .files
+            .iter()
+            .map(|file| (
+                file.path.as_str(),
+                file.old_path.as_deref(),
+                file.status.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("binary.dat", None, "M"),
+            ("mode.txt", None, "M"),
+            ("moved/renamed.txt", Some("moved"), "R"),
+            ("moved/unrelated.txt", None, "A"),
+            ("replaced [1]", None, "D"),
+            ("replaced [1]/child.txt", None, "A"),
+            ("变更.txt", None, "A"),
+        ]
+    );
+    assert!(
+        git.diff_file(request.clone(), "变更.txt", /*old_path*/ None)
+            .unwrap()
+            .patch
+            .contains("+new file")
+    );
     let moved = listing
         .files
         .iter()
@@ -587,9 +674,10 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
     let renamed = git
         .diff_file(request, &moved.path, moved.old_path.as_deref())
         .unwrap();
-    assert!(renamed.patch.contains("-renamed content"));
-    assert!(renamed.patch.contains("+renamed content"));
-    assert!(!renamed.patch.contains("unrelated child"));
+    assert_eq!(
+        renamed.patch,
+        "diff --git a/moved b/moved/renamed.txt\nsimilarity index 100%\nrename from moved\nrename to moved/renamed.txt\n"
+    );
 }
 
 /// Verifies the runtime can discover repositories, list worktrees, resolve linked worktrees, and enumerate branches.
