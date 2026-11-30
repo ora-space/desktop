@@ -141,9 +141,7 @@ impl UpdateHost for TauriUpdateHost {
             .await
             .map_err(|error| UpdateError::ProxySettings(error.to_string()))?;
         let config = updater_config(&self.app)?;
-        for url in &config.endpoints {
-            policy.route(url)?;
-        }
+        preflight_proxy_targets(&policy, &config.endpoints)?;
         let route = policy.clone();
         let updater = self
             .app
@@ -213,7 +211,7 @@ impl OfferedPackage for RoutedUpdate {
         &self,
         on_chunk: impl FnMut(usize, Option<u64>) + Send,
     ) -> Result<Vec<u8>, UpdateError> {
-        self.policy.route(&self.update.download_url)?;
+        preflight_proxy_targets(&self.policy, [&self.update.download_url])?;
         self.update
             .download(on_chunk, || {})
             .await
@@ -223,6 +221,17 @@ impl OfferedPackage for RoutedUpdate {
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
         self.update.install(bytes).map_err(UpdateError::Updater)
     }
+}
+
+/// Rejects an unroutable manifest or package before the updater transport can connect.
+fn preflight_proxy_targets<'a>(
+    policy: &HostProxy,
+    targets: impl IntoIterator<Item = &'a Url>,
+) -> Result<(), UpdateError> {
+    for url in targets {
+        policy.route(url)?;
+    }
+    Ok(())
 }
 
 /// Reports proxy authentication failures without using a credential-bearing error URL.
@@ -239,8 +248,39 @@ fn network_update_error(error: tauri_plugin_updater::Error) -> UpdateError {
 #[cfg(test)]
 mod proxy_tests {
     use super::*;
+    use crate::update::{FailedOperation, state::RuntimeUpdateState};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    /// The updater status keeps the route failures produced by manifest and package preflight.
+    #[test]
+    fn updater_preflight_reasons_survive_in_the_failure_status() {
+        let loopback = Url::parse("http://127.0.0.1/manifest").unwrap();
+        let manifest = Url::parse("https://manifest.example.test/update.json").unwrap();
+        let package = Url::parse("https://package.example.test/update.zip").unwrap();
+        let manifest_policy = HostProxy::unavailable_system(HostProxyError::Automatic);
+        let package_policy = HostProxy::unavailable_system(HostProxyError::SystemRead);
+        for (result, expected) in [
+            (
+                preflight_proxy_targets(&manifest_policy, [&loopback, &manifest]),
+                "automatic system proxy configuration (PAC/WPAD) is unsupported",
+            ),
+            (
+                preflight_proxy_targets(&package_policy, [&package]),
+                "could not read the system proxy settings",
+            ),
+        ] {
+            let error = result.unwrap_err();
+            let status = RuntimeUpdateState::<()>::after_failed_check(None, &error).status();
+            assert!(matches!(
+                status,
+                DesktopUpdateStatus::Failed {
+                    operation: FailedOperation::Check,
+                    message,
+                } if message == expected
+            ));
+        }
+    }
 
     /// Mirrors the updater's ring initialization before building a test transport.
     fn client_for(policy: &HostProxy) -> updater_http::Client {

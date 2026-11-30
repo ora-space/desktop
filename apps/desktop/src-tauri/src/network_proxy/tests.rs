@@ -266,6 +266,50 @@ async fn reports_a_redirect_without_location_as_an_http_error() {
     server.await.unwrap();
 }
 
+/// Ensures the shared Desktop transport refuses an HTTPS-to-HTTP redirect before sending it.
+#[tokio::test]
+async fn rejects_an_https_redirect_to_http_before_contacting_the_target() {
+    let (tls, ca) = tls_fixture();
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let start = format!(
+        "https://localhost:{}/secure",
+        origin.local_addr().unwrap().port()
+    );
+    let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://{}/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        destination.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move {
+        let (socket, _) = origin.accept().await.unwrap();
+        let mut socket = tls.accept(socket).await.unwrap();
+        respond(&mut socket, &response).await.0
+    });
+
+    let result = check(
+        updater_http::Client::builder().tls_certs_only([ca]),
+        &start,
+        || Ok(HostProxy::direct()),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &result,
+            CheckProxySettingsResponse::Unreachable { message }
+                if message.contains("unsafe HTTP redirect")
+        ),
+        "{result:?}"
+    );
+    assert!(server.await.unwrap().starts_with("GET /secure "));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), destination.accept())
+            .await
+            .is_err(),
+        "the HTTP redirect target received a connection"
+    );
+}
+
 /// The settings command reports both plain proxy and CONNECT challenges as authentication errors.
 #[tokio::test]
 async fn check_reports_proxy_authentication_failures() {
