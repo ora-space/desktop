@@ -200,9 +200,14 @@ describe("useAppEvents", () => {
     );
     await waitFor(() => expect(options()).toEqual(onModel("fast")));
 
-    current = "smart";
+    // Drop the stream first and let the hook handle it, then move the
+    // session: only a read after resubscribing can see the new model.
     await act(async () => {
       disconnect();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    current = "smart";
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     await waitFor(() => expect(options()).toEqual(onModel("smart")));

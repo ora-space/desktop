@@ -315,6 +315,8 @@ test("a change asked after one in its group failed is still marked against the g
   for (const answer of answers) answer();
   await flushed();
   await read(onModel("smart"));
+  // Smart is off the group's baseline, so the first read marks it.
+  assert.deepEqual(marks(conversation()), ["Smart"]);
   await read(onModel("fast"));
   await b;
   await c;
