@@ -3,7 +3,7 @@
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
 use super::routing::{SessionChannel, SessionEvent, SetupActivity};
-use super::support::{agent_timed_out, map_acp_error};
+use super::support::{agent_timed_out, map_acp_error, runtime_unavailable_because};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
 use super::{AgentRuntimeManager, session_setup_window};
@@ -161,7 +161,12 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             let supervisor = self.inner.connections.for_agent(&agent_ref)?;
             timeout(crate::limits::SESSION_SETUP_TIMEOUT, supervisor.ready())
                 .await
-                .map_err(|_| agent_timed_out("waiting for workflow agent readiness"))??;
+                .map_err(|_| {
+                    runtime_unavailable_because(format!(
+                        "{agent_ref} runtime was not ready by the workflow session deadline (status: {:?})",
+                        supervisor.status()
+                    ))
+                })??;
         }
         let PendingProviderSession {
             release,
