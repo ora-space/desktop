@@ -285,3 +285,40 @@ test("a mark an agent switch left at the same point is not covered by one the gr
     .map((change) => change.modelName);
   assert.deepEqual(there, ["Deep"], "the switch's mark stands alone");
 });
+
+test("a change asked after one in its group failed is still marked against the group's baseline", async () => {
+  let calls = 0;
+  const answers: (() => void)[] = [];
+  const { store, read, conversation } = harness(
+    async function* () {
+      yield optionsEvent(onModel("fast"));
+      yield { type: "completed", stopReason: "end_turn" } as const;
+    },
+    () => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new Error("agent unreachable"));
+      return new Promise((resolve) => {
+        answers.push(() => resolve({}));
+      });
+    },
+  );
+  await store.getState().sendMessage({ oraSessionId: "ora-1", text: "hi" });
+  // The group starts on Fast: A fails while B is still on its way.
+  const a = store.getState().setSessionConfig("ora-1", "model", "smart");
+  const b = store.getState().setSessionConfig("ora-1", "model", "smart");
+  await assert.rejects(a);
+  // The session has moved off the group's baseline when C is asked for.
+  store.getState().optionsChanged("ora-1");
+  await read(onModel("smart"));
+  const c = store.getState().setSessionConfig("ora-1", "model", "fast");
+  await flushed();
+  for (const answer of answers) answer();
+  await flushed();
+  await read(onModel("smart"));
+  await read(onModel("fast"));
+  await b;
+  await c;
+
+  // Back on Fast, the model the group started from: no mark.
+  assert.deepEqual(marks(conversation()), []);
+});
