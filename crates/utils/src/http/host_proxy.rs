@@ -308,4 +308,38 @@ mod tests {
             assert_eq!(route.origin, origin, "{target}");
         }
     }
+
+    /// Confirms that system bypasses apply NO_PROXY host and network rules to the selected route.
+    #[test]
+    fn host_proxy_matches_no_proxy_style_system_bypasses() {
+        let endpoint = Url::parse("http://proxy.example:8080").unwrap();
+        let policy = HostProxy {
+            settings: Ok(StaticProxy {
+                default: Some(endpoint.to_string()),
+                bypass: [".internal.example", "192.0.2.7", "198.51.100.0/25"]
+                    .map(str::to_owned)
+                    .into(),
+                ..StaticProxy::default()
+            }),
+            origin: ProxyOrigin::System,
+        };
+
+        for (target, bypasses) in [
+            ("https://internal.example", true),
+            ("https://service.internal.example", true),
+            ("https://notinternal.example", false),
+            ("https://192.0.2.7", true),
+            ("https://192.0.2.8", false),
+            ("https://198.51.100.127", true),
+            ("https://198.51.100.128", false),
+        ] {
+            let route = policy.route(&target.parse().unwrap()).unwrap();
+            let expected = if bypasses {
+                (ProxyOrigin::Direct, None)
+            } else {
+                (ProxyOrigin::System, Some(endpoint.clone()))
+            };
+            assert_eq!((route.origin, route.endpoint), expected, "{target}");
+        }
+    }
 }
