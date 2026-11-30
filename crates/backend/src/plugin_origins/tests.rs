@@ -2,8 +2,8 @@
 //!
 //! Every origin-bearing response resolves against the live binding table: one binding set labels
 //! the Skill, installed and marketplace lists alike, a new namesake relabels the next query
-//! without moving identity, and a binding table that cannot be read degrades every derived
-//! namespace with a warning instead of failing the lists.
+//! without moving identity, and a binding table that cannot be read — or reads back empty — degrades
+//! every derived namespace with a warning instead of failing the lists.
 
 use crate::{Backend, test_backend::backend_paths};
 use gitlancer::BranchName;
@@ -273,23 +273,21 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Recorded {
     }
 }
 
-/// A binding table that cannot be read degrades every derived namespace and warns, but no list
-/// fails: origins only label entries, so hiding the lists would hide what the user wants to see.
+/// A binding table that cannot be read degrades every derived namespace and warns once, but no
+/// list fails: origins only label entries, so hiding the lists would hide what the user wants to
+/// see. The snapshot is untracked, so the entries do not each repeat the failure as a miss.
 #[test]
 fn a_binding_read_failure_degrades_every_list_and_warns() {
-    let temp = TempDir::new().expect("temp directory");
-    let (backend, _namespace) = fork_backend(&temp);
-    rusqlite::Connection::open(temp.path().join("ora.sqlite3"))
-        .expect("open raw connection")
-        .execute_batch("DROP TABLE plugin_source_namespace")
-        .expect("make the binding table unreadable");
-
     let recorded = Recorded::default();
-    let degraded = PluginOrigin::Marketplace {
-        source_url: None,
-        label: "marketplace".to_string(),
-    };
+    // Setup runs under the same scoped subscriber as the queries (AGENTS.md test assertions).
     let origins = ora_logging::with_recorded_trace_logging(recorded.clone(), || {
+        let temp = TempDir::new().expect("temp directory");
+        let (backend, _namespace) = fork_backend(&temp);
+        rusqlite::Connection::open(temp.path().join("ora.sqlite3"))
+            .expect("open raw connection")
+            .execute_batch("DROP TABLE plugin_source_namespace")
+            .expect("make the binding table unreadable");
+        recorded.0.lock().unwrap().clear();
         (
             marketplace_origin(&backend),
             installed_origin(&backend),
@@ -297,16 +295,64 @@ fn a_binding_read_failure_degrades_every_list_and_warns() {
         )
     });
 
+    let degraded = PluginOrigin::Marketplace {
+        source_url: None,
+        label: "marketplace".to_string(),
+    };
+    let messages = recorded.0.lock().unwrap().clone();
     assert_eq!(origins, (degraded.clone(), degraded.clone(), degraded));
-    assert!(
-        recorded
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|message| message == "failed to read plugin source bindings for origin labels"),
-        "the binding read failure must be warned, got {:?}",
-        recorded.0.lock().unwrap(),
+    assert_eq!(
+        (
+            messages
+                .iter()
+                .any(|message| message == "failed to read plugin source bindings for origin labels"),
+            messages
+                .iter()
+                .any(|message| message == "plugin namespace has no recorded marketplace source"),
+        ),
+        (true, false),
+        "a read failure warns once and no entry warns as a miss, got {messages:?}",
+    );
+}
+
+/// A binding table that reads back empty while a derived plugin is still installed — a reset or
+/// restored database — is damage: every list degrades the entry and warns that it is unbound.
+#[test]
+fn an_empty_readable_binding_table_warns_for_each_derived_plugin() {
+    let recorded = Recorded::default();
+    let origins = ora_logging::with_recorded_trace_logging(recorded.clone(), || {
+        let temp = TempDir::new().expect("temp directory");
+        let (backend, _namespace) = fork_backend(&temp);
+        rusqlite::Connection::open(temp.path().join("ora.sqlite3"))
+            .expect("open raw connection")
+            .execute_batch("DELETE FROM plugin_source_namespace")
+            .expect("empty the binding table");
+        recorded.0.lock().unwrap().clear();
+        (
+            marketplace_origin(&backend),
+            installed_origin(&backend),
+            skill_origin(&backend),
+        )
+    });
+
+    let degraded = PluginOrigin::Marketplace {
+        source_url: None,
+        label: "marketplace".to_string(),
+    };
+    let messages = recorded.0.lock().unwrap().clone();
+    assert_eq!(origins, (degraded.clone(), degraded.clone(), degraded));
+    assert_eq!(
+        (
+            messages
+                .iter()
+                .filter(|message| *message == "plugin namespace has no recorded marketplace source")
+                .count(),
+            messages
+                .iter()
+                .any(|message| message == "failed to read plugin source bindings for origin labels"),
+        ),
+        (3, false),
+        "each of the three lists warns about the unbound plugin, got {messages:?}",
     );
 }
 

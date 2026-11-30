@@ -182,7 +182,7 @@ fn reports_blank_name_not_found_and_repository_errors() {
     let missing = GetSkillHandler::new(
         Rc::new(FakeSkillRepository::default()),
         Rc::new(FakeSkillStorage::default()),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(GetSkillRequest {
         skill_id: "missing".to_string(),
@@ -193,7 +193,7 @@ fn reports_blank_name_not_found_and_repository_errors() {
     let repository_error = GetSkillHandler::new(
         failing,
         Rc::new(FakeSkillStorage::default()),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(GetSkillRequest {
         skill_id: "skill-1".to_string(),
@@ -361,7 +361,7 @@ fn soft_delete_hides_a_skill_by_id() {
         .unwrap();
 
     assert_eq!(
-        GetSkillHandler::new(repository, storage.clone(), PluginOriginCatalog::EMPTY).handle(
+        GetSkillHandler::new(repository, storage.clone(), PluginOriginCatalog::UNTRACKED).handle(
             GetSkillRequest {
                 skill_id: "skill-1".to_string()
             }
@@ -486,7 +486,7 @@ fn plugin_skills_load_from_their_package_and_reject_user_mutations() {
     let details = GetSkillHandler::new(
         repository.clone(),
         storage.clone(),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(GetSkillRequest {
         skill_id: "plugin:official/review-pack:review".to_string(),
@@ -531,7 +531,7 @@ fn reports_unavailable_skills_and_restores_them_by_same_name() {
     let listed = ListSkillsHandler::new(
         repository.clone(),
         storage.clone(),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(ListSkillsRequest {})
     .unwrap();
@@ -550,7 +550,7 @@ fn reports_unavailable_skills_and_restores_them_by_same_name() {
     let details = GetSkillHandler::new(
         repository.clone(),
         storage.clone(),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(GetSkillRequest {
         skill_id: "skill-1".to_string(),
@@ -616,7 +616,7 @@ fn treats_unreadable_manifests_as_unavailable_and_restores_them() {
     let listed = ListSkillsHandler::new(
         repository.clone(),
         storage.clone(),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(ListSkillsRequest {})
     .unwrap();
@@ -628,7 +628,7 @@ fn treats_unreadable_manifests_as_unavailable_and_restores_them() {
     let details = GetSkillHandler::new(
         repository.clone(),
         storage.clone(),
-        PluginOriginCatalog::EMPTY,
+        PluginOriginCatalog::UNTRACKED,
     )
     .handle(GetSkillRequest {
         skill_id: "skill-1".to_string(),

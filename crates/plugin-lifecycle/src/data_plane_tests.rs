@@ -192,7 +192,7 @@ fn open_lifecycle<Sink: PluginNotificationSink>(
         launcher,
         publisher,
         sink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     (lifecycle, events)

@@ -66,9 +66,23 @@ impl MissingSourceBinding {
 /// and comparing only live sources could let two installed plugins show the same label. The
 /// snapshot is built per query and never persisted, because adding one binding can change the
 /// labels of others.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PluginOriginCatalog {
-    marketplaces: BTreeMap<String, MarketplaceOrigin>,
+    bindings: SourceBindings,
+}
+
+/// Whether a snapshot knows the host's source bindings, which decides if a miss is damage.
+///
+/// The two states are explicit rather than inferred from emptiness: a binding table that reads
+/// back empty while derived plugins are still installed (a reset or restored database) is exactly
+/// the damage the miss warning exists for, and must not look like a host that tracks nothing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SourceBindings {
+    /// Read from the binding store, possibly empty; a derived namespace missing here is damage.
+    Tracked(BTreeMap<String, MarketplaceOrigin>),
+    /// The host has no binding view: a Node session that never displays origins, or a store read
+    /// that already failed and was reported once. Derived namespaces degrade without a warning.
+    Untracked,
 }
 
 /// The URL and computed label of one bound marketplace namespace.
@@ -79,9 +93,12 @@ struct MarketplaceOrigin {
 }
 
 impl PluginOriginCatalog {
-    /// A snapshot with no bindings, under which only the reserved namespaces resolve.
-    pub const EMPTY: Self = Self {
-        marketplaces: BTreeMap::new(),
+    /// A snapshot without any binding view, under which only the reserved namespaces resolve.
+    ///
+    /// Use it only where the host genuinely tracks no bindings (see [`Self::resolve_or_degrade`]);
+    /// a store that was read and is empty is `from_bindings([])`, whose misses still warn.
+    pub const UNTRACKED: Self = Self {
+        bindings: SourceBindings::Untracked,
     };
 
     /// Builds the snapshot from `(namespace, canonical_url)` bindings.
@@ -98,13 +115,15 @@ impl PluginOriginCatalog {
         comparison.push(PluginNamespace::DEFAULT_MARKETPLACE_URL);
         let labels = distinguishing_repository_labels(&comparison);
         Self {
-            marketplaces: namespaces
-                .into_iter()
-                .zip(urls.into_iter().zip(labels))
-                .map(|(namespace, (source_url, label))| {
-                    (namespace, MarketplaceOrigin { source_url, label })
-                })
-                .collect(),
+            bindings: SourceBindings::Tracked(
+                namespaces
+                    .into_iter()
+                    .zip(urls.into_iter().zip(labels))
+                    .map(|(namespace, (source_url, label))| {
+                        (namespace, MarketplaceOrigin { source_url, label })
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -113,16 +132,17 @@ impl PluginOriginCatalog {
         match namespace {
             PluginNamespace::LOCAL => Ok(PluginOrigin::LocalArchive),
             PluginNamespace::OFFICIAL => Ok(PluginOrigin::Official),
-            derived => self
-                .marketplaces
-                .get(derived)
-                .map(|origin| PluginOrigin::Marketplace {
-                    source_url: Some(origin.source_url.clone()),
-                    label: origin.label.clone(),
-                })
-                .ok_or_else(|| MissingSourceBinding {
-                    namespace: derived.to_owned(),
-                }),
+            derived => match &self.bindings {
+                SourceBindings::Tracked(marketplaces) => marketplaces.get(derived),
+                SourceBindings::Untracked => None,
+            }
+            .map(|origin| PluginOrigin::Marketplace {
+                source_url: Some(origin.source_url.clone()),
+                label: origin.label.clone(),
+            })
+            .ok_or_else(|| MissingSourceBinding {
+                namespace: derived.to_owned(),
+            }),
         }
     }
 
@@ -132,13 +152,14 @@ impl PluginOriginCatalog {
     /// origin and the damage is left in the log for diagnosis. This is the single projection every
     /// origin-bearing response uses, so the degrade-and-warn policy cannot drift between surfaces.
     ///
-    /// The warning fires only when the snapshot carries bindings: a populated catalog missing one
-    /// namespace is the damaged-state signal. An empty catalog means the host tracks no bindings
-    /// at all — a Node session that never displays origins, or a binding read that already failed
-    /// and was reported separately — so degrading there is expected, not damage, and stays quiet.
+    /// The warning fires for every miss in a tracked snapshot, empty or not: a binding table that
+    /// reads back empty while derived plugins remain installed is damage too. Only an
+    /// [`Self::UNTRACKED`] snapshot degrades quietly, because there the host has no binding view
+    /// at all — a Node session that never displays origins, or a store read that already failed
+    /// and was reported once rather than once per entry.
     pub fn resolve_or_degrade(&self, namespace: &str) -> PluginOrigin {
         self.origin_of(namespace).unwrap_or_else(|missing| {
-            if !self.marketplaces.is_empty() {
+            if let SourceBindings::Tracked(_) = self.bindings {
                 ora_logging::ora_warn!(
                     namespace = missing.namespace(),
                     "plugin namespace has no recorded marketplace source"
@@ -154,8 +175,8 @@ impl PluginOriginCatalog {
 /// Consumers ask once per query and resolve all their entries against that one snapshot, so
 /// labels within a single response are consistent. Implementations read the binding store each
 /// time instead of caching, because a new namesake source must relabel others without a restart.
-/// A store failure must not fail the caller's whole list: implementations log it and return an
-/// empty catalog, under which every derived namespace degrades like a missing binding.
+/// A store failure must not fail the caller's whole list: implementations log it once and return
+/// [`PluginOriginCatalog::UNTRACKED`], under which every derived namespace degrades quietly.
 pub trait PluginOriginSource: Send + Sync + 'static {
     /// Returns the current snapshot of every recorded source binding.
     fn plugin_origins(&self) -> PluginOriginCatalog;
@@ -233,7 +254,7 @@ mod tests {
     /// A namespace without a binding degrades to its slug instead of failing.
     #[test]
     fn an_unbound_namespace_degrades_to_its_slug() {
-        let missing = PluginOriginCatalog::default()
+        let missing = PluginOriginCatalog::UNTRACKED
             .origin_of("tools.33333333")
             .expect_err("no binding");
 
@@ -303,13 +324,35 @@ mod tests {
         );
     }
 
-    /// An empty catalog tracks no bindings, so degrading is expected and stays quiet: this is the
-    /// Node session that never displays origins, and a binding read that already failed separately.
+    /// A binding table that reads back empty still tracks bindings, so a derived plugin missing
+    /// from it is damage (a reset or restored database) and warns like any other miss.
     #[test]
-    fn resolve_or_degrade_is_quiet_for_an_empty_catalog() {
+    fn resolve_or_degrade_warns_for_a_tracked_but_empty_catalog() {
+        let catalog = PluginOriginCatalog::from_bindings(Vec::<(String, String)>::new());
         let recorded = Recorded::default();
         let origin = ora_logging::with_recorded_trace_logging(recorded.clone(), || {
-            PluginOriginCatalog::EMPTY.resolve_or_degrade("tools.33333333")
+            catalog.resolve_or_degrade("tools.33333333")
+        });
+
+        assert_eq!(
+            (origin, recorded.0.lock().unwrap().clone()),
+            (
+                PluginOrigin::Marketplace {
+                    source_url: None,
+                    label: "tools".to_string(),
+                },
+                vec!["plugin namespace has no recorded marketplace source".to_string()],
+            ),
+        );
+    }
+
+    /// An untracked catalog has no binding view, so degrading is expected and stays quiet: this is
+    /// the Node session that never displays origins, and a binding read that already failed once.
+    #[test]
+    fn resolve_or_degrade_is_quiet_for_an_untracked_catalog() {
+        let recorded = Recorded::default();
+        let origin = ora_logging::with_recorded_trace_logging(recorded.clone(), || {
+            PluginOriginCatalog::UNTRACKED.resolve_or_degrade("tools.33333333")
         });
 
         assert_eq!(

@@ -130,7 +130,7 @@ mod tests {
         let build = RegistryIndex::build_all(&[&source], 1);
         let listed = available_plugin(
             &build.index().plugins()[0],
-            &ora_domain::PluginOriginCatalog::EMPTY,
+            &ora_domain::PluginOriginCatalog::UNTRACKED,
         );
 
         let origin = AssetUrlForm::CURRENT.origin();
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(
             available_plugin(
                 &build.index().plugins()[0],
-                &ora_domain::PluginOriginCatalog::EMPTY
+                &ora_domain::PluginOriginCatalog::UNTRACKED
             )
             .logo,
             None

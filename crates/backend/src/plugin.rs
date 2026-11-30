@@ -878,7 +878,7 @@ mod tests {
             ),
             hub.publisher(),
             super::BroadcastNotificationSink::new(),
-            ora_domain::PluginOriginCatalog::EMPTY,
+            ora_domain::PluginOriginCatalog::UNTRACKED,
         )
         .expect("open lifecycle");
         lifecycle

@@ -32,9 +32,11 @@ impl PluginOriginSource for SourceNamespaceOrigins {
             ),
             // Origins only label entries; failing every plugin and Skill list over them would
             // hide what the user is trying to see, so every derived namespace degrades instead.
+            // The failure is warned once here; the snapshot is untracked so the entries do not
+            // each repeat it as a missing binding.
             Err(error) => {
                 ora_warn!(%error, "failed to read plugin source bindings for origin labels");
-                PluginOriginCatalog::EMPTY
+                PluginOriginCatalog::UNTRACKED
             }
         }
     }

@@ -20,7 +20,7 @@ use ora_skill_package::manifest::{render_manifest, rewrite_manifest, rewrite_man
 ///
 /// Create and update work in the local namespace, and update rejects read-only plugin Skills
 /// before writing, so their responses never carry a plugin origin that a snapshot would name.
-static LOCAL_ONLY: PluginOriginCatalog = PluginOriginCatalog::EMPTY;
+static LOCAL_ONLY: PluginOriginCatalog = PluginOriginCatalog::UNTRACKED;
 
 /// Handles atomic creation of a reusable skill definition (database plus formal directory).
 pub struct CreateSkillHandler<Repository, Storage, IdGenerator, ClockSource> {

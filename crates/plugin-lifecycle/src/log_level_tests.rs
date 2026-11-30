@@ -172,7 +172,7 @@ fn open_capturing(
         LogCapturingLauncher { setups: setups_tx },
         NoopStatusPublisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     (lifecycle, setups)

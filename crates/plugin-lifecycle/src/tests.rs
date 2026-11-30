@@ -41,7 +41,7 @@ pub(super) fn open_without_runtime(
         UnusedRuntimeLauncher,
         NoopStatusPublisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle")
 }
@@ -296,7 +296,7 @@ async fn activates_plugin_and_starts_its_runtime() {
         ImmediateRuntimeLauncher { runtime },
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
 
@@ -426,7 +426,7 @@ async fn scan_stops_runtime_for_package_deleted_outside_ora() {
         ImmediateRuntimeLauncher { runtime },
         NoopStatusPublisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     let activation = lifecycle
@@ -504,7 +504,7 @@ async fn activation_launches_the_plugin_and_publishes_each_transition() {
         launcher,
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     let response = lifecycle
@@ -589,7 +589,7 @@ async fn stops_running_plugin() {
         launcher,
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
@@ -709,7 +709,7 @@ async fn queues_stop_behind_an_in_flight_launch() {
         launcher,
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
@@ -769,7 +769,7 @@ async fn uninstalls_running_plugin_after_stopping_it() {
         launcher,
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
@@ -848,7 +848,7 @@ async fn uninstall_records_stopped_state_before_package_removal() {
         ImmediateRuntimeLauncher { runtime },
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
@@ -922,7 +922,7 @@ async fn records_runtime_failure() {
         FailureRuntimeLauncher { runtime },
         publisher,
         NoopNotificationSink,
-        PluginOriginCatalog::default(),
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
