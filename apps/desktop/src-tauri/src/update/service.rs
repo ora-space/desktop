@@ -12,6 +12,7 @@ use ora_scheduler::{CronHandle, DelayHandle, Scheduler};
 use ora_utils::http::{HostProxy, HostProxyError, is_proxy_auth_failure};
 use semver::Version;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -158,17 +159,35 @@ async fn check_routed_update<R: Runtime>(
     let config = updater_config(app)?;
     preflight_proxy_targets(&policy, &config.endpoints)?;
     let route = policy.clone();
+    let redirects = UpdateRedirects::default();
+    let observed_redirects = redirects.clone();
     let updater = app
         .updater_builder()
         .no_proxy()
-        .configure_client(move |builder| crate::network_proxy::configure_client(builder, &route))
+        .configure_client(move |builder| {
+            let observed_redirects = observed_redirects.clone();
+            crate::network_proxy::configure_client_with_redirects(
+                builder,
+                &route,
+                move |initial, target| observed_redirects.record(initial, target),
+            )
+        })
         .build()
         .map_err(UpdateError::Updater)?;
     updater
         .check()
         .await
-        .map_err(network_update_error)
-        .map(|update| update.map(|update| RoutedUpdate { update, policy }))
+        .map_err(|error| redirects.request_error(error, None))
+        .map(|update| {
+            update.map(|update| {
+                redirects.clear();
+                RoutedUpdate {
+                    update,
+                    policy,
+                    redirects,
+                }
+            })
+        })
 }
 
 /// Reads the release transport configuration from its Tauri source of truth.
@@ -186,11 +205,68 @@ fn updater_config<R: Runtime>(
     serde_json::from_value(config.clone()).map_err(|error| UpdateError::Updater(error.into()))
 }
 
+/// Tauri builds a client per fallback URL and reuses the client configuration for the package.
+/// Keep hops by initial URL so an error retained from an earlier fallback is attributed correctly.
+#[derive(Clone, Default)]
+struct UpdateRedirects(Arc<Mutex<HashMap<Url, Url>>>);
+
+impl UpdateRedirects {
+    /// Remembers the newest attempted hop for this initial request.
+    fn record(&self, initial: &Url, target: &Url) {
+        self.0
+            .lock()
+            .expect("redirect records lock")
+            .insert(initial.clone(), target.clone());
+    }
+
+    /// Discards observations after the transfer that produced them.
+    fn clear(&self) {
+        self.0.lock().expect("redirect records lock").clear();
+    }
+
+    /// Reqwest attaches the initial URL to connection errors from subsequent hops.
+    fn request_error(
+        &self,
+        error: tauri_plugin_updater::Error,
+        download_url: Option<&Url>,
+    ) -> UpdateError {
+        let redirects = std::mem::take(&mut *self.0.lock().expect("redirect records lock"));
+        let tauri_plugin_updater::Error::Reqwest(error) = error else {
+            return network_update_error(error);
+        };
+        // Tauri streams the package body through Reqwest, whose decoding errors can omit the URL.
+        let initial = error
+            .url()
+            .or_else(|| download_url.filter(|_| error.is_decode()));
+        let target = initial.map(|initial| {
+            let mut initial = initial.clone();
+            // The HTTP redirect policy receives the request URI, which excludes the fragment.
+            initial.set_fragment(None);
+            redirects.get(&initial).cloned().unwrap_or(initial)
+        });
+        let cause = network_update_error(error.without_url().into());
+        match target {
+            Some(mut target) => {
+                let _ = target.set_username("");
+                let _ = target.set_password(None);
+                target.set_query(None);
+                target.set_fragment(None);
+                UpdateError::Request {
+                    target: target.to_string(),
+                    cause: Box::new(cause),
+                }
+            }
+            None => cause,
+        }
+    }
+}
+
 /// Keeps the manifest's routing snapshot with the package that it offered.
 #[derive(Clone)]
 struct RoutedUpdate {
     update: Update,
     policy: HostProxy,
+    redirects: UpdateRedirects,
 }
 
 impl OfferedPackage for RoutedUpdate {
@@ -220,9 +296,12 @@ impl OfferedPackage for RoutedUpdate {
     ) -> Result<Vec<u8>, UpdateError> {
         preflight_proxy_targets(&self.policy, [&self.update.download_url])?;
         self.update
-            .download(on_chunk, || {})
+            .download(on_chunk, || self.redirects.clear())
             .await
-            .map_err(network_update_error)
+            .map_err(|error| {
+                self.redirects
+                    .request_error(error, Some(&self.update.download_url))
+            })
     }
 
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
@@ -404,6 +483,156 @@ mod proxy_tests {
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap()
+    }
+
+    /// Preserves the failing target across a real rejected CONNECT and excludes URL secrets.
+    #[tokio::test]
+    async fn updater_reports_the_failed_redirect_target() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let initial = format!(
+            "http://{}/latest.json?initial=secret#fragment-secret",
+            manifest.local_addr().unwrap()
+        );
+        let policy = HostProxy::manual(
+            format!("http://{}", proxy.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let redirects = UpdateRedirects::default();
+        let observations = redirects.clone();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = crate::network_proxy::configure_client_with_redirects(
+            updater_http::Client::builder(),
+            &policy,
+            move |source, target| observations.record(source, target),
+        )
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+        let (manifest_request, proxy_request, result) = tokio::time::timeout(
+            Duration::from_secs(5),
+            async {
+                tokio::join!(
+                    proxy_exchange(
+                        manifest,
+                        "HTTP/1.1 302 Found\r\nLocation: https://assets.example.test/update.zip?target=secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                    ),
+                    proxy_exchange(
+                        proxy,
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                    ),
+                    client.get(initial).send(),
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert!(manifest_request.starts_with("GET /latest.json?"));
+        assert!(proxy_request.starts_with("CONNECT assets.example.test:443 "));
+        let error = redirects.request_error(result.unwrap_err().into(), None);
+        let diagnostic = ora_utils::error::error_chain(&error);
+        assert!(
+            diagnostic.contains("update request failed at https://assets.example.test/update.zip"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("latest.json"), "{diagnostic}");
+        assert!(!diagnostic.contains("secret"), "{diagnostic}");
+    }
+
+    /// A failure without a redirect reports its own origin and preserves proxy authentication.
+    #[tokio::test]
+    async fn updater_reports_the_initial_target_for_a_first_hop_failure() {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let policy = HostProxy::manual(
+            format!("http://{}", proxy.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let redirects = UpdateRedirects::default();
+        redirects.record(
+            &Url::parse("https://previous.example.test/update.json").unwrap(),
+            &Url::parse("https://unrelated.example.test/bundle.zip").unwrap(),
+        );
+        let client = client_for(&policy);
+        let (request, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                proxy_exchange(
+                    proxy,
+                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                ),
+                client
+                    .get("https://manifest.example.test/latest.json?token=secret")
+                    .send(),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(request.starts_with("CONNECT manifest.example.test:443 "));
+        assert_eq!(
+            ora_utils::error::error_chain(
+                &redirects.request_error(result.unwrap_err().into(), None)
+            ),
+            "update request failed at https://manifest.example.test/latest.json: proxy authentication failed (HTTP 407)",
+        );
+    }
+
+    /// Reports the redirected package even when the body error carries no URL.
+    #[tokio::test]
+    async fn updater_reports_the_target_of_an_interrupted_package_download() {
+        let initial = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url: Url = format!("http://{}/initial.zip", initial.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let destination_url = format!(
+            "http://{}/actual.zip?token=secret",
+            destination.local_addr().unwrap()
+        );
+        let redirects = UpdateRedirects::default();
+        let observations = redirects.clone();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = crate::network_proxy::configure_client_with_redirects(
+            updater_http::Client::builder(),
+            &HostProxy::direct(),
+            move |source, target| observations.record(source, target),
+        )
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+        let (initial_request, destination_request, body_error) = tokio::time::timeout(
+            Duration::from_secs(5),
+            async {
+                tokio::join!(
+                    proxy_exchange(initial, format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {destination_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )),
+                    proxy_exchange(destination,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort".to_owned(),
+                    ),
+                    async {
+                        let mut response = client.get(url.clone()).send().await.unwrap();
+                        assert_eq!(response.status(), 200);
+                        loop {
+                            match response.chunk().await {
+                                Ok(Some(_)) => {}
+                                Ok(None) => panic!("the fixture unexpectedly delivered the entire package"),
+                                Err(error) => break error,
+                            }
+                        }
+                    },
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert!(initial_request.starts_with("GET /initial.zip "));
+        assert!(destination_request.starts_with("GET /actual.zip?"));
+        assert!(body_error.is_decode() && body_error.url().is_none());
+        let diagnostic =
+            ora_utils::error::error_chain(&redirects.request_error(body_error.into(), Some(&url)));
+        assert!(diagnostic.contains("/actual.zip:"), "{diagnostic}");
+        assert!(!diagnostic.contains("secret"), "{diagnostic}");
     }
 
     /// Captures a request at the configured proxy and returns a controlled HTTP response.
