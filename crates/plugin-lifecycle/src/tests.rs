@@ -1544,3 +1544,65 @@ description = "Example plugin"
     )
     .expect("write plugin manifest");
 }
+
+/// Writes one complete workbench package into the versioned installed layout.
+fn write_workbench_plugin_package(data_dir: &std::path::Path, name: &str) {
+    let package_root = package_version_root(data_dir, name);
+    fs::create_dir_all(package_root.join("assets")).expect("create workbench assets");
+    fs::write(package_root.join("logo.svg"), PACKAGE_LOGO).expect("write plugin logo");
+    fs::write(package_root.join("main.js"), "export {};\n").expect("write plugin entrypoint");
+    fs::write(package_root.join("assets").join("index.html"), "<html></html>")
+        .expect("write workbench page");
+    fs::write(
+        package_root.join("orax.toml"),
+        format!(
+            r#"resolver = 1
+identifier = "{name}"
+namespace = "official"
+kind = "workbench"
+version = "1.0.0"
+description = "Example Workbench plugin"
+
+[workbench]
+methods = ["page/example"]
+"#
+        ),
+    )
+    .expect("write workbench plugin manifest");
+}
+
+/// Verifies a non-Agent process launch does not register host environment secrets: only an Agent
+/// plugin receives a process environment, so only it can leak them back through its logs (ADR D4).
+#[tokio::test]
+async fn workbench_launch_does_not_register_environment_secrets() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_workbench_plugin_package(temp_dir.path(), "ora.example-workbench");
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let launcher = RedactionObservingLauncher {
+        observed: observed_tx,
+        secrets: vec!["skill-secret-token".to_string()],
+    };
+    let (publisher, _events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+    )
+    .expect("open plugin lifecycle");
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example-workbench".to_string(),
+        })
+        .await
+        .expect("activate workbench plugin");
+    assert_eq!(
+        observed_rx.recv().await,
+        Some(false),
+        "a non-Agent launch must not register the host-injected environment secret",
+    );
+}
