@@ -198,6 +198,51 @@ fn updater_config(app: &AppHandle) -> Result<tauri_plugin_updater::Config, Updat
     serde_json::from_value(config.clone()).map_err(|error| UpdateError::Updater(error.into()))
 }
 
+/// Tauri builds a client per fallback URL and reuses the client configuration for the package.
+/// Keep hops by initial URL so an error retained from an earlier fallback is attributed correctly.
+#[derive(Clone, Default)]
+struct UpdateRedirects(Arc<Mutex<HashMap<Url, Url>>>);
+
+impl UpdateRedirects {
+    /// Remembers the newest attempted hop for this initial request.
+    fn record(&self, initial: &Url, target: &Url) {
+        self.0
+            .lock()
+            .expect("redirect records lock")
+            .insert(initial.clone(), target.clone());
+    }
+
+    /// Discards observations after the transfer that produced them.
+    fn clear(&self) {
+        self.0.lock().expect("redirect records lock").clear();
+    }
+
+    /// Reqwest attaches the initial URL to connection errors from subsequent hops.
+    fn request_error(&self, error: tauri_plugin_updater::Error) -> UpdateError {
+        let redirects = std::mem::take(&mut *self.0.lock().expect("redirect records lock"));
+        let tauri_plugin_updater::Error::Reqwest(error) = error else {
+            return network_update_error(error);
+        };
+        let target = error
+            .url()
+            .map(|initial| redirects.get(initial).unwrap_or(initial).clone());
+        let cause = network_update_error(error.without_url().into());
+        match target {
+            Some(mut target) => {
+                let _ = target.set_username("");
+                let _ = target.set_password(None);
+                target.set_query(None);
+                target.set_fragment(None);
+                UpdateError::Request {
+                    target: target.to_string(),
+                    cause: Box::new(cause),
+                }
+            }
+            None => cause,
+        }
+    }
+}
+
 /// Keeps the manifest's routing snapshot with the package that it offered.
 #[derive(Clone)]
 struct RoutedUpdate {
@@ -232,64 +277,14 @@ impl OfferedPackage for RoutedUpdate {
         on_chunk: impl FnMut(usize, Option<u64>) + Send,
     ) -> Result<Vec<u8>, UpdateError> {
         self.policy.route(&self.update.download_url)?;
-        self.redirects.clear();
         self.update
-            .download(on_chunk, || {})
+            .download(on_chunk, || self.redirects.clear())
             .await
             .map_err(|error| self.redirects.request_error(error))
     }
 
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
         self.update.install(bytes).map_err(UpdateError::Updater)
-    }
-}
-
-/// Tauri builds a client per fallback URL and reuses the client configuration for the package.
-/// Keep hops by initial URL so an error retained from an earlier fallback is attributed correctly.
-#[derive(Clone, Default)]
-struct UpdateRedirects(Arc<Mutex<HashMap<Url, Url>>>);
-
-impl UpdateRedirects {
-    /// Remembers the newest attempted hop for this initial request.
-    fn record(&self, initial: &Url, target: &Url) {
-        self.0
-            .lock()
-            .expect("redirect records lock")
-            .insert(initial.clone(), target.clone());
-    }
-
-    /// Starts a transfer with no observations from a previous transfer.
-    fn clear(&self) {
-        self.0.lock().expect("redirect records lock").clear();
-    }
-
-    /// Reqwest attaches the initial URL to connection errors from subsequent hops.
-    fn request_error(&self, error: tauri_plugin_updater::Error) -> UpdateError {
-        let tauri_plugin_updater::Error::Reqwest(error) = error else {
-            return network_update_error(error);
-        };
-        let target = error.url().map(|initial| {
-            self.0
-                .lock()
-                .expect("redirect records lock")
-                .get(initial)
-                .unwrap_or(initial)
-                .clone()
-        });
-        let cause = network_update_error(error.without_url().into());
-        match target {
-            Some(mut target) => {
-                let _ = target.set_username("");
-                let _ = target.set_password(None);
-                target.set_query(None);
-                target.set_fragment(None);
-                UpdateError::Request {
-                    target: target.to_string(),
-                    cause: Box::new(cause),
-                }
-            }
-            None => cause,
-        }
     }
 }
 
