@@ -1,8 +1,8 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
-/// Two independent members enter each item together. Only B owns the collection.
-fn parallel_batch(collect: &str) -> Fixture {
+/// B owns the collection. A starts at item entry or waits for B to commit.
+fn batch(collect: &str, a_predecessor: &str) -> Fixture {
     let agent = |id: &str| {
         json!({"id":id,"parentId":"iter","data":{"kind":"agent",
             "agentConfig":{"prompt":"old","executor":{"agentCli":"c","modelId":"m"},
@@ -17,7 +17,7 @@ fn parallel_batch(collect: &str) -> Fixture {
             {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
             {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","items"],"collectSelector":["b",collect],"errorStrategy":"continue"}}},
             agent("a"),b],
-            "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"a"},{"source":"iter","target":"b"}]});
+            "edges":[{"source":"start","target":"iter"},{"source":a_predecessor,"target":"a"},{"source":"iter","target":"b"}]});
     Fixture::with_inputs(
         Arc::new(NoSessions),
         &graph.to_string(),
@@ -30,7 +30,7 @@ fn parallel_batch(collect: &str) -> Fixture {
 #[test]
 fn foreach_reuses_the_parallel_producers_committed_item_output() {
     run_test(async {
-        let f = parallel_batch("output");
+        let f = batch("output", "iter");
         let selected = active(&f, "a");
         evidence(&f, &selected, &payload(&f).variable_pool);
         complete(&f, "a", "old");
@@ -78,7 +78,7 @@ fn foreach_reuses_the_parallel_producers_committed_item_output() {
 fn foreach_preview_keeps_a_proven_object_or_recomputes_its_producer() {
     for settled in [true, false] {
         run_test(async {
-            let f = parallel_batch("structured_output");
+            let f = batch("structured_output", "iter");
             let selected = active(&f, "a");
             let producer = active(&f, "b");
             evidence(&f, &selected, &payload(&f).variable_pool);
@@ -150,4 +150,33 @@ fn foreach_preview_keeps_a_proven_object_or_recomputes_its_producer() {
             assert_eq!(old.output.as_deref(), Some("final text"));
         });
     }
+}
+
+/// A's dispatch records both B's success and a value in the shared pool. Until
+/// this item settles, neither fact binds the structured value to B's attempt.
+#[test]
+fn foreach_preview_recomputes_a_collection_known_only_from_the_dispatch_snapshot() {
+    run_test(async {
+        let f = batch("structured_output", "b");
+        let producer = active(&f, "b");
+        f.engine
+            .complete_node(
+                &f.run_id,
+                &producer.id,
+                Some("text".into()),
+                Some(json!({"value":1})),
+                None,
+                vec![],
+            )
+            .unwrap();
+        let target = active(&f, "a");
+        let pool = payload(&f).variable_pool;
+        assert_eq!(pool.values["b.structured_output"], json!({"value":1}));
+        evidence(&f, &target, &pool);
+        bind(&f, &target);
+
+        let preview = f.preview(target.id.as_ref(), 0);
+        assert!(preview.impact.invalidate.contains(&producer.id.to_string()));
+        assert!(preview.impact.schedule.iter().any(|node| node == "b"));
+    });
 }

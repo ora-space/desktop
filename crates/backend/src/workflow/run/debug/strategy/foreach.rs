@@ -80,7 +80,6 @@ impl ItemReplay {
         }) else {
             return Ok(replay);
         };
-        let key = selector.qualified();
         let settled = input
             .current_payload
             .as_ref()
@@ -95,21 +94,14 @@ impl ItemReplay {
             ("output", "aggregator", Some(json)) => serde_json::from_str(json).ok(),
             _ => None,
         };
-        let value = row_value
-            .or_else(|| match settled {
-                Some(RoundOutcome::Succeeded { output, .. }) => Some(output.clone()),
-                _ => None,
-            })
-            .or_else(|| {
-                let completed = input.entry["completedAttempts"].as_array()?;
-                completed
-                    .iter()
-                    .any(|id| id.as_str() == Some(row.id.as_ref()))
-                    .then(|| input.pool.values.get(&key).cloned())
-                    .flatten()
-            });
+        // The dispatch pool shares selector names across items, even when
+        // completedAttempts identifies a successful writer in this item.
+        let value = row_value.or_else(|| match settled {
+            Some(RoundOutcome::Succeeded { output, .. }) => Some(output.clone()),
+            _ => None,
+        });
         if let Some(value) = value {
-            replay.collection = Some((key, value));
+            replay.collection = Some((selector.qualified(), value));
         } else {
             replay
                 .tail
