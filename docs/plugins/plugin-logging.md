@@ -119,11 +119,11 @@ plugin-supplied `target`, `method`, and `error`/`context` keys and values (excep
 top-level `context` keys). Host-written fields (`timestamp`, `level`, the default `target`, and the
 reserved identity keys) stay byte-for-byte unchanged.
 
-Redaction applies to records as they are enqueued; it is best effort and never rewrites already
-persisted records. Encoded or split forms — JSON escaping, percent-encoding, base64, fragments above
-64 KiB, and `escaped-bytes` raw records — are not matched, and neither are values shorter than 8
-bytes. A "Download log" copy therefore carries the redacted form for new records but does not
-re-process historical plaintext.
+Redaction applies to records as they are enqueued and never rewrites persisted records. The host
+matches decoded strings in v1 envelopes, but does not decode literal JSON escapes in raw lines,
+percent-encoded text, or base64. Values split across a 64 KiB fragment boundary, changed by
+`escaped-bytes` rendering, shorter than 8 bytes, or not registered within the generation's budget
+can still appear in new records. "Download log" copies records as stored without re-processing them.
 
 ## Backpressure and failure
 
