@@ -757,7 +757,7 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         AddMarketplaceSourceRequest, InstallPluginRequest, MarketplaceArtifactRetrievalUpdate,
         MarketplaceSourceSyncFailure, UpdateMarketplaceSourceRequest,
     };
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const THIRD_PARTY_URL: &str = "https://github.com/acme/plugins";
     const THIRD_PARTY_CANONICAL: &str = "https://github.com/acme/plugins";
@@ -805,7 +805,7 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         checkouts.push((origin, checkout));
     }
     let [
-        (official_origin, _official_checkout),
+        (official_origin, official_checkout),
         (third_party_origin, third_party_checkout),
     ] = <[(PathBuf, PathBuf); 2]>::try_from(checkouts).map_err(|_| "two fixture sources")?;
     let third_party_remote = third_party_origin.to_string_lossy().into_owned();
@@ -938,7 +938,44 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         [],
     )?;
     set_source(SOURCE_URL, true, true)?;
+    let blocked_git_origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let blocked_git_url = format!("http://{}/registry.git", blocked_git_origin.local_addr()?);
+    run_git(
+        &official_checkout,
+        &git_config,
+        &["remote", "set-url", "origin", &blocked_git_url],
+    )?;
+    let git_connection = tokio::spawn(async move {
+        if let Ok(Ok((mut socket, _))) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            blocked_git_origin.accept(),
+        )
+        .await
+        {
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 500 Test failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            return true;
+        }
+        false
+    });
     let stalled = plugins.sync_available(SyncAvailablePluginsRequest {})?;
+    assert!(
+        !git_connection.await?,
+        "Git contacted the direct origin even though proxy selection failed"
+    );
+    run_git(
+        &official_checkout,
+        &git_config,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &official_origin.to_string_lossy(),
+        ],
+    )?;
     assert_eq!(
         (
             listed_versions(&stalled.plugins),
@@ -1031,6 +1068,32 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         .iter()
         .find(|entry| entry.name == "ora-space.weather" && entry.version == "0.3.0")
         .ok_or("package fixture was not indexed")?;
+    set_source(SOURCE_URL, true, true)?;
+    let blocked = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        plugins.install(InstallPluginRequest {
+            plugin_id: listing.id.clone(),
+            hook_execution_acknowledged: false,
+        }),
+    )
+    .await?
+    .expect_err("an opted-in source must report the corrupt proxy configuration");
+    let causes = std::iter::successors(Some(&blocked as &dyn std::error::Error), |error| {
+        error.source()
+    });
+    assert!(
+        causes
+            .into_iter()
+            .any(|cause| cause.to_string().contains("unknown network proxy mode")),
+        "{blocked:?}"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), package.accept())
+            .await
+            .is_err(),
+        "package download contacted the direct origin despite the proxy selection error"
+    );
+    set_source(SOURCE_URL, false, true)?;
     let install = plugins.install(InstallPluginRequest {
         plugin_id: listing.id.clone(),
         hook_execution_acknowledged: false,
