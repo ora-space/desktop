@@ -1030,34 +1030,7 @@ fn revision_applies_without_reopening_a_run_that_moved_on() {
 #[test]
 fn condition_preview_uses_the_observed_input_and_preserves_the_old_decision() {
     let (_temp, _path, store) = fixture();
-    let branch = |name: &str| json!({"id":name,"data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"cli","modelId":"m"},"prompt":name}}});
-    let graph = json!({"nodes":[{"id":"start","data":{"kind":"start","inputVariables":[{"name":"flag","valueType":"boolean"}]}},
-        {"id":"condition","data":{"kind":"condition","cases":[{"id":"A","logic":"and","conditions":[
-            {"variableSelector":["start","flag"],"operator":"is","value":true}]}]}},branch("A"),branch("B")],
-        "edges":[{"source":"start","target":"condition"},{"source":"condition","sourceHandle":"A","target":"A"},
-            {"source":"condition","sourceHandle":"else","target":"B"}]});
-    store
-        .pool
-        .with_connection(|db| {
-            bind_graph(db, graph)?;
-            insert_attempt(db, "c1", "condition", "condition", /*index*/ None)?;
-            Ok(())
-        })
-        .unwrap();
-    let mut pool = WorkflowVariablePool::default();
-    pool.declare("start.flag", "boolean", "start");
-    pool.set("start.flag", "start", json!(true)).unwrap();
-    crate::SqliteWorkflowRunEngineRepository::new(store.pool.clone())
-        .complete_node(
-            &ora_domain::WorkflowNodeRunId::new("c1"),
-            Some("A".into()),
-            None,
-            None,
-            vec![],
-            Some(&json!({"debugCondition":{"branch":"A","variablePool":pool}})),
-            2,
-        )
-        .unwrap();
+    record_condition_attempt(&store);
     store.pool.with_connection(|db| {
         let payload: String = db.query_row("SELECT payload FROM workflow_node_runs WHERE id='c1'",[],|r|r.get(0))?;
         assert_eq!(serde_json::from_str::<Value>(&payload)?["debugCondition"],json!({"branch":"A"}));
@@ -1098,6 +1071,96 @@ fn condition_preview_uses_the_observed_input_and_preserves_the_old_decision() {
             DebugRejection::InvalidPatch { .. }
         ))
     ));
+}
+
+/// Records a completed Condition with its frozen input and selected branch.
+fn record_condition_attempt(store: &WorkflowDebugStore) {
+    let branch = |name: &str| json!({"id":name,"data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"cli","modelId":"m"},"prompt":name}}});
+    let graph = json!({"nodes":[{"id":"start","data":{"kind":"start","inputVariables":[{"name":"flag","valueType":"boolean"}]}},
+        {"id":"condition","data":{"kind":"condition","cases":[{"id":"A","logic":"and","conditions":[
+            {"variableSelector":["start","flag"],"operator":"is","value":true}]}]}},branch("A"),branch("B")],
+        "edges":[{"source":"start","target":"condition"},{"source":"condition","sourceHandle":"A","target":"A"},
+            {"source":"condition","sourceHandle":"else","target":"B"}]});
+    store
+        .pool
+        .with_connection(|db| {
+            bind_graph(db, graph)?;
+            insert_attempt(db, "c1", "condition", "condition", /*index*/ None)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut pool = WorkflowVariablePool::default();
+    pool.declare("start.flag", "boolean", "start");
+    pool.set("start.flag", "start", json!(true)).unwrap();
+    crate::SqliteWorkflowRunEngineRepository::new(store.pool.clone())
+        .complete_node(
+            &ora_domain::WorkflowNodeRunId::new("c1"),
+            Some("A".into()),
+            None,
+            None,
+            vec![],
+            Some(&json!({"debugCondition":{"branch":"A","variablePool":pool}})),
+            2,
+        )
+        .unwrap();
+}
+
+/// Previously accepted revisions may replace a field twice and validate only its final shape.
+#[test]
+fn legacy_revision_reopens_even_if_an_intermediate_field_had_the_wrong_type() {
+    let (_temp, path, store) = fixture();
+    record_condition_attempt(&store);
+    let mut request: PreviewWorkflowDebugRequest = serde_json::from_value(json!({
+        "runId":"other","nodeRunId":"c1","baseRevision":0,
+        "patch":[{"op":"replace","path":"/cases/0/logic","value":"or"}]
+    }))
+    .unwrap();
+    let preview = store.preview(&request, impact).unwrap();
+    let commit = CommitWorkflowDebugRequest {
+        run_id: "other".into(),
+        request_id: "legacy".into(),
+        preview_id: preview.preview_id,
+    };
+    store.claim(&commit).unwrap();
+    store
+        .apply_after_stop("other", "legacy", 1, |_, _| Ok(()))
+        .unwrap();
+    request.patch.insert(
+        0,
+        WorkflowDebugPatch::Replace {
+            path: "/cases/0/logic".into(),
+            value: json!(42),
+        },
+    );
+    store
+        .pool
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_debug_previews SET patch=?1 WHERE id=?2",
+                params![serde_json::to_string(&request.patch)?, commit.preview_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let reopened = WorkflowDebugStore::new(RepositoryPool::new(&path).unwrap());
+    let context = reopened
+        .edit_context(&GetWorkflowDebugContextRequest {
+            run_id: request.run_id.clone(),
+            selection: request.selection.clone(),
+        })
+        .unwrap();
+    let graph: Value = serde_json::from_str(&context.graph).unwrap();
+    assert_eq!(graph["nodes"][1]["data"]["cases"][0]["logic"], "or");
+    request.base_revision = 1;
+    assert!(matches!(
+        reopened.preview(&request, impact),
+        Err(DatabaseError::WorkflowDebug(DebugRejection::InvalidPatch {
+            reason: DebugPatchReason::Detail(WorkflowDebugReason::ExpectedText),
+            ..
+        }))
+    ));
+    request.patch.remove(0);
+    assert!(reopened.preview(&request, impact).is_ok());
 }
 
 /// Only a successful snapshot switch starts a new configuration baseline. Earlier revisions stay

@@ -5,6 +5,13 @@ use ora_application::{ConditionError, VariableTemplateError, render_variable_tem
 #[cfg(test)]
 mod form_samples;
 
+/// Stored operations were admitted under the validation rules of their original release.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PatchSource {
+    Preview,
+    Recorded,
+}
+
 /// Joins the row to its immutable snapshot and rejects superseded attempts and prior root executions.
 /// Apply uses the source already verified by preview and claim: quiescence has cancelled the retry
 /// wait by then. The snapshot, revision, container and coordinates must still match its predecessor.
@@ -12,6 +19,7 @@ pub(super) fn prepare(
     db: &Connection,
     request: &PreviewWorkflowDebugRequest,
     confirmed_retry_source: Option<&str>,
+    source: PatchSource,
 ) -> Result<DebugPlanningInput, DatabaseError> {
     let super::context::SelectedContext {
         target,
@@ -53,7 +61,7 @@ pub(super) fn prepare(
             return Err(invalid(path, Reason::RootArrayRequired).into());
         }
     }
-    replace(data, &kind, &request.patch)?;
+    replace(data, &kind, &request.patch, source)?;
     let candidate = WorkflowGraph::parse(&graph.to_string())
         .map_err(|e| invalid("", DebugPatchReason::Validation(e.to_string())))?;
     // Foreach reuses root-pool selector names. A value left by a skipped producer in a
@@ -206,7 +214,12 @@ pub(super) fn replay(
             .and_then(|nodes| nodes.iter_mut().find(|n| n["id"] == id))
             .and_then(|n| n.get_mut("data"))
             .ok_or(DebugRejection::InvalidTarget)?;
-        replace(node_data, &row.get::<_, String>(1)?, &patch)?;
+        replace(
+            node_data,
+            &row.get::<_, String>(1)?,
+            &patch,
+            PatchSource::Recorded,
+        )?;
     }
     Ok(())
 }
@@ -216,6 +229,7 @@ fn replace(
     data: &mut Value,
     kind: &str,
     patches: &[WorkflowDebugPatch],
+    source: PatchSource,
 ) -> Result<(), DebugRejection> {
     if patches.is_empty() {
         return Err(invalid("", Reason::EmptyPatch));
@@ -259,6 +273,9 @@ fn replace(
         // comparison values deliberately accept arbitrary JSON, including null.
         let wrong_type = match parts.last().copied() {
             Some("prompt" | "modelId") if !value.is_string() => Some(Reason::ExpectedText),
+            // Older releases checked agent text per operation, and validated the other
+            // field shapes on the final graph after all replacements had been applied.
+            _ if source == PatchSource::Recorded => None,
             Some("logic" | "operator" | "errorStrategy")
                 if !value.is_null() && !value.is_string() =>
             {
@@ -303,13 +320,8 @@ impl From<VariableTemplateError> for DebugPatchReason {
             | VariableTemplateError::UnsetVariable { selector } => {
                 Reason::VariableUnavailable { variable: selector }.into()
             }
-            VariableTemplateError::InvalidPath { selector, segment } => {
-                Reason::InvalidVariablePath {
-                    variable: format!("{selector}.{segment}"),
-                }
-                .into()
-            }
-            VariableTemplateError::InvalidSelector { selector }
+            VariableTemplateError::InvalidPath { selector, .. }
+            | VariableTemplateError::InvalidSelector { selector }
             | VariableTemplateError::PathNotObject { selector } => {
                 Reason::InvalidVariablePath { variable: selector }.into()
             }
@@ -326,10 +338,9 @@ impl From<ConditionError> for DebugPatchReason {
             | ConditionError::UnsetVariable { selector } => {
                 Reason::VariableUnavailable { variable: selector }.into()
             }
-            ConditionError::InvalidPath { selector, segment } => Reason::InvalidVariablePath {
-                variable: format!("{selector}.{segment}"),
+            ConditionError::InvalidPath { selector, .. } => {
+                Reason::InvalidVariablePath { variable: selector }.into()
             }
-            .into(),
             ConditionError::InvalidSelector { selector } => Reason::InvalidVariablePath {
                 variable: selector.join("."),
             }

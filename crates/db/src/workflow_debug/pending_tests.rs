@@ -215,6 +215,10 @@ fn first_scheduler_claim_invalidates_logical_preview() {
         .with_connection(|db| insert_attempt(db, "winner", "agent", "agent", None))
         .unwrap();
     assert!(matches!(
+        store.preview(&request, impact),
+        Err(DatabaseError::WorkflowDebug(DebugRejection::InvalidTarget))
+    ));
+    assert!(matches!(
         store.claim(&CommitWorkflowDebugRequest {
             run_id: "other".into(),
             request_id: "late".into(),
@@ -223,6 +227,40 @@ fn first_scheduler_claim_invalidates_logical_preview() {
         Err(DatabaseError::WorkflowDebug(DebugRejection::StalePreview))
     ));
     assert!(store.history("other").unwrap().is_empty());
+}
+
+/// A selected Condition excludes its other branch even when that branch has no physical row.
+#[test]
+fn pending_position_on_an_excluded_branch_requires_reselection() {
+    let (_temp, _, store) = fixture();
+    record_condition_attempt(&store);
+    let mut payload = ora_application::WorkflowRunPayload::default();
+    payload
+        .condition_decisions
+        .insert("condition".into(), "A".into());
+    store
+        .pool
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [serde_json::to_string(&payload)?],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let request = |node: &str| {
+        serde_json::from_value(json!({
+            "runId":"other", "baseRevision":0, "pendingTarget":{
+                "rootScopeId":"root:other","scopeId":"root:other","nodeId":node
+            }, "patch":[{"op":"replace","path":"/agentConfig/prompt","value":"new"}]
+        }))
+        .unwrap()
+    };
+    assert!(store.preview(&request("A"), impact).is_ok());
+    assert!(matches!(
+        store.preview(&request("B"), impact),
+        Err(DatabaseError::WorkflowDebug(DebugRejection::InvalidTarget))
+    ));
 }
 
 /// Uses a frozen container input even when its mutable root selector has moved on.

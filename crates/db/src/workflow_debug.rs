@@ -152,6 +152,7 @@ impl WorkflowDebugStore {
                 patch: serde_json::from_str(&patch)?,
             },
             preview.input_source_node_run_id.as_deref(),
+            configuration::PatchSource::Recorded,
         )?;
         Ok((run_id, input))
     }
@@ -178,7 +179,7 @@ impl WorkflowDebugStore {
             if revision != request.base_revision {
                 return Err(DebugRejection::StalePreview.into());
             }
-            let mut input = configuration::prepare(&tx, request, /*confirmed_retry_source*/ None)?;
+            let mut input = configuration::prepare(&tx, request, /*confirmed_retry_source*/ None, configuration::PatchSource::Preview)?;
             let (mut impact, fence_nodes) = plan(&input)?;
             foreach_replay::include_parked_schedule(&tx, &request.run_id, &mut impact, &mut input.read_nodes)?;
             while_round::include_parked_schedule(&tx, &request.run_id, &mut impact, &mut input.read_nodes)?;

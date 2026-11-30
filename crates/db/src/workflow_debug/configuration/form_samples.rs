@@ -14,7 +14,7 @@ const DEFAULTS: &str = include_str!(concat!(
 /// Deserialize the wire request and apply it through the preview's production patch validator.
 fn apply(data: &mut Value, kind: &str, preview: &Value) {
     let request: PreviewWorkflowDebugRequest = serde_json::from_value(preview.clone()).unwrap();
-    replace(data, kind, &request.patch).unwrap();
+    replace(data, kind, &request.patch, PatchSource::Preview).unwrap();
 }
 
 #[test]
@@ -83,8 +83,38 @@ fn patch_shape_failures_keep_the_field_and_expected_type() {
             value,
         };
         pretty_assertions::assert_eq!(
-            replace(&mut json!({}), kind, &[patch]),
+            replace(&mut json!({}), kind, &[patch], PatchSource::Preview),
             Err(invalid(path, expected))
         );
     }
+}
+
+/// The two evaluators must point to the original reference, including fields after the first failure.
+#[test]
+fn nested_path_errors_retain_the_complete_selector() {
+    let mut pool = WorkflowVariablePool::default();
+    pool.declare("start.obj", "object", "start");
+    pool.set("start.obj", "start", json!({"nested": {}}))
+        .unwrap();
+    let expected = DebugPatchReason::from(Reason::InvalidVariablePath {
+        variable: "start.obj.nested.missing.leaf".into(),
+    });
+    let prompt =
+        render_variable_template("{{#start.obj.nested.missing.leaf#}}", &pool).unwrap_err();
+    pretty_assertions::assert_eq!(DebugPatchReason::from(prompt), expected);
+    let graph = WorkflowGraph::parse(&json!({"nodes":[
+        {"id":"start","data":{"kind":"start","inputVariables":[{"name":"obj","valueType":"object"}]}},
+        {"id":"check","data":{"kind":"condition","cases":[{"id":"match","conditions":[{
+            "variableSelector":["start","obj","nested","missing","leaf"],"operator":"empty"
+        }]}]}}],"edges":[{"source":"start","target":"check"}]}).to_string()).unwrap();
+    let condition = graph
+        .execution_node("check")
+        .unwrap()
+        .condition_config
+        .as_ref()
+        .unwrap();
+    pretty_assertions::assert_eq!(
+        DebugPatchReason::from(condition.preview_branch(&pool).unwrap_err()),
+        expected
+    );
 }

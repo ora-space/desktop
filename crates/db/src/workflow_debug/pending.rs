@@ -178,7 +178,7 @@ pub(super) fn resolve(
             .state(&pos.node_id);
         (payload.variable_pool.clone(), ready)
     };
-    if ready != ProjectedNodeState::Ready {
+    if ready == ProjectedNodeState::NotReached {
         let prerequisites = graph
             .execution_scopes()
             .into_iter()
@@ -196,6 +196,9 @@ pub(super) fn resolve(
             prerequisites,
         })
         .into());
+    }
+    if ready != ProjectedNodeState::Ready {
+        return Err(DebugRejection::InvalidTarget.into());
     }
     // Only committed producers and the already-bound container entrance can supply inputs.
     // Imported while values were frozen on round creation; later root writes cannot replace them.
