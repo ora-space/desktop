@@ -301,7 +301,7 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(workspaceWithOneSession());
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
 
     expect(useWorkspaceSelectionStore.getState().selection).toEqual({
       projectId: PROJECT.id,
@@ -430,7 +430,7 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(state);
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
-    await user.click(screen.getByText(TASK.title));
+    await user.click(treeRow(TASK.title)!);
     // Clicking a worktree row only retargets New chat; it must not move the
     // composer off the live session.
     expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
@@ -587,7 +587,7 @@ describe("WorkspaceSidebar", () => {
     );
     expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull();
 
-    await user.click(screen.getByText(TASK.title));
+    await user.click(treeRow(TASK.title)!);
 
     expect(useUiStore.getState().expandedTasks.has(TASK.id)).toBe(false);
     expect(treeRow(NEW_SESSION_LABEL)).toBeNull();
@@ -818,7 +818,7 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(workspaceWithOneSession());
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
-    await user.dblClick(screen.getByText(TASK.title));
+    await user.dblClick(treeRow(TASK.title)!);
 
     expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
       projectId: PROJECT.id,
@@ -837,7 +837,7 @@ describe("WorkspaceSidebar", () => {
     renderSidebar(workspaceWithOneSession());
 
     await waitFor(() => expect(treeRow(PROJECT.name)).not.toBeNull());
-    await user.dblClick(screen.getByText(PROJECT.name));
+    await user.dblClick(treeRow(PROJECT.name)!);
 
     expect(useWorkspaceSelectionStore.getState().selection).toMatchObject({
       projectId: PROJECT.id,
@@ -1378,6 +1378,7 @@ describe("WorkspaceSidebar", () => {
       description: "Deploy workflows",
       homepage: null,
       license: null,
+      origin: { kind: "official" },
       kind: "workflow",
       logo: null,
       installationValidity: { validity: "valid" },
@@ -1740,7 +1741,7 @@ describe("WorkspaceSidebar", () => {
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
 
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
 
     expect(treeRow(TASK.title)).toBeNull();
     expect(useUiStore.getState().expandedProjects.has(PROJECT.id)).toBe(false);
@@ -1752,20 +1753,28 @@ describe("WorkspaceSidebar", () => {
 
     await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
 
-    await user.click(screen.getByText(TASK.title));
+    await user.click(treeRow(TASK.title)!);
 
     expect(treeRow(NEW_SESSION_LABEL)).toBeNull();
     expect(useUiStore.getState().expandedTasks.has(TASK.id)).toBe(false);
   });
 
-  it("re-expands a collapsed project on the next click", async () => {
+  it("re-expands a collapsed project while its label tooltip is visible", async () => {
     const user = userEvent.setup();
     renderSidebar(workspaceWithOneSession());
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
 
-    await user.click(screen.getByText(PROJECT.name));
-    await user.click(screen.getByText(PROJECT.name));
+    const projectRow = treeRow(PROJECT.name)!;
+    await user.click(projectRow);
+    expect(treeRow(TASK.title)).toBeNull();
+
+    await user.unhover(projectRow);
+    await user.hover(projectRow);
+    expect(
+      await screen.findByRole("tooltip", { hidden: true }),
+    ).toHaveTextContent(PROJECT.name);
+    await user.click(treeRow(PROJECT.name)!);
 
     expect(treeRow(TASK.title)).not.toBeNull();
   });
@@ -1777,16 +1786,17 @@ describe("WorkspaceSidebar", () => {
 
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
 
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
     expect(treeRow(TASK.title)).toBeNull();
-    expect(screen.queryByText(TASK.title)).toBeNull();
+    const navigation = within(screen.getByRole("navigation"));
+    expect(navigation.queryByText(TASK.title)).toBeNull();
 
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
 
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
     expect(treeRow(TASK.title)).toBeNull();
-    expect(screen.getByText(TASK.title).closest("[hidden]")).not.toBeNull();
+    expect(navigation.getByText(TASK.title).closest("[hidden]")).not.toBeNull();
   });
 
   it("keeps a previously collapsed project collapsed after hydrate", async () => {
@@ -1818,7 +1828,7 @@ describe("WorkspaceSidebar", () => {
     expect(treeRowShell(PROJECT.name).dataset.selectionHint).toBeUndefined();
     expect(treeRowShell(TASK.title).dataset.selectionHint).toBeUndefined();
 
-    await user.click(screen.getByText(TASK.title));
+    await user.click(treeRow(TASK.title)!);
     expect(useUiStore.getState().expandedTasks.has(TASK.id)).toBe(false);
     expect(treeRow(NEW_SESSION_LABEL)).toBeNull();
     expect(treeRowShell(TASK.title).dataset.selectionHint).toBe("true");
@@ -1827,7 +1837,7 @@ describe("WorkspaceSidebar", () => {
       SESSION.id,
     );
 
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
     expect(useUiStore.getState().expandedProjects.has(PROJECT.id)).toBe(false);
     expect(treeRow(TASK.title)).toBeNull();
     expect(treeRowShell(PROJECT.name).dataset.selectionHint).toBe("true");
@@ -1835,12 +1845,12 @@ describe("WorkspaceSidebar", () => {
       SESSION.id,
     );
 
-    await user.click(screen.getByText(PROJECT.name));
+    await user.click(treeRow(PROJECT.name)!);
     await waitFor(() => expect(treeRow(TASK.title)).not.toBeNull());
     expect(treeRowShell(PROJECT.name).dataset.selectionHint).toBeUndefined();
     expect(treeRowShell(TASK.title).dataset.selectionHint).toBe("true");
 
-    await user.click(screen.getByText(TASK.title));
+    await user.click(treeRow(TASK.title)!);
     await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
     expect(treeRowShell(TASK.title).dataset.selectionHint).toBeUndefined();
   });

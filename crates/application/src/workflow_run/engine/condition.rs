@@ -331,7 +331,7 @@ fn map_pool_resolve_error(
         }
         WorkflowVariablePoolError::PathNotObject { selector, path } => {
             ConditionError::TypeMismatch {
-                selector,
+                selector: format!("{selector}.{path}"),
                 operator,
                 actual: path,
                 expected: "object".to_string(),

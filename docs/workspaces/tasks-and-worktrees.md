@@ -69,6 +69,9 @@ The Changes and Files controls stay available when a Git comparison is loading o
 When the full-context patch exceeds the read budget, Changes can display a patch with nearby
 context in the same view. If that patch also exceeds its budget, choose **View by file** to
 load one file at a time. A file that exceeds the per-file preview limit remains in the list.
+If a file preview refresh fails for the same HEAD, Changes keeps the last loaded preview visible
+and offers a retry. If a chat link's file is missing from the last loaded comparison, the refresh
+warning names the file that will be located after a successful refresh.
 
 ## Deletion and durable Git cleanup
 

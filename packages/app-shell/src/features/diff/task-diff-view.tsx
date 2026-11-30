@@ -835,7 +835,17 @@ export function TaskDiffView({
           role="alert"
           className="flex items-center justify-between gap-2 border-b border-destructive/20 bg-destructive/10 px-4 py-2 text-xs text-destructive"
         >
-          {localizeContractError(reviewError, t)}
+          <div>
+            {localizeContractError(reviewError, t)}
+            {refreshError !== null &&
+              fileRequest !== undefined &&
+              !canApplyFileRequest &&
+              fileRequest.requestId !== appliedFileRequestId && (
+                <div>
+                  {t("diff.pendingFileRequest", { path: fileRequest.path })}
+                </div>
+              )}
+          </div>
           {refreshError !== null &&
             (sizeError ? (
               viewFilesAction

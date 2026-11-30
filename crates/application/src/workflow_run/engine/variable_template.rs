@@ -51,8 +51,10 @@ pub fn render_variable_template(
             WorkflowVariablePoolError::PathMissing { selector, segment } => {
                 VariableTemplateError::InvalidPath { selector, segment }
             }
-            WorkflowVariablePoolError::PathNotObject { selector, path: _ } => {
-                VariableTemplateError::PathNotObject { selector }
+            WorkflowVariablePoolError::PathNotObject { .. } => {
+                VariableTemplateError::PathNotObject {
+                    selector: selector_text.to_owned(),
+                }
             }
             WorkflowVariablePoolError::InvalidWriter { .. } => {
                 unreachable!("resolving never validates a writer")

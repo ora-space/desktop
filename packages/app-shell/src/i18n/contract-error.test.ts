@@ -1,9 +1,11 @@
 import {
+  decodeRemoteError,
   LocalTransportError,
   RemoteContractError,
   UnknownRemoteError,
   localTransportErrorKinds,
   publicErrorSchema,
+  workflowDebugReasonSchema,
 } from "@ora/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { activeLocale, appI18n, translationResources } from "./i18n-instance";
@@ -51,6 +53,21 @@ describe("contract error translations", () => {
     }
   });
 
+  it("covers every debug detail and its parameters in both languages", () => {
+    for (const option of workflowDebugReasonSchema.options) {
+      const key =
+        `workflowRun.debug.reason.${option.shape.code.value}` as const;
+      const fields = Object.keys(option.shape)
+        .filter((field) => field !== "code")
+        .sort();
+      for (const locale of ["en-US", "zh-CN"] as const) {
+        const message = translationResources[locale][key];
+        expect(message, `${locale}: ${key}`).toBeTypeOf("string");
+        expect(interpolationFields(message)).toEqual(fields);
+      }
+    }
+  });
+
   it("covers unknown remote and every finite local transport failure", () => {
     expect(translationResources["zh-CN"]["errors.unknown"]).toBeTypeOf(
       "string",
@@ -74,6 +91,20 @@ describe("contract error translations", () => {
     }
   });
 });
+
+it.each([undefined, { code: "future_reason" }])(
+  "shows the fallback when debug details are unavailable or unknown (%j)",
+  (detail) => {
+    const error = decodeRemoteError({
+      code: "workflow_debug_target_rejected",
+      params: { reason: "Select a reachable position.", detail },
+      requestId: "00000000-0000-4000-8000-000000000001",
+    });
+    expect(localizeContractError(error, appI18n.t)).toContain(
+      "Select a reachable position.",
+    );
+  },
+);
 
 describe("plugin package failures", () => {
   it("renders the rejected field and reason instead of a bare request ID", () => {

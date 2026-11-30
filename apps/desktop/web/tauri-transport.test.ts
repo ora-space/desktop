@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { LocalTransportError, RemoteContractError } from "@ora/contracts";
+import type {
+  GetWorkspaceDiffRequest,
+  GetWorkspaceDiffResponse,
+} from "@ora/contracts";
 import { createTauriTransport } from "./tauri-transport";
 
 describe("createTauriTransport", () => {
@@ -281,14 +285,20 @@ describe("createTauriTransport", () => {
   });
 
   it("maps workspace diff reads to the shared desktop backend command", async () => {
-    const response = {
+    const response: GetWorkspaceDiffResponse = {
+      kind: "patch",
+      contextLimited: false,
       baseCommitId: "base",
       headCommitId: "head",
       patch: "diff --git a/README.md b/README.md",
     };
     const invoke = vi.fn().mockResolvedValue(response);
     const transport = createTauriTransport(invoke);
-    const request = { workspaceId: "workspace-1", scope: "branch" as const };
+    const request: GetWorkspaceDiffRequest = {
+      workspaceId: "workspace-1",
+      scope: "branch",
+      selection: { kind: "patch" },
+    };
 
     await expect(
       transport.send({

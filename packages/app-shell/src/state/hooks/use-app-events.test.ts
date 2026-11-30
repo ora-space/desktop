@@ -1,5 +1,5 @@
 import { act, waitFor } from "@testing-library/react";
-import type { ChatStore } from "@ora/chat";
+import { createChatStore, type ChatStore } from "@ora/chat";
 import type { AppEvent } from "@ora/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -153,6 +153,64 @@ describe("useAppEvents", () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     await waitFor(() => expect(resyncOptions).toHaveBeenCalledTimes(2));
+
+    unmount();
+    disconnect();
+    vi.useRealTimers();
+  });
+
+  it("writes the options read after a resubscription into the conversation on screen", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const clientHandlers: TestHandlers = {};
+    const client = createTestClient(clientHandlers);
+    let disconnect = () => {};
+    clientHandlers.watchAppEvents =
+      async function* (): AsyncGenerator<AppEvent> {
+        yield { type: "ready" };
+        await new Promise<void>((resolve) => {
+          disconnect = resolve;
+        });
+      };
+    const onModel = (current: string) => [
+      {
+        id: "model",
+        name: "Model",
+        type: "select" as const,
+        currentValue: current,
+        options: [
+          { value: "fast", name: "Fast" },
+          { value: "smart", name: "Smart" },
+        ],
+      },
+    ];
+    // The session moves while the stream is down, and nothing announces it.
+    let current = "fast";
+    clientHandlers.getSessionOptions = async () => ({
+      configOptions: onModel(current),
+    });
+    const chatStore = createChatStore(client.session);
+    chatStore.getState().initializeSession("session-1");
+    const options = () =>
+      chatStore.getState().conversations["session-1"]?.configOptions;
+
+    const { unmount } = renderHookWithClient(
+      () => useAppEvents(client, chatStore),
+      client,
+      createTestQueryClient(),
+    );
+    await waitFor(() => expect(options()).toEqual(onModel("fast")));
+
+    // Drop the stream first and let the hook handle it, then move the
+    // session: only a read after resubscribing can see the new model.
+    await act(async () => {
+      disconnect();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    current = "smart";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await waitFor(() => expect(options()).toEqual(onModel("smart")));
 
     unmount();
     disconnect();

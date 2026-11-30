@@ -18,6 +18,64 @@ use std::pin::Pin;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio::time::timeout;
 
+/// How a turn ended on its channel, which decides the channel and the changes still in flight on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnChannelEnd {
+    /// The session can go on and the turn's receiver was told how it ended: the channel stays.
+    Told,
+    /// The session could go on, but telling the turn's receiver failed (its stream is closed or
+    /// full). The host gives the channel up, which is no failure of the agent, so the changes in
+    /// flight are made.
+    Untold,
+    /// The agent left the session unusable. The channel goes and the changes in flight fail.
+    Unusable,
+}
+
+impl TurnChannelEnd {
+    /// Names the end of a turn from what is left of its session and of its receiver.
+    pub(crate) fn of(session: SessionAfterTurn, receiver: TurnReceiver) -> Self {
+        match (session, receiver) {
+            (SessionAfterTurn::Unusable, _) => Self::Unusable,
+            (SessionAfterTurn::Usable, TurnReceiver::Told) => Self::Told,
+            (SessionAfterTurn::Usable, TurnReceiver::Gone) => Self::Untold,
+        }
+    }
+}
+
+/// Whether the provider session can serve another turn after this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionAfterTurn {
+    Usable,
+    Unusable,
+}
+
+impl SessionAfterTurn {
+    /// A session the agent still holds after the turn: the turn ended in a way it recovers from
+    /// (`reusable`: a failure it can go on after, or a cancel it confirmed stopped) and the session
+    /// was not lost (`session_invalid`).
+    pub(crate) fn after(reusable: bool, session_invalid: bool) -> Self {
+        if reusable && !session_invalid {
+            Self::Usable
+        } else {
+            Self::Unusable
+        }
+    }
+}
+
+/// Whether the turn's receiver took the event that ended it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnReceiver {
+    Told,
+    Gone,
+}
+
+impl TurnReceiver {
+    /// Reads what sending the turn's last event came to.
+    pub(crate) fn from_send<T, E>(sent: &Result<T, E>) -> Self {
+        if sent.is_ok() { Self::Told } else { Self::Gone }
+    }
+}
+
 /// What a caller waiting for a configuration change is told.
 pub(crate) type ConfigChangeOutcome = Result<(), RuntimeError>;
 
@@ -267,26 +325,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         )));
     }
 
-    /// Ends a turn on its channel, keeping it only when the session can go on and the turn's
-    /// receiver was told how it ended.
-    ///
-    /// Otherwise the channel goes. Its unanswered changes are made when the session could have gone
-    /// on, because a receiver that gave up is no failure of the agent; they fail when the agent
-    /// itself left the session unusable.
+    /// Ends a turn on its channel as `end` says: see [`TurnChannelEnd`].
     pub(crate) async fn end_on_channel(
         &mut self,
         mut channel: SessionChannel,
-        usable: bool,
-        told: bool,
+        end: TurnChannelEnd,
     ) {
-        if usable && told {
-            self.channel = Some(channel);
-            return;
+        match end {
+            TurnChannelEnd::Told => self.channel = Some(channel),
+            TurnChannelEnd::Untold => {
+                self.accept_changes_on(&mut channel);
+                self.isolate_channel(channel).await;
+            }
+            TurnChannelEnd::Unusable => self.isolate_channel(channel).await,
         }
-        if usable {
-            self.accept_changes_on(&mut channel);
-        }
-        self.isolate_channel(channel).await;
     }
 
     /// Reports the unanswered changes of a session the host gives up as made.

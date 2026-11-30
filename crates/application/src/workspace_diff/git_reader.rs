@@ -100,23 +100,19 @@ impl WorkspaceDiffReader for GitWorkspaceDiffReader {
                                 .map(|file| WorkspaceDiffFile {
                                     path: file.path,
                                     old_path: file.old_path,
-                                    status: match file.status.as_bytes().first() {
-                                        Some(b'A') => WorkspaceDiffStatus::Added,
-                                        Some(b'M') => WorkspaceDiffStatus::Modified,
-                                        Some(b'D') => WorkspaceDiffStatus::Deleted,
-                                        Some(b'R') => WorkspaceDiffStatus::Renamed,
-                                        Some(b'C') => WorkspaceDiffStatus::Copied,
-                                        Some(b'T') => WorkspaceDiffStatus::TypeChanged,
-                                        Some(b'U') => WorkspaceDiffStatus::Unmerged,
-                                        _ => WorkspaceDiffStatus::Unknown,
-                                    },
+                                    status: map_diff_status(&file.status),
                                 })
                                 .collect(),
                         },
                     })
             }
         }
-        .map_err(workspace_diff_operation_error)
+        .map_err(|error| match error {
+            gitlancer::GitlancerError::Domain(gitlancer::DomainError::PathOutsideWorktree {
+                ..
+            }) => WorkspaceDiffReaderError::InvalidPreviewPath,
+            error => workspace_diff_operation_error(error),
+        })
     }
 
     /// Resolves the backend-owned worktree before reading its structured per-file status.
@@ -166,6 +162,20 @@ fn map_diff_scope(scope: ReadWorkspaceDiffScope) -> DiffScope {
     }
 }
 
+/// Converts Git name-status codes, including scored rename and copy records.
+fn map_diff_status(status: &str) -> WorkspaceDiffStatus {
+    match status.as_bytes().first() {
+        Some(b'A') => WorkspaceDiffStatus::Added,
+        Some(b'M') => WorkspaceDiffStatus::Modified,
+        Some(b'D') => WorkspaceDiffStatus::Deleted,
+        Some(b'R') => WorkspaceDiffStatus::Renamed,
+        Some(b'C') => WorkspaceDiffStatus::Copied,
+        Some(b'T') => WorkspaceDiffStatus::TypeChanged,
+        Some(b'U') => WorkspaceDiffStatus::Unmerged,
+        _ => WorkspaceDiffStatus::Unknown,
+    }
+}
+
 /// Hides Git and filesystem diagnostics behind a stable application-port error.
 fn workspace_diff_operation_error(error: gitlancer::GitlancerError) -> WorkspaceDiffReaderError {
     match error {
@@ -177,5 +187,31 @@ fn workspace_diff_operation_error(error: gitlancer::GitlancerError) -> Workspace
             max_byte_count,
         },
         error => WorkspaceDiffReaderError::operation_failed(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WorkspaceDiffStatus, map_diff_status};
+    use pretty_assertions::assert_eq;
+
+    /// Verifies that every supported Git status keeps its distinct contract value.
+    #[test]
+    fn maps_git_diff_status_codes() {
+        use WorkspaceDiffStatus::*;
+        assert_eq!(
+            ["A", "M", "D", "R100", "C75", "T", "U", "X", ""].map(map_diff_status),
+            [
+                Added,
+                Modified,
+                Deleted,
+                Renamed,
+                Copied,
+                TypeChanged,
+                Unmerged,
+                Unknown,
+                Unknown
+            ],
+        );
     }
 }
