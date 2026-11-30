@@ -72,6 +72,16 @@ impl RedactionRegistry {
         }
     }
 
+    /// Returns the values currently registered for `plugin_id`, for tests and diagnostics.
+    pub fn registered(&self, plugin_id: &PluginId) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(plugin_id)
+            .map(|entry| entry.values.clone())
+            .unwrap_or_default()
+    }
+
     /// Registers each eligible value before delivery, appending it to the generation's matcher.
     ///
     /// Returns how many values were newly accepted. A plugin without an active generation accepts
