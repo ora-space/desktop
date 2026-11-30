@@ -334,6 +334,11 @@ struct CapturingLauncher(Arc<Mutex<Vec<PluginLaunchRequest>>>);
 impl PluginRuntimeLauncher for CapturingLauncher {
     type Runtime = DenoPluginRuntime;
 
+    /// No environment secrets in this capturing launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     fn launch(
         &self,
         request: PluginLaunchRequest,

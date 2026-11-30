@@ -383,6 +383,12 @@ pub(super) struct PackageViewLauncher<L> {
 impl<L: PluginRuntimeLauncher> PluginRuntimeLauncher for PackageViewLauncher<L> {
     type Runtime = L::Runtime;
 
+    /// Forwards the inner launcher's environment secrets so the legacy model token is registered
+    /// before launch (ADR D4).
+    fn environment_secrets(&self, plugin_id: &str) -> Vec<String> {
+        self.inner.environment_secrets(plugin_id)
+    }
+
     /// Refuses to launch any package but the one the view mirrors: the session lifecycle runs
     /// exactly one plugin, so another root would mean launching something the view does not hold.
     fn launch(

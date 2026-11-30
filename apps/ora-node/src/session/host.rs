@@ -69,11 +69,21 @@ impl<L: SessionLedger> AgentRuntimeHost for NodeRuntimeHost<L> {
 #[derive(Clone)]
 pub(super) struct SessionEnvironment {
     variables: BTreeMap<String, String>,
+    /// Sensitive values the environment injects (the legacy model token), kept apart for log
+    /// redaction before launch (ADR D4).
+    secrets: Vec<String>,
 }
 
 impl SessionEnvironment {
     /// Runtime authority stays in memory, and the session's Git identity takes precedence.
     pub(super) fn new(identity: &GitIdentity, runtime: BTreeMap<String, String>) -> Self {
+        // The legacy `ORA_MODEL_ACCESS_TOKEN` is the one plaintext secret this environment carries;
+        // everything else is either non-secret or a reference to it (ADR D4).
+        let secrets = runtime
+            .get("ORA_MODEL_ACCESS_TOKEN")
+            .cloned()
+            .into_iter()
+            .collect();
         let mut variables = runtime;
         variables.extend(
             [
@@ -85,7 +95,7 @@ impl SessionEnvironment {
             .into_iter()
             .map(|(key, value)| (key.to_string(), value.clone())),
         );
-        Self { variables }
+        Self { variables, secrets }
     }
 
     /// Points HOME and every per-user base directory at the session home.
@@ -133,6 +143,11 @@ impl ChildProcessEnvironmentProvider for SessionEnvironment {
 
     fn plugin_environment(&self, _plugin_id: &str) -> BTreeMap<String, String> {
         self.variables.clone()
+    }
+
+    /// Returns the legacy model token carried in the environment, for log redaction (ADR D4).
+    fn secret_values(&self, _plugin_id: &str) -> Vec<String> {
+        self.secrets.clone()
     }
 }
 
@@ -366,5 +381,47 @@ impl<L: SessionLedger> RuntimeEvents for ThreadMirror<L> {
         if let Err(error) = appended {
             self.break_off(&error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn identity() -> GitIdentity {
+        GitIdentity {
+            name: "author".to_string(),
+            email: "author@example.test".to_string(),
+        }
+    }
+
+    /// The legacy model token is the environment's only redacted secret (ADR D4).
+    #[test]
+    fn secret_values_carry_the_legacy_model_token() {
+        let environment = SessionEnvironment::new(
+            &identity(),
+            BTreeMap::from([
+                (
+                    "ORA_MODEL_ACCESS_TOKEN".to_string(),
+                    "legacy-secret-token".to_string(),
+                ),
+                ("SOME_OTHER_VAR".to_string(), "not-a-secret".to_string()),
+            ]),
+        );
+        assert_eq!(
+            environment.secret_values("plugin"),
+            vec!["legacy-secret-token".to_string()],
+        );
+    }
+
+    /// Without a legacy token, no secrets are registered.
+    #[test]
+    fn no_secrets_without_a_legacy_token() {
+        let environment = SessionEnvironment::new(
+            &identity(),
+            BTreeMap::from([("SOME_OTHER_VAR".to_string(), "not-a-secret".to_string())]),
+        );
+        assert!(environment.secret_values("plugin").is_empty());
     }
 }

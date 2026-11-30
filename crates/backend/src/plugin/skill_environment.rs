@@ -398,4 +398,74 @@ mod tests {
             );
         });
     }
+
+    /// Only `secret`-flagged `String` values enter the redaction set; a non-secret String and a
+    /// secret Number stay out (ADR D4).
+    #[test]
+    fn secret_values_include_only_secret_strings() {
+        ora_logging::initialize_test_clock();
+        ora_logging::with_trace_logging(|| {
+            let root = tempfile::tempdir().unwrap();
+            let package = root.path().join("plugins/installed/official/demo/1.0.0");
+            std::fs::create_dir_all(package.join("assets/demo")).unwrap();
+            std::fs::write(package.join("orax.toml"), "identifier = \"demo\"\nnamespace = \"official\"\nkind = \"skill\"\nversion = \"1.0.0\"\ndescription = \"Demo\"\n").unwrap();
+            std::fs::write(
+                package.join("assets/demo/SKILL.md"),
+                "---\nname: demo\ndescription: Demo\n---\n",
+            )
+            .unwrap();
+            std::fs::write(
+                package.join("assets/config.json"),
+                r#"{"schemaVersion":1,"settings":{
+                    "token":{"type":"string","title":"Token","description":"Token","secret":true,"default":"token-value"},
+                    "title":{"type":"string","title":"Title","description":"Title","default":"title-value"},
+                    "count":{"type":"number","title":"Count","description":"Count","secret":true,"default":3}
+                }}"#,
+            )
+            .unwrap();
+            let configuration = ConfigurationService::new(root.path());
+            let captured = SkillEnvironment::capture(root.path(), &configuration);
+            assert_eq!(
+                captured.secret_values("agent"),
+                vec!["token-value".to_string()],
+                "only the secret-flagged String value is registered",
+            );
+        });
+    }
+
+    /// A package rejected for an environment-name collision registers no secrets either (ADR D4).
+    #[test]
+    fn rejected_packages_register_no_secrets() {
+        ora_logging::initialize_test_clock();
+        ora_logging::with_trace_logging(|| {
+            let root = tempfile::tempdir().unwrap();
+            for id in ["a/b-c", "a/b.c"] {
+                let (namespace, identifier) = id.split_once('/').unwrap();
+                let package = root
+                    .path()
+                    .join("plugins/installed")
+                    .join(namespace)
+                    .join(identifier)
+                    .join("1.0.0");
+                std::fs::create_dir_all(package.join("assets/demo")).unwrap();
+                std::fs::write(package.join("orax.toml"), format!("identifier = \"{identifier}\"\nnamespace = \"{namespace}\"\nkind = \"skill\"\nversion = \"1.0.0\"\ndescription = \"Demo\"\n")).unwrap();
+                std::fs::write(
+                    package.join("assets/demo/SKILL.md"),
+                    "---\nname: demo\ndescription: Demo\n---\n",
+                )
+                .unwrap();
+                std::fs::write(
+                    package.join("assets/config.json"),
+                    r#"{"schemaVersion":1,"settings":{"token":{"type":"string","title":"Token","description":"Token","secret":true,"default":"rejected-secret"}}}"#,
+                )
+                .unwrap();
+            }
+            let captured =
+                SkillEnvironment::capture(root.path(), &ConfigurationService::new(root.path()));
+            assert!(
+                captured.secret_values("agent").is_empty(),
+                "a collision-rejected package contributes no secrets",
+            );
+        });
+    }
 }
