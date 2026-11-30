@@ -173,27 +173,33 @@ pub async fn get_proxy_settings(
     let settings_handle = state.backend.settings().clone();
     run_async_backend(
         "get_proxy_settings",
-        Box::pin(async move {
-            if request.load_manual == Some(true) {
-                let preferences = ora_application::NetworkProxyPreferences {
-                    mode: ora_application::NetworkProxyMode::Manual,
-                    manual: settings_handle.network_proxy_settings().await?,
-                };
-                if preferences.manual.is_some() {
-                    ora_backend::Settings::network_proxy_policy_for(&preferences)?;
-                }
-                return Ok(GetProxySettingsResponse {
-                    mode: None,
-                    settings: preferences.manual.map(proxy_settings_contract),
-                });
-            }
-            settings_handle
-                .network_proxy_preferences()
-                .await
-                .map(proxy_settings_response)
-        }),
+        Box::pin(async move { read_proxy_settings(&settings_handle, request).await }),
     )
     .await
+}
+
+/// Resolves the command request against persisted settings without depending on a webview.
+async fn read_proxy_settings(
+    settings: &ora_backend::Settings,
+    request: GetProxySettingsRequest,
+) -> Result<GetProxySettingsResponse, BackendError> {
+    if request.load_manual == Some(true) {
+        let preferences = ora_application::NetworkProxyPreferences {
+            mode: ora_application::NetworkProxyMode::Manual,
+            manual: settings.network_proxy_settings().await?,
+        };
+        if preferences.manual.is_some() {
+            ora_backend::Settings::network_proxy_policy_for(&preferences)?;
+        }
+        return Ok(GetProxySettingsResponse {
+            mode: None,
+            settings: preferences.manual.map(proxy_settings_contract),
+        });
+    }
+    settings
+        .network_proxy_preferences()
+        .await
+        .map(proxy_settings_response)
 }
 /// Persists and returns the configured network proxy.
 #[tauri::command]

@@ -11,6 +11,72 @@ use ora_runtime_settings::{
 };
 use pretty_assertions::assert_eq;
 
+/// Manual lookup uses the saved endpoint even when Direct is the effective mode.
+#[tokio::test]
+async fn manual_lookup_loads_and_validates_the_retained_endpoint() {
+    use ora_application::{NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings};
+    use ora_contracts::{
+        GetProxySettingsRequest, GetProxySettingsResponse, ProxyMode, ProxySettings,
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        ora_backend::Backend::open(crate::tests::test_backend_paths(data.path())).unwrap();
+    let settings = backend.settings();
+    let endpoint = NetworkProxySettings {
+        host: "proxy.example.test".to_owned(),
+        port: 8080,
+        username: None,
+        password: None,
+    };
+    settings
+        .set_network_proxy_preferences(NetworkProxyPreferences {
+            mode: NetworkProxyMode::Manual,
+            manual: Some(endpoint.clone()),
+        })
+        .await
+        .unwrap();
+    settings
+        .set_network_proxy_preferences(NetworkProxyPreferences {
+            mode: NetworkProxyMode::Direct,
+            manual: None,
+        })
+        .await
+        .unwrap();
+    let manual = GetProxySettingsRequest {
+        load_manual: Some(true),
+    };
+    assert_eq!(
+        super::read_proxy_settings(settings, manual).await.unwrap(),
+        GetProxySettingsResponse {
+            mode: None,
+            settings: Some(ProxySettings {
+                host: endpoint.host,
+                port: endpoint.port,
+                username: None,
+                password: None,
+            }),
+        }
+    );
+
+    let db = rusqlite::Connection::open(data.path().join("ora.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE user_config SET value = 'invalid-json' WHERE key = 'network_proxy_settings'",
+        [],
+    )
+    .unwrap();
+    assert!(super::read_proxy_settings(settings, manual).await.is_err());
+    assert_eq!(
+        super::read_proxy_settings(settings, GetProxySettingsRequest::default())
+            .await
+            .unwrap(),
+        GetProxySettingsResponse {
+            mode: Some(ProxyMode::Direct),
+            settings: None,
+        }
+    );
+}
+
 #[derive(Clone)]
 struct RollbackFailingControl;
 
