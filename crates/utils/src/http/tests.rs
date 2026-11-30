@@ -685,6 +685,65 @@ mod reqwest_integration {
         );
     }
 
+    /// A host-routed S3 GET must keep its signature at the configured origin.
+    #[tokio::test]
+    async fn host_routed_s3_download_does_not_forward_signed_redirects() {
+        use crate::http::{HostProxy, S3AwareDownloader, S3Config};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let redirected = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = redirected.local_addr().unwrap().port();
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}/foreign.orax\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let captured = Arc::new(Mutex::new(String::new()));
+        let (endpoint, ca_root) = serve_https_response_capturing(response, captured.clone()).await;
+        let port = endpoint.port().unwrap();
+        let downloader = S3AwareDownloader::new(
+            ReqwestDownloader::for_host_proxy(HostProxy::direct()).with_extra_tls_root(ca_root),
+            Some(S3Config::new(
+                format!("localhost:{port}"),
+                "bucket",
+                "test-region",
+                "fixture-access-key",
+                "fixture-secret-key",
+            )),
+        );
+        let temp_dir = tempfile::tempdir().unwrap();
+        let destination = temp_dir.path().join("pkg.orax");
+        let result = downloader
+            .download(DownloadRequest {
+                source: DownloadSource::S3 {
+                    key: "pkg.orax".to_owned(),
+                },
+                destination: destination.clone(),
+                checksum: None,
+                options: DownloadOptions {
+                    total_timeout: Some(Duration::from_secs(3)),
+                    max_retries: 0,
+                    ..DownloadOptions::default()
+                },
+                progress: None,
+                cancel: None,
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(DownloadError::HttpStatus { status: 302, .. })
+        ));
+        assert!(!destination.exists());
+        let request = captured.lock().unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /bucket/pkg.orax "));
+        assert!(request.contains("authorization: aws4-hmac-sha256 credential=fixture-access-key/"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), redirected.accept())
+                .await
+                .is_err(),
+            "the redirect destination must not receive a connection"
+        );
+    }
+
     /// A path-style HTTPS URL that targets the configured bucket is signed like an object key.
     #[tokio::test]
     async fn downloads_path_style_bucket_https_url_with_signed_headers() {
@@ -817,6 +876,20 @@ mod reqwest_integration {
         body: &'static [u8],
         captured: std::sync::Arc<std::sync::Mutex<String>>,
     ) -> (Url, rustls::pki_types::CertificateDer<'static>) {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        serve_https_response_capturing(response, captured).await
+    }
+
+    /// Serves one complete TLS response and captures headers sent to the configured origin.
+    async fn serve_https_response_capturing(
+        response: impl AsRef<[u8]> + Send + 'static,
+        captured: std::sync::Arc<std::sync::Mutex<String>>,
+    ) -> (Url, rustls::pki_types::CertificateDer<'static>) {
         let ca_key = rcgen::KeyPair::generate().unwrap();
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -844,16 +917,19 @@ mod reqwest_integration {
             let Ok(mut socket) = acceptor.accept(socket).await else {
                 return;
             };
-            let mut buffer = [0_u8; 8192];
-            let bytes_read = socket.read(&mut buffer).await.unwrap();
-            let request = String::from_utf8_lossy(&buffer[..bytes_read]).into_owned();
+            let mut request = String::new();
+            let mut reader = tokio::io::BufReader::new(&mut socket);
+            loop {
+                use tokio::io::AsyncBufReadExt;
+                let mut line = String::new();
+                let bytes_read = reader.read_line(&mut line).await.unwrap();
+                request.push_str(&line);
+                if bytes_read == 0 || line == "\r\n" {
+                    break;
+                }
+            }
             *captured.lock().unwrap() = request;
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\r\n",
-                body.len()
-            );
-            socket.write_all(header.as_bytes()).await.unwrap();
-            socket.write_all(body).await.unwrap();
+            socket.write_all(response.as_ref()).await.unwrap();
             let _flush_result = socket.flush().await;
         });
         (
