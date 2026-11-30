@@ -107,12 +107,22 @@ impl SessionMcpRevision {
 pub struct SessionMcpSnapshot {
     servers: Vec<McpServer>,
     revision: SessionMcpRevision,
+    /// Original `String` Setting values resolved into these servers, kept for log redaction (ADR D4).
+    redactable_values: Vec<String>,
 }
 
 impl SessionMcpSnapshot {
     /// Builds a snapshot whose servers and revision were produced together.
-    pub fn new(servers: Vec<McpServer>, revision: SessionMcpRevision) -> Self {
-        Self { servers, revision }
+    pub fn new(
+        servers: Vec<McpServer>,
+        revision: SessionMcpRevision,
+        redactable_values: Vec<String>,
+    ) -> Self {
+        Self {
+            servers,
+            revision,
+            redactable_values,
+        }
     }
 
     /// ACP servers in canonical Plugin ID order.
@@ -128,6 +138,11 @@ impl SessionMcpSnapshot {
     /// Secret-free identity of this snapshot.
     pub fn revision(&self) -> &SessionMcpRevision {
         &self.revision
+    }
+
+    /// Original `String` Setting values that were rendered into the servers, for redaction (ADR D4).
+    pub fn redactable_values(&self) -> &[String] {
+        &self.redactable_values
     }
 }
 

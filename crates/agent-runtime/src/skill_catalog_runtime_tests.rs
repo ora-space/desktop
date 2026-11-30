@@ -157,6 +157,7 @@ impl SessionSetup for ControllableMcpSetup {
         Ok(SessionMcpSnapshot::new(
             Vec::new(),
             self.desired_mcp_revision()?,
+            Vec::new(),
         ))
     }
 
@@ -1797,7 +1798,7 @@ async fn run_direct_attach_reset_scenario() {
     let channel = connection
         .open_session_channel("provider-direct-existing", "session-direct")
         .unwrap();
-    let snapshot = SessionMcpSnapshot::new(Vec::new(), SessionMcpRevision::default());
+    let snapshot = SessionMcpSnapshot::new(Vec::new(), SessionMcpRevision::default(), Vec::new());
     actor
         .restore_provider_session(channel, &snapshot)
         .await

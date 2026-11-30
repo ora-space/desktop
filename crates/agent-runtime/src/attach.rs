@@ -24,7 +24,7 @@ use agent_client_protocol_schema::v1::{
     LoadSessionRequest as AcpLoadSessionRequest, LoadSessionResponse, RequestPermissionOutcome,
     RequestPermissionResponse, SessionConfigOption, SessionId as AcpSessionId, SessionUpdate,
 };
-use ora_domain::SessionStatus;
+use ora_domain::{PluginId, SessionStatus};
 use ora_logging::{ora_debug, ora_warn};
 use std::collections::HashMap;
 use tokio::time::{Instant, sleep};
@@ -223,17 +223,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     ) -> Result<(), RuntimeError> {
         let client = channel.connection.client.clone();
         let agent_session_id = self.provider_session_id().to_string();
+        let host_servers = self.session_mcp.host_mcp_servers();
+        let redactable = crate::mcp_resolver::redactable_mcp_values(snapshot, &host_servers);
+        // The plugin id is the supervised identity, not a re-lookup, so a value is never delivered
+        // without a registration (ADR D2).
+        let plugin_id = PluginId::parse(self.session.agent_ref.as_str())
+            .map_err(|_| crate::support::runtime_unavailable())?;
+        self.connections
+            .redactions()
+            .register(&plugin_id, redactable);
         let mut servers = snapshot.servers().to_vec();
-        servers.extend(self.session_mcp.host_mcp_servers());
-        if let Some(plugin_id) = self
-            .session_mcp
-            .plugin_id_for_agent(&self.session.agent_ref)
-        {
-            self.connections.redactions().register(
-                &plugin_id,
-                crate::mcp_resolver::redactable_mcp_values(&servers),
-            );
-        }
+        servers.extend(host_servers);
         let skill_entries = match self.skill_catalog.skill_catalog(&self.session.workspace_id) {
             Ok(snapshot) => snapshot.entries,
             Err(error) => {

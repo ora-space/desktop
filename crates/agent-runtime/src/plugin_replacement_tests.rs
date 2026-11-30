@@ -479,6 +479,7 @@ mod default_mcp {
             Ok(SessionMcpSnapshot::new(
                 vec![],
                 self.desired_mcp_revision()?,
+                Vec::new(),
             ))
         }
         fn observe_mcp_health(&self, _: &SessionId, _: &Path) {}

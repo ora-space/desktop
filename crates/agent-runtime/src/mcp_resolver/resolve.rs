@@ -88,9 +88,21 @@ fn build_snapshot(
     for member in selected {
         servers.push(map_member(member, cwd, capabilities)?);
     }
+    // The raw `String` Setting values drive redaction (ADR D4): retraining them here keeps the
+    // original text rather than a rendered `Bearer <token>` payload, and excludes Number/Boolean
+    // settings and fixed args/cwd that were never user secrets.
+    let redactable_values = selected
+        .iter()
+        .flat_map(|member| member.values.values())
+        .filter_map(|value| match value {
+            ora_plugin_config::SettingValue::String(value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
     Ok(SessionMcpSnapshot::new(
         servers,
         revision_from_selected(selected),
+        redactable_values,
     ))
 }
 

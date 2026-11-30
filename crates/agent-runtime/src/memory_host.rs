@@ -170,6 +170,7 @@ impl SessionSetup for NoSessionMcp {
         Ok(SessionMcpSnapshot::new(
             Vec::new(),
             SessionMcpRevision::default(),
+            Vec::new(),
         ))
     }
 

@@ -312,11 +312,16 @@ impl NodeSessionMcp {
     ) -> Result<SessionMcpSnapshot, NodeMcpFailure> {
         let snapshot = resolve_session_mcp(self, self, cwd, capabilities, &self.selection)
             .map_err(|error| NodeMcpFailure::from_resolver(&error))?;
+        let redactable_values = snapshot.redactable_values().to_vec();
         let revision = SessionMcpRevision::for_generation(
             self.generation,
             snapshot.revision().members().to_vec(),
         );
-        Ok(SessionMcpSnapshot::new(snapshot.into_servers(), revision))
+        Ok(SessionMcpSnapshot::new(
+            snapshot.into_servers(),
+            revision,
+            redactable_values,
+        ))
     }
     /// Pins exact packages before reading declarations; leases remain owned by the driver until
     /// the agent has stopped. A preliminary resolve finds package/setting errors before launch.
