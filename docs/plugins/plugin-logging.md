@@ -108,6 +108,23 @@ to the running generation without restart; a failed persist changes nothing. Upd
 plugin's operation lock, so one arriving after a delete-data uninstall is refused. The level survives
 upgrades and retain-data uninstalls.
 
+## Redaction
+
+Before a record is rendered, the host redacts the runtime values it has already handed the plugin, on
+a best-effort basis: MCP Setting `String` values, host MCP `url`/headers, the model token, and desktop
+Skill secrets. Only `String` values of at least 8 bytes are registered, up to 256 values and 64 KiB per
+process generation; the host registers a value before delivering it to the plugin. Matching replaces
+every overlapping occurrence with `[REDACTED]` in the plugin-controlled fields only — `message`, a
+plugin-supplied `target`, `method`, and `error`/`context` keys and values (except the reserved
+top-level `context` keys). Host-written fields (`timestamp`, `level`, the default `target`, and the
+reserved identity keys) stay byte-for-byte unchanged.
+
+Redaction applies to records as they are enqueued; it is best effort and never rewrites already
+persisted records. Encoded or split forms — JSON escaping, percent-encoding, base64, fragments above
+64 KiB, and `escaped-bytes` raw records — are not matched, and neither are values shorter than 8
+bytes. A "Download log" copy therefore carries the redacted form for new records but does not
+re-process historical plaintext.
+
 ## Backpressure and failure
 
 The stderr reader never waits on disk. Each record is rendered and offered to a queue bounded at 1024

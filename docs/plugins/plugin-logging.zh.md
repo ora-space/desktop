@@ -55,6 +55,19 @@ SDK 每条记录写一行：前缀 `@ora/plugin-log/v1 ` 加一个紧凑的 JSON
 
 每个插件有自己持久化的级别，默认 `INFO`，与运行时日志级别和其他插件都无关。它是解码之后施加的下限；原始文本按 `INFO` 计。`getPluginLogLevel` 和 `setPluginLogLevel` 读取和修改它；应用中的控件在 设置 → 插件 → 管理 → 行菜单 → 日志级别，只在开发者模式开启时显示，旁边是"下载日志"（`download_plugin_log`，通过保存对话框复制当前文件）。修改先持久化，再应用到运行中的那一代，不需要重启；持久化失败则什么都不改。更新会获取插件的操作锁，所以在删除数据的卸载之后到达的更新会被拒绝。级别在升级和保留数据的卸载之后仍然有效。
 
+## 脱敏
+
+记录渲染前，宿主会对它已经交给该插件的运行时值做尽力脱敏：MCP Setting 的 `String` 有效值、
+宿主 MCP 的 `url`/headers、模型 token，以及 desktop Skill secret。只登记长度不小于 8 字节的
+`String` 值，每个进程代最多 256 条、64 KiB；宿主在把值交给插件之前先行登记。匹配用
+`[REDACTED]` 替换所有重叠出现，且只作用于插件可控字段 —— `message`、插件提供的 `target`、
+`method`，以及 `error`/`context` 的键和值（顶层保留 `context` 键除外）。宿主写入的字段
+（`timestamp`、`level`、默认 `target` 和保留的身份键）逐字节保持不变。
+
+脱敏作用于记录入队时，是尽力而为，不会改写已落盘的记录。编码或拆分的形态 —— JSON 转义、
+百分号编码、base64、超过 64 KiB 的分片、`escaped-bytes` 原始记录 —— 不会被匹配，短于 8 字节的
+值也不会。"下载日志"对新记录包含脱敏后的形态，但不会重新处理历史明文。
+
 ## 背压与故障
 
 stderr 读取器从不等待磁盘。每条记录被渲染后送入一个以 1024 行和 8 MiB 为上限的队列；队列满时丢弃最新的记录。sink 失败（打开、写入或 flush）会让这一代剩下的记录都计为丢失，stderr 继续被读空，同一代内不重试。每一代统计 `accepted`、`queue_rejected`、`sink_failed`、`indeterminate` 和 `format_failures`（`PluginRuntime::plugin_log_stats`）。运行时日志在队列第一次满时记一条 `WARN`，sink 第一次失败时记一条（带失败类别：`path_conflict`、`writer_busy`、`io`、`write`、`flush`），一代结束时记一条汇总，从不为每条丢失的记录各记一行。日志故障从不改变协议状态，也从不终止插件。
