@@ -156,9 +156,7 @@ async fn check_routed_update<R: Runtime>(
     policy: HostProxy,
 ) -> Result<Option<RoutedUpdate>, UpdateError> {
     let config = updater_config(app)?;
-    for url in &config.endpoints {
-        policy.route(url)?;
-    }
+    preflight_proxy_targets(&policy, &config.endpoints)?;
     let route = policy.clone();
     let updater = app
         .updater_builder()
@@ -220,7 +218,7 @@ impl OfferedPackage for RoutedUpdate {
         &self,
         on_chunk: impl FnMut(usize, Option<u64>) + Send,
     ) -> Result<Vec<u8>, UpdateError> {
-        self.policy.route(&self.update.download_url)?;
+        preflight_proxy_targets(&self.policy, [&self.update.download_url])?;
         self.update
             .download(on_chunk, || {})
             .await
@@ -230,6 +228,17 @@ impl OfferedPackage for RoutedUpdate {
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
         self.update.install(bytes).map_err(UpdateError::Updater)
     }
+}
+
+/// Rejects an unroutable manifest or package before the updater transport can connect.
+fn preflight_proxy_targets<'a>(
+    policy: &HostProxy,
+    targets: impl IntoIterator<Item = &'a Url>,
+) -> Result<(), UpdateError> {
+    for url in targets {
+        policy.route(url)?;
+    }
+    Ok(())
 }
 
 /// Reports proxy authentication failures without using a credential-bearing error URL.
