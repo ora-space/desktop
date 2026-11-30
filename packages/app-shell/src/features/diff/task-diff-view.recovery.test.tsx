@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RemoteContractError } from "@ora/contracts";
@@ -13,6 +13,7 @@ import {
   type TestHandlers,
 } from "../../test/contracts-transport";
 import { createSurfaceTestPlatform } from "../../test/surface-test-platform";
+import { diffKeys } from "../../state/data/diff";
 import { WorkspaceReviewLayout } from "../workspace/workspace-review-layout";
 
 vi.mock("../files/workspace-review-files-panel", () => ({
@@ -61,6 +62,7 @@ function mountReview(
       </ContractsClientContext.Provider>
     </QueryClientProvider>,
   );
+  return queries;
 }
 
 const tooLarge = () =>
@@ -216,5 +218,144 @@ describe("Git diff recovery in the workspace review panel", () => {
     listHead = patch.headCommitId;
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("small change")).toBeInTheDocument();
+  });
+
+  it("keeps a same-HEAD file preview readable after refresh fails and retries it", async () => {
+    let failed = false;
+    let content = patch.patch;
+    mountReview("file-refresh", async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files") {
+        return {
+          kind: "files",
+          baseCommitId: null,
+          headCommitId: "head",
+          files: [{ path: "small.txt", oldPath: null, status: "added" }],
+        };
+      }
+      if (failed) throw new Error("preview refresh failed");
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId: "head",
+        patch: content,
+      };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await screen.findByText("small change");
+
+    failed = true;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "文件 Diff 刷新失败，正在显示上次加载的内容。",
+    );
+    expect(screen.getByText("small change")).toBeInTheDocument();
+
+    failed = false;
+    content = content.replace("small change", "fresh change");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("fresh change")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("starts the new scope at its first file and caches previews under the overview HEAD", async () => {
+    let head = "head";
+    const queries = mountReview("preview-identity", async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files") {
+        return {
+          kind: "files",
+          baseCommitId: null,
+          headCommitId: head,
+          files: [
+            { path: "alpha.txt", oldPath: null, status: "added" },
+            { path: "small.txt", oldPath: null, status: "modified" },
+          ],
+        };
+      }
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId: head,
+        patch: patch.patch.replace(
+          "small change",
+          `${selection.path} at ${head}`,
+        ),
+      };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await user.click(await screen.findByRole("button", { name: /small\.txt/ }));
+    await screen.findByText("small.txt at head");
+    act(() => screen.getByRole("combobox", { name: "变更范围" }).focus());
+    await user.keyboard("{ArrowDown}");
+    await user.click(await screen.findByRole("option", { name: "已暂存" }));
+    await screen.findByText("alpha.txt at head");
+    expect(screen.getByRole("button", { name: /alpha\.txt/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const selection = {
+      kind: "file",
+      path: "alpha.txt",
+      oldPath: null,
+    } as const;
+    head = "next-head";
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    await screen.findByText("alpha.txt at next-head");
+    for (const revision of ["head", "next-head"]) {
+      expect(
+        queries.getQueryData(
+          diffKeys.workspaceDiffSelection(
+            "preview-identity",
+            "staged",
+            selection,
+            revision,
+          ),
+        ),
+      ).toMatchObject({ headCommitId: revision });
+    }
+  });
+
+  it("keeps the listed HEAD preview when the file refresh reads a newer HEAD", async () => {
+    let head = "head";
+    let listUnavailable = false;
+    mountReview("preview-mismatch-cache", async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files") {
+        if (listUnavailable) throw new Error("list unavailable");
+        return {
+          kind: "files",
+          baseCommitId: null,
+          headCommitId: head,
+          files: [{ path: "small.txt", oldPath: null, status: "added" }],
+        };
+      }
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId: head,
+        patch: patch.patch.replace("small change", `content at ${head}`),
+      };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await screen.findByText("content at head");
+    head = "next-head";
+    listUnavailable = true;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    await screen.findByText("刷新变更清单后查看该文件。");
+    expect(screen.getByText("content at head")).toBeInTheDocument();
+    expect(screen.queryByText("content at next-head")).toBeNull();
+
+    listUnavailable = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByText("content at next-head");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

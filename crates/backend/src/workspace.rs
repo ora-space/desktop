@@ -519,6 +519,11 @@ fn baseline_unavailable() -> BackendError {
 /// Preserves the public size limit while hiding Git execution diagnostics.
 fn map_diff_reader_error(error: WorkspaceDiffReaderError) -> BackendError {
     match error {
+        WorkspaceDiffReaderError::InvalidPreviewPath => BackendError::new(
+            ErrorClassification::InvalidRequest,
+            PublicError::InvalidRequest(EmptyErrorParams {}),
+            "workspace diff preview path is invalid",
+        ),
         WorkspaceDiffReaderError::TooLarge { .. } => BackendError::new(
             ErrorClassification::PayloadTooLarge,
             PublicError::WorkspaceDiffTooLarge(EmptyErrorParams {}),
@@ -701,6 +706,28 @@ mod tests {
                 content: ora_contracts::WorkspaceDiffContent::File { patch },
             }
         );
+
+        for (path, old_path) in [("", None), ("project-change.txt", Some("/"))] {
+            let error = backend
+                .workspaces()
+                .get_diff(GetWorkspaceDiffRequest {
+                    workspace_id: main_workspace_id.clone(),
+                    scope: WorkspaceDiffScope::Unstaged,
+                    selection: ora_contracts::WorkspaceDiffSelection::File {
+                        path: path.into(),
+                        old_path: old_path.map(str::to_owned),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.classification(),
+                crate::error::ErrorClassification::InvalidRequest
+            );
+            assert_eq!(
+                error.public_error(),
+                &PublicError::InvalidRequest(EmptyErrorParams {})
+            );
+        }
 
         backend
             .workspaces()
