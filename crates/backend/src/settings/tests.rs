@@ -337,7 +337,38 @@ fn failed_reads_are_not_reported_as_default_preferences() {
 /// Saving a non-manual mode restores routing without overwriting the unreadable endpoint.
 #[test]
 fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
-    use ora_utils::http::HostProxy;
+    use ora_utils::http::ProxyOrigin;
+
+    const PROXY: &str = "http://127.0.0.1:3128/";
+    // Windows resolves System through WinHTTP, which does not read proxy environment variables.
+    #[cfg(not(windows))]
+    {
+        const CHILD: &str = "ORA_TEST_CORRUPT_IDLE_PROXY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(
+                module_path!(),
+                "::saving_non_manual_proxy_recovers_from_unreadable_preferences"
+            );
+            // A fresh process isolates the environment and bypasses any native GNOME settings.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1])
+                .env(CHILD, "1")
+                .env_remove("XDG_CURRENT_DESKTOP")
+                .env("https_proxy", PROXY)
+                .env_remove("no_proxy")
+                .env_remove("NO_PROXY")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "child proxy test exited with {}:\n{stdout}\n{stderr}",
+                output.status,
+            );
+            return;
+        }
+    }
 
     run_test(async {
         let temporary = TempDir::new().unwrap();
@@ -351,15 +382,17 @@ fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
             )
             .unwrap();
         let destination = url::Url::parse("https://origin.example/").unwrap();
-        let route_for = |policy: &HostProxy| {
-            policy
-                .route(&destination)
-                .map(|route| (route.origin, route.endpoint))
-                .map_err(|error| error.to_string())
-        };
-        for (previous, mode, platform_policy) in [
-            ("future-mode", NetworkProxyMode::System, HostProxy::system()),
-            ("manual", NetworkProxyMode::Direct, HostProxy::direct()),
+        for (previous, mode, expected_route) in [
+            (
+                "future-mode",
+                NetworkProxyMode::System,
+                (!cfg!(windows)).then(|| (ProxyOrigin::Environment, Some(PROXY.parse().unwrap()))),
+            ),
+            (
+                "manual",
+                NetworkProxyMode::Direct,
+                Some((ProxyOrigin::Direct, None)),
+            ),
         ] {
             connection
                 .execute(
@@ -382,10 +415,14 @@ fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
                 expected,
             );
             let policy = settings.network_proxy_policy().await.unwrap();
-            assert!(
-                route_for(&policy) == route_for(&platform_policy),
-                "the selected {mode:?} route changed with a corrupt idle endpoint",
-            );
+            if let Some(expected_route) = expected_route {
+                let route = policy.route(&destination).unwrap();
+                assert_eq!(
+                    (route.origin, route.endpoint),
+                    expected_route,
+                    "wrong route for {mode:?} with a corrupt idle endpoint",
+                );
+            }
             assert!(settings.network_proxy_settings().await.is_err());
             let raw: String = connection
                 .query_row(
