@@ -313,45 +313,79 @@ async fn rejects_an_https_redirect_to_http_before_contacting_the_target() {
 /// The settings command reports both plain proxy and CONNECT challenges as authentication errors.
 #[tokio::test]
 async fn check_reports_proxy_authentication_failures() {
-    for (version, url, request) in [
-        (
-            "HTTP/1.1",
-            "http://origin.example/probe",
-            "GET http://origin.example/probe ",
-        ),
-        (
-            "HTTP/1.0",
-            "https://origin.example/probe",
-            "CONNECT origin.example:443 ",
-        ),
-        (
-            "HTTP/1.1",
-            "https://origin.example/probe",
-            "CONNECT origin.example:443 ",
-        ),
+    use pretty_assertions::assert_eq;
+
+    for (version, scheme) in [
+        ("HTTP/1.1", "http"),
+        ("HTTP/1.0", "https"),
+        ("HTTP/1.1", "https"),
     ] {
-        let (proxy, server) = serve_http(format!(
-            "{version} 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )).await;
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_address = direct.local_addr().unwrap();
+        let host = "origin.example";
+        let authority = format!("{host}:{}", direct_address.port());
+        let url = format!("{scheme}://{authority}/probe");
         let preferences = NetworkProxyPreferences {
             mode: NetworkProxyMode::Manual,
             manual: Some(NetworkProxySettings {
                 host: "127.0.0.1".to_owned(),
-                port: proxy.port().unwrap(),
-                username: None,
-                password: None,
+                port: proxy.local_addr().unwrap().port(),
+                username: Some("fixture-user".to_owned()),
+                password: Some("fixture-password".to_owned()),
             }),
         };
-        assert_eq!(
-            check(updater_http::Client::builder(), url, || {
-                Settings::network_proxy_policy_for(&preferences)
+        let challenge = async {
+            let (mut socket, _) = proxy.accept().await.unwrap();
+            respond(
+                &mut socket,
+                &format!(
+                    "{version} 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await
+        };
+        let ((request, authorization), response) =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    challenge,
+                    check(
+                        updater_http::Client::builder().resolve(host, direct_address),
+                        &url,
+                        || { Settings::network_proxy_policy_for(&preferences) }
+                    )
+                )
             })
-            .await,
+            .await
+            .unwrap();
+        assert_eq!(
+            response,
             CheckProxySettingsResponse::Unreachable {
                 message: HostProxyError::Authentication.to_string()
             },
         );
-        assert!(server.await.unwrap().starts_with(request));
+        let expected_request = if scheme == "http" {
+            format!("GET {url} ")
+        } else {
+            format!("CONNECT {authority} ")
+        };
+        assert!(request.starts_with(&expected_request), "{request}");
+        let basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("fixture-user:fixture-password")
+        );
+        assert_eq!(authorization, Some(basic));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), async {
+                tokio::select! {
+                    _ = proxy.accept() => "the proxy received an authentication retry",
+                    _ = direct.accept() => "the origin received a direct fallback",
+                }
+            })
+            .await
+            .is_err(),
+            "the 407 must terminate the request"
+        );
     }
 }
 
