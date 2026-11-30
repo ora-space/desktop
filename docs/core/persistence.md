@@ -56,6 +56,9 @@ is the only source of truth for the schema; there is no checked-in `schema.sql`.
 | `0027` | `workflow_debug_boot_protected` identifies attempts to preserve at startup. `workflow_debug_dispatch` points to the operation governing re-dispatch. `workflow_debug_end_dispatch` clears the pointer when the run leaves Running. |
 | `0028` | While round retirement and slots awaiting replay |
 | `0029` | Intern each debug value once per capture and reuse its run-local reference |
+| `0030` | Protect workflow debug history when crossing the `0026` rollback boundary |
+
+If an older Desktop cannot downgrade to `0025` because a debug operation has unsettled attempts, open the database with the newer Desktop first. Let the operation finish or resolve its failed stop before retrying the downgrade.
 
 When rolling back `0028`, SQLite keeps the operation ID for each pending replay in the existing round state. On a `0027` build, a Loop with a pending replay cannot advance because inserting the same round index violates its unique constraint. Upgrading restores those slots so the scheduler can reuse the original round indices. Completed retirement records in this table are dropped on downgrade.
 
