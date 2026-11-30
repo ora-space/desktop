@@ -134,7 +134,8 @@ describe("marketplace source mutations refresh origins even when they fail", () 
       ).rejects.toThrow("save rejected");
     });
 
-    // A rejected edit must still refresh: the host may have bound a URL before validating it.
+    // A rejected edit binds nothing (the host validates before binding), but every source
+    // mutation settles the same way, so a refetch after a failure is harmless and never stale.
     await waitFor(() =>
       expect(invalidated(queryClient)).toEqual(ALL_INVALIDATED),
     );

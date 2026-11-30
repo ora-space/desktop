@@ -27,7 +27,8 @@ preparation; if that row changed in between, the result is `stale_conflict` and 
 A Skill is a catalog row plus an on-disk package `<data root>/atoms/skills/<name>/` whose root holds
 `SKILL.md` with YAML front matter. `Skill.source` is `local` or `plugin { pluginId, origin }`: plugins
 can ship Skills, which are imported into the catalog with their origin recorded. A plugin Skill
-inherits its plugin's `origin` (user / local package / official / marketplace); the marketplace label
+inherits its plugin's `origin` (local package / official / marketplace; a `local` Skill is shown as
+"user" and has no plugin origin); the marketplace label
 is display text computed per query to tell namesake sources apart, never an identity to match on.
 Names are single ASCII slug segments that never start with `.`, and descriptions are at most 4096 bytes.
 
