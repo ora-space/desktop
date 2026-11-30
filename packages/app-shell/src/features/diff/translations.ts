@@ -12,6 +12,8 @@ export const diffTranslations = {
       "无法预览 {{path}} 的 Diff。你可以继续查看其他文件的变更。",
     "diff.fileLoadError": "无法加载文件 Diff",
     "diff.fileLoadErrorDetail": "未能读取 {{path}} 的 Diff。",
+    "diff.fileRefreshError": "文件 Diff 刷新失败，正在显示上次加载的内容。",
+    "diff.pendingFileRequest": "刷新成功后将继续定位 {{path}}。",
     "diff.openInFiles": "在文件资源管理器中打开",
     "errors.workspace_diff_baseline_unavailable":
       "该工作区的 Diff 基线不可用。",
@@ -101,6 +103,10 @@ export const diffTranslations = {
       "The diff for {{path}} exceeds the preview limit. Other changed files are still available.",
     "diff.fileLoadError": "Unable to load the file diff",
     "diff.fileLoadErrorDetail": "Could not read the diff for {{path}}.",
+    "diff.fileRefreshError":
+      "Could not refresh the file diff. Showing the last loaded content.",
+    "diff.pendingFileRequest":
+      "Will continue locating {{path}} after a successful refresh.",
     "diff.openInFiles": "Open in File Explorer",
     "errors.workspace_diff_baseline_unavailable":
       "The workspace diff baseline is unavailable.",

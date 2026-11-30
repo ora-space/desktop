@@ -173,9 +173,12 @@ describe("TaskDiffView file requests", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "刷新变更" }));
     const retry = await screen.findByRole("button", { name: "重试" });
-    requestFile({ path: REQUESTED_FILE, requestId: 2 });
+    requestFile({ path: "C:\\Repo\\DOCS\\Specs\\DEMO-SPEC.md", requestId: 2 });
     expect(target).toHaveAttribute("aria-current", "page");
     requestFile({ path: "missing.txt", requestId: 3 });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "刷新成功后将继续定位 missing.txt。",
+    );
     expect(onFileNotFound).not.toHaveBeenCalled();
     fail = false;
     await user.click(retry);

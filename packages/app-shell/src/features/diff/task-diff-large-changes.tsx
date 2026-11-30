@@ -93,6 +93,16 @@ export function TaskDiffLargeChanges({
     !previewOutdated && preview.data?.kind === "file"
       ? preview.data.patch
       : undefined;
+  const overviewRefreshError = overview.isError && files !== undefined && (
+    <div role="alert" className="border-b px-3 py-2 text-xs text-destructive">
+      {localizeContractError(overview.error, t)}
+      {fileRequest !== undefined &&
+        selectRequested &&
+        requestedFile === undefined && (
+          <div>{t("diff.pendingFileRequest", { path: fileRequest.path })}</div>
+        )}
+    </div>
+  );
   const activePath = activeFile?.path;
   const originalPath = activeFile?.oldPath;
   const parsed = useMemo(
@@ -167,10 +177,13 @@ export function TaskDiffLargeChanges({
   }
   if (activeFile === undefined) {
     return (
-      <DiffMessage
-        title={t("diff.noChanges")}
-        detail={t("diff.noChangesDetail")}
-      />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {overviewRefreshError}
+        <DiffMessage
+          title={t("diff.noChanges")}
+          detail={t("diff.noChangesDetail")}
+        />
+      </div>
     );
   }
 
@@ -189,14 +202,7 @@ export function TaskDiffLargeChanges({
       <div className="border-b px-3 py-2 text-xs text-muted-foreground">
         {t("diff.largeChanges")}
       </div>
-      {overview.isError && (
-        <div
-          role="alert"
-          className="border-b px-3 py-2 text-xs text-destructive"
-        >
-          {localizeContractError(overview.error, t)}
-        </div>
-      )}
+      {overviewRefreshError}
       <div className="flex min-h-0 flex-1">
         <div
           ref={scrollRef}
@@ -247,9 +253,24 @@ export function TaskDiffLargeChanges({
           className="flex min-h-0 min-w-0 flex-1 flex-col"
           aria-busy={preview.isFetching}
         >
+          {preview.isError && patch !== undefined && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs text-destructive"
+            >
+              {t("diff.fileRefreshError")}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void preview.refetch()}
+              >
+                {t("diff.retry")}
+              </Button>
+            </div>
+          )}
           {preview.isPending ? (
             <DiffLoadingState />
-          ) : preview.isError ? (
+          ) : preview.isError && patch === undefined && !previewOutdated ? (
             <DiffMessage
               title={t(tooLarge ? "diff.fileTooLarge" : "diff.fileLoadError")}
               detail={t(

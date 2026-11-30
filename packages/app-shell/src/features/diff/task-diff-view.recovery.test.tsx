@@ -13,6 +13,7 @@ import {
   type TestHandlers,
 } from "../../test/contracts-transport";
 import { createSurfaceTestPlatform } from "../../test/surface-test-platform";
+import { diffKeys } from "../../state/data/diff";
 import { WorkspaceReviewLayout } from "../workspace/workspace-review-layout";
 
 vi.mock("../files/workspace-review-files-panel", () => ({
@@ -61,6 +62,7 @@ function mountReview(
       </ContractsClientContext.Provider>
     </QueryClientProvider>,
   );
+  return queries;
 }
 
 const tooLarge = () =>
@@ -216,5 +218,129 @@ describe("Git diff recovery in the workspace review panel", () => {
     listHead = patch.headCommitId;
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("small change")).toBeInTheDocument();
+  });
+
+  it("keeps a same-HEAD file preview readable after refresh fails and retries it", async () => {
+    let failed = false;
+    let content = patch.patch;
+    mountReview("file-refresh", async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files") {
+        return {
+          kind: "files",
+          baseCommitId: null,
+          headCommitId: "head",
+          files: [{ path: "small.txt", oldPath: null, status: "added" }],
+        };
+      }
+      if (failed) throw new Error("preview refresh failed");
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId: "head",
+        patch: content,
+      };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await screen.findByText("small change");
+
+    failed = true;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "文件 Diff 刷新失败，正在显示上次加载的内容。",
+    );
+    expect(screen.getByText("small change")).toBeInTheDocument();
+
+    failed = false;
+    content = content.replace("small change", "fresh change");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("fresh change")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("starts the new scope at its first file and caches previews under the overview HEAD", async () => {
+    let head = "head";
+    const queries = mountReview("preview-identity", async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files") {
+        return {
+          kind: "files",
+          baseCommitId: null,
+          headCommitId: head,
+          files: [
+            { path: "alpha.txt", oldPath: null, status: "added" },
+            { path: "small.txt", oldPath: null, status: "modified" },
+          ],
+        };
+      }
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId: head,
+        patch: patch.patch.replace(
+          "small change",
+          `${selection.path} at ${head}`,
+        ),
+      };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await user.click(await screen.findByRole("button", { name: /small\.txt/ }));
+    await screen.findByText("small.txt at head");
+    screen.getByRole("combobox", { name: "变更范围" }).focus();
+    await user.keyboard("{ArrowDown}");
+    await user.click(await screen.findByRole("option", { name: "已暂存" }));
+    await screen.findByText("alpha.txt at head");
+    expect(screen.getByRole("button", { name: /alpha\.txt/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    head = "next-head";
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    await screen.findByText("alpha.txt at next-head");
+    const selection = {
+      kind: "file",
+      path: "alpha.txt",
+      oldPath: null,
+    } as const;
+    expect(
+      queries.getQueryState(
+        diffKeys.workspaceDiffSelection(
+          "preview-identity",
+          "staged",
+          selection,
+          "head",
+        ),
+      ),
+    ).toBeDefined();
+    expect(
+      queries.getQueryState(
+        diffKeys.workspaceDiffSelection(
+          "preview-identity",
+          "staged",
+          selection,
+          "next-head",
+        ),
+      ),
+    ).toBeDefined();
+    expect(
+      diffKeys.workspaceDiffSelection(
+        "preview-identity",
+        "staged",
+        selection,
+        "head",
+      ),
+    ).not.toEqual(
+      diffKeys.workspaceDiffSelection(
+        "preview-identity",
+        "staged",
+        selection,
+        "next-head",
+      ),
+    );
   });
 });
