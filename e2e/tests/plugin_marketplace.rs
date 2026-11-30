@@ -1181,12 +1181,13 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         plugin_id: package.id.clone(),
         hook_execution_acknowledged: false,
     });
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         tokio::pin!(install);
         tokio::select! {
             biased;
             request = reject_marketplace_connect(&proxy, "package.example.test:443") => {
-                request.map_err(Box::<dyn std::error::Error>::from)
+                request?;
+                Ok(install.await)
             }
             result = &mut install => Err(Box::<dyn std::error::Error>::from(format!(
                 "install ended before reaching the proxy: {result:?}"
@@ -1194,7 +1195,17 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         }
     })
     .await
-    .map_err(|_| "package download did not reach the saved proxy")??;
+    .map_err(|_| "package download or install result timed out")??;
+    let error = match result {
+        Ok(_) => {
+            return Err("package installation succeeded after proxy authentication failed".into());
+        }
+        Err(error) => error,
+    };
+    assert_eq!(
+        error.public_error(),
+        &ora_contracts::PublicError::ProxyAuthenticationFailed(ora_contracts::EmptyErrorParams {}),
+    );
     Ok(())
 }
 
