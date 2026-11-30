@@ -111,6 +111,12 @@ pub enum UpdateError {
     TrustConfiguration(String),
     #[error("update operation failed")]
     Updater(#[source] tauri_plugin_updater::Error),
+    #[error("update request failed at {target}")]
+    Request {
+        target: String,
+        #[source]
+        cause: Box<UpdateError>,
+    },
     #[error("failed to read configured proxy settings. Review Settings → Network Proxy: {0}")]
     ProxySettings(String),
     #[error(transparent)]
