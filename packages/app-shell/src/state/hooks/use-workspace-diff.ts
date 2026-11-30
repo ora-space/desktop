@@ -7,6 +7,8 @@ import {
 import { useContractsClient } from "../../contracts-client-context";
 import { diffKeys } from "../data/diff";
 
+class WorkspaceDiffComparisonChanged extends Error {}
+
 /** Loads the current Git snapshot for one workspace checkout — a task worktree or a project's
  * main checkout alike. */
 export function useWorkspaceDiff(
@@ -34,18 +36,37 @@ export function useWorkspaceDiff(
   return useQuery({
     queryKey,
     retry: (failureCount, error) => {
-      if (isWorkspaceDiffTooLarge(error)) return false;
+      if (
+        isWorkspaceDiffTooLarge(error) ||
+        isWorkspaceDiffComparisonChanged(error)
+      )
+        return false;
       if (typeof retry === "function") return retry(failureCount, error);
       return typeof retry === "number" ? failureCount < retry : retry;
     },
-    queryFn: () =>
-      client.workspace.getDiff({
+    queryFn: async () => {
+      const diff = await client.workspace.getDiff({
         workspaceId,
         scope,
         selection,
-      }),
+      });
+      // The list and preview refresh independently. Keep replies from a
+      // different HEAD out of the cache for the currently listed comparison.
+      if (
+        selection.kind === "file" &&
+        headCommitId !== undefined &&
+        headCommitId !== diff.headCommitId
+      )
+        throw new WorkspaceDiffComparisonChanged();
+      return diff;
+    },
     enabled: enabled && workspaceId !== "",
   });
+}
+
+/** The file preview and the file list were read at different Git revisions. */
+export function isWorkspaceDiffComparisonChanged(error: unknown): boolean {
+  return error instanceof WorkspaceDiffComparisonChanged;
 }
 
 /** Size-limit failures need a different read, not an identical retry. */

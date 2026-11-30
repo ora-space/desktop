@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RemoteContractError } from "@ora/contracts";
@@ -290,7 +290,7 @@ describe("Git diff recovery in the workspace review panel", () => {
     await user.click(await screen.findByRole("button", { name: "按文件查看" }));
     await user.click(await screen.findByRole("button", { name: /small\.txt/ }));
     await screen.findByText("small.txt at head");
-    screen.getByRole("combobox", { name: "变更范围" }).focus();
+    act(() => screen.getByRole("combobox", { name: "变更范围" }).focus());
     await user.keyboard("{ArrowDown}");
     await user.click(await screen.findByRole("option", { name: "已暂存" }));
     await screen.findByText("alpha.txt at head");
@@ -299,48 +299,63 @@ describe("Git diff recovery in the workspace review panel", () => {
       "true",
     );
 
-    head = "next-head";
-    await user.click(screen.getByRole("button", { name: "刷新变更" }));
-    await screen.findByText("alpha.txt at next-head");
     const selection = {
       kind: "file",
       path: "alpha.txt",
       oldPath: null,
     } as const;
-    expect(
-      queries.getQueryState(
-        diffKeys.workspaceDiffSelection(
-          "preview-identity",
-          "staged",
-          selection,
-          "head",
+    head = "next-head";
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    await screen.findByText("alpha.txt at next-head");
+    for (const revision of ["head", "next-head"]) {
+      expect(
+        queries.getQueryData(
+          diffKeys.workspaceDiffSelection(
+            "preview-identity",
+            "staged",
+            selection,
+            revision,
+          ),
         ),
-      ),
-    ).toBeDefined();
-    expect(
-      queries.getQueryState(
-        diffKeys.workspaceDiffSelection(
-          "preview-identity",
-          "staged",
-          selection,
-          "next-head",
-        ),
-      ),
-    ).toBeDefined();
-    expect(
-      diffKeys.workspaceDiffSelection(
-        "preview-identity",
-        "staged",
-        selection,
-        "head",
-      ),
-    ).not.toEqual(
-      diffKeys.workspaceDiffSelection(
-        "preview-identity",
-        "staged",
-        selection,
-        "next-head",
-      ),
-    );
+      ).toMatchObject({ headCommitId: revision });
+    }
+  });
+
+  it("keeps the listed HEAD preview when the file refresh reads a newer HEAD", async () => {
+    let head = "head";
+    let listUnavailable = false;
+    mountReview("preview-mismatch-cache", async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files") {
+        if (listUnavailable) throw new Error("list unavailable");
+        return {
+          kind: "files",
+          baseCommitId: null,
+          headCommitId: head,
+          files: [{ path: "small.txt", oldPath: null, status: "added" }],
+        };
+      }
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId: head,
+        patch: patch.patch.replace("small change", `content at ${head}`),
+      };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    await screen.findByText("content at head");
+    head = "next-head";
+    listUnavailable = true;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    await screen.findByText("刷新变更清单后查看该文件。");
+    expect(screen.getByText("content at head")).toBeInTheDocument();
+    expect(screen.queryByText("content at next-head")).toBeNull();
+
+    listUnavailable = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByText("content at next-head");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
