@@ -1,7 +1,8 @@
 //! Replaces a plugin at the host boundary while keeping the real supervisor and session actor.
 
 use super::{PipeProcess, PipeSpawner, prompt};
-use crate::host::{AgentAttach, AgentPluginAttachment, AgentRuntimeHost, WorkspaceDirectory};
+use crate::host::{AgentAttach, AgentPluginAttachment, AgentRuntimeHost, SessionSetup, WorkspaceDirectory};
+use crate::session_setup::{AgentSessionMcpCapabilities, SessionMcpRevision, SessionMcpSnapshot};
 use crate::test_host::{NeverFails, RecordedEvents};
 use crate::{
     AgentRuntimeManager, AgentRuntimeSetup, MemorySessionStore, NoSessionMcp, NoSkillCatalog,
@@ -11,7 +12,7 @@ use agent_client_protocol_schema::v1::{ContentBlock, SessionUpdate, StopReason};
 use ora_contracts::{
     EmptyErrorParams, PromptSessionEvent, PublicError, StartSessionRequest, StopSessionRequest,
 };
-use ora_domain::{AgentRef, PluginId, WorkspaceId};
+use ora_domain::{AgentRef, PluginId, SessionId, SessionMcpSelection, WorkspaceId};
 use ora_plugin_lifecycle::{
     ConnectionError, InboundNotification, PluginGenerationKey, RedactionRegistry,
 };
@@ -755,4 +756,109 @@ mod default_mcp {
                 })
         });
     }
+}
+
+/// Resolves a fixed MCP snapshot carrying one sentinel String value, for redaction delivery tests.
+#[derive(Clone, Default)]
+struct SentinelMcp {
+    selection: SessionMcpSelection,
+}
+
+impl SessionSetup for SentinelMcp {
+    fn with_selection(&self, selection: SessionMcpSelection) -> Self {
+        Self { selection }
+    }
+
+    fn selection(&self) -> &SessionMcpSelection {
+        &self.selection
+    }
+
+    fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
+        Ok(SessionMcpRevision::default())
+    }
+
+    fn resolve_mcp(
+        &self,
+        _cwd: &Path,
+        _capabilities: AgentSessionMcpCapabilities,
+    ) -> Result<SessionMcpSnapshot, RuntimeError> {
+        Ok(SessionMcpSnapshot::new(
+            Vec::new(),
+            SessionMcpRevision::default(),
+            vec!["mcp-sentinel".to_string()],
+        ))
+    }
+
+    fn observe_mcp_health(&self, _session_id: &SessionId, _cwd: &Path) {}
+
+    fn plugin_id_for_agent(&self, agent_ref: &AgentRef) -> Option<PluginId> {
+        PluginId::parse(agent_ref.as_str()).ok()
+    }
+}
+
+/// A host whose MCP setup resolves one sentinel value, for delivery redaction assertions.
+struct SentinelHost;
+
+impl AgentRuntimeHost for SentinelHost {
+    type Store = MemorySessionStore;
+    type Attach = InstalledPlugin;
+    type Setup = SentinelMcp;
+    type Skills = NoSkillCatalog;
+    type Events = RecordedEvents;
+    type Directory = Directory;
+}
+
+/// `session/new` registers the resolved MCP String values before the agent receives the setup.
+#[test]
+fn session_new_registers_mcp_values_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                host.install(directory.path(), /*generation*/ 1, /*load_supported*/ false)
+                    .await;
+                let redactions = RedactionRegistry::default();
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: SentinelMcp::default(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                // The test attach launches the plugin runtime directly, so it does not run the
+                // lifecycle's `begin_generation`; simulate the launch's fresh generation.
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                let _receiver = redactions.begin_generation(&plugin_id, 1);
+                manager
+                    .start_session(StartSessionRequest {
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: PLUGIN.to_string(),
+                        model: None,
+                    })
+                    .await
+                    .unwrap();
+                assert!(
+                    redactions
+                        .registered(&plugin_id)
+                        .iter()
+                        .any(|value| value == "mcp-sentinel"),
+                    "the MCP String value is registered before delivery",
+                );
+                scheduler.shutdown().await;
+            });
+    });
 }
