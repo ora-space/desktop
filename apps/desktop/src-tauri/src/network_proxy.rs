@@ -15,6 +15,15 @@ const UNROUTABLE_PROXY_HOST: &str = "proxy-resolution-failed.invalid";
 
 /// Configures the same host proxy and redirect rules for every Desktop client used here.
 pub(crate) fn configure_client(builder: ClientBuilder, policy: &HostProxy) -> ClientBuilder {
+    configure_client_with_redirects(builder, policy, |_, _| {})
+}
+
+/// Lets the updater associate transport failures with the selected redirect destination.
+pub(crate) fn configure_client_with_redirects(
+    builder: ClientBuilder,
+    policy: &HostProxy,
+    record_redirect: impl Fn(&Url, &Url) + Send + Sync + 'static,
+) -> ClientBuilder {
     let proxy = policy.clone();
     let redirect = policy.clone();
     let limit = Policy::limited(10);
@@ -31,6 +40,9 @@ pub(crate) fn configure_client(builder: ClientBuilder, policy: &HostProxy) -> Cl
         }))
         .redirect(Policy::custom(move |attempt| {
             let url = attempt.url();
+            if let Some(initial) = attempt.previous().first() {
+                record_redirect(initial, url);
+            }
             let downgrade = url.scheme() == "http"
                 && attempt
                     .previous()
