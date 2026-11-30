@@ -7,9 +7,7 @@
 use aho_corasick::AhoCorasick;
 use serde_json::{Map, Value};
 
-use crate::plugin_log::record::{
-    DEFAULT_PLUGIN_TARGET, PluginLogRecord, RAW_STDERR_TARGET, RESERVED_CONTEXT_KEYS,
-};
+use crate::plugin_log::record::{PluginLogRecord, RESERVED_CONTEXT_KEYS};
 
 /// Minimum UTF-8 byte length of a value worth redacting (ADR D3): shorter values are themselves
 /// unreliable as secrets and redacting them would hurt diagnostics more than it helps.
@@ -58,20 +56,23 @@ impl Redactions {
         let Some(matcher) = &self.matcher else {
             return;
         };
-        let mut spans: Vec<(usize, usize)> = matcher
-            .find_overlapping_iter(text.as_bytes())
-            .map(|found| (found.start(), found.end()))
-            .collect();
-        // Overlapping matches do not arrive start-ordered, so sort before merging. Replace from
-        // the end so earlier byte offsets stay valid as the string shrinks.
-        spans.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
-        for (start, end) in spans {
-            match merged.last_mut() {
-                Some((_, last_end)) if start <= *last_end => *last_end = (*last_end).max(end),
-                _ => merged.push((start, end)),
+        // `find_overlapping_iter` yields matches in ascending end order, so overlapping spans are
+        // merged online instead of materializing every span: nested values against a long line can
+        // produce millions of spans, which would otherwise be collected and sorted in memory.
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for found in matcher.find_overlapping_iter(text.as_bytes()) {
+            let mut start = found.start();
+            let end = found.end();
+            while let Some(&(last_start, last_end)) = merged.last() {
+                if start > last_end {
+                    break;
+                }
+                merged.pop();
+                start = start.min(last_start);
             }
+            merged.push((start, end));
         }
+        // Replace from the end so earlier byte offsets stay valid as the string shrinks.
         for (start, end) in merged.into_iter().rev() {
             text.replace_range(start..end, REDACTION_PLACEHOLDER);
         }
@@ -86,54 +87,37 @@ pub fn redact_record(record: &mut PluginLogRecord, redactions: &Redactions) {
         return;
     }
     redactions.redact_text(&mut record.message);
-    // Raw records (`plugin.stderr`) and envelopes without an explicit target (`plugin`) own their
-    // target to the Host; only a plugin-supplied target is plugin-controlled (ADR D1).
-    if record.target != DEFAULT_PLUGIN_TARGET && record.target != RAW_STDERR_TARGET {
+    // Raw records and envelopes without an explicit target own their target to the Host; only a
+    // plugin-supplied target is plugin-controlled (ADR D1).
+    if !record.target_host_owned {
         redactions.redact_text(&mut record.target);
     }
     if let Some(method) = &mut record.method {
         redactions.redact_text(method);
     }
+    // `error` keys and values are both plugin-controlled, so they are redacted the same way a
+    // nested `context` object is (ADR D1, invariant 6).
     if let Some(error) = &mut record.error {
-        for value in error.values_mut() {
-            redact_values_only(value, redactions);
-        }
+        redact_nested_object(error, redactions);
     }
     redact_context(&mut record.context, redactions);
-}
-
-/// Recursively redacts string values without touching object keys, used for the `error` field where
-/// ADR D1 does not prompt keys.
-fn redact_values_only(value: &mut Value, redactions: &Redactions) {
-    match value {
-        Value::String(text) => redactions.redact_text(text),
-        Value::Array(items) => {
-            for item in items {
-                redact_values_only(item, redactions);
-            }
-        }
-        Value::Object(map) => {
-            for nested in map.values_mut() {
-                redact_values_only(nested, redactions);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
 }
 
 /// Recursively redacts `context` keys and values, exempting the top-level reserved keys, and
 /// rebuilds the map so identical keys after substitution collapse deterministically (ADR D1).
 fn redact_context(context: &mut Map<String, Value>, redactions: &Redactions) {
+    let mut entries: Vec<(String, Value)> = std::mem::take(context).into_iter().collect();
+    // Sort by the original key so the lexicographically smaller one wins when two keys collapse
+    // into one placeholder, independent of serde_json's `preserve_order` feature (ADR D1).
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
     let mut rebuilt = Map::new();
-    for (mut key, mut value) in std::mem::take(context) {
+    for (mut key, mut value) in entries {
         if RESERVED_CONTEXT_KEYS.contains(&key.as_str()) {
             rebuilt.insert(key, value);
             continue;
         }
         redactions.redact_text(&mut key);
         redact_context_value(&mut value, redactions);
-        // `Map` is ordered by key; the first (lexicographically smaller) key after substitution
-        // wins so the result never depends on the order the plugin wrote its fields.
         rebuilt.entry(key).or_insert(value);
     }
     *context = rebuilt;
@@ -156,8 +140,12 @@ fn redact_context_value(value: &mut Value, redactions: &Redactions) {
 /// Rebuilds a nested `context` object, redacting keys and values. Nested keys are plugin-controlled
 /// even when they repeat a reserved name, so no reserved-key exemption applies here (ADR D1).
 fn redact_nested_object(map: &mut Map<String, Value>, redactions: &Redactions) {
+    let mut entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+    // Sort by the original key so the lexicographically smaller one wins when two keys collapse
+    // into one placeholder, independent of serde_json's `preserve_order` feature (ADR D1).
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
     let mut rebuilt = Map::new();
-    for (mut key, mut value) in std::mem::take(map) {
+    for (mut key, mut value) in entries {
         redactions.redact_text(&mut key);
         redact_context_value(&mut value, redactions);
         rebuilt.entry(key).or_insert(value);
@@ -239,6 +227,7 @@ mod tests {
         let redactions = redactions(&["secret_value"]);
         let mut record = record("plain");
         record.target = "plugin.secret_value".to_string();
+        record.target_host_owned = false;
         record.method = Some("secret_value".to_string());
         record.context.insert("number".to_string(), json!(99999));
         record.context.insert("bool".to_string(), json!(true));
@@ -264,6 +253,38 @@ mod tests {
         redact_record(&mut record, &redactions);
         assert_eq!(record.context.get("abc[REDACTED]"), Some(&json!("first")));
         assert!(!record.context.contains_key("abc12345678"));
+    }
+
+    /// The collapse winner is the lexicographically smaller original key even when the plugin wrote
+    /// it second, so the result never depends on insertion order (`preserve_order`).
+    #[test]
+    fn key_collapse_is_order_independent() {
+        let redactions = redactions(&["12345678"]);
+        let mut record = record("plain");
+        record
+            .context
+            .insert("abc[REDACTED]".to_string(), json!("second"));
+        record
+            .context
+            .insert("abc12345678".to_string(), json!("first"));
+        redact_record(&mut record, &redactions);
+        assert_eq!(record.context.get("abc[REDACTED]"), Some(&json!("first")));
+        assert!(!record.context.contains_key("abc12345678"));
+    }
+
+    /// `error` keys are plugin-controlled and are redacted like nested `context` keys.
+    #[test]
+    fn error_keys_are_redacted() {
+        let redactions = redactions(&["12345678"]);
+        let mut record = record("plain");
+        let mut error = Map::new();
+        error.insert("token12345678".to_string(), json!("value12345678"));
+        record.error = Some(error);
+        redact_record(&mut record, &redactions);
+        assert_eq!(
+            record.error.as_ref().unwrap().get("token[REDACTED]"),
+            Some(&json!("value[REDACTED]")),
+        );
     }
 
     /// An empty matcher leaves a record untouched, including key ordering.

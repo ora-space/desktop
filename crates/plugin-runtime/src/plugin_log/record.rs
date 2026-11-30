@@ -58,6 +58,9 @@ pub struct PluginLogRecord {
     pub timestamp: OffsetDateTime,
     pub level: LogLevel,
     pub target: String,
+    /// Whether `target` was written by the host rather than supplied by the plugin, which decides
+    /// whether redaction touches it independent of its text (ADR D1).
+    pub target_host_owned: bool,
     pub message: String,
     pub method: Option<String>,
     pub context: Map<String, Value>,
@@ -141,13 +144,16 @@ fn decode_line(bytes: &[u8], origin: &RecordOrigin, now: OffsetDateTime) -> Deco
                     context.remove(key);
                 }
                 stamp_origin(&mut context, origin);
+                let target_host_owned = payload.target.is_none();
+                let target = payload
+                    .target
+                    .unwrap_or_else(|| DEFAULT_PLUGIN_TARGET.to_string());
                 return DecodedRecord {
                     record: PluginLogRecord {
                         timestamp: now,
                         level: payload.level,
-                        target: payload
-                            .target
-                            .unwrap_or_else(|| DEFAULT_PLUGIN_TARGET.to_string()),
+                        target,
+                        target_host_owned,
                         message: payload.message,
                         method: payload.method,
                         context,
@@ -189,6 +195,7 @@ fn raw_record(bytes: &[u8], origin: &RecordOrigin, now: OffsetDateTime) -> Plugi
         timestamp: now,
         level: LogLevel::Info,
         target: RAW_STDERR_TARGET.to_string(),
+        target_host_owned: true,
         message: message.into_owned(),
         method: None,
         context,
@@ -267,6 +274,7 @@ mod tests {
                     timestamp: NOW,
                     level: LogLevel::Error,
                     target: "plugin".to_string(),
+                    target_host_owned: true,
                     message: "boom".to_string(),
                     method: None,
                     context,
@@ -358,6 +366,7 @@ mod tests {
                         timestamp: NOW,
                         level: LogLevel::Info,
                         target: "plugin.stderr".to_string(),
+                        target_host_owned: true,
                         message: message.to_string(),
                         method: None,
                         context,
@@ -395,6 +404,7 @@ mod tests {
                     timestamp: NOW,
                     level: LogLevel::Info,
                     target: "plugin.stderr".to_string(),
+                    target_host_owned: true,
                     message: "tail\\xff".to_string(),
                     method: None,
                     context,

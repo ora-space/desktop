@@ -346,8 +346,10 @@ pub(super) fn submit(
         return;
     }
     // Redaction runs after filtering but before rendering, so both the byte-accounted length and
-    // the persisted line reflect the redacted text (ADR D1, invariant 3).
-    redact_record(&mut decoded.record, &redactions.borrow());
+    // the persisted line reflect the redacted text (ADR D1, invariant 3). Clone the matcher out of
+    // the borrow first so the watch read lock is not held while matching a potentially hostile line.
+    let matcher = redactions.borrow().clone();
+    redact_record(&mut decoded.record, &matcher);
     let line = decoded.record.to_json_line();
     let bytes = line.len();
     // Reserve the bytes before offering the line so two views of "full" cannot both admit it.

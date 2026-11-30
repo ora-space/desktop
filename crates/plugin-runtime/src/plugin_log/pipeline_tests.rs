@@ -285,6 +285,43 @@ async fn a_full_queue_drops_the_newest_records_and_counts_them() {
     );
 }
 
+/// A registered runtime value is redacted from the rendered JSON line while Host-written identity
+/// stays byte-identical, so nothing of the sentinel ever reaches the persisted record (ADR D1).
+#[tokio::test]
+async fn a_registered_value_is_redacted_from_the_rendered_line() {
+    ora_logging::initialize_test_clock();
+    let sentinel = "super-secret-token";
+    let (_level_tx, level) = watch::channel(LogLevel::Info);
+    let (_redactions_tx, redactions) =
+        watch::channel(Redactions::build([sentinel.to_string()]).expect("matcher"));
+    let (queue_tx, mut queue_rx) = mpsc::channel(4);
+    let counters = Arc::new(PluginLogCounters::default());
+    let frame = format!(
+        r#"@ora/plugin-log/v1 {{"level":"ERROR","target":"plugin.{sentinel}","message":"token {sentinel}","context":{{"secret":"{sentinel}"}}}}"#
+    )
+    .into_bytes();
+    submit(
+        LineFrame::Line(frame),
+        &origin(1),
+        &level,
+        &redactions,
+        &queue_tx,
+        &counters,
+    );
+    let line = queue_rx.recv().await.expect("record");
+    let value: Value = serde_json::from_str(line.trim_end()).expect("json");
+    assert_eq!(value["target"], json!("plugin.[REDACTED]"));
+    assert_eq!(value["message"], json!("token [REDACTED]"));
+    assert_eq!(value["context"]["secret"], json!("[REDACTED]"));
+    assert_eq!(value["context"]["plugin_id"], json!("official/example"));
+    assert_eq!(value["context"]["host_session_id"], json!("session-1"));
+    assert_eq!(value["context"]["generation"], json!(1));
+    assert!(
+        !line.contains(sentinel),
+        "the sentinel never reaches the line"
+    );
+}
+
 /// The queue is bounded in bytes as well as in count: maximal records fill it long before
 /// 1024 of them are queued, and the rejected remainder is counted as queue loss.
 #[tokio::test]
