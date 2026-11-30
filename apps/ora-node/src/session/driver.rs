@@ -752,6 +752,9 @@ fn open_lifecycle(
         launcher,
         IgnoredStatus,
         taps.clone(),
+        // A Node session never lists plugins to a user and has no binding store, so it tracks no
+        // bindings and its degraded origins are expected rather than damage.
+        ora_domain::PluginOriginCatalog::UNTRACKED,
     )
 }
 
