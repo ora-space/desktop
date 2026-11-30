@@ -334,9 +334,11 @@ fn failed_reads_are_not_reported_as_default_preferences() {
     });
 }
 
-/// A new supported mode can overwrite unreadable preferences without touching the endpoint.
+/// Saving a non-manual mode restores routing without overwriting the unreadable endpoint.
 #[test]
 fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
+    use ora_utils::http::HostProxy;
+
     run_test(async {
         let temporary = TempDir::new().unwrap();
         let path = temporary.path().join("ora.sqlite3");
@@ -348,9 +350,16 @@ fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
                 [],
             )
             .unwrap();
-        for (previous, mode) in [
-            ("future-mode", NetworkProxyMode::System),
-            ("manual", NetworkProxyMode::Direct),
+        let destination = url::Url::parse("https://origin.example/").unwrap();
+        let route_for = |policy: &HostProxy| {
+            policy
+                .route(&destination)
+                .map(|route| (route.origin, route.endpoint))
+                .map_err(|error| error.to_string())
+        };
+        for (previous, mode, platform_policy) in [
+            ("future-mode", NetworkProxyMode::System, HostProxy::system()),
+            ("manual", NetworkProxyMode::Direct, HostProxy::direct()),
         ] {
             connection
                 .execute(
@@ -371,6 +380,11 @@ fn saving_non_manual_proxy_recovers_from_unreadable_preferences() {
             assert_eq!(
                 settings.network_proxy_preferences().await.unwrap(),
                 expected,
+            );
+            let policy = settings.network_proxy_policy().await.unwrap();
+            assert!(
+                route_for(&policy) == route_for(&platform_policy),
+                "the selected {mode:?} route changed with a corrupt idle endpoint",
             );
             assert!(settings.network_proxy_settings().await.is_err());
             let raw: String = connection
