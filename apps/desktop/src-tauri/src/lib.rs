@@ -113,6 +113,7 @@ pub fn run() {
                         reaper_path = %state.binary_paths.reaper_path().display(),
                     );
                     surface::install(&handle, &state.surfaces, &state.backend);
+                    handle.manage(state.backend.settings().clone());
                     handle.manage(state);
                     handle.manage(guard);
                     let _ = handle.emit_to("main", "ora-app-ready", ());

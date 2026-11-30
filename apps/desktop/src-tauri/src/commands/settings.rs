@@ -167,10 +167,10 @@ where
 /// Returns the optional configured network proxy.
 #[tauri::command]
 pub async fn get_proxy_settings(
-    state: State<'_, DesktopState>,
+    settings: State<'_, ora_backend::Settings>,
     request: GetProxySettingsRequest,
 ) -> Result<GetProxySettingsResponse, CommandError> {
-    let settings_handle = state.backend.settings().clone();
+    let settings_handle = settings.inner().clone();
     run_async_backend(
         "get_proxy_settings",
         Box::pin(async move {
