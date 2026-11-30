@@ -1343,3 +1343,45 @@ fn an_answer_its_caller_awaits_reaches_the_views_of_a_turn() {
         driven.fixture.shutdown().await;
     });
 }
+
+/// A turn whose stream has no room for what a title poll queued before it cannot replay it, so it
+/// gives its provider up as nobody reads it any more: the change in flight is made, not failed.
+#[test]
+fn a_change_in_flight_is_made_when_a_turn_cannot_replay_what_was_queued_for_it() {
+    run_case(async {
+        let mut driven = Driven::new().await;
+        driven.fixture.add_session_with_title_acquisition(
+            SESSION,
+            crate::TitleAcquisition::awaiting_first_prompt(/*list_supported*/ true),
+        );
+        let (mut turn, running) = driven.restored(model("b")).await;
+        driven.end_turn(&running);
+        assert_eq!(completion(&mut turn).await, StopReason::EndTurn);
+        // Left unanswered, so the poll queues everything the session says for the next prompt.
+        driven.asked("session/list").await;
+        let routes = driven.fixture.supervisor.routes.clone();
+        // In parts the poll reads in between, so its own queue never overflows; with the options
+        // the next stream opens with, they are more than the stream holds.
+        for _ in 0..4 {
+            for _ in 0..crate::CONTRACT_QUEUE_CAPACITY / 4 {
+                routes.route_event(chunk()).unwrap();
+            }
+            settled().await;
+        }
+        let (choice, _request) = driven.choose().await;
+
+        // Not read, so its stream fills while the queued output is replayed into it.
+        let unread = driven
+            .fixture
+            .manager
+            .prompt_session(prompt(SESSION))
+            .await
+            .unwrap();
+        settled().await;
+
+        assert!(choice.await.unwrap().is_ok(), "the change failed");
+        assert_eq!(read_options(&driven).await, None, "the provider was kept");
+        drop((turn, unread));
+        driven.fixture.shutdown().await;
+    });
+}

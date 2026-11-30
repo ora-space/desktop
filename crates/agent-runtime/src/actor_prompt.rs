@@ -12,6 +12,7 @@ use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
 use crate::attach::LoadRestoration;
+use crate::config_changes::{SessionAfterTurn, TurnChannelEnd, TurnReceiver};
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{
@@ -162,8 +163,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 .is_err()
             {
                 end_report.record(PromptEndCause::StreamDropped);
-                self.end_on_channel(channel, /*usable*/ true, /*told*/ false)
-                    .await;
+                self.end_on_channel(channel, TurnChannelEnd::Untold).await;
                 // The host stopped reading the recorded turn's events (D1).
                 if attempt.skip_record {
                     self.end_turn_with(StopReason::Cancelled, Some(TurnEndedBy::SessionEnd), None);
@@ -411,13 +411,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         followers.finish(StopReason::Cancelled);
                         if reusable {
                             self.record_cleanup(operation_id, Ok(()));
-                            let told = events
-                                .try_send(Ok(PromptSessionEvent::Completed {
+                            let receiver = TurnReceiver::from_send(&events.try_send(Ok(
+                                PromptSessionEvent::Completed {
                                     stop_reason: StopReason::Cancelled,
                                     token_usage: None,
-                                }))
-                                .is_ok();
-                            self.end_on_channel(channel, !session_invalid, told).await;
+                                },
+                            )));
+                            // Reusable already: only an invalid session is lost.
+                            let session =
+                                SessionAfterTurn::after(/*reusable*/ true, session_invalid);
+                            self.end_on_channel(channel, TurnChannelEnd::of(session, receiver))
+                                .await;
                         } else {
                             let _ = events.try_send(Err(RuntimeError::turn_cancel_unanswered()));
                             self.isolate_channel(channel).await;
