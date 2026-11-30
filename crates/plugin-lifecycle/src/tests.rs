@@ -1509,6 +1509,7 @@ async fn agent_launch_registers_environment_secrets_in_log_redactions() {
         launcher,
         publisher,
         NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
@@ -1595,6 +1596,7 @@ async fn workbench_launch_does_not_register_environment_secrets() {
         launcher,
         publisher,
         NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
     )
     .expect("open plugin lifecycle");
     lifecycle
