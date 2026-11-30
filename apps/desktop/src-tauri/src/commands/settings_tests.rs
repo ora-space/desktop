@@ -52,10 +52,10 @@ fn proxy_settings_ipc_loads_and_reports_corrupt_retained_endpoint() {
         tauri::utils::acl::ExecutionContext::Local,
     );
     let app = mock_builder()
-        .manage(settings.clone())
         .invoke_handler(tauri::generate_handler![super::get_proxy_settings])
         .build(context)
         .unwrap();
+    crate::register_settings_state(app.handle(), &backend);
     let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
         .build()
         .unwrap();
