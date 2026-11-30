@@ -342,6 +342,20 @@ mod proxy_tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
+    /// A routable loopback manifest does not hide a later unroutable manifest.
+    #[test]
+    fn proxy_preflight_checks_later_manifest_targets() {
+        let loopback = Url::parse("http://127.0.0.1/update.json").unwrap();
+        let remote = Url::parse("https://manifest.example.test/update.json").unwrap();
+        let policy = HostProxy::unavailable_system(HostProxyError::Automatic);
+
+        preflight_proxy_targets(&policy, [&loopback]).unwrap();
+        assert!(matches!(
+            preflight_proxy_targets(&policy, [&loopback, &remote]),
+            Err(UpdateError::Proxy(HostProxyError::Automatic))
+        ));
+    }
+
     /// Supplies a deterministic OS policy and records the actual engine publications.
     struct ProxyTestHost {
         app: AppHandle<MockRuntime>,
