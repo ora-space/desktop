@@ -1,6 +1,9 @@
 mod startup;
 
 #[cfg(test)]
+mod admission_tests;
+
+#[cfg(test)]
 #[path = "prompt_policy_tests.rs"]
 mod prompt_policy_tests;
 

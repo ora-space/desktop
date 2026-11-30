@@ -108,7 +108,7 @@ pub fn run() {
             // once the backend is ready (`ora-app-ready`), so there is no white
             // gap before or after the logo either.
             let handle = app.handle().clone();
-            std::thread::spawn(move || match bootstrap_desktop(&handle) {
+            spawn_desktop_bootstrap(move || match bootstrap_desktop(&handle) {
                 Ok(DesktopBootstrap::Ready(ready)) => {
                     let (state, guard) = *ready;
                     ora_info!(
@@ -162,6 +162,11 @@ pub fn run() {
         );
     }
     run_result.expect("error while running tauri application");
+}
+
+/// Runs blocking startup off the UI thread. Recovery may dispatch async agent work.
+fn spawn_desktop_bootstrap(bootstrap: impl FnOnce() + Send + 'static) {
+    tauri::async_runtime::spawn_blocking(bootstrap);
 }
 
 /// Startup either owns the data directory or must leave because another process does.
@@ -449,6 +454,18 @@ mod tests {
         desktop_logging_config, initialize_desktop_logging, resolve_system_timezone,
         restore_desktop_log_level,
     };
+
+    /// Boot recovery spawns the agent driver before DesktopState is published.
+    #[test]
+    fn desktop_bootstrap_can_dispatch_an_async_driver() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::spawn_desktop_bootstrap(move || {
+            tokio::spawn(async move { sender.send(()).unwrap() });
+        });
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the recovered driver should run on the desktop runtime");
+    }
 
     /// Runs the real startup logger in fresh processes for both first launch and restart.
     #[test]

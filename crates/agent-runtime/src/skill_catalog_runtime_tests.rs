@@ -767,10 +767,21 @@ async fn run_skill_catalog_e2e_scenario() {
         scheduler: scheduler.clone(),
     })
     .unwrap();
-    restarted
-        .wait_for_agent(&AgentRef::parse(PLUGIN_ID).unwrap())
+    // Recovery may admit a workflow on the first poll after restart, before
+    // the provider supervisor has had a chance to initialize.
+    let wf = restarted
+        .start_workflow_node_session(
+            StartSessionRequest {
+                workspace_id: "ws-1".into(),
+                agent_ref: PLUGIN_ID.into(),
+                model: None,
+            },
+            SessionMcpSelection::Automatic,
+            SessionHostCapabilities::None,
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .session;
 
     // Verify user history does not contain injected catalog blocks.
     let mut load_stream = restarted
@@ -816,19 +827,6 @@ async fn run_skill_catalog_e2e_scenario() {
     }
 
     // Workflow node session uses the same catalog delivery logic.
-    let wf = restarted
-        .start_workflow_node_session(
-            StartSessionRequest {
-                workspace_id: "ws-1".into(),
-                agent_ref: PLUGIN_ID.into(),
-                model: None,
-            },
-            SessionMcpSelection::Automatic,
-            SessionHostCapabilities::None,
-        )
-        .await
-        .unwrap()
-        .session;
     let mut wf_stream = restarted
         .prompt_session_with_inactivity_policy(
             PromptSessionRequest {

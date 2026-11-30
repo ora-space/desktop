@@ -3,7 +3,7 @@
 use super::connection::ConnectionSupervisors;
 use super::history::RecordOutcome;
 use super::routing::{SessionChannel, SessionEvent, SetupActivity};
-use super::support::{agent_timed_out, map_acp_error};
+use super::support::{agent_timed_out, map_acp_error, runtime_unavailable_because};
 use super::support::{contract_session, domain_agent_ref};
 use super::{ActorSetup, HandoffDebt, SessionVisibility, TitleAcquisition};
 use super::{AgentRuntimeManager, session_setup_window};
@@ -154,6 +154,20 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         let workspace_id = WorkspaceId::new(request.workspace_id);
         let agent_ref = domain_agent_ref(request.agent_ref)?;
         let cwd = self.workspace_cwd(&workspace_id)?;
+        let unpublished = matches!(visibility, SessionVisibility::UnpublishedWorkflow);
+        if unpublished {
+            // Startup recovery may admit a workflow before its provider has finished
+            // initializing. Keep that wait inside the original node attempt.
+            let supervisor = self.inner.connections.for_agent(&agent_ref)?;
+            timeout(crate::limits::SESSION_SETUP_TIMEOUT, supervisor.ready())
+                .await
+                .map_err(|_| {
+                    runtime_unavailable_because(format!(
+                        "{agent_ref} runtime was not ready by the workflow session deadline (status: {:?})",
+                        supervisor.status()
+                    ))
+                })??;
+        }
         let PendingProviderSession {
             release,
             agent_session_id,
@@ -174,7 +188,6 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .await?;
         session_mcp.mcp_loaded(&mcp_revision);
         let mut persisted = false;
-        let unpublished = matches!(visibility, SessionVisibility::UnpublishedWorkflow);
 
         if unpublished {
             self.unpublished_workflow_sessions_write()?
