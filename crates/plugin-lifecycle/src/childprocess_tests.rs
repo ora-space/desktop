@@ -46,6 +46,11 @@ impl ChildProcessEnvironmentProvider for FixedEnvironmentProvider {
             "secret".to_string(),
         )]))
     }
+
+    /// No secrets in this fixture.
+    fn secret_values(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The `data.kind` classification of one failed call, as a plugin would branch on it.

@@ -24,6 +24,10 @@ impl ChildProcessEnvironmentProvider for Snapshot {
     fn plugin_environment(&self, _id: &str) -> BTreeMap<String, String> {
         BTreeMap::from([("ORA_SKILL_FIXTURE".into(), "test-only-value".into())])
     }
+    /// No secrets in the fixture snapshot.
+    fn secret_values(&self, _id: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Agent launcher inheritance reaches directly spawned children; non-Agent launchers receive none.

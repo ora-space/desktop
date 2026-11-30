@@ -52,11 +52,20 @@ impl RedactionRegistry {
         receiver
     }
 
+    /// Ends a plugin's generation and drops its held plaintext values, so a stopped or uninstalled
+    /// plugin no longer keeps them in memory (ADR D2/D6).
+    pub fn end_generation(&self, plugin_id: &PluginId) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.remove(plugin_id);
+    }
+
     /// Registers each eligible value before delivery, appending it to the generation's matcher.
     ///
-    /// Returns how many values were newly accepted. Rejected values (too short, containing the
-    /// placeholder, duplicates) are skipped without counting as a failure; a bound or build failure
-    /// stops the generation and is logged once (ADR D2/D3).
+    /// Returns how many values were newly accepted. A plugin without an active generation accepts
+    /// nothing, so a delivery that could not begin a generation is never reported as registered.
+    /// Rejected values (too short, containing the placeholder, duplicates) are skipped without
+    /// counting as a failure; a bound or build failure stops the generation and is logged once
+    /// (ADR D2/D3).
     pub fn register(
         &self,
         plugin_id: &PluginId,
@@ -64,14 +73,10 @@ impl RedactionRegistry {
     ) -> usize {
         let values: Vec<String> = values.into_iter().collect();
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = inner.entry(plugin_id.clone()).or_insert_with(|| Entry {
-            values: Vec::new(),
-            bytes: 0,
-            stopped: false,
-            warned: false,
-            publisher: None,
-        });
-        if entry.stopped {
+        let Some(entry) = inner.get_mut(plugin_id) else {
+            return 0;
+        };
+        if entry.stopped || entry.publisher.is_none() {
             return 0;
         }
         let mut accepted = Vec::new();
@@ -126,6 +131,8 @@ fn stop(entry: &mut Entry, plugin_id: &PluginId) {
     entry.warned = true;
     ora_warn!(
         plugin_id = %plugin_id,
+        values = entry.values.len(),
+        bytes = entry.bytes,
         "plugin log redaction registry is full or failed to build; later values are not redacted for this generation",
     );
 }
@@ -190,5 +197,67 @@ mod tests {
         assert_eq!(registry.register(&id(), eligible_values()), 2);
         let second = registry.begin_generation(&id());
         assert!(second.borrow().is_empty());
+    }
+
+    /// Registering without an active generation accepts nothing.
+    #[test]
+    fn register_without_generation_accepts_nothing() {
+        let registry = RedactionRegistry::default();
+        assert_eq!(
+            registry.register(&id(), eligible_values()),
+            0,
+            "no generation means no matcher to publish",
+        );
+    }
+
+    /// Ending a generation drops its values, so a stopped or uninstalled plugin keeps no plaintext.
+    #[test]
+    fn end_generation_drops_values() {
+        let registry = RedactionRegistry::default();
+        let _receiver = registry.begin_generation(&id());
+        assert_eq!(registry.register(&id(), eligible_values()), 2);
+        registry.end_generation(&id());
+        assert_eq!(
+            registry.register(&id(), eligible_values()),
+            0,
+            "an ended generation accepts nothing",
+        );
+    }
+
+    /// Exactly the minimum byte length is eligible; one byte shorter is not.
+    #[test]
+    fn the_minimum_length_is_eligible_and_one_byte_less_is_not() {
+        let registry = RedactionRegistry::default();
+        let _receiver = registry.begin_generation(&id());
+        assert_eq!(
+            registry.register(&id(), ["12345678".to_string()]),
+            1,
+            "exactly the minimum length is registered",
+        );
+        assert_eq!(
+            registry.register(&id(), ["1234567".to_string()]),
+            0,
+            "one byte shorter is rejected",
+        );
+    }
+
+    /// The count bound stops the generation at the 257th value, keeping the first 256.
+    #[test]
+    fn the_count_bound_stops_at_the_257th_value() {
+        let registry = RedactionRegistry::default();
+        let _receiver = registry.begin_generation(&id());
+        let first_256 = (0..MAX_REDACTION_VALUES)
+            .map(|index| format!("secret_{index:03}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            registry.register(&id(), first_256),
+            MAX_REDACTION_VALUES,
+            "the first 256 values are all accepted",
+        );
+        assert_eq!(
+            registry.register(&id(), eligible_values()),
+            0,
+            "the 257th value stops the generation",
+        );
     }
 }

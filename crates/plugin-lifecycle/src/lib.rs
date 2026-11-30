@@ -417,6 +417,7 @@ where
                 Some(ManagedPluginState::Starting { .. })
                 | Some(ManagedPluginState::Failed { .. }) => {
                     state.set_managed(&plugin_id, ManagedPluginState::Stopped);
+                    self.inner.redactions.end_generation(&plugin_id);
                     self.inner.publisher.publish_status_changed(&plugin_id);
                     None
                 }
@@ -547,6 +548,7 @@ where
             state.installed.retain(|plugin| plugin.id != plugin_id);
             state.remove_managed(&plugin_id);
         }
+        self.inner.redactions.end_generation(&plugin_id);
         self.inner.publisher.publish_status_changed(&plugin_id);
 
         if let Some(staged) = staged

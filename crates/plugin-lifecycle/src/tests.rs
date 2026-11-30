@@ -53,6 +53,11 @@ pub(super) struct UnusedRuntimeLauncher;
 impl PluginRuntimeLauncher for UnusedRuntimeLauncher {
     type Runtime = FakeRuntime;
 
+    /// No environment secrets in this non-runtime launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Fails visibly if a non-runtime test unexpectedly crosses the process seam.
     fn launch(
         &self,
@@ -1061,6 +1066,11 @@ impl ControllableRuntimeLauncher {
 impl PluginRuntimeLauncher for ControllableRuntimeLauncher {
     type Runtime = FakeRuntime;
 
+    /// No environment secrets in this controllable launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Records the launch request and waits for the test-controlled ready signal.
     fn launch(
         &self,
@@ -1125,6 +1135,11 @@ struct FailureRuntimeLauncher {
 
 impl PluginRuntimeLauncher for FailureRuntimeLauncher {
     type Runtime = ControllableFailureRuntime;
+
+    /// No environment secrets in this failure launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Completes launch immediately so the test can drive the later process exit.
     fn launch(
@@ -1197,6 +1212,11 @@ struct ImmediateRuntimeLauncher {
 
 impl PluginRuntimeLauncher for ImmediateRuntimeLauncher {
     type Runtime = ControllableStopRuntime;
+
+    /// No environment secrets in this immediate launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Completes launch immediately so the test can focus on explicit stop behavior.
     fn launch(
@@ -1296,6 +1316,11 @@ impl QueuedRuntimeLauncher {
 
 impl PluginRuntimeLauncher for QueuedRuntimeLauncher {
     type Runtime = ControllableStopRuntime;
+
+    /// No environment secrets in this queued launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Waits for the test-controlled ready signal before returning the runtime handle.
     fn launch(

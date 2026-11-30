@@ -133,6 +133,11 @@ struct LogCapturingLauncher {
 impl PluginRuntimeLauncher for LogCapturingLauncher {
     type Runtime = FakeRuntime;
 
+    /// No environment secrets in this test launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     fn launch(
         &self,
         _request: PluginLaunchRequest,

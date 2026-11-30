@@ -66,6 +66,9 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
         );
         return;
     };
+    // Only Agent plugins run child processes and receive a process environment, so they are the
+    // ones whose launch registers the provider's secrets and whose request carries the flag.
+    let allow_childprocess = matches!(plugin.contributes, PluginContribution::Agent(_));
     // The log directory is the plugin's slot in the host-managed logs tree and the generation
     // is this attempt within this host session, so a restarted plugin keeps writing to the same
     // file under a distinguishable identity; the level is the live per-plugin setting and the
@@ -81,7 +84,7 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
     // Register host-injected environment secrets before the process is handed them, so the plugin
     // cannot leak them back through its own logs (ADR D4). Only Agent plugins receive a process
     // environment, so only their launches register the provider's secrets.
-    if matches!(plugin.contributes, PluginContribution::Agent(_)) {
+    if allow_childprocess {
         let environment_secrets = inner.launcher.environment_secrets(&plugin_id.to_string());
         inner.redactions.register(&plugin_id, environment_secrets);
     }
@@ -94,7 +97,7 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
                 entrypoint: plugin.package_root.join(entrypoint.to_path_buf()),
                 package_root: plugin.package_root.clone(),
                 permissions: permissions_for(&plugin.contributes),
-                allow_childprocess: matches!(plugin.contributes, PluginContribution::Agent(_)),
+                allow_childprocess,
                 data_dir,
             },
             log,
@@ -218,6 +221,7 @@ pub(crate) fn transition_to_stopped<RuntimeLauncher, StatusPublisher, Notificati
         owns_attempt
     };
     if transitioned {
+        inner.redactions.end_generation(&plugin_id);
         inner.publisher.publish_status_changed(&plugin_id);
     }
 }
@@ -254,6 +258,7 @@ pub(crate) fn transition_to_failed<RuntimeLauncher, StatusPublisher, Notificatio
         owns_attempt
     };
     if transitioned {
+        inner.redactions.end_generation(&plugin_id);
         inner.publisher.publish_status_changed(&plugin_id);
     }
 }

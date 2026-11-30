@@ -95,10 +95,8 @@ pub trait ChildProcessEnvironmentProvider: Clone + Send + Sync + 'static {
     }
 
     /// Returns the sensitive string values this provider injects into an Agent plugin's process
-    /// environment, for redaction before delivery (ADR D4). Defaults to none.
-    fn secret_values(&self, _plugin_id: &str) -> Vec<String> {
-        Vec::new()
-    }
+    /// environment, for redaction before delivery (ADR D4).
+    fn secret_values(&self, plugin_id: &str) -> Vec<String>;
 }
 
 /// Leaves child-process environments unchanged when no host policy is configured.
@@ -112,6 +110,11 @@ impl ChildProcessEnvironmentProvider for NoChildProcessEnvironment {
         _workspace_root: &Path,
     ) -> Result<BTreeMap<String, String>, String> {
         Ok(BTreeMap::new())
+    }
+
+    /// No environment means no secrets to redact.
+    fn secret_values(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
     }
 }
 

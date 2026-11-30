@@ -81,6 +81,11 @@ impl ScriptedLauncher {
 impl PluginRuntimeLauncher for ScriptedLauncher {
     type Runtime = ScriptedRuntime;
 
+    /// No environment secrets in this scripted launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Optionally waits for the gate, then returns a runtime plus a live notification stream.
     fn launch(
         &self,
