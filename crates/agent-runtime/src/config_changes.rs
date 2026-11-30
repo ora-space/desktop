@@ -23,8 +23,9 @@ use tokio::time::timeout;
 pub(crate) enum TurnChannelEnd {
     /// The session can go on and the turn's receiver was told how it ended: the channel stays.
     Told,
-    /// The session could go on, but nobody reads the turn any more. The host gives the channel up,
-    /// which is no failure of the agent, so the changes in flight are made.
+    /// The session could go on, but telling the turn's receiver failed (its stream is closed or
+    /// full). The host gives the channel up, which is no failure of the agent, so the changes in
+    /// flight are made.
     Untold,
     /// The agent left the session unusable. The channel goes and the changes in flight fail.
     Unusable,
@@ -49,7 +50,9 @@ pub(crate) enum SessionAfterTurn {
 }
 
 impl SessionAfterTurn {
-    /// A session whose agent failed the turn in a way it could recover from, and still holds it.
+    /// A session the agent still holds after the turn: the turn ended in a way it recovers from
+    /// (`reusable`: a failure it can go on after, or a cancel it confirmed stopped) and the session
+    /// was not lost (`session_invalid`).
     pub(crate) fn after(reusable: bool, session_invalid: bool) -> Self {
         if reusable && !session_invalid {
             Self::Usable

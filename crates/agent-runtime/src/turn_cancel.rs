@@ -223,6 +223,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         };
         self.end_timed_turn_with(stop_reason, tool_timings, Some(ended_by), None);
         followers.finish(stop_reason);
+        // A cancel the owner asked for by operation (`notify_owner` false) is told through its
+        // `completion`, not the turn's stream, so its receiver counts as told.
         let owner_notified = !notify_owner
             || if turn_deadline.is_some() && !reusable {
                 events
