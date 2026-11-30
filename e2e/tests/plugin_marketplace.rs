@@ -1069,7 +1069,7 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         .find(|entry| entry.name == "ora-space.weather" && entry.version == "0.3.0")
         .ok_or("package fixture was not indexed")?;
     set_source(SOURCE_URL, true, true)?;
-    let blocked = tokio::time::timeout(
+    let Err(blocked) = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         plugins.install(InstallPluginRequest {
             plugin_id: listing.id.clone(),
@@ -1077,7 +1077,9 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         }),
     )
     .await?
-    .expect_err("an opted-in source must report the corrupt proxy configuration");
+    else {
+        return Err("an opted-in source must report the corrupt proxy configuration".into());
+    };
     let causes = std::iter::successors(Some(&blocked as &dyn std::error::Error), |error| {
         error.source()
     });
