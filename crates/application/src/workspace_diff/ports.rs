@@ -99,6 +99,9 @@ pub enum WorkspaceDiffContent {
 /// Captures Git-backed diff failures converted into stable application errors by handlers.
 #[derive(Debug, Error)]
 pub enum WorkspaceDiffReaderError {
+    /// Indicates that a requested preview path is invalid.
+    #[error("invalid workspace diff preview path")]
+    InvalidPreviewPath,
     #[error("workspace diff operation failed")]
     OperationFailed(#[source] BoxRepositorySource),
     /// Indicates that the diff exceeded the bounded response budget.
