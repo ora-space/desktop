@@ -585,3 +585,74 @@ fn a_change_in_flight_is_made_when_a_cancel_finds_a_refusal_nobody_reads() {
         turn.fixture.shutdown().await;
     });
 }
+
+/// A turn cancel merged into a watchdog stop, whose stream nobody reads any more when the agent
+/// confirms it, gives the provider up as nobody's failure: the change still in flight is made.
+#[test]
+fn a_change_in_flight_is_made_when_a_merged_cancel_has_nobody_to_tell() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session("default");
+        let (configured, confirmed) = oneshot::channel();
+        fixture
+            .agent
+            .send(AgentInput::CancelReply {
+                session_id: "default".to_string(),
+                reply: CancelReply::Ignore,
+                configured,
+            })
+            .unwrap();
+        confirmed.await.unwrap();
+        let stream = super::opened(
+            fixture
+                .manager
+                .prompt_session(prompt("default"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        // Late enough in the turn that its caller is still waiting when the turn ends.
+        tokio::time::advance(Duration::from_secs(40)).await;
+        // Never answered by this agent, so it is still in flight when the turn ends.
+        let manager = fixture.manager.clone();
+        let choice = tokio::spawn(async move {
+            manager
+                .set_session_config(ora_contracts::SetSessionConfigRequest {
+                    session_id: "default".into(),
+                    config_id: "model".into(),
+                    value: "a".into(),
+                })
+                .await
+        });
+        assert_eq!(
+            fixture.next_frame().await["method"],
+            "session/set_config_option"
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        fixture
+            .manager
+            .cancel_turn_prompt("default", Instant::now() + Duration::from_secs(15))
+            .unwrap();
+        tokio::task::yield_now().await;
+        // The owner goes before the agent confirms the cancel.
+        drop(stream);
+        fixture
+            .agent
+            .send(AgentInput::Finish("default".into(), StopReason::Cancelled))
+            .unwrap();
+
+        let outcome = choice.await.unwrap();
+        assert!(outcome.is_ok(), "the change failed: {outcome:?}");
+        let options = fixture
+            .manager
+            .get_session_options(ora_contracts::GetSessionOptionsRequest {
+                session_id: "default".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(options.config_options, None, "the provider was kept");
+        fixture.shutdown().await;
+    });
+}

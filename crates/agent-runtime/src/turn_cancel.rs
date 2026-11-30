@@ -7,6 +7,7 @@
 //! loop: the gap between admission and the prompt write, the watchdog's cancel wait, and its
 //! resend. The first request of a prompt fixes the deadline; later ones never move it.
 use crate::actor::actor_prompt::produced_output;
+use crate::config_changes::{SessionAfterTurn, TurnChannelEnd, TurnReceiver};
 use crate::connection::AgentAcpClient;
 use crate::events::{drain_queued_prompt_events, settle_cancelled_prompt};
 use crate::limits::CANCELLATION_GRACE;
@@ -222,6 +223,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         };
         self.end_timed_turn_with(stop_reason, tool_timings, Some(ended_by), None);
         followers.finish(stop_reason);
+        // A cancel the owner asked for by operation (`notify_owner` false) is told through its
+        // `completion`, not the turn's stream, so its receiver counts as told.
         let owner_notified = !notify_owner
             || if turn_deadline.is_some() && !reusable {
                 events
@@ -235,8 +238,13 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     }))
                     .is_ok()
             };
-        self.end_on_channel(channel, reusable && !session_invalid, owner_notified)
-            .await;
+        let receiver = if owner_notified {
+            TurnReceiver::Told
+        } else {
+            TurnReceiver::Gone
+        };
+        let end = TurnChannelEnd::of(SessionAfterTurn::after(reusable, session_invalid), receiver);
+        self.end_on_channel(channel, end).await;
         let result = if reusable {
             Ok(())
         } else {
@@ -324,9 +332,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 let turn_failure = failure.turn_failure().cloned();
                 self.end_timed_turn_with(StopReason::Cancelled, tool_timings, None, turn_failure);
                 followers.finish(StopReason::Cancelled);
-                let delivered = events.try_send(Err(failure)).is_ok();
-                self.end_on_channel(channel, reusable && !session_invalid, delivered)
-                    .await;
+                let end = TurnChannelEnd::of(
+                    SessionAfterTurn::after(reusable, session_invalid),
+                    TurnReceiver::from_send(&events.try_send(Err(failure))),
+                );
+                self.end_on_channel(channel, end).await;
             }
         }
     }

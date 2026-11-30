@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::actor::publish_setup;
+use crate::config_changes::{SessionAfterTurn, TurnChannelEnd, TurnReceiver};
 use crate::support::{map_prompt_error, provider_session_invalid};
 
 impl<H: AgentRuntimeHost> RuntimeActor<H> {
@@ -119,8 +120,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         self.end_timed_turn_with(StopReason::Cancelled, tool_timings, None, turn_failure);
         followers.finish(StopReason::Cancelled);
         self.load_restoration = LoadRestoration::NotRestored;
-        let delivered = events.try_send(Err(failure)).is_ok();
-        self.end_on_channel(channel, reusable && !session_invalid, delivered)
-            .await;
+        let end = TurnChannelEnd::of(
+            SessionAfterTurn::after(reusable, session_invalid),
+            TurnReceiver::from_send(&events.try_send(Err(failure))),
+        );
+        self.end_on_channel(channel, end).await;
     }
 }
