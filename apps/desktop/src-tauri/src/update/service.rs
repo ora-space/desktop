@@ -165,7 +165,7 @@ impl UpdateHost for TauriUpdateHost {
         updater
             .check()
             .await
-            .map_err(|error| redirects.request_error(error))
+            .map_err(|error| redirects.request_error(error, None))
             .map(|update| {
                 update.map(|update| {
                     redirects.clear();
@@ -218,14 +218,25 @@ impl UpdateRedirects {
     }
 
     /// Reqwest attaches the initial URL to connection errors from subsequent hops.
-    fn request_error(&self, error: tauri_plugin_updater::Error) -> UpdateError {
+    fn request_error(
+        &self,
+        error: tauri_plugin_updater::Error,
+        download_url: Option<&Url>,
+    ) -> UpdateError {
         let redirects = std::mem::take(&mut *self.0.lock().expect("redirect records lock"));
         let tauri_plugin_updater::Error::Reqwest(error) = error else {
             return network_update_error(error);
         };
-        let target = error
+        // Tauri streams the package body through Reqwest, whose decoding errors can omit the URL.
+        let initial = error
             .url()
-            .map(|initial| redirects.get(initial).unwrap_or(initial).clone());
+            .or_else(|| download_url.filter(|_| error.is_decode()));
+        let target = initial.map(|initial| {
+            let mut initial = initial.clone();
+            // The HTTP redirect policy receives the request URI, which excludes the fragment.
+            initial.set_fragment(None);
+            redirects.get(&initial).cloned().unwrap_or(initial)
+        });
         let cause = network_update_error(error.without_url().into());
         match target {
             Some(mut target) => {
@@ -280,7 +291,10 @@ impl OfferedPackage for RoutedUpdate {
         self.update
             .download(on_chunk, || self.redirects.clear())
             .await
-            .map_err(|error| self.redirects.request_error(error))
+            .map_err(|error| {
+                self.redirects
+                    .request_error(error, Some(&self.update.download_url))
+            })
     }
 
     fn install(&self, bytes: Vec<u8>) -> Result<(), UpdateError> {
@@ -320,7 +334,7 @@ mod proxy_tests {
         let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let initial = format!(
-            "http://{}/latest.json?initial=secret",
+            "http://{}/latest.json?initial=secret#fragment-secret",
             manifest.local_addr().unwrap()
         );
         let policy = HostProxy::manual(
@@ -359,7 +373,7 @@ mod proxy_tests {
         .unwrap();
         assert!(manifest_request.starts_with("GET /latest.json?"));
         assert!(proxy_request.starts_with("CONNECT assets.example.test:443 "));
-        let error = redirects.request_error(result.unwrap_err().into());
+        let error = redirects.request_error(result.unwrap_err().into(), None);
         let diagnostic = ora_utils::error::error_chain(&error);
         assert!(
             diagnostic.contains("update request failed at https://assets.example.test/update.zip"),
@@ -399,9 +413,69 @@ mod proxy_tests {
         .unwrap();
         assert!(request.starts_with("CONNECT manifest.example.test:443 "));
         assert_eq!(
-            ora_utils::error::error_chain(&redirects.request_error(result.unwrap_err().into())),
+            ora_utils::error::error_chain(
+                &redirects.request_error(result.unwrap_err().into(), None)
+            ),
             "update request failed at https://manifest.example.test/latest.json: proxy authentication failed (HTTP 407)",
         );
+    }
+
+    /// Reports the redirected package even when the body error carries no URL.
+    #[tokio::test]
+    async fn updater_reports_the_target_of_an_interrupted_package_download() {
+        let initial = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url: Url = format!("http://{}/initial.zip", initial.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let destination_url = format!(
+            "http://{}/actual.zip?token=secret",
+            destination.local_addr().unwrap()
+        );
+        let redirects = UpdateRedirects::default();
+        let observations = redirects.clone();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = crate::network_proxy::configure_client_with_redirects(
+            updater_http::Client::builder(),
+            &HostProxy::direct(),
+            move |source, target| observations.record(source, target),
+        )
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+        let (initial_request, destination_request, body_error) = tokio::time::timeout(
+            Duration::from_secs(5),
+            async {
+                tokio::join!(
+                    proxy_exchange(initial, format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {destination_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )),
+                    proxy_exchange(destination,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort".to_owned(),
+                    ),
+                    async {
+                        let mut response = client.get(url.clone()).send().await.unwrap();
+                        assert_eq!(response.status(), 200);
+                        loop {
+                            match response.chunk().await {
+                                Ok(Some(_)) => {}
+                                Ok(None) => panic!("the fixture unexpectedly delivered the entire package"),
+                                Err(error) => break error,
+                            }
+                        }
+                    },
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert!(initial_request.starts_with("GET /initial.zip "));
+        assert!(destination_request.starts_with("GET /actual.zip?"));
+        assert!(body_error.is_decode() && body_error.url().is_none());
+        let diagnostic =
+            ora_utils::error::error_chain(&redirects.request_error(body_error.into(), Some(&url)));
+        assert!(diagnostic.contains("/actual.zip:"), "{diagnostic}");
+        assert!(!diagnostic.contains("secret"), "{diagnostic}");
     }
 
     /// Captures a request at the configured proxy and returns a controlled HTTP response.
