@@ -5,6 +5,7 @@ import {
   UnknownRemoteError,
   localTransportErrorKinds,
   publicErrorSchema,
+  workflowDebugReasonSchema,
 } from "@ora/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { activeLocale, appI18n, translationResources } from "./i18n-instance";
@@ -49,6 +50,21 @@ describe("contract error translations", () => {
       expect(
         interpolationFields(zh).every((field) => allowedFields.has(field)),
       ).toBe(true);
+    }
+  });
+
+  it("covers every debug detail and its parameters in both languages", () => {
+    for (const option of workflowDebugReasonSchema.options) {
+      const key =
+        `workflowRun.debug.reason.${option.shape.code.value}` as const;
+      const fields = Object.keys(option.shape)
+        .filter((field) => field !== "code")
+        .sort();
+      for (const locale of ["en-US", "zh-CN"] as const) {
+        const message = translationResources[locale][key];
+        expect(message, `${locale}: ${key}`).toBeTypeOf("string");
+        expect(interpolationFields(message)).toEqual(fields);
+      }
     }
   });
 
