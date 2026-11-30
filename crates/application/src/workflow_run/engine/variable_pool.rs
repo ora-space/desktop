@@ -221,7 +221,7 @@ impl WorkflowVariablePool {
                     value =
                         map.get(segment)
                             .ok_or_else(|| WorkflowVariablePoolError::PathMissing {
-                                selector: qualified.clone(),
+                                selector: format!("{qualified}.{}", selector.nested.join(".")),
                                 segment: segment.clone(),
                             })?;
                 }

@@ -95,7 +95,7 @@ export function RunDebugEdit({
     requestId: string;
   }>();
   const [receipt, setReceipt] = useState<WorkflowDebugOperation>();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ cause: unknown } | "uncertain">();
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [selectionStage, setSelectionStage] = useState<
@@ -133,7 +133,7 @@ export function RunDebugEdit({
       setSelectionStage("previewed");
       setTicket({ preview, requestId: crypto.randomUUID() });
     } catch (cause) {
-      setError(localizeContractError(cause, t));
+      setError({ cause });
       if (
         cause instanceof RemoteContractError &&
         cause.code === "workflow_debug_stale_preview"
@@ -165,10 +165,10 @@ export function RunDebugEdit({
       ) {
         setConfirmationSent(false);
         setTicket(undefined);
-        setError(localizeContractError(cause, t));
+        setError({ cause });
         await context.refetch();
       } else {
-        setError(t("workflowRun.debug.uncertain"));
+        setError("uncertain");
       }
     } finally {
       invalidateWorkflowRun(cache, target.runId);
@@ -179,7 +179,13 @@ export function RunDebugEdit({
   return (
     <div className="space-y-2">
       {draftMoved && <p role="status">{t("workflowRun.debug.draftMoved")}</p>}
-      {error && !operation && <p role="alert">{error}</p>}
+      {error && !operation && (
+        <p role="alert">
+          {error === "uncertain"
+            ? t("workflowRun.debug.uncertain")
+            : localizeContractError(error.cause, t)}
+        </p>
+      )}
       {operation ? (
         <DebugOperation operation={operation} />
       ) : reselect ? (
