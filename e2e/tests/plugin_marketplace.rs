@@ -945,25 +945,26 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         &git_config,
         &["remote", "set-url", "origin", &blocked_git_url],
     )?;
+    let (sync_finished, sync_done) = tokio::sync::oneshot::channel();
     let git_connection = tokio::spawn(async move {
-        if let Ok(Ok((mut socket, _))) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            blocked_git_origin.accept(),
-        )
-        .await
-        {
-            let _ = socket
-                .write_all(
-                    b"HTTP/1.1 500 Test failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await;
-            return true;
-        }
-        false
+        let (mut socket, _) = tokio::select! {
+            biased;
+            connection = blocked_git_origin.accept() => connection?,
+            _ = sync_done => return Ok::<_, std::io::Error>(false),
+        };
+        let _ = socket
+            .write_all(
+                b"HTTP/1.1 500 Test failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        Ok(true)
     });
-    let stalled = plugins.sync_available(SyncAvailablePluginsRequest {})?;
+    let stalled = plugins.sync_available(SyncAvailablePluginsRequest {});
+    let _ = sync_finished.send(());
+    let connected = git_connection.await??;
+    let stalled = stalled?;
     assert!(
-        !git_connection.await?,
+        !connected,
         "Git contacted the direct origin even though proxy selection failed"
     );
     run_git(
