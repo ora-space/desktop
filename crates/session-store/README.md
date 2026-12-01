@@ -23,9 +23,13 @@ proves it from Ora's binding history.
 - Read Pi Agent's tree-structured v3 JSONL (projecting the latest active leaf back to root,
   counting branches, skipping oversized toolResult blobs during list scans, and parsing images).
 - Enforce the declared hard limits: at most `MAX_LIST_SESSIONS` (2000) newest rows per harness,
-  a `MAX_TRANSCRIPT_FILE_BYTES` (64 MiB) tail window per JSONL transcript read, and a
-  `MAX_SNAPSHOT_BYTES` (256 MiB) cap on the main-database + WAL snapshot copy; each overflow
-  degrades explicitly (`truncated` flags or `StoreTooLarge`) instead of reading without bound.
+  a `MAX_TRANSCRIPT_FILE_BYTES` (64 MiB) tail window per JSONL transcript read, a
+  `MAX_SNAPSHOT_BYTES` (256 MiB) cap on the main-database + WAL snapshot copy, and bounded list
+  scans (`MAX_LIST_SCAN_FILE_BYTES` 8 MiB head/tail windows per file, `MAX_LIST_SCAN_TOTAL_BYTES`
+  256 MiB per harness query, newest-mtime first); each overflow degrades explicitly
+  (`truncated` / `statsTruncated` flags, `StoreTooLarge`) instead of reading without bound.
+- Refuse a snapshot whose source changed between the two file copies (`SnapshotInconsistent`),
+  so a mixed-generation copy is never served.
 
 ## Non-responsibilities
 

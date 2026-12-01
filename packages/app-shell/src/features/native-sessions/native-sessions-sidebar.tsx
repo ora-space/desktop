@@ -307,7 +307,15 @@ function SessionRow({
           </span>
         )}
         {tokens > 0 && (
-          <span className="shrink-0 font-mono text-[10px]">
+          <span
+            className="shrink-0 font-mono text-[10px]"
+            title={
+              session.statsTruncated
+                ? t("nativeSessions.statsLowerBound")
+                : undefined
+            }
+          >
+            {session.statsTruncated ? "≥" : ""}
             {compactTokens(tokens)}
           </span>
         )}

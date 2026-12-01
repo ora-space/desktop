@@ -215,6 +215,8 @@ fn list_v2(
             subagent_count: row.12.max(0) as usize,
             message_count: row.14.max(0) as usize,
             branch_count: 1,
+            // SQL aggregates read the whole snapshot; stats are exact, never windowed.
+            stats_truncated: false,
             source_path: db_path.to_string_lossy().into_owned(),
         });
     }
@@ -272,6 +274,7 @@ fn list_v1(
             subagent_count: 0,
             message_count: message_count.max(0) as usize,
             branch_count: 1,
+            stats_truncated: false,
             source_path: db_path.to_string_lossy().into_owned(),
         });
     }
@@ -837,6 +840,31 @@ mod tests {
         assert_eq!(read.transcript.entries[0].role, "assistant");
         assert_eq!(read.transcript.entries[0].parts.len(), 2);
         assert!(!read.has_more);
+    }
+
+    /// A source that changes between the two snapshot copies is refused as inconsistent
+    /// instead of serving a mixed-generation snapshot.
+    #[test]
+    fn snapshot_refuses_a_source_that_changes_mid_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_database(&path);
+        let wal = path.with_extension("db-wal");
+        std::fs::write(&wal, [0u8; 32]).unwrap();
+        let result =
+            crate::sqlite::UntouchedConnection::open_snapshot_with_hook(&path, &wal, || {
+                // Simulate an external write landing between the database and WAL copies.
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap();
+                use std::io::Write;
+                file.write_all(&[0u8; 64]).unwrap();
+            });
+        assert!(matches!(
+            result,
+            Err(SessionStoreError::SnapshotInconsistent { .. })
+        ));
     }
 
     /// A live WAL is snapshotted rather than opened in place, so the original is untouched.

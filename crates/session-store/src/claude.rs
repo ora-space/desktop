@@ -12,17 +12,14 @@ use serde_json::Value;
 
 use crate::json::{JsonlFile, parse_line};
 use crate::{
-    HARNESS_CLAUDE_CODE, NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, SessionStoreError, TranscriptRead, user_prompt_line,
+    HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
+    MAX_LIST_SCAN_WINDOW_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
+    NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError, TranscriptRead,
+    user_prompt_line,
 };
 
 /// Number of leading lines scanned to derive list columns without reading whole transcripts.
 const SUMMARY_SCAN_LINES: usize = 400;
-
-/// Hard cap on lines scanned while accumulating usage for the list. Claude repeats each
-/// message's usage across its content blocks, so the total is only exact once every assistant
-/// row has been seen; large sessions stop here and report what was accumulated.
-const SUMMARY_USAGE_SCAN_LINES: usize = 20_000;
 
 /// Resolves the Claude Code config directory the same way the CLI does, reading variables
 /// through `lookup` so callers can inject an environment in tests.
@@ -78,9 +75,19 @@ fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
     Ok(files)
 }
 
-/// Derives the list columns of one session file from its leading records.
+/// Derives the list columns of one session file within the list-scan budget (root ADR D6).
+///
+/// Files up to [`MAX_LIST_SCAN_FILE_BYTES`] are scanned whole and their stats are exact.
+/// Larger files are read as a head window (identity columns) plus a tail window (last
+/// activity); counts and usage accumulated across the two windows are lower bounds and the
+/// summary is marked `stats_truncated`.
 fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
-    let mut file = JsonlFile::open(path)?;
+    let len = fs::metadata(path)
+        .map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
     let native_session_id = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -99,19 +106,77 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
         message_count: 0,
         branch_count: 1,
         source_path: path.to_string_lossy().into_owned(),
+        stats_truncated: false,
     };
+    let mut counted_message_ids: HashSet<String> = HashSet::new();
+    let windowed = len > MAX_LIST_SCAN_FILE_BYTES;
+    if windowed {
+        let mut head = JsonlFile::open(path)?;
+        scan_window(
+            &mut head,
+            path,
+            &mut summary,
+            &mut counted_message_ids,
+            MAX_LIST_SCAN_WINDOW_BYTES,
+            /*identity*/ true,
+        )?;
+        let (mut tail, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
+        scan_window(
+            &mut tail,
+            path,
+            &mut summary,
+            &mut counted_message_ids,
+            u64::MAX,
+            /*identity*/ false,
+        )?;
+    } else {
+        let mut file = JsonlFile::open(path)?;
+        scan_window(
+            &mut file,
+            path,
+            &mut summary,
+            &mut counted_message_ids,
+            MAX_LIST_SCAN_FILE_BYTES,
+            /*identity*/ true,
+        )?;
+    }
+    summary.stats_truncated = windowed;
+    // A file with no cwd and no timestamp is not a session transcript (for example a stray
+    // index file); skip it rather than show an empty row.
+    if summary.cwd.is_empty() && summary.created_at.is_none() {
+        return Ok(None);
+    }
+    summary.subagent_count = count_subagents(path)?;
+    Ok(Some(summary))
+}
+
+/// Scans complete lines into the summary until `byte_budget` is consumed.
+///
+/// Identity columns are only read while `identity` is set and within the leading line window;
+/// last activity, message counts and deduplicated usage accumulate on every pass, so a tail
+/// window can follow a head window without double-counting shared message ids.
+fn scan_window(
+    file: &mut JsonlFile,
+    path: &Path,
+    summary: &mut NativeSessionSummary,
+    counted_message_ids: &mut HashSet<String>,
+    byte_budget: u64,
+    identity: bool,
+) -> Result<(), SessionStoreError> {
     let mut line = String::new();
     let mut scanned = 0usize;
-    // Identity columns come from the leading records; usage keeps accumulating afterwards so
-    // the list shows real token counts for every session but the very largest.
-    let mut counted_message_ids: HashSet<String> = HashSet::new();
-    while file.read_complete_line(path, &mut line)?.is_some() {
+    let mut bytes = 0u64;
+    while let Some(read) = file.read_complete_line(path, &mut line)? {
         scanned += 1;
+        bytes += read as u64;
         let Some(Value::Object(record)) = parse_line(&line) else {
+            if bytes >= byte_budget {
+                break;
+            }
             continue;
         };
         let text = |key: &str| record.get(key).and_then(Value::as_str);
-        if scanned <= SUMMARY_SCAN_LINES {
+        if identity && scanned <= SUMMARY_SCAN_LINES {
             if summary.cwd.is_empty()
                 && let Some(cwd) = text("cwd")
             {
@@ -145,8 +210,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
                 _ => {}
             }
         }
-        // The newest timestamp and the usage total are only known after the last line, so
-        // they are tracked across the whole (bounded) scan rather than the leading window.
+        // The newest timestamp and the usage total are tracked across the scanned windows.
         if let Some(timestamp) = text("timestamp") {
             summary.updated_at = Some(timestamp.to_owned());
         }
@@ -167,17 +231,11 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
         {
             accumulate_usage(message_usage, &mut summary.usage);
         }
-        if scanned >= SUMMARY_USAGE_SCAN_LINES {
+        if bytes >= byte_budget {
             break;
         }
     }
-    // A file with no cwd and no timestamp is not a session transcript (for example a stray
-    // index file); skip it rather than show an empty row.
-    if summary.cwd.is_empty() && summary.created_at.is_none() {
-        return Ok(None);
-    }
-    summary.subagent_count = count_subagents(path)?;
-    Ok(Some(summary))
+    Ok(())
 }
 
 /// Extracts the first user-visible text from a message's content, skipping injected XML blocks.
@@ -225,17 +283,42 @@ fn subagents_dir(session_path: &Path) -> PathBuf {
         .join("subagents")
 }
 
-/// Summarizes every session file under the projects root.
-pub(super) fn list_sessions(root: &Path) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
+/// Summarizes every session file under the projects root within the total scan budget.
+pub(super) fn list_sessions(root: &Path) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget(root, MAX_LIST_SCAN_TOTAL_BYTES)
+}
+
+/// Scans files newest-mtime first until the total byte budget is exhausted; remaining files
+/// are dropped and the read is flagged truncated (root ADR D6). Public for boundary tests;
+/// production callers use [`list_sessions`] with [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub fn list_sessions_with_budget(
+    root: &Path,
+    total_budget: u64,
+) -> Result<SessionListRead, SessionStoreError> {
+    let mut files = session_files(root)?;
+    crate::sort_by_mtime_desc(&mut files);
     let mut summaries = Vec::new();
-    for path in session_files(root)? {
+    let mut spent = 0u64;
+    let mut truncated = false;
+    for path in files {
+        let charge = fs::metadata(&path)
+            .map(|meta| meta.len().min(MAX_LIST_SCAN_FILE_BYTES))
+            .unwrap_or(0);
+        if spent.saturating_add(charge) > total_budget {
+            truncated = true;
+            break;
+        }
+        spent += charge;
         if let Some(summary) = summarize(&path)? {
             summaries.push(summary);
         }
     }
     // Newest activity first, which is how the session list is presented.
     summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-    Ok(summaries)
+    Ok(SessionListRead {
+        sessions: summaries,
+        truncated,
+    })
 }
 
 /// Reads one page of a session's transcript, merging subagent transcripts alongside the parent.
@@ -517,7 +600,7 @@ mod tests {
         );
         // A file without cwd or timestamp is not a session and must not appear.
         write(&project.join("stray.jsonl"), &[r#"{"type":"other"}"#]);
-        let sessions = list_sessions(&root.path()).unwrap();
+        let sessions = list_sessions(&root.path()).unwrap().sessions;
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].native_session_id, "newer");
         assert_eq!(sessions[0].title.as_deref(), Some("Fix the build"));
@@ -546,7 +629,7 @@ mod tests {
             &project.join("usage.jsonl"),
             &lines.iter().map(String::as_str).collect::<Vec<_>>(),
         );
-        let sessions = list_sessions(&root.path()).unwrap();
+        let sessions = list_sessions(&root.path()).unwrap().sessions;
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].usage.input_tokens, 900);
         assert_eq!(sessions[0].usage.output_tokens, 450);
@@ -720,7 +803,7 @@ mod tests {
                 text: "sub work".to_owned()
             }
         );
-        let sessions = list_sessions(&root.path()).unwrap();
+        let sessions = list_sessions(&root.path()).unwrap().sessions;
         assert_eq!(sessions[0].subagent_count, 1);
     }
 

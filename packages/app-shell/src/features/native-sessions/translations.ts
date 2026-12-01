@@ -24,6 +24,8 @@ export const nativeSessionsTranslations = {
     "nativeSessions.detail.transcriptTruncated":
       "该会话历史过大，仅显示最近部分消息；完整历史请在原 Agent CLI 中查看",
     "nativeSessions.tokens": "{{count}} tokens",
+    "nativeSessions.statsLowerBound":
+      "会话文件过大，统计仅基于头尾有界扫描，为下界（至少）",
     "nativeSessions.cost": "${{cost}}",
     "nativeSessions.count": "{{count}} 个会话",
     "nativeSessions.bucket.today": "今天",
@@ -54,6 +56,8 @@ export const nativeSessionsTranslations = {
     "nativeSessions.detail.injectedContext_other":
       "已折叠 {{count}} 段系统注入上下文",
     "nativeSessions.detail.imagePreview": "图片预览",
+    "nativeSessions.detail.externalImageBlocked":
+      "外部图片未加载（仅显示会话内嵌图片）",
     "nativeSessions.detail.branchNotice":
       "此会话含 {{count}} 条分支，当前展示最新活跃主分支",
     "nativeSessions.role.user": "你",
@@ -109,6 +113,8 @@ export const nativeSessionsTranslations = {
     "nativeSessions.detail.transcriptTruncated":
       "This history is too large: only the most recent messages are shown; use the original agent CLI for the full history",
     "nativeSessions.tokens": "{{count}} tokens",
+    "nativeSessions.statsLowerBound":
+      "Oversized session file: stats come from a bounded head/tail scan and are a lower bound (at least)",
     "nativeSessions.cost": "${{cost}}",
     "nativeSessions.count": "{{count}} sessions",
     "nativeSessions.bucket.today": "Today",
@@ -139,6 +145,8 @@ export const nativeSessionsTranslations = {
     "nativeSessions.detail.injectedContext_other":
       "{{count}} injected context blocks hidden",
     "nativeSessions.detail.imagePreview": "Image preview",
+    "nativeSessions.detail.externalImageBlocked":
+      "External image not loaded (only embedded images are shown)",
     "nativeSessions.detail.branchNotice":
       "This session has {{count}} branches; showing the latest active branch",
     "nativeSessions.role.user": "You",

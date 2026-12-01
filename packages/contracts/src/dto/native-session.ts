@@ -152,6 +152,11 @@ export type NativeSessionSummary = {
    * Number of branches in tree-structured stores (1 for linear transcripts).
    */
   branchCount: number;
+  /**
+   * True when the list scan only read head/tail windows of an oversized file:
+   * `messageCount`, `usage` and `branchCount` are lower bounds, shown as "at least".
+   */
+  statsTruncated: boolean;
 };
 
 /**

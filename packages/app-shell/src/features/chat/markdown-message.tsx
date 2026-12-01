@@ -67,6 +67,8 @@ interface MarkdownDocumentProps {
   density?: MarkdownDensity;
   /** Commands the current Agent advertised; unknown slash tokens stay plain text. */
   availableCommands?: acp.AvailableCommand[];
+  /** Optional URL sanitizer override; defaults to react-markdown's safe transform. */
+  urlTransform?: UrlTransform;
 }
 
 const LANGUAGE_CLASS_PATTERN = /(?:^|\s)language-([^\s]+)/;
@@ -370,6 +372,7 @@ export function MarkdownDocument({
   components,
   density = "default",
   availableCommands = [],
+  urlTransform,
 }: MarkdownDocumentProps) {
   const baseComponents =
     density === "compact" ? compactMarkdownComponents : markdownComponents;
@@ -414,6 +417,7 @@ export function MarkdownDocument({
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
         components={mergedComponents}
+        urlTransform={urlTransform}
       >
         {parseable}
       </ReactMarkdown>

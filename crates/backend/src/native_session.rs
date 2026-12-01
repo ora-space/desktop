@@ -372,6 +372,7 @@ fn summary_dto(
         subagent_count: summary.subagent_count,
         message_count: summary.message_count,
         branch_count: summary.branch_count,
+        stats_truncated: summary.stats_truncated,
     }
 }
 
@@ -439,7 +440,8 @@ fn unavailable_reason(error: &ora_session_store::SessionStoreError) -> &'static 
         SessionStoreError::Io { .. }
         | SessionStoreError::Sqlite { .. }
         | SessionStoreError::Parse { .. }
-        | SessionStoreError::StoreTooLarge { .. } => "read_failed",
+        | SessionStoreError::StoreTooLarge { .. }
+        | SessionStoreError::SnapshotInconsistent { .. } => "read_failed",
     }
 }
 
@@ -448,9 +450,9 @@ fn error_classification(error: &ora_session_store::SessionStoreError) -> ErrorCl
     use ora_session_store::SessionStoreError;
     match error {
         SessionStoreError::UnsupportedLayout { .. } => ErrorClassification::NotFound,
-        SessionStoreError::Parse { .. } | SessionStoreError::StoreTooLarge { .. } => {
-            ErrorClassification::Unprocessable
-        }
+        SessionStoreError::Parse { .. }
+        | SessionStoreError::StoreTooLarge { .. }
+        | SessionStoreError::SnapshotInconsistent { .. } => ErrorClassification::Unprocessable,
         SessionStoreError::Io { .. } | SessionStoreError::Sqlite { .. } => {
             ErrorClassification::Internal
         }

@@ -34,6 +34,18 @@ pub const MAX_TRANSCRIPT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Hard cap on the combined main-database + WAL size copied into a private snapshot (root ADR D6).
 pub const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Hard cap on list-metadata scanning of one JSONL session file: a head and a tail window of
+/// [`MAX_LIST_SCAN_WINDOW_BYTES`] each (root ADR D6). Identity columns come from the head,
+/// last activity from the tail; counts and usage spanning the unread middle are lower bounds.
+pub const MAX_LIST_SCAN_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Size of each head/tail window used when a session file exceeds [`MAX_LIST_SCAN_FILE_BYTES`].
+pub const MAX_LIST_SCAN_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Hard cap on total bytes scanned by one harness list query; files are scanned newest-mtime
+/// first and the remainder is dropped with the descriptor's `truncated` flag (root ADR D6).
+pub const MAX_LIST_SCAN_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Static metadata for one supported agent harness so higher layers stay data-driven.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HarnessDescriptor {
@@ -58,6 +70,10 @@ const KNOWN_HARNESSES: &[HarnessDescriptor] = &[
         display_name: "Pi Agent",
     },
 ];
+
+/// Boundary-test seam: Claude list scan with an explicit total byte budget. Production
+/// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub use claude::list_sessions_with_budget as claude_list_sessions_with_budget;
 
 /// Returns metadata for every harness supported by this crate.
 pub fn known_harnesses() -> &'static [HarnessDescriptor] {
@@ -108,6 +124,10 @@ pub enum SessionStoreError {
     /// The store exceeds a declared hard limit and is not read at all (root ADR D6).
     #[error("native session store at {path:?} exceeds the {limit_bytes}-byte read limit")]
     StoreTooLarge { path: PathBuf, limit_bytes: u64 },
+    /// The source changed while the snapshot copies were taken; the mixed-generation copy
+    /// is discarded rather than served (read_failed, retryable on the next query).
+    #[error("native session store at {path:?} changed during the snapshot copy")]
+    SnapshotInconsistent { path: PathBuf },
 }
 
 /// Picks the first human-typed line from a user message, skipping agent-injected XML context
@@ -169,6 +189,9 @@ pub struct NativeSessionSummary {
     pub branch_count: usize,
     /// Source file or database the summary was derived from.
     pub source_path: String,
+    /// True when the file exceeded the list-scan budget and only head/tail windows were read:
+    /// `message_count`, `usage` and `branch_count` are lower bounds, shown as "at least".
+    pub stats_truncated: bool,
 }
 
 /// A single part of a transcript entry; the kind decides how the UI renders it.
@@ -243,6 +266,18 @@ pub struct SessionListRead {
     pub truncated: bool,
 }
 
+/// Orders files by modification time, newest first, so a scan budget keeps the freshest files.
+pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
+    files.sort_by(|left, right| {
+        let modified = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        };
+        modified(right).cmp(&modified(left))
+    });
+}
+
 /// Sorts summaries newest-first and applies the per-harness list cap (root ADR D6).
 pub(crate) fn cap_list(mut sessions: Vec<NativeSessionSummary>) -> SessionListRead {
     sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
@@ -310,11 +345,21 @@ impl NativeSessionStore for NativeStore {
 
     /// Lists session summaries, reading only what is needed for list columns.
     fn list_sessions(&self) -> Result<SessionListRead> {
-        match self {
-            Self::Claude { root } => claude::list_sessions(root).map(cap_list),
-            Self::OpenCode { database } => opencode::list_sessions(database).map(cap_list),
-            Self::Pi { root } => pi::list_sessions(root).map(cap_list),
-        }
+        let read = match self {
+            Self::Claude { root } => claude::list_sessions(root)?,
+            Self::OpenCode { database } => {
+                opencode::list_sessions(database).map(|sessions| SessionListRead {
+                    sessions,
+                    truncated: false,
+                })?
+            }
+            Self::Pi { root } => pi::list_sessions(root)?,
+        };
+        let capped = cap_list(read.sessions);
+        Ok(SessionListRead {
+            sessions: capped.sessions,
+            truncated: capped.truncated || read.truncated,
+        })
     }
 
     /// Reads the transcript of one session, starting after `offset_entries` entries.

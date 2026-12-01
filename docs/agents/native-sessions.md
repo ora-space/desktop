@@ -51,10 +51,15 @@ binding history segments, including ids that were rotated away — matched again
 session id for the same harness. Directory shape is never used as evidence.
 
 - Ora-created sessions stay in the list with an **Ora** badge; they are not hidden.
-- They get **no resume command**: the backend refuses to render one (and refuses for every
-  session when ownership cannot be verified), and the reader shows a hint to continue in the
-  corresponding Ora session instead. Resuming such a session from a terminal would double-write
-  it against Ora.
+- They get **no resume command**: the backend refuses to render one, and the reader shows a
+  hint to continue in the corresponding Ora session instead. Resuming such a session from a
+  terminal would double-write it against Ora.
+- Ownership is keyed by the **full source-derived agent reference** (`official/ora-space.claude`,
+  `official/ora-space.opencode`); same-identifier plugins from other sources are different
+  plugins and never match. When the binding history cannot be fully read (missing, corrupted,
+  or truncated at its 8 MiB cap) or references an unregistered agent, unmatched sessions are
+  marked **ownership unverified** (`origin: "unknown"`, never "external") and every resume
+  command is refused until ownership is verifiable.
 
 ## Hard limits
 
@@ -64,6 +69,8 @@ without bound:
 | Resource                          | Limit                          | Degradation                                                            |
 | --------------------------------- | ------------------------------ | ---------------------------------------------------------------------- |
 | List rows per harness             | 2000, newest activity first    | Older rows dropped; descriptor `truncated: true`; sidebar notice       |
+| List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head, last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
+| Total list scan per harness query | 256 MiB, newest files first    | Remaining files dropped; descriptor `truncated: true`; sidebar notice  |
 | Bytes read per JSONL transcript   | 64 MiB tail window             | Window starts at the first complete line; response `truncated: true`; reader notice |
 | SQLite snapshot copy (main + WAL) | 256 MiB combined               | Nothing copied or opened; harness status `read_failed`                 |
 | Transcript entries per page       | 500 (default 200)              | Larger requests rejected                                               |
@@ -81,8 +88,9 @@ limits.
   `MarkdownDocument` (GFM + Shiki highlighting). Agent-injected XML context blocks
   (`<available_skills>`, `<system-reminder>`, etc.) collapse into an expandable chip above the
   prompt. Consecutive thinking and paired tool calls group into a collapsible activity timeline
-  with colored line diffs for file edits, terminal styling for shell commands, and clickable
-  inline previews for image attachments.
+  with colored line diffs for file edits and terminal styling for shell commands. Only images
+  embedded in the session record render (with click-to-preview); any other image source shows
+  a placeholder and is never requested, because the main WebView has no CSP.
 
 ## Resuming in the agent
 

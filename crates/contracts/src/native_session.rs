@@ -75,6 +75,9 @@ pub struct NativeSessionSummary {
     /// Number of branches in tree-structured stores (1 for linear transcripts).
     #[ts(type = "number")]
     pub branch_count: usize,
+    /// True when the list scan only read head/tail windows of an oversized file:
+    /// `messageCount`, `usage` and `branchCount` are lower bounds, shown as "at least".
+    pub stats_truncated: bool,
 }
 
 /// Requests the native session list. No fields: every store on this machine is scanned.
@@ -246,6 +249,7 @@ mod tests {
                     subagent_count: 0,
                     message_count: 2,
                     branch_count: 1,
+                    stats_truncated: false,
                 }],
                 harnesses: vec![NativeHarnessDescriptor {
                     id: "opencode".to_owned(),
@@ -274,6 +278,7 @@ mod tests {
                     "subagentCount": 0,
                     "messageCount": 2,
                     "branchCount": 1,
+                    "statsTruncated": false,
                 }],
                 "harnesses": [{
                     "id": "opencode",

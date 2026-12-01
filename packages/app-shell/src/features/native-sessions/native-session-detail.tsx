@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import { useTranslation } from "react-i18next";
+import type { UrlTransform } from "react-markdown";
 import type {
   NativeResumeShell,
   NativeSessionSummary,
@@ -25,6 +26,7 @@ import {
   IconGitBranch,
   IconHistory,
   IconLayoutSidebarLeftExpand,
+  IconPhotoOff,
   IconTerminal2,
 } from "@tabler/icons-react";
 import { DragRegion } from "../../components/drag-region";
@@ -150,6 +152,40 @@ function ImageThumbnail({
         className="max-h-48 max-w-xs object-contain"
       />
     </button>
+  );
+}
+
+/**
+ * Keeps embedded data: images and ordinary web/mail links intact for the image gate below;
+ * every other scheme (javascript:, file:, ...) is stripped before reaching any component.
+ */
+const nativeTranscriptUrlTransform: UrlTransform = (url) =>
+  /^(data:|https?:|mailto:)/i.test(url) ? url : "";
+
+/**
+ * Native transcripts are untrusted external history and the main WebView has no CSP:
+ * only embedded data: images render; any other source shows a placeholder without
+ * issuing a request (root ADR D4).
+ */
+function NativeTranscriptImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
+  const { t } = useTranslation();
+  if (typeof src === "string" && src.startsWith("data:")) {
+    return (
+      <img
+        src={src}
+        alt={alt ?? ""}
+        className="max-h-48 max-w-xs rounded-lg border border-border object-contain"
+      />
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/30 px-2 py-0.5 text-[11px] text-muted-foreground"
+      title={typeof src === "string" ? src : undefined}
+    >
+      <IconPhotoOff className="size-3.5" />
+      {t("nativeSessions.detail.externalImageBlocked")}
+    </span>
   );
 }
 
@@ -311,7 +347,12 @@ function TurnView({
             )}
             {body.length > 0 && (
               <div className="relative max-w-full rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-[13.5px] text-secondary-foreground">
-                <MarkdownDocument content={body} density="compact" />
+                <MarkdownDocument
+                  content={body}
+                  density="compact"
+                  components={{ img: NativeTranscriptImage }}
+                  urlTransform={nativeTranscriptUrlTransform}
+                />
               </div>
             )}
             {copyText && (
@@ -371,7 +412,11 @@ function TurnView({
           }
           return (
             <div key={index} className="min-w-0 text-[13.5px] leading-relaxed">
-              <MarkdownDocument content={segment.text} />
+              <MarkdownDocument
+                content={segment.text}
+                components={{ img: NativeTranscriptImage }}
+                urlTransform={nativeTranscriptUrlTransform}
+              />
             </div>
           );
         })}
@@ -543,8 +588,18 @@ export function NativeSessionDetail({
           )}
           {when && <span>· {when}</span>}
           {tokens > 0 && (
-            <span className="font-mono">
-              · {t("nativeSessions.tokens", { count: compactTokens(tokens) })}
+            <span
+              className="font-mono"
+              title={
+                session.statsTruncated
+                  ? t("nativeSessions.statsLowerBound")
+                  : undefined
+              }
+            >
+              ·{" "}
+              {t("nativeSessions.tokens", {
+                count: `${session.statsTruncated ? "≥" : ""}${compactTokens(tokens)}`,
+              })}
             </span>
           )}
           {cost && (
@@ -560,6 +615,7 @@ export function NativeSessionDetail({
               })}
             >
               <IconGitBranch className="size-3" />
+              {session.statsTruncated ? "≥" : ""}
               {t("nativeSessions.branches", { count: session.branchCount })}
             </span>
           )}

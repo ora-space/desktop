@@ -61,6 +61,7 @@ function makeSession(
     subagentCount: 0,
     messageCount: 4,
     branchCount: 1,
+    statsTruncated: false,
     ...overrides,
   };
 }
@@ -543,5 +544,56 @@ describe("native sessions formatting and layout", () => {
     expect(
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
+  });
+
+  it("never requests external markdown images when opening a transcript", async () => {
+    const { container } = renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "External image history" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [
+              {
+                kind: "text",
+                text: "See ![remote](https://example.com/a.png) and ![embedded](data:image/png;base64,AAAA)",
+              },
+            ],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("External image history")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("External image history"));
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(/external image not loaded/i).length,
+      ).toBeGreaterThan(0);
+    });
+    // The remote image became a placeholder; only the embedded data: image renders.
+    const images = container.querySelectorAll("img");
+    expect(images).toHaveLength(1);
+    expect(images[0]?.getAttribute("src")).toMatch(/^data:/);
   });
 });

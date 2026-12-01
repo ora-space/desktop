@@ -204,3 +204,167 @@ fn oversized_sqlite_snapshot_is_refused_without_touching_the_store() {
     names.sort();
     assert_eq!(names, vec!["opencode.db", "opencode.db-wal"]);
 }
+/// An oversized Claude session file is summarized from head/tail windows: identity from the
+/// head, last activity from the tail, and stats flagged as lower bounds. Lines fully outside
+/// both windows are not counted.
+#[test]
+fn oversized_claude_list_stats_use_head_and_tail_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let head = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "win",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "head question"}
+    });
+    let huge = |id: &str| {
+        serde_json::json!({
+            "type": "assistant", "sessionId": "win",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"id": id, "model": "m",
+                "content": [{"type": "text", "text": "z".repeat(10 * 1024 * 1024)}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+        })
+    };
+    let tail_assistant = serde_json::json!({
+        "type": "assistant", "sessionId": "win",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": {"id": "m_tail", "model": "m",
+            "content": [{"type": "text", "text": "tail answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 9}}
+    });
+    let tail_user = serde_json::json!({
+        "type": "user", "sessionId": "win",
+        "timestamp": "2026-01-01T00:00:03.000Z",
+        "message": {"role": "user", "content": "tail question"}
+    });
+    let mut body = String::new();
+    for line in [
+        head,
+        huge("m_huge1"),
+        huge("m_huge2"),
+        tail_assistant,
+        tail_user,
+    ] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(project.join("win.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert!(!read.truncated);
+    let summary = &read.sessions[0];
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "/tmp/proj");
+    assert_eq!(summary.first_prompt.as_deref(), Some("head question"));
+    assert_eq!(
+        summary.created_at.as_deref(),
+        Some("2026-01-01T00:00:00.000Z")
+    );
+    // Last activity comes from the tail window, not the head.
+    assert_eq!(
+        summary.updated_at.as_deref(),
+        Some("2026-01-01T00:00:03.000Z")
+    );
+    // Head pass reads the user line plus the first huge line (it crosses the head budget);
+    // the tail pass reads the two trailing lines. The second huge line sits outside both
+    // windows and is not counted: 4 messages, usage from m_huge1 + m_tail only.
+    assert_eq!(summary.message_count, 4);
+    assert_eq!(summary.usage.input_tokens, 8);
+    assert_eq!(summary.usage.output_tokens, 10);
+}
+
+/// An oversized Pi session file is summarized from head/tail windows with lower-bound stats.
+#[test]
+fn oversized_pi_list_stats_use_head_and_tail_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let id = "01a2270e-d805-77e5-9ab7-daa76c9cab00";
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": id,
+        "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "C:\\repo"
+    });
+    let huge = serde_json::json!({
+        "type": "message", "id": "huge", "parentId": null,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "z".repeat(10 * 1024 * 1024)}]}
+    });
+    let tail_user = serde_json::json!({
+        "type": "message", "id": "u1", "parentId": "huge",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "tail pi question"}]}
+    });
+    let tail_assistant = serde_json::json!({
+        "type": "message", "id": "a1", "parentId": "u1",
+        "timestamp": "2026-01-01T00:00:03.000Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "tail pi answer"}],
+            "usage": {"input": 5, "output": 6}}
+    });
+    let mut body = String::new();
+    for line in [header, huge, tail_user, tail_assistant] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl")),
+        body,
+    )
+    .unwrap();
+
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    let summary = &read.sessions[0];
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "C:\\repo");
+    assert_eq!(
+        summary.updated_at.as_deref(),
+        Some("2026-01-01T00:00:03.000Z")
+    );
+    // Branch leaves seen across the windows are a lower bound, never reported as exact.
+    assert!(summary.branch_count >= 1);
+}
+
+/// The total scan budget keeps the newest-mtime files and flags the dropped remainder.
+#[test]
+fn total_scan_budget_keeps_newest_files_and_flags_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let mut sizes = Vec::new();
+    for index in 0..3 {
+        let id = format!("b{index}");
+        write_claude_session(&project, &id, index as u32);
+        let path = project.join(format!("{id}.jsonl"));
+        // Distinct modification times: b2 newest, b0 oldest.
+        let modified =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60 * (3 - index as u64));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        sizes.push(fs::metadata(&path).unwrap().len());
+    }
+    // Budget covers exactly the two newest files (b2 + b1); b0 must be dropped.
+    let budget = sizes[2] + sizes[1];
+    let read = ora_session_store::claude_list_sessions_with_budget(root.path(), budget).unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 2);
+    assert!(read.sessions.iter().all(|s| s.native_session_id != "b0"));
+
+    // A budget covering everything drops nothing.
+    let full =
+        ora_session_store::claude_list_sessions_with_budget(root.path(), sizes.iter().sum::<u64>())
+            .unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.sessions.len(), 3);
+}

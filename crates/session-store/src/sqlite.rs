@@ -78,6 +78,16 @@ impl UntouchedConnection {
     /// The combined size is capped (root ADR D6): an oversized store is refused without
     /// copying or opening anything, so a huge live database can never stall the browser.
     fn open_snapshot(path: &Path, wal_path: &Path) -> Result<Self, SessionStoreError> {
+        Self::open_snapshot_with_hook(path, wal_path, || {})
+    }
+
+    /// Snapshot copy with a test hook between the two file copies, so the consistency guard
+    /// can be exercised against a source that changes mid-copy.
+    pub(super) fn open_snapshot_with_hook(
+        path: &Path,
+        wal_path: &Path,
+        between_copies: impl FnOnce(),
+    ) -> Result<Self, SessionStoreError> {
         let db_len = fs::metadata(path)
             .map_err(|source| SessionStoreError::Io {
                 path: path.to_path_buf(),
@@ -97,6 +107,10 @@ impl UntouchedConnection {
                 limit_bytes: MAX_SNAPSHOT_BYTES,
             });
         }
+        // The two copies are not atomic: an external checkpoint between them could mix
+        // generations. Fingerprint the source before and after (size + SQLite header change
+        // counter + WAL size) and refuse an inconsistent snapshot instead of serving it.
+        let before = snapshot_fingerprint(path, wal_path)?;
         let snapshot = tempfile::tempdir().map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
@@ -106,12 +120,19 @@ impl UntouchedConnection {
             path: path.to_path_buf(),
             source,
         })?;
+        between_copies();
         fs::copy(wal_path, snapshot.path().join("opencode.db-wal")).map_err(|source| {
             SessionStoreError::Io {
                 path: wal_path.to_path_buf(),
                 source,
             }
         })?;
+        let after = snapshot_fingerprint(path, wal_path)?;
+        if before != after {
+            return Err(SessionStoreError::SnapshotInconsistent {
+                path: path.to_path_buf(),
+            });
+        }
         let connection =
             Connection::open(&snapshot_db).map_err(|source| SessionStoreError::Sqlite {
                 path: snapshot_db.clone(),
@@ -130,6 +151,37 @@ impl UntouchedConnection {
     ) -> Result<T, SessionStoreError> {
         operation(&self.connection)
     }
+}
+
+/// Size and change-counter fingerprint of a live database plus its WAL, used to detect a
+/// source that changed while the snapshot copies were taken.
+fn snapshot_fingerprint(
+    path: &Path,
+    wal_path: &Path,
+) -> Result<(u64, u32, u64), SessionStoreError> {
+    use std::io::Read;
+    let mut header = [0u8; 100];
+    let mut file = fs::File::open(path).map_err(|source| SessionStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let db_len = file
+        .metadata()
+        .map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    // A short read just means a young database; the bytes read still fingerprint it.
+    let _ = file.read(&mut header);
+    let change_counter = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+    let wal_len = fs::metadata(wal_path)
+        .map_err(|source| SessionStoreError::Io {
+            path: wal_path.to_path_buf(),
+            source,
+        })?
+        .len();
+    Ok((db_len, change_counter, wal_len))
 }
 
 /// Reports whether a table exists, used to tell OpenCode 1.x and 2.x layouts apart.

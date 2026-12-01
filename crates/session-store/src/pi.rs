@@ -15,12 +15,10 @@ use serde_json::Value;
 
 use crate::json::{JsonlFile, parse_line};
 use crate::{
-    HARNESS_PI, NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, SessionStoreError, TranscriptRead, user_prompt_line,
+    HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, MAX_LIST_SCAN_WINDOW_BYTES,
+    NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry, NativeUsage,
+    SessionListRead, SessionStoreError, TranscriptRead, user_prompt_line,
 };
-
-/// Upper bound on lines scanned per file during listing so multi-megabyte sessions stay fast.
-const SUMMARY_SCAN_LIMIT: usize = 20_000;
 
 /// Minimal typed view of a Pi JSONL line used during list summarization.
 ///
@@ -160,9 +158,18 @@ struct EntryLink {
     timestamp: Option<String>,
 }
 
-/// Summarizes one Pi session file without constructing full transcript entries.
+/// Summarizes one Pi session file within the list-scan budget (root ADR D6).
+///
+/// Files up to [`MAX_LIST_SCAN_FILE_BYTES`] are scanned whole; larger files are read as a head
+/// window (identity columns) plus a tail window (last activity). Counts, usage and branch
+/// leaves accumulated across the windows are lower bounds, marked `stats_truncated`.
 fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
-    let mut file = JsonlFile::open(path)?;
+    let len = fs::metadata(path)
+        .map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
     let mut summary = NativeSessionSummary {
         harness: HARNESS_PI.to_owned(),
         native_session_id: id_from_filename(path).unwrap_or_default(),
@@ -177,14 +184,72 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
         message_count: 0,
         branch_count: 1,
         source_path: path.to_string_lossy().into_owned(),
+        stats_truncated: false,
     };
-    let mut line = String::new();
-    let mut scanned = 0usize;
     let mut entry_ids: HashSet<String> = HashSet::new();
     let mut parent_ids: HashSet<String> = HashSet::new();
+    let windowed = len > MAX_LIST_SCAN_FILE_BYTES;
+    if windowed {
+        let mut head = JsonlFile::open(path)?;
+        scan_window(
+            &mut head,
+            path,
+            &mut summary,
+            &mut entry_ids,
+            &mut parent_ids,
+            MAX_LIST_SCAN_WINDOW_BYTES,
+            /*identity*/ true,
+        )?;
+        let (mut tail, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
+        scan_window(
+            &mut tail,
+            path,
+            &mut summary,
+            &mut entry_ids,
+            &mut parent_ids,
+            u64::MAX,
+            /*identity*/ false,
+        )?;
+    } else {
+        let mut file = JsonlFile::open(path)?;
+        scan_window(
+            &mut file,
+            path,
+            &mut summary,
+            &mut entry_ids,
+            &mut parent_ids,
+            MAX_LIST_SCAN_FILE_BYTES,
+            /*identity*/ true,
+        )?;
+    }
+    summary.stats_truncated = windowed;
+    if summary.native_session_id.is_empty() && summary.created_at.is_none() {
+        return Ok(None);
+    }
+    let leaf_count = entry_ids
+        .iter()
+        .filter(|id| !parent_ids.contains(*id))
+        .count();
+    summary.branch_count = leaf_count.max(1);
+    Ok(Some(summary))
+}
 
-    while file.read_complete_line(path, &mut line)?.is_some() {
-        scanned += 1;
+/// Scans complete lines into the summary until `byte_budget` is consumed; identity columns
+/// are only read while `identity` is set. Entry/parent links accumulate across windows so a
+/// tail pass continues the head pass without double-counting ids.
+fn scan_window(
+    file: &mut JsonlFile,
+    path: &Path,
+    summary: &mut NativeSessionSummary,
+    entry_ids: &mut HashSet<String>,
+    parent_ids: &mut HashSet<String>,
+    byte_budget: u64,
+    identity: bool,
+) -> Result<(), SessionStoreError> {
+    let mut line = String::new();
+    let mut bytes = 0u64;
+    while let Some(read) = file.read_complete_line(path, &mut line)? {
+        bytes += read as u64;
         // Fast path: skip JSON deserialization entirely for rows that never affect title, prompt,
         // model, or usage (`toolResult`, `system`, `thinking_level_change`, `custom`, `context_edit`,
         // `label`, and subsequent `user` rows once `first_prompt` is known).
@@ -217,13 +282,13 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
                     summary.updated_at = Some(ts);
                 }
             }
-            if scanned >= SUMMARY_SCAN_LIMIT {
+            if bytes >= byte_budget {
                 break;
             }
             continue;
         }
         // Only the very first user message needs `content` parsed to extract `first_prompt`.
-        if summary.first_prompt.is_none() && line.contains("\"role\":\"user\"") {
+        if identity && summary.first_prompt.is_none() && line.contains("\"role\":\"user\"") {
             if let Some(Value::Object(record)) = parse_line(&line) {
                 if let Some(ts) = record.get("timestamp").and_then(Value::as_str) {
                     if summary.created_at.is_none() {
@@ -242,7 +307,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
                     summary.first_prompt = message_first_prompt(message.get("content"));
                 }
             }
-            if scanned >= SUMMARY_SCAN_LIMIT {
+            if bytes >= byte_budget {
                 break;
             }
             continue;
@@ -267,7 +332,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
             parent_ids.insert(parent);
         }
         match rec_type {
-            Some("session") => {
+            Some("session") if identity => {
                 if let Some(id) = record.id {
                     summary.native_session_id = id;
                 }
@@ -275,7 +340,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
                     summary.cwd = cwd;
                 }
             }
-            Some("session_info") => {
+            Some("session_info") if identity => {
                 if let Some(name) = record
                     .name
                     .as_deref()
@@ -316,20 +381,12 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
             }
             _ => {}
         }
-        if scanned >= SUMMARY_SCAN_LIMIT {
+        if bytes >= byte_budget {
             break;
         }
     }
 
-    if summary.native_session_id.is_empty() && summary.created_at.is_none() {
-        return Ok(None);
-    }
-    let leaf_count = entry_ids
-        .iter()
-        .filter(|id| !parent_ids.contains(*id))
-        .count();
-    summary.branch_count = leaf_count.max(1);
-    Ok(Some(summary))
+    Ok(())
 }
 
 /// Accumulates typed Pi usage counters into `total` without constructing intermediate JSON values.
@@ -369,52 +426,42 @@ fn message_first_prompt(content: Option<&Value>) -> Option<String> {
     }
 }
 
-/// Summarizes every Pi session under `root`, fanning out across worker threads when many files
-/// exist so hundreds of local transcripts stay sub-second even in debug builds.
-pub(super) fn list_sessions(root: &Path) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
-    let files = session_files(root)?;
-    if files.len() < 16 {
-        let mut summaries = Vec::with_capacity(files.len());
-        for path in &files {
-            if let Some(summary) = summarize(path)? {
-                summaries.push(summary);
-            }
-        }
-        summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-        return Ok(summaries);
-    }
+/// Summarizes Pi sessions under `root` within the total scan budget, newest-mtime first.
+pub(super) fn list_sessions(root: &Path) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget(root, MAX_LIST_SCAN_TOTAL_BYTES)
+}
 
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 6))
-        .unwrap_or(4);
-    let chunk_size = files.len().div_ceil(workers);
-    let mut summaries = Vec::with_capacity(files.len());
-    std::thread::scope(|scope| -> Result<(), SessionStoreError> {
-        let handles: Vec<_> = files
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(
-                    move || -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
-                        let mut local = Vec::with_capacity(chunk.len());
-                        for path in chunk {
-                            if let Some(summary) = summarize(path)? {
-                                local.push(summary);
-                            }
-                        }
-                        Ok(local)
-                    },
-                )
-            })
-            .collect();
-        for handle in handles {
-            if let Ok(result) = handle.join() {
-                summaries.extend(result?);
-            }
+/// Scans files newest-mtime first until the total byte budget is exhausted; remaining files
+/// are dropped and the read is flagged truncated (root ADR D6). Each file's own scan stays
+/// within the head/tail windows, so a bounded budget keeps the list responsive. Public for
+/// boundary tests; production callers use [`list_sessions`] with [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub fn list_sessions_with_budget(
+    root: &Path,
+    total_budget: u64,
+) -> Result<SessionListRead, SessionStoreError> {
+    let mut files = session_files(root)?;
+    crate::sort_by_mtime_desc(&mut files);
+    let mut summaries = Vec::new();
+    let mut spent = 0u64;
+    let mut truncated = false;
+    for path in files {
+        let charge = fs::metadata(&path)
+            .map(|meta| meta.len().min(MAX_LIST_SCAN_FILE_BYTES))
+            .unwrap_or(0);
+        if spent.saturating_add(charge) > total_budget {
+            truncated = true;
+            break;
         }
-        Ok(())
-    })?;
+        spent += charge;
+        if let Some(summary) = summarize(&path)? {
+            summaries.push(summary);
+        }
+    }
     summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-    Ok(summaries)
+    Ok(SessionListRead {
+        sessions: summaries,
+        truncated,
+    })
 }
 
 /// One parsed tree node kept while reconstructing the active branch of a Pi session.
@@ -792,7 +839,7 @@ mod tests {
         ];
         std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
 
-        let listed = list_sessions(dir.path()).unwrap();
+        let listed = list_sessions(dir.path()).unwrap().sessions;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].harness, HARNESS_PI);
         assert_eq!(listed[0].title.as_deref(), Some("Inspect circus"));

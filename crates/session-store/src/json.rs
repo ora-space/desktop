@@ -32,6 +32,15 @@ impl JsonlFile {
     /// [`MAX_TRANSCRIPT_FILE_BYTES`] are read as a tail window starting at the first complete
     /// line inside the window. Returns whether older bytes were dropped.
     pub(super) fn open_capped(path: &Path) -> Result<(Self, bool), SessionStoreError> {
+        Self::open_tail(path, MAX_TRANSCRIPT_FILE_BYTES)
+    }
+
+    /// Opens `path` as a tail window of at most `window_bytes`, starting at the first complete
+    /// line inside the window; smaller files are opened whole. Returns whether bytes were dropped.
+    pub(super) fn open_tail(
+        path: &Path,
+        window_bytes: u64,
+    ) -> Result<(Self, bool), SessionStoreError> {
         let mut file = File::open(path).map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
@@ -43,7 +52,7 @@ impl JsonlFile {
                 source,
             })?
             .len();
-        if len <= MAX_TRANSCRIPT_FILE_BYTES {
+        if len <= window_bytes {
             return Ok((
                 Self {
                     reader: BufReader::new(file),
@@ -51,7 +60,7 @@ impl JsonlFile {
                 false,
             ));
         }
-        file.seek(SeekFrom::Start(len - MAX_TRANSCRIPT_FILE_BYTES))
+        file.seek(SeekFrom::Start(len - window_bytes))
             .map_err(|source| SessionStoreError::Io {
                 path: path.to_path_buf(),
                 source,
