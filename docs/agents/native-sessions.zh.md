@@ -2,27 +2,48 @@
 
 [English](native-sessions.md) | 中文
 
-Ora 可以集中展示 Claude Code、OpenCode、Pi Agent 与 CodeAgentCLI 在本机留下的全部对话，包括从未在 Ora 里启动过的。这个视图保持只读：Ora 不写入 Agent 的文件，不为读取而启动 Agent 进程，也不把原生会话收编为 Ora 会话。用户可以格式化阅读完整对话，并一键复制在原 Agent CLI 里继续对话的命令。
+Ora 可以集中展示 Claude Code、OpenCode 与 Pi Agent 在本机留下的全部对话，包括从未在 Ora 里启动过的。这个视图保持只读：Ora 不写入 Agent 的文件，不为读取而启动 Agent 进程，也不把原生会话收编为 Ora 会话。用户可以格式化阅读完整对话，并一键复制在原 Agent CLI 里继续对话的命令——由 Ora 自己创建的会话除外（见下文）。
 
-它与[会话历史](session-history.zh.md)不同：后者是 Ora 自己记录的对话。原生会话以 `(harness, nativeSessionId)` 标识；其中 `harness` 采用开放稳定字符串 ID（`"claude_code"`、`"opencode"`、`"pi"`、`"codeagentcli"` 及未来的 `"codex"` 等），并由后端返回动态描述符清单，新增 Agent 时前端筛选器无需硬编码改动。
+首批只纳入已在真机验证过的三个 Agent。CodeAgentCLI 暂未纳入：其存储布局与恢复命令还需在装有该 CLI 的机器上核实，核实后按同一开放契约加入，前端无需改动。
+
+它与[会话历史](session-history.zh.md)不同：后者是 Ora 自己记录的对话。原生会话以 `(harness, nativeSessionId)` 标识；其中 `harness` 采用开放稳定字符串 ID（`"claude_code"`、`"opencode"`、`"pi"` 及未来的 `"codex"` 等），并由后端返回动态描述符清单，新增 Agent 时前端筛选器无需硬编码改动。
 
 ## 数据从哪里来
 
 每个 Agent 拥有自己的存储，Ora 按与各自 CLI 一致的优先级解析：
 
-| Agent        | 位置                                                                                                     | 格式                                                                                                                                |
-| ------------ | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code  | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录                                                     |
-| OpenCode     | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message`                                           |
-| Pi Agent     | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数                                                    |
-| CodeAgentCLI | `$CODEAGENT3_CONFIG_DIR`，否则 `~/.cac`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`              | 只追加 JSONL（`uuid`/`parentUuid`）；区分 `isUserPrompt` 与 `toolUseResult`、混合时区统一归一为 UTC、按 `message.id` 归并流式分片行 |
+| Agent       | 位置                                                                                                     | 格式                                                                             |
+| ----------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录 |
+| OpenCode    | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message` |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数 |
 
-存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`），供侧栏下拉筛选器动态渲染。
+存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、本次返回的会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`，以及截断标记 `truncated`），供侧栏下拉筛选器动态渲染。
 
 ## 不打扰 Agent 的读取方式
 
-- **Claude Code、Pi Agent 与 CodeAgentCLI JSONL** 逐行读取，跳过末尾尚未写完的半行。
+- **Claude Code 与 Pi Agent JSONL** 逐行读取，跳过末尾尚未写完的半行。
 - **OpenCode SQLite** 以 `immutable=1` 打开，不取锁、不生成 `-shm`；存在非空 WAL 时将库与 WAL 拷贝到私有快照目录读取，读完即删。
+
+## Ora 自己创建的会话
+
+Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，Ora 会话里创建的原生会话与终端会话写进同一存储。浏览器用 Ora 的绑定事实区分两者：每个 Ora 会话的当前绑定加上绑定历史段（含轮换后被替换的旧 id），按同一 harness 与原生会话 id 匹配；绝不以工作目录形状作为归属依据。
+
+- Ora 创建的会话保留在列表中并显示 **Ora** 徽章，不隐藏。
+- 它们**没有恢复命令**：后端拒绝为其生成（归属无法核验时对所有会话一律拒绝），阅读器改为提示到对应 Ora 会话中继续。在终端里恢复这类会话会与 Ora 双写同一会话。
+
+## 资源硬上限
+
+浏览本机历史有界；超限按声明的方式显式降级，而不是无界读取：
+
+| 资源                     | 上限                    | 降级方式                                             |
+| ------------------------ | ----------------------- | ---------------------------------------------------- |
+| 单 harness 列表条数      | 2000 条，按最近活动倒序 | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示     |
+| 单个 JSONL 转录读取字节  | 64 MiB 末尾窗口         | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示 |
+| SQLite 快照复制（主库+WAL） | 合计 256 MiB         | 不复制、不打开；该 harness 状态 `read_failed`        |
+| 单页转录条数             | 500 条（默认 200）      | 超限请求直接拒绝                                     |
+
+完整历史始终归外部 Agent 所有；超出上限的部分请用其原生 CLI 查阅。
 
 ## 界面与格式化呈现
 
@@ -31,10 +52,10 @@ Ora 可以集中展示 Claude Code、OpenCode、Pi Agent 与 CodeAgentCLI 在本
 
 ## 在原 Agent 里继续
 
-继续会话命令由后端按目标 Shell 转义组装：`claude --resume <id>`、`opencode --session <id>`、`pi --session <id>` 或 `cac --resume <id>`，前置工作目录切换。顶栏主按钮一键复制当前系统 Shell 命令，旁侧下拉可预览完整命令并在 PowerShell 与 Bash/Zsh 间切换。
+对非 Ora 创建的会话，继续会话命令由后端按目标 Shell 转义组装：`claude --resume <id>`、`opencode --session <id>` 或 `pi --session <id>`，前置工作目录切换。顶栏主按钮一键复制当前系统 Shell 命令，旁侧下拉可预览完整命令并在 PowerShell 与 Bash/Zsh 间切换。
 
 ## 范围
 
 只读。Ora 不删除、重命名或修改原生会话，不在 Ora 内部接续，也不做跨 Agent 接续转换。
 
-实现：[`ora-session-store`](../../crates/session-store/README.md) 读取存储；`crates/backend/src/native_session.rs` 映射至 `crates/contracts/src/native_session.rs`；`packages/app-shell` 的 `native-sessions` 功能提供侧栏列表与详情阅读器。
+实现：[`ora-session-store`](../../crates/session-store/README.md) 读取存储；`crates/backend/src/native_session.rs` 映射至 `crates/contracts/src/native_session.rs` 并从会话仓库证明归属；`packages/app-shell` 的 `native-sessions` 功能提供侧栏列表与详情阅读器。
