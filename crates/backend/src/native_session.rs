@@ -396,18 +396,6 @@ mod tests {
             pi.command,
             "Set-Location -LiteralPath 'D:/project/circus'; pi --session 01a2270e-d805-77e5-9ab7-daa76c9cab00"
         );
-
-        let cac = resume_command(GetNativeResumeCommandRequest {
-            harness: "codeagentcli".to_owned(),
-            native_session_id: "93a504a8-3790-48bd-9628-f46ca840d55a".to_owned(),
-            cwd: "C:\\Users\\w00576782".to_owned(),
-            shell: NativeResumeShell::PowerShell,
-        })
-        .expect("codeagentcli command");
-        assert_eq!(
-            cac.command,
-            "Set-Location -LiteralPath 'C:/Users/w00576782'; cac --resume 93a504a8-3790-48bd-9628-f46ca840d55a"
-        );
     }
 
     /// A single quote in a path is escaped per shell instead of ending the quoted string.

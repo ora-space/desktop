@@ -10,8 +10,7 @@
 use std::path::Path;
 
 use ora_session_store::{
-    HARNESS_CLAUDE_CODE, HARNESS_CODEAGENTCLI, HARNESS_PI, NativePart, NativeSessionStore,
-    NativeUsage, SessionOrigin,
+    HARNESS_CLAUDE_CODE, HARNESS_PI, NativePart, NativeSessionStore, NativeUsage, SessionOrigin,
 };
 use pretty_assertions::assert_eq;
 use rusqlite::Connection;
@@ -332,57 +331,4 @@ fn pi_v3_golden_records_list_and_render() {
             is_error: false,
         }]
     );
-}
-
-// ---------------------------------------------------------------------------
-// CodeAgentCLI JSONL — append-only event stream under $CODEAGENT3_CONFIG_DIR/projects/<enc>/
-// ---------------------------------------------------------------------------
-
-#[test]
-fn codeagentcli_golden_records_list_and_render() {
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("C--Users-w00576782");
-    std::fs::create_dir_all(&project).unwrap();
-    let id = "93a504a8-3790-48bd-9628-f46ca840d55a";
-    let lines = [
-        r#"{"type":"system","subtype":"init","uuid":"u0","parentUuid":null,"sessionId":"93a504a8-3790-48bd-9628-f46ca840d55a","cwd":"C:\\Users\\w00576782","timestamp":"2026-11-30T15:21:01.305+08:00","version":"1.2615.02.05"}"#,
-        r#"{"type":"user","uuid":"u1","parentUuid":"u0","sessionId":"93a504a8-3790-48bd-9628-f46ca840d55a","cwd":"C:\\Users\\w00576782","timestamp":"2026-11-30T15:21:02.000+08:00","isUserPrompt":true,"promptId":"p1","message":{"role":"user","content":"检查会话日志路径","model":{"modelID":"AI_Coding_DeepSeek_Auto","providerID":"openai"}}}"#,
-        r#"{"type":"assistant","uuid":"u2","parentUuid":"u1","sessionId":"93a504a8-3790-48bd-9628-f46ca840d55a","timestamp":"2026-11-30T07:21:25.779Z","_cac_providerId":"w3","_cac_modelId":"AI_Coding_DeepSeek_Auto","message":{"id":"msg_1796023282989","role":"assistant","content":[{"type":"thinking","thinking":"Checking .cac layout","signature":"s"}],"model":"AI_Coding_DeepSeek_Auto","stop_reason":null,"usage":{"input_tokens":120,"output_tokens":30}}}"#,
-        r#"{"type":"assistant","uuid":"u3","parentUuid":"u2","sessionId":"93a504a8-3790-48bd-9628-f46ca840d55a","timestamp":"2026-11-30T07:21:26.000Z","_cac_providerId":"w3","_cac_modelId":"AI_Coding_DeepSeek_Auto","message":{"id":"msg_1796023282989","role":"assistant","content":[{"type":"tool_use","id":"chatcmpl-tool-1","name":"Read","input":{"file_path":"~/.cac/history.jsonl"}}],"model":"AI_Coding_DeepSeek_Auto","stop_reason":"tool_use","usage":{"input_tokens":120,"output_tokens":30}}}"#,
-        r#"{"type":"user","uuid":"u4","parentUuid":"u3","sessionId":"93a504a8-3790-48bd-9628-f46ca840d55a","timestamp":"2026-11-30T15:21:27.000+08:00","toolUseResult":{"bytes":64},"sourceToolAssistantUUID":"u3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"chatcmpl-tool-1","content":"ok"}]}}"#,
-        r#"{"type":"ai-title","aiTitle":"CodeAgent 会话路径","sessionId":"93a504a8-3790-48bd-9628-f46ca840d55a"}"#,
-        r#"{"type":"queue-operation","uuid":"u5","parentUuid":"u4","timestamp":"2026-11-30T15:21:28.000+08:00"}"#,
-    ];
-    std::fs::write(
-        project.join(format!("{id}.jsonl")),
-        format!("{}\n", lines.join("\n")),
-    )
-    .unwrap();
-
-    let store = ora_session_store::NativeStore::CodeAgentCli {
-        root: root.path().to_path_buf(),
-    };
-    let sessions = store.list_sessions().unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].harness, HARNESS_CODEAGENTCLI);
-    assert_eq!(sessions[0].cwd, "C:\\Users\\w00576782");
-    assert_eq!(sessions[0].title.as_deref(), Some("CodeAgent 会话路径"));
-    assert_eq!(
-        sessions[0].first_prompt.as_deref(),
-        Some("检查会话日志路径")
-    );
-    assert_eq!(
-        sessions[0].model.as_deref(),
-        Some("AI_Coding_DeepSeek_Auto")
-    );
-    assert_eq!(sessions[0].usage.input_tokens, 120);
-    assert_eq!(sessions[0].message_count, 2);
-
-    let read = store.read_transcript(id, 0, 50).unwrap();
-    assert_eq!(read.transcript.entries.len(), 3);
-    assert_eq!(read.transcript.entries[0].role, "user");
-    assert_eq!(read.transcript.entries[1].role, "assistant");
-    assert_eq!(read.transcript.entries[1].parts.len(), 2);
-    assert_eq!(read.transcript.entries[2].role, "tool");
-    assert_eq!(read.transcript.skipped_entries, 3);
 }

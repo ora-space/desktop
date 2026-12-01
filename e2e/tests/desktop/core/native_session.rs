@@ -15,7 +15,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CLAUDE_SESSION_ID: &str = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
 const OPENCODE_SESSION_ID: &str = "ses_e2efixture01";
 const PI_SESSION_ID: &str = "01a2270e-d805-77e5-9ab7-daa76c9cab00";
-const CODEAGENT_SESSION_ID: &str = "93a504a8-3790-48bd-9628-f46ca840d55a";
 /// Epoch milliseconds for 2026-09-21T18:13:20Z, the fixture's base time.
 const OC_T0: i64 = 1_790_000_000_000;
 
@@ -150,47 +149,12 @@ fn write_pi_store(pi_sessions: &Path) -> io::Result<()> {
     )
 }
 
-/// Writes a CodeAgentCLI JSONL session under `<cac>/projects/C--Users-w00576782/`.
-fn write_codeagent_store(config_dir: &Path) -> io::Result<()> {
-    let project = config_dir.join("projects").join("C--Users-w00576782");
-    fs::create_dir_all(&project)?;
-    let lines = [
-        serde_json::json!({
-            "type": "system", "subtype": "init", "uuid": "c0", "parentUuid": null,
-            "sessionId": CODEAGENT_SESSION_ID, "cwd": "C:\\Users\\w00576782",
-            "timestamp": "2026-11-30T15:21:01.000+08:00", "version": "1.2615.02.05"
-        }),
-        serde_json::json!({
-            "type": "user", "uuid": "c1", "parentUuid": "c0",
-            "sessionId": CODEAGENT_SESSION_ID, "cwd": "C:\\Users\\w00576782",
-            "timestamp": "2026-11-30T15:21:02.000+08:00", "isUserPrompt": true,
-            "message": {"role": "user", "content": "Inspect CodeAgentCLI"}
-        }),
-        serde_json::json!({
-            "type": "assistant", "uuid": "c2", "parentUuid": "c1",
-            "sessionId": CODEAGENT_SESSION_ID, "timestamp": "2026-11-30T07:21:05.000Z",
-            "_cac_modelId": "AI_Coding_DeepSeek_Auto",
-            "message": {
-                "id": "msg_cac_1", "role": "assistant", "model": "AI_Coding_DeepSeek_Auto",
-                "content": [{"type": "text", "text": "CodeAgentCLI ready"}],
-                "usage": {"input_tokens": 80, "output_tokens": 15}
-            }
-        }),
-    ];
-    let mut body = String::new();
-    for line in lines {
-        body.push_str(&line.to_string());
-        body.push('\n');
-    }
-    fs::write(project.join(format!("{CODEAGENT_SESSION_ID}.jsonl")), body)
-}
-
 /// Quotes a string as a single-quoted SQL literal.
 fn sql_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Returns the fixture environment that points all four agents at directories under `root`.
+/// Returns the fixture environment that points all three agents at directories under `root`.
 fn fixture_env(root: &Path) -> Vec<(String, OsString)> {
     vec![
         (
@@ -204,10 +168,6 @@ fn fixture_env(root: &Path) -> Vec<(String, OsString)> {
         (
             "PI_CODING_AGENT_SESSION_DIR".to_string(),
             root.join("pi-sessions").as_os_str().to_os_string(),
-        ),
-        (
-            "CODEAGENT3_CONFIG_DIR".to_string(),
-            root.join("cac").as_os_str().to_os_string(),
         ),
     ]
 }
@@ -229,7 +189,7 @@ fn open_native_backend(
     Ok((backend, sessions))
 }
 
-/// Lists native sessions across Claude Code, OpenCode, Pi Agent, and CodeAgentCLI.
+/// Lists native sessions across Claude Code, OpenCode, and Pi Agent.
 #[test]
 fn backend_lists_sessions_from_all_native_stores() -> TestResult {
     run_case(async {
@@ -237,11 +197,10 @@ fn backend_lists_sessions_from_all_native_stores() -> TestResult {
         write_claude_store(&setup.root().join("claude"))?;
         write_opencode_store(&setup.root().join("data"))?;
         write_pi_store(&setup.root().join("pi-sessions"))?;
-        write_codeagent_store(&setup.root().join("cac"))?;
         let (_backend, sessions) = open_native_backend(&setup)?;
         let response = sessions.list(ListNativeSessionsRequest {}).await?;
 
-        assert_eq!(response.sessions.len(), 4);
+        assert_eq!(response.sessions.len(), 3);
         let statuses: Vec<(&str, usize, &str)> = response
             .harnesses
             .iter()
@@ -253,23 +212,22 @@ fn backend_lists_sessions_from_all_native_stores() -> TestResult {
                 ("claude_code", 1, "available"),
                 ("opencode", 1, "available"),
                 ("pi", 1, "available"),
-                ("codeagentcli", 1, "available"),
             ]
         );
-        // Newest first: CodeAgentCLI (11-30) > Pi (11-29) > Claude (11-20) > OpenCode (09-21).
+        // Newest first: Pi (11-29) > Claude (11-20) > OpenCode (09-21).
         assert_eq!(
             response
                 .sessions
                 .iter()
                 .map(|s| s.harness.as_str())
                 .collect::<Vec<_>>(),
-            vec!["codeagentcli", "pi", "claude_code", "opencode"]
+            vec!["pi", "claude_code", "opencode"]
         );
         Ok(())
     })
 }
 
-/// Reads transcript pages and renders the resume command across agents including CodeAgentCLI.
+/// Reads transcript pages and renders the resume command across agents.
 #[test]
 fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
     run_case(async {
@@ -277,7 +235,6 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
         write_claude_store(&setup.root().join("claude"))?;
         write_opencode_store(&setup.root().join("data"))?;
         write_pi_store(&setup.root().join("pi-sessions"))?;
-        write_codeagent_store(&setup.root().join("cac"))?;
         let (_backend, sessions) = open_native_backend(&setup)?;
 
         let claude_page = sessions
@@ -300,31 +257,15 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
             .await?;
         assert_eq!(pi_page.entries.len(), 2);
 
-        let cac_page = sessions
-            .get_transcript(GetNativeTranscriptRequest {
-                harness: "codeagentcli".to_owned(),
-                native_session_id: CODEAGENT_SESSION_ID.to_owned(),
-                offset_entries: 0,
-                max_entries: 50,
-            })
-            .await?;
-        assert_eq!(cac_page.entries.len(), 2);
-        let [NativePart::Text { text }] = cac_page.entries[1].parts.as_slice() else {
-            return Err("CodeAgentCLI assistant part is not text".into());
-        };
-        assert_eq!(text, "CodeAgentCLI ready");
-
         let resume = sessions.resume_command(GetNativeResumeCommandRequest {
-            harness: "codeagentcli".to_owned(),
-            native_session_id: CODEAGENT_SESSION_ID.to_owned(),
-            cwd: "C:\\Users\\w00576782".to_owned(),
+            harness: "pi".to_owned(),
+            native_session_id: PI_SESSION_ID.to_owned(),
+            cwd: "D:\\circus".to_owned(),
             shell: NativeResumeShell::PowerShell,
         })?;
         assert_eq!(
             resume.command,
-            format!(
-                "Set-Location -LiteralPath 'C:/Users/w00576782'; cac --resume {CODEAGENT_SESSION_ID}"
-            )
+            format!("Set-Location -LiteralPath 'D:/circus'; pi --session {PI_SESSION_ID}")
         );
         Ok(())
     })
@@ -349,7 +290,6 @@ fn backend_reports_agents_without_stores_as_not_installed() -> TestResult {
                 ("claude_code", "not_installed"),
                 ("opencode", "not_installed"),
                 ("pi", "not_installed"),
-                ("codeagentcli", "not_installed"),
             ]
         );
         Ok(())
