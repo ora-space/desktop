@@ -310,15 +310,17 @@ async fn rejects_an_https_redirect_to_http_before_contacting_the_target() {
     );
 }
 
-/// The settings command reports both plain proxy and CONNECT challenges as authentication errors.
+/// Reports plain proxy and CONNECT challenges, including CONNECT without saved credentials.
 #[tokio::test]
 async fn check_reports_proxy_authentication_failures() {
     use pretty_assertions::assert_eq;
 
-    for (version, scheme) in [
-        ("HTTP/1.1", "http"),
-        ("HTTP/1.0", "https"),
-        ("HTTP/1.1", "https"),
+    let credentials = Some(("fixture-user", "fixture-password"));
+    for (version, scheme, credentials) in [
+        ("HTTP/1.1", "http", credentials),
+        ("HTTP/1.0", "https", credentials),
+        ("HTTP/1.1", "https", credentials),
+        ("HTTP/1.1", "https", None),
     ] {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -331,8 +333,8 @@ async fn check_reports_proxy_authentication_failures() {
             manual: Some(NetworkProxySettings {
                 host: "127.0.0.1".to_owned(),
                 port: proxy.local_addr().unwrap().port(),
-                username: Some("fixture-user".to_owned()),
-                password: Some("fixture-password".to_owned()),
+                username: credentials.map(|(username, _)| username.to_owned()),
+                password: credentials.map(|(_, password)| password.to_owned()),
             }),
         };
         let challenge = async {
@@ -370,11 +372,13 @@ async fn check_reports_proxy_authentication_failures() {
             format!("CONNECT {authority} ")
         };
         assert!(request.starts_with(&expected_request), "{request}");
-        let basic = format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode("fixture-user:fixture-password")
-        );
-        assert_eq!(authorization, Some(basic));
+        let expected_authorization = credentials.map(|(username, password)| {
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
+            )
+        });
+        assert_eq!(authorization, expected_authorization);
         assert!(
             tokio::time::timeout(Duration::from_millis(100), async {
                 tokio::select! {
