@@ -37,6 +37,10 @@ use tempfile::tempdir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
+#[cfg(target_os = "linux")]
+#[path = "plugin_marketplace/source_proxy.rs"]
+mod source_proxy;
+
 const SOURCE_URL: &str = "https://github.com/ora-space/marketplace";
 const AGENT_IDENTIFIER: &str = "ora-space.demo-tools";
 const AGENT_ID: &str = "official/ora-space.demo-tools";

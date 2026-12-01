@@ -3947,11 +3947,14 @@ dependencies = [
  "ora-plugin-registry",
  "ora-utils",
  "pretty_assertions",
+ "rcgen",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "zip 2.4.2",
 ]
 

@@ -964,4 +964,55 @@ mod proxy_tests {
             UpdateError::Proxy(HostProxyError::Authentication)
         ));
     }
+
+    /// The actual updater download reports a terminal 407 and never contacts the package origin directly.
+    #[tokio::test]
+    async fn updater_package_407_never_contacts_direct_origin() {
+        // Use the host's local routed IP so the package is eligible for proxy selection.
+        let route = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        route.connect("192.0.2.1:9").unwrap();
+        let ip = route.local_addr().unwrap().ip();
+        assert!(!ip.is_loopback());
+        let origin = TcpListener::bind((ip, 0)).await.unwrap();
+        let address = origin.local_addr().unwrap();
+        let _ = tokio::try_join!(tokio::net::TcpStream::connect(address), origin.accept()).unwrap();
+
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
+        let package_url = format!("https://{address}/update.zip");
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let policy = HostProxy::manual(
+            format!("http://{}", proxy.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let challenge = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (manifest_request, proxy_request, published) =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    proxy_exchange(manifest, updater_manifest_response(&package_url)),
+                    proxy_exchange(proxy, challenge.to_owned()),
+                    published_proxy_statuses(&manifest_url, policy),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(manifest_request.starts_with("GET /update.json "));
+        assert!(proxy_request.starts_with(&format!("CONNECT {address} ")));
+        assert_eq!(
+            published.last(),
+            Some(&DesktopUpdateStatus::Failed {
+                operation: FailedOperation::Check,
+                message: format!(
+                    "update request failed at {package_url}: proxy authentication failed (HTTP 407)"
+                ),
+            }),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), origin.accept())
+                .await
+                .is_err(),
+            "the package origin was contacted directly after 407",
+        );
+    }
 }
