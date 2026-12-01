@@ -3770,6 +3770,7 @@ dependencies = [
  "ora-process",
  "ora-runtime-settings",
  "ora-scheduler",
+ "ora-session-store",
  "ora-skill-package",
  "ora-test-support",
  "ora-user-config",
@@ -4335,6 +4336,21 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "ora-session-store"
+version = "0.0.0"
+dependencies = [
+ "pretty_assertions",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "time",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
