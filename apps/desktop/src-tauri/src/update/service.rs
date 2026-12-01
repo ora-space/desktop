@@ -838,6 +838,7 @@ mod proxy_tests {
             if reader.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
                 break;
             }
+            request.push_str(&header);
         }
         socket.write_all(response.as_bytes()).await.unwrap();
         request
@@ -965,7 +966,7 @@ mod proxy_tests {
         ));
     }
 
-    /// The actual updater download reports a terminal 407 and never contacts the package origin directly.
+    /// The package download stops at a multi-scheme 407 without authenticating or going direct.
     #[tokio::test]
     async fn updater_package_407_never_contacts_direct_origin() {
         // Use the host's local routed IP so the package is eligible for proxy selection.
@@ -986,12 +987,14 @@ mod proxy_tests {
                 .parse()
                 .unwrap(),
         );
-        let challenge = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let (manifest_request, proxy_request, published) =
             tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     proxy_exchange(manifest, updater_manifest_response(&package_url)),
-                    proxy_exchange(proxy, challenge.to_owned()),
+                    async {
+                        let (socket, _) = proxy.accept().await.unwrap();
+                        reply_to_request(socket, PROXY_AUTH_CHALLENGE).await
+                    },
                     published_proxy_statuses(&manifest_url, policy),
                 )
             })
@@ -999,6 +1002,13 @@ mod proxy_tests {
             .unwrap();
         assert!(manifest_request.starts_with("GET /update.json "));
         assert!(proxy_request.starts_with(&format!("CONNECT {address} ")));
+        assert!(
+            !proxy_request.lines().skip(1).any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
+            }),
+            "the unconfigured client must send the first CONNECT without proxy authorization"
+        );
         assert_eq!(
             published.last(),
             Some(&DesktopUpdateStatus::Failed {
@@ -1008,11 +1018,13 @@ mod proxy_tests {
                 ),
             }),
         );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(150), origin.accept())
-                .await
-                .is_err(),
-            "the package origin was contacted directly after 407",
-        );
+        let unexpected_request = tokio::time::timeout(Duration::from_millis(150), async {
+            tokio::select! {
+                _ = proxy.accept() => "the proxy received an authentication retry",
+                _ = origin.accept() => "the package origin was contacted directly after 407",
+            }
+        })
+        .await;
+        assert!(unexpected_request.is_err(), "{unexpected_request:?}");
     }
 }
