@@ -1,25 +1,35 @@
+use std::future::Future;
 use std::net::{IpAddr, UdpSocket};
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use ora_contracts::{InstallOutcome, MarketplaceS3CredentialsUpdate};
 use ora_contracts::{
-    InstallOutcome, InstallPluginRequest, MarketplaceArtifactRetrievalUpdate,
-    MarketplaceS3CredentialsUpdate, PublicError, UpdateMarketplaceSourceRequest,
+    InstallPluginRequest, MarketplaceArtifactRetrievalUpdate, PublicError,
+    UpdateMarketplaceSourceRequest,
 };
 use pretty_assertions::assert_eq;
+#[cfg(target_os = "linux")]
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+#[cfg(target_os = "linux")]
 use tokio_rustls::TlsAcceptor;
 
 use super::*;
 
+#[cfg(target_os = "linux")]
 const CHILD_ORIGIN: &str = "ORA_MARKETPLACE_TEST_S3_ORIGIN";
 const MEMBER: &str = "ora-space.fixture-member";
+#[cfg(target_os = "linux")]
 const PACK: &str = "ora-space.fixture-pack";
 
 /// Drives Pack installation against a signed HTTPS source and an observable redirect target.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn signed_pack_download_does_not_forward_to_redirect_target()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -124,6 +134,7 @@ async fn signed_pack_download_does_not_forward_to_redirect_target()
 }
 
 /// Uses the real source editor and Pack API with a temporary Git registry and settings database.
+#[cfg(target_os = "linux")]
 async fn install_pack_from_s3(s3_origin: &str) -> Result<(), Box<dyn std::error::Error>> {
     initialize_process_logging()?;
     let root =
@@ -204,9 +215,40 @@ async fn install_pack_from_s3(s3_origin: &str) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-/// A real Git sync and package install both stop at a proxy 407 without contacting their origins.
+/// A real Git sync and package install stop at 407 without retrying or going direct.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std::error::Error>> {
+    const CHILD: &str = "ORA_MARKETPLACE_TEST_407_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The Git process launched by sync_available must also use an isolated configuration.
+        let fixture = tempdir()?;
+        let git_config = fixture.path().join("gitconfig");
+        fs::write(&git_config, "")?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "source_proxy::marketplace_407_never_falls_back_to_direct",
+                ])
+                .env(CHILD, "1")
+                .env("GIT_CONFIG_GLOBAL", &git_config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await??;
+        assert!(
+            output.status.success(),
+            "407 fixture failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+
     initialize_process_logging()?;
     let ip = local_routed_ip()?;
     let package_origin = TcpListener::bind((ip, 0)).await?;
@@ -220,12 +262,6 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
             listener.accept(),
         )?;
     }
-    let mut direct_attempt = tokio::spawn(async move {
-        tokio::select! {
-            result = git_origin.accept() => result.map(|_| "Git origin"),
-            result = package_origin.accept() => result.map(|_| "package origin"),
-        }
-    });
     let package_url = format!("https://{package_address}/member.orax");
     let workspace = tempdir()?;
     let root = workspace.path();
@@ -266,15 +302,9 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
         enabled: true,
         artifact_retrieval: MarketplaceArtifactRetrievalUpdate::DirectHttps,
     })?;
-    let (git_requests, package_requests) =
-        (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let server = tokio::spawn(reply_407(
-        proxy,
-        (git_address.port(), Arc::clone(&git_requests)),
-        (package_address.port(), Arc::clone(&package_requests)),
-    ));
-    let Err(error) = tokio::time::timeout(
-        Duration::from_secs(5),
+    let Err(error) = observe_407(
+        &proxy,
+        &package_origin,
         plugins.install(InstallPluginRequest {
             plugin_id: format!("official/{MEMBER}"),
             hook_execution_acknowledged: false,
@@ -298,26 +328,21 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
             &format!("https://{git_address}/registry.git"),
         ],
     )?;
-    let failed = plugins.sync_available(SyncAvailablePluginsRequest {})?;
+    let failed = observe_407(
+        &proxy,
+        &git_origin,
+        tokio::task::spawn_blocking(move || {
+            backend
+                .plugins()
+                .sync_available(SyncAvailablePluginsRequest {})
+        }),
+    )
+    .await???;
     assert_eq!(failed.failed_sources.len(), 1);
     assert_eq!(
         failed.failed_sources[0].message,
         "proxy authentication failed (HTTP 407)"
     );
-    assert!(
-        git_requests.load(Ordering::Relaxed) > 0,
-        "Git must reach the proxy"
-    );
-    assert!(
-        package_requests.load(Ordering::Relaxed) > 0,
-        "the package must reach the proxy"
-    );
-    if let Ok(attempt) = tokio::time::timeout(Duration::from_millis(150), &mut direct_attempt).await
-    {
-        panic!("{} was contacted directly after 407", attempt??);
-    }
-    direct_attempt.abort();
-    server.abort();
     Ok(())
 }
 
@@ -331,6 +356,7 @@ fn local_routed_ip() -> io::Result<IpAddr> {
 }
 
 /// Serves the subset of Git's dumb HTTP protocol needed to fetch an up-to-date checkout.
+#[cfg(target_os = "linux")]
 async fn serve_git_refs(
     listener: TcpListener,
     git_dir: PathBuf,
@@ -369,31 +395,69 @@ async fn serve_git_refs(
     }
 }
 
-/// Serves 407 throughout both operations, including Git's possible additional requests.
-async fn reply_407(
-    proxy: TcpListener,
-    git: (u16, Arc<AtomicUsize>),
-    package: (u16, Arc<AtomicUsize>),
-) -> io::Result<()> {
-    loop {
-        let (socket, _) = proxy.accept().await?;
-        let mut stream = BufReader::new(socket);
-        let request = read_http_headers(&mut stream).await?;
-        let authority = request
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("CONNECT "))
-            .and_then(|line| line.split_once(' '))
-            .map(|(authority, _)| authority);
-        for (port, requests) in [&git, &package] {
-            if authority.is_some_and(|authority| authority.ends_with(&format!(":{port}"))) {
-                requests.fetch_add(1, Ordering::Relaxed);
+/// Keeps the CONNECT socket open and watches both listeners until the operation has stopped.
+async fn observe_407<T>(
+    proxy: &TcpListener,
+    origin: &TcpListener,
+    operation: impl Future<Output = T>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let authority = origin.local_addr()?;
+    let ((), result) = tokio::time::timeout(Duration::from_secs(8), async {
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let observe = async {
+            let (socket, _) = tokio::select! {
+                biased;
+                socket = origin.accept() => {
+                    socket?;
+                    return Err(io::Error::other(format!("{authority} was contacted directly")));
+                }
+                socket = proxy.accept() => socket?,
+            };
+            let mut stream = BufReader::new(socket);
+            let request = read_http_headers(&mut stream).await?;
+            assert!(request.starts_with(&format!("CONNECT {authority} ")), "{request}");
+            assert!(!request.lines().skip(1).any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
+            }), "an unconfigured client sent proxy authorization to {authority}");
+            stream.get_mut().write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\n\r\n",
+            ).await?;
+            tokio::select! {
+                biased;
+                received = async {
+                    if stream.fill_buf().await?.is_empty() {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok::<_, io::Error>(())
+                } => {
+                    received?;
+                    Err(io::Error::other(format!("{authority} received more proxy bytes on the original connection after 407")))
+                }
+                socket = proxy.accept() => {
+                    socket?;
+                    Err(io::Error::other(format!("{authority} opened another proxy connection after 407")))
+                }
+                socket = origin.accept() => {
+                    socket?;
+                    Err(io::Error::other(format!("{authority} was contacted directly after 407")))
+                }
+                elapsed = async {
+                    done.await.map_err(io::Error::other)?;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    Ok(())
+                } => elapsed,
             }
-        }
-        stream.get_mut().write_all(
-            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        ).await?;
-    }
+        };
+        tokio::try_join!(observe, async {
+            let result = operation.await;
+            let _ = finished.send(());
+            Ok(result)
+        })
+    })
+    .await
+    .map_err(|_| format!("timed out observing the 407 challenge for {authority}"))??;
+    Ok(result)
 }
 
 /// Stages a real cloned registry at the checkout path used by the Marketplace backend.
@@ -444,6 +508,7 @@ fn marketplace_fixture(
 }
 
 /// Gives the child process a local trust anchor without changing the host trust store.
+#[cfg(target_os = "linux")]
 fn tls_acceptor(ca_path: &Path, ip: IpAddr) -> Result<TlsAcceptor, Box<dyn std::error::Error>> {
     let ca_key = rcgen::KeyPair::generate()?;
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new())?;
@@ -465,6 +530,7 @@ fn tls_acceptor(ca_path: &Path, ip: IpAddr) -> Result<TlsAcceptor, Box<dyn std::
 }
 
 /// Captures the headers at the trusted S3 endpoint before sending its redirect.
+#[cfg(target_os = "linux")]
 async fn serve_redirect(
     listener: &TcpListener,
     tls: &TlsAcceptor,

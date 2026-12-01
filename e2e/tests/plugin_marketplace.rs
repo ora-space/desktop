@@ -37,7 +37,6 @@ use tempfile::tempdir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-#[cfg(target_os = "linux")]
 #[path = "plugin_marketplace/source_proxy.rs"]
 mod source_proxy;
 
