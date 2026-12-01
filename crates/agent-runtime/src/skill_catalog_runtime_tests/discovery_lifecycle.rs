@@ -122,7 +122,13 @@ async fn run_failed_discovery_scenario() {
         .fail_next_discovery
         .store(true, Ordering::Release);
 
-    assert!(running.discover().await.is_err());
+    // The failure has to be the plugin's own, and the next answer a second request to it.
+    let failure = running.discover().await.unwrap_err();
+    assert!(
+        std::error::Error::source(&failure)
+            .is_some_and(|source| source.to_string().contains("synthetic discovery failure"))
+    );
+    assert_eq!(running.received("agent/discover"), 1);
     running.assert_never_restarted();
 
     assert_eq!(
@@ -132,6 +138,7 @@ async fn run_failed_discovery_scenario() {
             commands: Some(Vec::new()),
         }
     );
+    assert_eq!(running.received("agent/discover"), 2);
     let session_id = running.start_session().await;
     send_prompt(&running.manager, &session_id, "after a failed discovery").await;
     running.assert_never_restarted();
