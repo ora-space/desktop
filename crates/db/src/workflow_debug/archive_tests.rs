@@ -2,6 +2,9 @@ use super::*;
 use crate::MigrationCatalog;
 use pretty_assertions::assert_eq;
 
+#[path = "archive_recovery_tests.rs"]
+mod recovery;
+
 /// Opens the same file using only the migrations actually shipped by that version.
 fn open_version(path: &DatabaseLocation, version: &str) -> WorkflowDebugStore {
     WorkflowDebugStore::new(
@@ -238,8 +241,16 @@ fn legacy_admission_keeps_its_snapshot_without_resetting_the_active_revision() {
 #[test]
 fn merges_independent_legacy_history_and_content_ids() {
     let (_dir, path, original) = fixture();
-    let record = |store: &WorkflowDebugStore, node: &str, text: &str| {
+    let record = |store: &WorkflowDebugStore, node: &str, text: &str, field: &str| {
         let mut pool = WorkflowVariablePool::default();
+        if node == "new-node" {
+            pool.declare("start.extra", "string", "start");
+            pool.set("start.extra", "start", json!("legacy-only evidence"))
+                .unwrap();
+        }
+        pool.declare("start.shared", "string", "start");
+        pool.set("start.shared", "start", json!("shared evidence"))
+            .unwrap();
         pool.declare("start.text", "string", "start");
         pool.set("start.text", "start", json!(text)).unwrap();
         assert!(
@@ -249,6 +260,10 @@ fn merges_independent_legacy_history_and_content_ids() {
         );
         let mut edit = edit(text, 0);
         edit.selection = WorkflowDebugSelection::NodeRunId(node.into());
+        edit.patch = vec![WorkflowDebugPatch::Replace {
+            path: field.into(),
+            value: json!(text),
+        }];
         let request = CommitWorkflowDebugRequest {
             run_id: "F".into(),
             request_id: "same-key".into(),
@@ -260,7 +275,20 @@ fn merges_independent_legacy_history_and_content_ids() {
             .unwrap();
         request
     };
-    let archived = record(&original, "t3", "first generation");
+    let archived = record(&original, "t3", "first generation", "/agentConfig/prompt");
+    let shared_id = |store: &WorkflowDebugStore| {
+        store
+            .pool
+            .with_connection(|db| {
+                Ok(db.query_row(
+                    "SELECT id FROM workflow_debug_outcomes WHERE run_id='F' AND outcome=?1",
+                    [json!("shared evidence").to_string()],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .unwrap()
+    };
+    let archived_shared_id = shared_id(&original);
     let original_input = evidence(&original);
     drop(original);
     drop(open_version(&path, "0025"));
@@ -271,7 +299,14 @@ fn merges_independent_legacy_history_and_content_ids() {
             VALUES('new-node','F','root:F','agent','agent',1,2,2);")?;
         Ok(())
     }).unwrap();
-    let new = record(&legacy, "new-node", "second generation");
+    let new = record(
+        &legacy,
+        "new-node",
+        "second generation",
+        "/agentConfig/executor/modelId",
+    );
+    let legacy_shared_id = shared_id(&legacy);
+    assert_ne!(archived_shared_id, legacy_shared_id);
     let read_new_input = |store: &WorkflowDebugStore| {
         store.pool.with_connection(|db|
         Ok(db.query_row("SELECT dispatch_input FROM workflow_debug_entries WHERE node_run_id='new-node'", [], |r| r.get::<_,String>(0))?)
@@ -289,9 +324,10 @@ fn merges_independent_legacy_history_and_content_ids() {
     }).unwrap();
     let new_configuration = legacy.attempt(&after_edit).unwrap().configuration.unwrap();
     assert_eq!(
-        new_configuration["agentConfig"]["prompt"],
+        new_configuration["agentConfig"]["executor"]["modelId"],
         "second generation"
     );
+    assert_eq!(new_configuration["agentConfig"]["prompt"], "old");
     let new_input = read_new_input(&legacy);
     assert!(new_input.contains("second generation"));
     drop(legacy);
@@ -333,6 +369,7 @@ fn merges_independent_legacy_history_and_content_ids() {
         ));
         assert_eq!(evidence(&store), original_input);
         assert_eq!(read_new_input(&store), new_input);
+        assert_eq!(shared_id(&store), legacy_shared_id);
         assert_eq!(
             store.attempt(&after_edit).unwrap().configuration.as_ref(),
             Some(&new_configuration)

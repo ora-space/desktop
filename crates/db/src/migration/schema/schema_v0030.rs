@@ -91,6 +91,7 @@ pub fn migration() -> Migration {
     Migration::new(
         "0030",
         &[
+            archive_shape!("dispatch"),
             archive_shape!("operations"),
             archive_shape!("baselines"),
             archive_shape!("attempts"),
@@ -106,6 +107,8 @@ pub fn migration() -> Migration {
              DROP TRIGGER IF EXISTS debug_archive_snapshot_switch;
              DROP TABLE IF EXISTS debug_archive_switched_runs;
              DROP TABLE IF EXISTS debug_archive_previews;",
+            "DROP TRIGGER IF EXISTS debug_archive_end_dispatch;",
+            discard!("dispatch"),
             discard!("operations"),
             discard!("baselines"),
             discard!("attempts"),
@@ -115,6 +118,10 @@ pub fn migration() -> Migration {
             discard!("retired_attempts"),
         ],
         &[
+            mirror!("dispatch", "run_id", "run_id=OLD.run_id"),
+            // A build at 0026 can finish and restart the run while its pointer table is absent.
+            "CREATE TRIGGER debug_archive_end_dispatch AFTER UPDATE OF run_status ON workflow_runs
+             WHEN NEW.run_status <> 1 BEGIN DELETE FROM debug_archive_dispatch WHERE run_id=NEW.id; END;",
             mirror!("operations", "id", "id=OLD.id"),
             mirror!(
                 "baselines",

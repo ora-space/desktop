@@ -5,6 +5,15 @@ CREATE TABLE IF NOT EXISTS debug_archive_switched_runs(run_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS debug_archive_previews AS
 SELECT id,run_id,snapshot_id,root_scope,node_type,base_revision,patch,plan FROM workflow_debug_previews WHERE 0;
 
+-- A failed 0026 rollback may already have committed the 0027 step that removed
+-- dispatch pointers. Prefer any live pointer created since reopening at 0027.
+INSERT INTO workflow_debug_dispatch(run_id,operation_id)
+SELECT d.run_id,d.operation_id FROM debug_archive_dispatch d
+JOIN workflow_runs r ON r.id=d.run_id AND r.run_status=1 AND r.is_deleted=0
+JOIN workflow_debug_operations o ON o.id=d.operation_id AND o.run_id=d.run_id AND o.state='applied'
+WHERE NOT EXISTS(SELECT 1 FROM debug_archive_boundary)
+ON CONFLICT(run_id) DO NOTHING;
+
 -- A pre-0030 client may have recreated 0026 and written new records since the
 -- archive was taken. Its receipts stay in acceptance order after the older epoch.
 CREATE TEMP TABLE debug_restore_operations AS
@@ -35,8 +44,9 @@ WITH archived(run_id,revision) AS (
     UNION ALL SELECT run_id,revision FROM debug_archive_baselines
 ), live(run_id) AS (
     -- Attempts recorded at revision zero already replay the original snapshot.
-    -- With no independent configuration change, keep the archived revision active.
-    SELECT DISTINCT run_id FROM workflow_debug_revisions
+    -- A stopping confirmation must also keep the baseline its user previewed.
+    SELECT run_id FROM workflow_debug_revisions
+    UNION SELECT run_id FROM workflow_debug_operations WHERE state='stopping'
 )
 SELECT a.run_id,MAX(a.revision)+1 AS offset FROM archived a JOIN live USING(run_id)
 WHERE EXISTS(SELECT 1 FROM debug_archive_boundary) GROUP BY a.run_id;
