@@ -119,27 +119,34 @@ impl NativeSessions {
             // projection is unreadable or incomplete, unmatched rows are marked "unknown"
             // (never "external": no match found is not proof of external ownership), and
             // resume generation fails closed separately.
-            let (owned, complete) = match owned_projection(&bindings) {
+            let projection = match owned_projection(&bindings) {
                 Ok(projection) => projection,
                 Err(error) => {
                     ora_warn!(
                         error = %error,
                         "native session ownership projection unavailable; marking unknown"
                     );
-                    (HashSet::new(), false)
+                    OwnershipProjection {
+                        owned: HashSet::new(),
+                        complete: false,
+                        blocked_ids: HashSet::new(),
+                    }
                 }
             };
             let mut sessions: Vec<NativeSessionSummary> = found_sessions
                 .into_iter()
                 .map(|summary| {
-                    let origin = if owned
+                    let origin = if projection
+                        .owned
                         .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
                     {
                         "ora"
-                    } else if complete {
-                        "external"
-                    } else {
+                    } else if !projection.complete
+                        || projection.blocked_ids.contains(&summary.native_session_id)
+                    {
                         "unknown"
+                    } else {
+                        "external"
                     };
                     summary_dto(summary, origin)
                 })
@@ -226,7 +233,7 @@ impl NativeSessions {
         let harness = request.harness;
         let native_session_id = request.native_session_id;
         tokio::task::spawn_blocking(move || {
-            let (owned, complete) = owned_projection(&bindings).map_err(|error| {
+            let projection = owned_projection(&bindings).map_err(|error| {
                 BackendError::with_source(
                     ErrorClassification::HostUnavailable,
                     PublicError::InvalidRequest(EmptyErrorParams {}),
@@ -234,7 +241,7 @@ impl NativeSessions {
                     error,
                 )
             })?;
-            if !complete {
+            if !projection.complete {
                 return Err(BackendError::new(
                     ErrorClassification::HostUnavailable,
                     PublicError::InvalidRequest(EmptyErrorParams {}),
@@ -242,7 +249,15 @@ impl NativeSessions {
                         .to_owned(),
                 ));
             }
-            if owned.contains(&(harness, native_session_id)) {
+            if projection.blocked_ids.contains(&native_session_id) {
+                return Err(BackendError::new(
+                    ErrorClassification::HostUnavailable,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "this session's id matches a binding under an unregistered agent; resume refused until ownership is verifiable"
+                        .to_owned(),
+                ));
+            }
+            if projection.owned.contains(&(harness, native_session_id)) {
                 return Err(BackendError::new(
                     ErrorClassification::InvalidRequest,
                     PublicError::InvalidRequest(EmptyErrorParams {}),
@@ -258,27 +273,47 @@ impl NativeSessions {
 }
 
 /// Projects Ora's binding facts into the set of `(harness, nativeSessionId)` pairs Ora owns,
-/// plus whether that knowledge is complete. An unregistered `agent_ref` makes the projection
-/// incomplete: its sessions cannot be proven to write any known harness's store.
+/// whether that knowledge is complete, and the ids blocked by unregistered agent references.
+///
+/// An unregistered `agent_ref` cannot be proven to write any known harness's store, so its
+/// binding blocks exactly the native sessions whose id equals its `agent_session_id` (in any
+/// harness) — not the whole list (root ADR D5, scoped fail-closed).
 fn owned_projection(
     bindings: &OraBindingSource,
-) -> Result<(HashSet<(String, String)>, bool), ora_application::RepositoryError> {
+) -> Result<OwnershipProjection, ora_application::RepositoryError> {
     let owned = crate::session::bindings::owned_agent_session_ids(
         &bindings.repository,
         &bindings.sessions_root,
     )?;
-    let mut complete = owned.complete;
+    let complete = owned.complete;
     let mut set = HashSet::new();
+    let mut blocked_ids = HashSet::new();
     for (agent_ref, native_session_id) in owned.pairs {
         match registered_harness(&agent_ref) {
             Some(RegisteredHarness::Maps(harness)) => {
                 set.insert((harness.to_owned(), native_session_id));
             }
             Some(RegisteredHarness::NoHarness) => {}
-            None => complete = false,
+            None => {
+                blocked_ids.insert(native_session_id);
+            }
         }
     }
-    Ok((set, complete))
+    Ok(OwnershipProjection {
+        owned: set,
+        complete,
+        blocked_ids,
+    })
+}
+
+/// The ownership facts one projection pass proves over the native session stores.
+struct OwnershipProjection {
+    /// `(harness, nativeSessionId)` pairs proven to belong to Ora.
+    owned: HashSet<(String, String)>,
+    /// False when the repository or any binding history was unreadable or incomplete.
+    complete: bool,
+    /// Session ids blocked by bindings under unregistered agent references (any harness).
+    blocked_ids: HashSet<String>,
 }
 
 /// What a registered agent reference is verified to write.
@@ -1005,15 +1040,17 @@ mod tests {
         );
     }
 
-    /// A binding under an unregistered agent_ref (same identifier, different source) cannot be
-    /// attributed to any harness: the projection is incomplete, unmatched rows stay "unknown",
-    /// and resume is refused even for a session that looks external.
+    /// A binding under an unregistered agent_ref (same identifier, different source) blocks
+    /// exactly the native sessions whose id equals its agent_session_id; other sessions in the
+    /// same store stay external and resumable (scoped fail-closed, root ADR D5).
     #[test]
-    fn unregistered_agent_ref_fails_the_projection_closed() {
+    fn unregistered_agent_ref_blocks_only_matching_ids() {
         let fixture = Fixture::new();
-        let id = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
-        fixture.write_claude_session(id, "D:/plain/project");
-        fixture.seed_session("session-1", "other/ora-space.claude", "some-other-id");
+        let blocked_id = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
+        let free_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_claude_session(blocked_id, "D:/plain/project");
+        fixture.write_claude_session(free_id, "D:/plain/project");
+        fixture.seed_session("session-1", "other/ora-space.claude", blocked_id);
 
         let response = fixture
             .runtime
@@ -1023,20 +1060,41 @@ mod tests {
                     .list(ora_contracts::ListNativeSessionsRequest {}),
             )
             .expect("list still renders");
-        assert_eq!(response.sessions[0].origin, "unknown");
+        let blocked = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == blocked_id)
+            .expect("blocked row");
+        assert_eq!(blocked.origin, "unknown");
+        let free = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == free_id)
+            .expect("free row");
+        assert_eq!(free.origin, "external");
 
         let refused = fixture
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
-                native_session_id: id.to_owned(),
+                native_session_id: blocked_id.to_owned(),
                 cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
-            .expect_err("unregistered ref must fail closed");
+            .expect_err("id matching an unregistered binding must fail closed");
         assert_eq!(
             refused.classification(),
             ErrorClassification::HostUnavailable
         );
+
+        let allowed = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: free_id.to_owned(),
+                cwd: "D:/plain/project".to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect("unmatched sessions stay resumable");
+        assert!(allowed.command.contains(free_id));
     }
 
     /// An old binding that only exists past the 8 MiB history truncation point is unknown, not
