@@ -8,7 +8,10 @@ import {
 import "../../i18n/i18n-instance";
 import { renderHookWithClient } from "../../test/hook-harness";
 import { AGENT_REF } from "../../test/agent-identity";
-import { invalidateAgentAvailability } from "../../state/data/agent-runtime";
+import {
+  invalidateAgentAvailability,
+  invalidateAgentCommands,
+} from "../../state/data/agent-runtime";
 import { usePendingAgentStore } from "../../state/stores/pending-agent-store";
 import { useDiscoveredCommands } from "./use-discovered-commands";
 
@@ -143,6 +146,42 @@ describe("discovered commands", () => {
       usePendingAgentStore.getState().clearPendingSwitch("s1");
     });
     expect(result.current).toBeUndefined();
+  });
+
+  it("never show an answer asked for before a Skill change", async () => {
+    const answers: ((name: string) => void)[] = [];
+    const client = createTestClient({
+      ...agentRuntimeHandlers(createAgentRuntimeMemory()),
+      discoverAgent: () =>
+        new Promise((resolve) => {
+          answers.push((name) =>
+            resolve({ models: [], commands: [{ name, description: name }] }),
+          );
+        }),
+    });
+    const shown: (string | null)[] = [];
+    const { result, queryClient } = renderHookWithClient(() => {
+      const discovered = useDiscoveredCommands(UNREPORTED);
+      shown.push(discovered?.commands?.[0]?.name ?? null);
+      return discovered;
+    }, client);
+    await waitFor(() => expect(answers).toHaveLength(1));
+
+    act(() => {
+      void invalidateAgentCommands(queryClient, AGENT_REF.opencode);
+    });
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    // The older request answers first, while the newer one is still running.
+    act(() => answers[0]?.("before"));
+    await settle();
+    expect(result.current?.commands).toBeNull();
+
+    act(() => answers[1]?.("after"));
+    await waitFor(() =>
+      expect(result.current?.commands?.[0]?.name).toBe("after"),
+    );
+    expect(shown).not.toContain("before");
   });
 
   it("are withheld once their agent cannot be reached", async () => {
