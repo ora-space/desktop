@@ -829,8 +829,19 @@ mod proxy_tests {
     }
 
     /// Responds on an accepted connection while leaving listener ownership with the fixture.
-    async fn reply_to_request(mut socket: tokio::net::TcpStream, response: &str) -> String {
-        let mut reader = BufReader::new(&mut socket);
+    async fn reply_to_request(socket: tokio::net::TcpStream, response: &str) -> String {
+        let mut reader = BufReader::new(socket);
+        let request = read_request(&mut reader).await;
+        reader
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+        request
+    }
+
+    /// Leaves buffered bytes available so fixtures can observe requests on a persistent tunnel.
+    async fn read_request(reader: &mut BufReader<tokio::net::TcpStream>) -> String {
         let mut request = String::new();
         reader.read_line(&mut request).await.unwrap();
         loop {
@@ -840,7 +851,6 @@ mod proxy_tests {
             }
             request.push_str(&header);
         }
-        socket.write_all(response.as_bytes()).await.unwrap();
         request
     }
 
@@ -989,13 +999,36 @@ mod proxy_tests {
         );
         let (manifest_request, proxy_request, published) =
             tokio::time::timeout(Duration::from_secs(5), async {
+                let (download_finished, download_done) = tokio::sync::oneshot::channel();
                 tokio::join!(
                     proxy_exchange(manifest, updater_manifest_response(&package_url)),
                     async {
                         let (socket, _) = proxy.accept().await.unwrap();
-                        reply_to_request(socket, PROXY_AUTH_CHALLENGE).await
+                        let mut reader = BufReader::new(socket);
+                        let request = read_request(&mut reader).await;
+                        // HTTP/1.1 keeps this connection open unless the client closes it.
+                        let challenge = PROXY_AUTH_CHALLENGE.replace("Connection: close\r\n", "");
+                        reader.get_mut().write_all(challenge.as_bytes()).await.unwrap();
+                        tokio::select! {
+                            _ = async {
+                                download_done.await.unwrap();
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                            } => {},
+                            _ = async {
+                                if reader.fill_buf().await.unwrap().is_empty() {
+                                    std::future::pending::<()>().await;
+                                }
+                            } => panic!("the proxy received more bytes on the original connection after 407"),
+                            _ = proxy.accept() => panic!("the proxy received another connection after 407"),
+                            _ = origin.accept() => panic!("the package origin was contacted directly after 407"),
+                        }
+                        request
                     },
-                    published_proxy_statuses(&manifest_url, policy),
+                    async {
+                        let statuses = published_proxy_statuses(&manifest_url, policy).await;
+                        download_finished.send(()).unwrap();
+                        statuses
+                    },
                 )
             })
             .await
@@ -1018,13 +1051,5 @@ mod proxy_tests {
                 ),
             }),
         );
-        let unexpected_request = tokio::time::timeout(Duration::from_millis(150), async {
-            tokio::select! {
-                _ = proxy.accept() => "the proxy received an authentication retry",
-                _ = origin.accept() => "the package origin was contacted directly after 407",
-            }
-        })
-        .await;
-        assert!(unexpected_request.is_err(), "{unexpected_request:?}");
     }
 }
