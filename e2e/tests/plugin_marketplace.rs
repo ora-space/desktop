@@ -1004,10 +1004,8 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
             .contains("could not read marketplace proxy configuration")
     );
 
-    // ---- Step 4: both sources recover and the third party publishes 0.2.0.
-    // Leave the corrupt preference in place to prove direct sources do not read it.
-    eprintln!("== Isolation step 4: every source recovers");
-    set_source(SOURCE_URL, false, true)?;
+    // Restore only the direct source while the official source still opts into the corrupt proxy.
+    eprintln!("== Isolation step 3b: the direct source refreshes despite the proxy failure");
     run_git(
         &third_party_checkout,
         &git_config,
@@ -1020,6 +1018,32 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     )?;
     stage_skill_listing(&third_party_origin, "acme.notes", "0.2.0")?;
     publish(&third_party_origin, &git_config, "publish 0.2.0")?;
+    let mixed = plugins.sync_available(SyncAvailablePluginsRequest {})?;
+    assert_eq!(
+        listed_versions(&mixed.plugins),
+        vec![
+            "ora-space.weather@0.2.0".to_owned(),
+            "acme.notes@0.2.0".to_owned(),
+        ],
+        "the direct source must publish its new listing in the same sync",
+    );
+    let [failure] = mixed.failed_sources.as_slice() else {
+        return Err(format!(
+            "expected only the opted-in source to fail: {:?}",
+            mixed.failed_sources
+        )
+        .into());
+    };
+    assert_eq!(failure.url, SOURCE_URL);
+    assert!(
+        failure
+            .message
+            .contains("could not read marketplace proxy configuration")
+    );
+
+    // ---- Step 4: both sources recover with the corrupt preference still in place.
+    eprintln!("== Isolation step 4: every source recovers");
+    set_source(SOURCE_URL, false, true)?;
     let recovered = plugins.sync_available(SyncAvailablePluginsRequest {})?;
     assert_eq!(
         (
