@@ -15,6 +15,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useTasks } from "../../state/hooks/use-tasks";
 import { ScheduledTaskManager } from "../scheduled-task/scheduled-task-manager";
+import { NativeSessionsPane } from "../native-sessions/native-sessions-pane";
 import { useSessions } from "../../state/hooks/use-sessions";
 import { useSkills } from "../../state/hooks/use-skills";
 import { useAgents } from "../../state/hooks/use-agents";
@@ -166,6 +167,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed);
   const workflowEditorOpen = useUiStore((s) => s.workflowEditorOpen);
   const scheduledTasksOpen = useUiStore((s) => s.scheduledTasksOpen);
+  const nativeSessionsOpen = useUiStore((s) => s.nativeSessionsOpen);
   const workflowEditorRecovery = useWorkflowEditorRenderRecovery();
   // Resolved the same way the picker shows it, so first send and model intent
   // target the same agent even while a switch remains client-side.
@@ -677,6 +679,11 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   // Scheduled Task definition management owns the main pane while it is open.
   if (scheduledTasksOpen) {
     return <ScheduledTaskManager />;
+  }
+
+  // The read-only native session browser owns the main pane while it is open.
+  if (nativeSessionsOpen) {
+    return <NativeSessionsPane />;
   }
 
   // Graph workflow definition editor owns the main pane while it is open.

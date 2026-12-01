@@ -18,6 +18,7 @@ import {
 import {
   IconArrowLeft,
   IconCalendarClock,
+  IconHistory,
   IconLayoutSidebarLeftCollapse,
   IconMessageCirclePlus,
   IconPlus,
@@ -57,6 +58,7 @@ import { OraMark } from "../../components/ora-mark";
 import { DragRegion } from "../../components/drag-region";
 import { useStableGroupBy } from "../../lib/use-stable-group-by";
 import { ProjectTreeNode } from "./workspace-project-tree-node";
+import { NativeSessionsSidebar } from "../native-sessions/native-sessions-sidebar";
 import { workflowRunMatchesSidebarFilters } from "./sidebar-workflow-run-filter";
 import { WorkflowEditorList } from "../workflow-editor/workflow-editor-list";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
@@ -289,6 +291,8 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
   const setWorkflowEditorOpen = useUiStore((s) => s.setWorkflowEditorOpen);
   const scheduledTasksOpen = useUiStore((s) => s.scheduledTasksOpen);
   const setScheduledTasksOpen = useUiStore((s) => s.setScheduledTasksOpen);
+  const nativeSessionsOpen = useUiStore((s) => s.nativeSessionsOpen);
+  const setNativeSessionsOpen = useUiStore((s) => s.setNativeSessionsOpen);
   const leaveWorkflowEditor = useWorkflowEditorStore(
     (state) => state.actions?.leave,
   );
@@ -431,7 +435,8 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
         event.preventDefault();
         if (
           useUiStore.getState().workflowEditorOpen ||
-          useUiStore.getState().scheduledTasksOpen
+          useUiStore.getState().scheduledTasksOpen ||
+          useUiStore.getState().nativeSessionsOpen
         ) {
           return;
         }
@@ -447,20 +452,24 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
       {/* Width is owned by the enclosing ResizablePanel, so the aside just fills it. */}
       <aside className="flex size-full min-w-0 flex-col bg-sidebar text-sidebar-foreground">
         <header className="flex h-14 items-center gap-2 px-3">
-          {workflowEditorOpen || scheduledTasksOpen ? (
+          {workflowEditorOpen || scheduledTasksOpen || nativeSessionsOpen ? (
             <>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
                 disabled={
-                  !scheduledTasksOpen && leaveWorkflowEditor === undefined
+                  !scheduledTasksOpen &&
+                  !nativeSessionsOpen &&
+                  leaveWorkflowEditor === undefined
                 }
                 onClick={() => {
                   // Only the editor's registered leave flushes the draft. A store-only
                   // close would drop unsaved canvas edits.
                   if (scheduledTasksOpen) {
                     setScheduledTasksOpen(false);
+                  } else if (nativeSessionsOpen) {
+                    setNativeSessionsOpen(false);
                   } else if (leaveWorkflowEditor !== undefined) {
                     void leaveWorkflowEditor();
                   }
@@ -473,7 +482,9 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
                 <span className="text-[15px] font-semibold tracking-[-0.01em]">
                   {scheduledTasksOpen
                     ? t("scheduledTask.title")
-                    : t("sidebar.workflows")}
+                    : nativeSessionsOpen
+                      ? t("nativeSessions.title")
+                      : t("sidebar.workflows")}
                 </span>
               </DragRegion>
             </>
@@ -508,6 +519,8 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
           <div className="min-h-0 flex-1 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
             {t("scheduledTask.description")}
           </div>
+        ) : nativeSessionsOpen ? (
+          <NativeSessionsSidebar />
         ) : (
           <>
             <div className="flex flex-col gap-1 px-2 pb-3">
@@ -528,6 +541,15 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
               >
                 <IconCalendarClock className="size-4 text-muted-foreground" />
                 {t("scheduledTask.title")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-9 w-full justify-start gap-2 px-2 text-[13px] font-medium"
+                onClick={() => setNativeSessionsOpen(true)}
+              >
+                <IconHistory className="size-4 text-muted-foreground" />
+                {t("nativeSessions.title")}
               </Button>
               <Button
                 type="button"
@@ -625,18 +647,21 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
           </>
         )}
 
-        {error && !workflowEditorOpen && !scheduledTasksOpen && (
-          <p
-            data-selectable
-            className="border-t border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-          >
-            {localizeContractError(error, t)}
-          </p>
-        )}
+        {error &&
+          !workflowEditorOpen &&
+          !scheduledTasksOpen &&
+          !nativeSessionsOpen && (
+            <p
+              data-selectable
+              className="border-t border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              {localizeContractError(error, t)}
+            </p>
+          )}
         <div
           className={cn(
             "p-2",
-            (workflowEditorOpen || scheduledTasksOpen) &&
+            (workflowEditorOpen || scheduledTasksOpen || nativeSessionsOpen) &&
               "border-t border-sidebar-border",
           )}
         >
