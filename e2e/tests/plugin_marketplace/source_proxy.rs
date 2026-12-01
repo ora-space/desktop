@@ -442,10 +442,11 @@ async fn observe_407<T>(
                     socket?;
                     Err(io::Error::other(format!("{authority} was contacted directly after 407")))
                 }
-                _ = async {
-                    done.await.unwrap();
+                elapsed = async {
+                    done.await.map_err(io::Error::other)?;
                     tokio::time::sleep(Duration::from_millis(150)).await;
-                } => Ok(()),
+                    Ok(())
+                } => elapsed,
             }
         };
         tokio::try_join!(observe, async {
