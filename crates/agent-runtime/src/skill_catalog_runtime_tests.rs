@@ -40,7 +40,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::DuplexStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
+
+#[path = "skill_catalog_runtime_tests/discovery_lifecycle.rs"]
+mod discovery_lifecycle;
 
 const PLUGIN_ID: &str = "official/skill-test.agent";
 
@@ -179,10 +182,22 @@ impl WorkspaceDirectory for FixedDir {
     }
 }
 
+/// What a test changes about, and learns from, how the mock plugin answers.
+#[derive(Default)]
+struct PluginControls {
+    /// Answers the next `agent/discover` with an error.
+    fail_next_discovery: AtomicBool,
+    /// Keeps the next `session/prompt` open until the sender fires.
+    prompt_hold: Mutex<Option<oneshot::Receiver<()>>>,
+    /// Every `agent/start` and `agent/stop` received, in order.
+    lifecycle: Mutex<Vec<String>>,
+}
+
 #[derive(Default)]
 struct MockAgentAttach {
     attachment: Mutex<Option<AgentPluginAttachment>>,
     runtime: Mutex<Option<PluginRuntime>>,
+    controls: Arc<PluginControls>,
 }
 
 impl MockAgentAttach {
@@ -219,6 +234,7 @@ impl MockAgentAttach {
             fail_next_prompt,
             next_prompt_updates,
             next_load_updates,
+            self.controls.clone(),
         ));
         let (_level, level) = watch::channel(ora_logging::LogLevel::Info);
         let (runtime, mut notifications) = PluginRuntime::launch(
@@ -312,6 +328,7 @@ async fn serve_skill_plugin(
     fail_next_prompt: Arc<AtomicBool>,
     next_prompt_updates: Arc<Mutex<Vec<Value>>>,
     next_load_updates: Arc<Mutex<Vec<Value>>>,
+    controls: Arc<PluginControls>,
 ) {
     let mut register = json!({
         "jsonrpc": "2.0",
@@ -344,6 +361,9 @@ async fn serve_skill_plugin(
         if method.starts_with("effect/") {
             panic!("host must never invoke effect/* methods: {envelope:?}");
         }
+        if matches!(method, "agent/start" | "agent/stop") {
+            controls.lifecycle.lock().unwrap().push(method.to_string());
+        }
         let response = match method {
             "ora/shutdown" => break,
             "agent/start" => json!({
@@ -356,8 +376,13 @@ async fn serve_skill_plugin(
                 // Kept beside the ACP frames so a test can compare it with the setup they carry.
                 let request = json!({"method": method, "params": envelope["params"]});
                 recorded_frames.lock().unwrap().push(request);
-                let result = json!({"models": [], "commands": []});
-                json!({"jsonrpc": "2.0", "id": envelope["id"], "result": result})
+                if controls.fail_next_discovery.swap(false, Ordering::AcqRel) {
+                    let error = json!({"code": -32603, "message": "synthetic discovery failure"});
+                    json!({"jsonrpc": "2.0", "id": envelope["id"], "error": error})
+                } else {
+                    let result = json!({"models": [], "commands": []});
+                    json!({"jsonrpc": "2.0", "id": envelope["id"], "result": result})
+                }
             }
             "agent/acp" => {
                 let frame = &envelope["params"];
@@ -434,6 +459,10 @@ async fn serve_skill_plugin(
                         })
                     }
                     "session/prompt" => {
+                        let hold = controls.prompt_hold.lock().unwrap().take();
+                        if let Some(release) = hold {
+                            release.await.unwrap();
+                        }
                         if fail_next_prompt.swap(false, Ordering::AcqRel) {
                             json!({
                                 "jsonrpc": "2.0",

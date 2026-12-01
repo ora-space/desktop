@@ -98,6 +98,7 @@ impl AgentAttach for InstalledAgents {
 pub(crate) struct RecordedEvents {
     settled: Arc<Mutex<Vec<(SessionId, HistoryLine)>>>,
     options_changed: Arc<Mutex<Vec<SessionId>>>,
+    models_invalidated: Arc<Mutex<Vec<AgentRef>>>,
 }
 
 impl RecordedEvents {
@@ -118,6 +119,16 @@ impl RecordedEvents {
     }
 }
 
+impl RecordedEvents {
+    /// Returns every agent whose discoveries the runtime said are out of date, in order.
+    pub(crate) fn models_invalidated(&self) -> Vec<AgentRef> {
+        self.models_invalidated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 impl RuntimeEvents for RecordedEvents {
     fn session_title_updated(&self, _session_id: &SessionId) {}
 
@@ -128,7 +139,12 @@ impl RuntimeEvents for RecordedEvents {
             .push(session_id.clone());
     }
 
-    fn agent_models_invalidated(&self, _agent_ref: &AgentRef) {}
+    fn agent_models_invalidated(&self, agent_ref: &AgentRef) {
+        self.models_invalidated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(agent_ref.clone());
+    }
 
     fn record_settled(&self, session_id: &SessionId, line: &HistoryLine) {
         self.settled
