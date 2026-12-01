@@ -10,7 +10,7 @@ use ora_contracts::*;
 use ora_db::{RepositoryPool, SqliteSessionRepository};
 use std::sync::Arc;
 
-mod bindings;
+pub(crate) mod bindings;
 #[cfg(test)]
 mod tests;
 

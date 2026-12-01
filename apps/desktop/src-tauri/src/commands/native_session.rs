@@ -1,6 +1,5 @@
 //! Desktop native-session operations: read-only views of agent-owned conversations.
 
-use crate::{error::CommandError, state::DesktopState};
 use ora_contracts::*;
 
 async_backend_command!(
@@ -18,15 +17,10 @@ async_backend_command!(
     "Reads one page of an agent-native transcript."
 );
 
-/// Renders the resume command synchronously: it is a pure string function with no I/O.
-#[tauri::command]
-pub fn get_native_resume_command(
-    state: tauri::State<'_, DesktopState>,
-    request: GetNativeResumeCommandRequest,
-) -> Result<GetNativeResumeCommandResponse, CommandError> {
-    state
-        .backend
-        .native_sessions()
-        .resume_command(request)
-        .map_err(CommandError::from_backend)
-}
+async_backend_command!(
+    get_native_resume_command,
+    GetNativeResumeCommandRequest,
+    GetNativeResumeCommandResponse,
+    native_sessions.resume_command,
+    "Renders the resume command after verifying the session does not belong to Ora."
+);

@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use ora_session_store::{
-    HARNESS_CLAUDE_CODE, HARNESS_PI, NativePart, NativeSessionStore, NativeUsage, SessionOrigin,
+    HARNESS_CLAUDE_CODE, HARNESS_PI, NativePart, NativeSessionStore, NativeUsage,
 };
 use pretty_assertions::assert_eq;
 use rusqlite::Connection;
@@ -57,7 +57,6 @@ fn claude_golden_records_list_and_render() {
     assert_eq!(sessions.len(), 1);
     let session = &sessions[0];
     assert_eq!(session.harness, HARNESS_CLAUDE_CODE);
-    assert_eq!(session.origin, SessionOrigin::External);
     assert_eq!(
         session.native_session_id,
         "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f"

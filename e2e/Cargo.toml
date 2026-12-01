@@ -24,6 +24,7 @@ workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 chrono-tz = { workspace = true }
+ora-application = { workspace = true }
 ora-backend = { workspace = true, features = ["test-support"] }
 ora-contracts = { workspace = true }
 ora-db = { workspace = true }

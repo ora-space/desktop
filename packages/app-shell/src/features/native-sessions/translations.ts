@@ -13,6 +13,9 @@ export const nativeSessionsTranslations = {
     "nativeSessions.subagents_other": "{{count}} 个子代理",
     "nativeSessions.branches": "{{count}} 条分支",
     "nativeSessions.originOra": "Ora",
+    "nativeSessions.oraManaged": "Ora 会话",
+    "nativeSessions.oraManagedHint":
+      "该会话由 Ora 创建，请在对应的 Ora 会话中继续对话，避免与原 CLI 双写",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.cost": "${{cost}}",
     "nativeSessions.count": "{{count}} 个会话",
@@ -88,6 +91,9 @@ export const nativeSessionsTranslations = {
     "nativeSessions.subagents_other": "{{count}} subagents",
     "nativeSessions.branches": "{{count}} branches",
     "nativeSessions.originOra": "Ora",
+    "nativeSessions.oraManaged": "Ora session",
+    "nativeSessions.oraManagedHint":
+      "Created by Ora; continue it in its Ora session instead of the original CLI",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.cost": "${{cost}}",
     "nativeSessions.count": "{{count}} sessions",

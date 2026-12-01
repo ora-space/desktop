@@ -3936,6 +3936,7 @@ version = "0.0.0"
 dependencies = [
  "agent-client-protocol-schema",
  "chrono-tz",
+ "ora-application",
  "ora-backend",
  "ora-contracts",
  "ora-db",

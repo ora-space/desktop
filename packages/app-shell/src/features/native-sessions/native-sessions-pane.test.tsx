@@ -399,4 +399,40 @@ describe("native sessions formatting and layout", () => {
     });
     expect(container.querySelector(".text-destructive")).toBeNull();
   });
+
+  it("offers no resume command for an Ora-owned session and explains where to continue", async () => {
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            harness: "opencode",
+            nativeSessionId: "ses_ora",
+            origin: "ora",
+            title: "Ora managed run",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Ora managed run")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Ora managed run"));
+
+    // The Ora badge replaces the resume control; no copy-resume button is rendered.
+    await waitFor(() => {
+      expect(screen.getByText("Ora session")).toBeTruthy();
+    });
+    expect(
+      screen.queryByRole("button", { name: /copy resume command/i }),
+    ).toBeNull();
+  });
 });

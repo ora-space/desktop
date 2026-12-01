@@ -172,20 +172,21 @@ fn fixture_env(root: &Path) -> Vec<(String, OsString)> {
     ]
 }
 
-/// Opens a Backend and a native session handle whose store lookup reads the fixture environment.
+/// Opens a Backend and takes its composed native session handle, pointing only store discovery
+/// at the fixture environment; ownership keeps reading the real composed session repository.
 fn open_native_backend(
     setup: &DesktopTestSetup,
 ) -> Result<(Backend, NativeSessions), Box<dyn std::error::Error>> {
     let values = fixture_env(setup.root());
-    let sessions = NativeSessions::with_lookup(move |name| {
+    let mut backend_paths = setup.backend_paths().clone();
+    backend_paths.deno_path = env!("CARGO_BIN_EXE_fake-agent").into();
+    let backend = Backend::open(backend_paths)?;
+    let sessions = backend.native_sessions().with_store_lookup(move |name| {
         values
             .iter()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.clone())
     });
-    let mut backend_paths = setup.backend_paths().clone();
-    backend_paths.deno_path = env!("CARGO_BIN_EXE_fake-agent").into();
-    let backend = Backend::open(backend_paths)?;
     Ok((backend, sessions))
 }
 
@@ -257,12 +258,14 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
             .await?;
         assert_eq!(pi_page.entries.len(), 2);
 
-        let resume = sessions.resume_command(GetNativeResumeCommandRequest {
-            harness: "pi".to_owned(),
-            native_session_id: PI_SESSION_ID.to_owned(),
-            cwd: "D:\\circus".to_owned(),
-            shell: NativeResumeShell::PowerShell,
-        })?;
+        let resume = sessions
+            .resume_command(GetNativeResumeCommandRequest {
+                harness: "pi".to_owned(),
+                native_session_id: PI_SESSION_ID.to_owned(),
+                cwd: "D:\\circus".to_owned(),
+                shell: NativeResumeShell::PowerShell,
+            })
+            .await?;
         assert_eq!(
             resume.command,
             format!("Set-Location -LiteralPath 'D:/circus'; pi --session {PI_SESSION_ID}")
@@ -291,6 +294,72 @@ fn backend_reports_agents_without_stores_as_not_installed() -> TestResult {
                 ("opencode", "not_installed"),
                 ("pi", "not_installed"),
             ]
+        );
+        Ok(())
+    })
+}
+
+/// A native session that Ora's binding history proves it created is marked `ora` in the list
+/// and its resume command is refused, while an unbound session in the same store stays resumable.
+#[test]
+fn backend_marks_ora_owned_sessions_and_refuses_their_resume() -> TestResult {
+    use ora_application::SessionRepository;
+    use ora_db::{
+        DatabaseBootstrapper, DatabaseLocation, SqliteSessionRepository, default_migration_catalog,
+    };
+    use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
+
+    run_case(async {
+        let setup = DesktopTestSetup::new()?;
+        write_claude_store(&setup.root().join("claude"))?;
+        let (backend, sessions) = open_native_backend(&setup)?;
+
+        // Bind an Ora session to the fixture's native Claude session id.
+        backend.projects().create(CreateProjectRequest {
+            name: "Native ownership".to_string(),
+            main_workspace_path: setup.root().to_string_lossy().into_owned(),
+        })?;
+        let workspace_id = backend
+            .workspaces()
+            .list(ListWorkspacesRequest {})?
+            .workspaces
+            .remove(0)
+            .id;
+        let database = setup.backend_paths().app_data_directory.join("ora.sqlite3");
+        let pool = DatabaseBootstrapper::system().bootstrap_repository_pool(
+            &DatabaseLocation::path(&database),
+            &default_migration_catalog()?,
+        )?;
+        SqliteSessionRepository::new(pool).create_session(Session::new(
+            SessionId::new("session-ownership"),
+            WorkspaceId::new(workspace_id),
+            AgentRef::parse("official/ora-space.claude")?,
+            CLAUDE_SESSION_ID,
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 1, false),
+        ))?;
+
+        let response = sessions.list(ListNativeSessionsRequest {}).await?;
+        let row = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == CLAUDE_SESSION_ID)
+            .ok_or("fixture session missing from list")?;
+        assert_eq!(row.origin, "ora");
+
+        let error = sessions
+            .resume_command(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: CLAUDE_SESSION_ID.to_owned(),
+                cwd: row.cwd.clone(),
+                shell: NativeResumeShell::PowerShell,
+            })
+            .await
+            .expect_err("Ora-owned session must not be resumable");
+        assert_eq!(
+            error.classification(),
+            ora_backend::ErrorClassification::InvalidRequest
         );
         Ok(())
     })

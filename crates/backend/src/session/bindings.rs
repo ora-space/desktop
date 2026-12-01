@@ -11,6 +11,33 @@ use std::path::Path;
 
 const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Collects every `(agent_ref, agent_session_id)` pair Ora's binding facts can prove: each
+/// visible session's current binding plus its readable history segments (including ids that
+/// were rotated away). Consumers that need ownership facts over the whole session store use
+/// this instead of reading one session's projection; a repository failure fails the whole
+/// projection so callers can fail closed rather than guess ownership.
+pub(crate) fn owned_agent_session_ids(
+    repository: &SqliteSessionRepository,
+    root: &Path,
+) -> Result<Vec<(String, String)>, ora_application::RepositoryError> {
+    let mut pairs = Vec::new();
+    for session in repository.list_sessions()? {
+        if !session.agent_session_id.trim().is_empty() {
+            pairs.push((
+                session.agent_ref.to_string(),
+                session.agent_session_id.clone(),
+            ));
+        }
+        // An unreadable history degrades to its current binding only; it never fails the
+        // projection, because the row itself is still an authoritative ownership fact.
+        let (_, segments) = read_history(root, &session);
+        for segment in segments {
+            pairs.push((segment.agent_ref, segment.agent_session_id));
+        }
+    }
+    Ok(pairs)
+}
+
 /// Rechecks the row after file IO, retrying once rather than locking a prompt across disk reads.
 pub(super) fn read(repository: &SqliteSessionRepository, root: &Path, id: &str) -> SessionBindings {
     read_consistent(repository, id, |session| read_history(root, session))

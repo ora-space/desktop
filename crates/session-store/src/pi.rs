@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::json::{JsonlFile, parse_line};
 use crate::{
     HARNESS_PI, NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, SessionStoreError, TranscriptRead, infer_origin, user_prompt_line,
+    NativeUsage, SessionStoreError, TranscriptRead, user_prompt_line,
 };
 
 /// Upper bound on lines scanned per file during listing so multi-megabyte sessions stay fast.
@@ -166,7 +166,6 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     let mut summary = NativeSessionSummary {
         harness: HARNESS_PI.to_owned(),
         native_session_id: id_from_filename(path).unwrap_or_default(),
-        origin: crate::SessionOrigin::External,
         cwd: String::new(),
         title: None,
         first_prompt: None,
@@ -273,7 +272,6 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
                     summary.native_session_id = id;
                 }
                 if let Some(cwd) = record.cwd {
-                    summary.origin = infer_origin(&cwd);
                     summary.cwd = cwd;
                 }
             }

@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::json::{JsonlFile, parse_line};
 use crate::{
     HARNESS_CLAUDE_CODE, NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, SessionOrigin, SessionStoreError, TranscriptRead, infer_origin, user_prompt_line,
+    NativeUsage, SessionStoreError, TranscriptRead, user_prompt_line,
 };
 
 /// Number of leading lines scanned to derive list columns without reading whole transcripts.
@@ -88,7 +88,6 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     let mut summary = NativeSessionSummary {
         harness: HARNESS_CLAUDE_CODE.to_owned(),
         native_session_id,
-        origin: SessionOrigin::External,
         cwd: String::new(),
         title: None,
         first_prompt: None,
@@ -117,7 +116,6 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
                 && let Some(cwd) = text("cwd")
             {
                 summary.cwd = cwd.to_owned();
-                summary.origin = infer_origin(cwd);
             }
             if summary.created_at.is_none()
                 && let Some(timestamp) = text("timestamp")
@@ -484,7 +482,7 @@ mod tests {
     use std::path::Path;
 
     use super::{list_sessions, read_transcript};
-    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeUsage, SessionOrigin};
+    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeUsage};
     use pretty_assertions::assert_eq;
 
     /// Writes a session file under a project directory. Like the agent's own files, every line
@@ -523,7 +521,6 @@ mod tests {
         assert_eq!(sessions[0].title.as_deref(), Some("Fix the build"));
         assert_eq!(sessions[0].first_prompt.as_deref(), Some("make it pass"));
         assert_eq!(sessions[0].cwd, "/tmp/proj");
-        assert_eq!(sessions[0].origin, SessionOrigin::External);
         assert_eq!(sessions[0].harness, HARNESS_CLAUDE_CODE);
         assert_eq!(sessions[1].native_session_id, "older");
     }

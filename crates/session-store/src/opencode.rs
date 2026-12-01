@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::sqlite::{UntouchedConnection, table_exists};
 use crate::{
     HARNESS_OPENCODE, NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, SessionStoreError, TranscriptRead, infer_origin, user_prompt_line,
+    NativeUsage, SessionStoreError, TranscriptRead, user_prompt_line,
 };
 
 /// Which OpenCode schema generation a database uses.
@@ -195,7 +195,6 @@ fn list_v2(
         summaries.push(NativeSessionSummary {
             harness: HARNESS_OPENCODE.to_owned(),
             native_session_id: row.0,
-            origin: infer_origin(&cwd),
             cwd,
             title: row.2,
             first_prompt: row.13.as_deref().and_then(user_prompt_line),
@@ -260,7 +259,6 @@ fn list_v1(
         summaries.push(NativeSessionSummary {
             harness: HARNESS_OPENCODE.to_owned(),
             native_session_id: id,
-            origin: infer_origin(&cwd),
             cwd,
             title,
             first_prompt: None,
@@ -582,7 +580,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{database_path, list_sessions, model_id, read_transcript, user_prompt_line};
-    use crate::{HARNESS_OPENCODE, NativePart, NativeUsage, SessionOrigin, SessionStoreError};
+    use crate::{HARNESS_OPENCODE, NativePart, NativeUsage, SessionStoreError};
     use pretty_assertions::assert_eq;
     use rusqlite::Connection;
 
@@ -654,7 +652,6 @@ mod tests {
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].harness, HARNESS_OPENCODE);
         assert_eq!(sessions[0].native_session_id, "ses_1");
-        assert_eq!(sessions[0].origin, SessionOrigin::External);
         assert_eq!(sessions[0].cwd, "/home/u/proj");
         assert_eq!(sessions[0].title.as_deref(), Some("Fix login"));
         assert_eq!(sessions[0].model.as_deref(), Some("big-pickle"));

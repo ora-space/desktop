@@ -98,36 +98,6 @@ pub enum SessionStoreError {
     },
 }
 
-/// Distinguishes Ora-started sessions from sessions the user ran in a plain terminal.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionOrigin {
-    /// The session ran inside an Ora-managed worktree or installation.
-    Ora,
-    /// The session was started outside Ora, typically from a terminal.
-    External,
-}
-
-impl SessionOrigin {
-    /// Stable wire token for the session origin.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ora => "ora",
-            Self::External => "external",
-        }
-    }
-}
-
-/// Infers whether a session originated from an Ora worktree based on its working directory.
-pub(crate) fn infer_origin(cwd: &str) -> SessionOrigin {
-    let normalized = cwd.replace('\\', "/");
-    if normalized.contains("/.ora/worktrees/") {
-        SessionOrigin::Ora
-    } else {
-        SessionOrigin::External
-    }
-}
-
 /// Picks the first human-typed line from a user message, skipping agent-injected XML context
 /// blocks such as `<available_skills>…</available_skills>` or `<system-reminder>…</system-reminder>`.
 pub(crate) fn user_prompt_line(text: &str) -> Option<String> {
@@ -173,7 +143,6 @@ pub struct NativeSessionSummary {
     /// Stable harness identifier (e.g. `"claude_code"`, `"opencode"`, `"pi"`).
     pub harness: String,
     pub native_session_id: String,
-    pub origin: SessionOrigin,
     pub cwd: String,
     pub title: Option<String>,
     pub first_prompt: Option<String>,
