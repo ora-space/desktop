@@ -199,6 +199,7 @@ mod tests {
     use ora_plugin_protocol::{
         AgentBoundModel, AgentModelConfiguration, AgentModelContext, AgentModelProtocol,
     };
+    use ora_plugin_runtime::REDACTION_PLACEHOLDER;
     use pretty_assertions::assert_eq;
 
     /// Builds a minimal model context whose token is the only field under test.
@@ -232,16 +233,15 @@ mod tests {
     fn register_model_token_registers_the_token_before_delivery() {
         let registry = RedactionRegistry::default();
         let plugin_id = PluginId::parse("official/example").expect("plugin id");
-        registry.begin_generation(&plugin_id, 1);
+        let receiver = registry.begin_generation(&plugin_id, 1);
         register_model_token(
             &plugin_id,
             Some(&model_context("sentinel-token")),
             &registry,
         );
-        assert_eq!(
-            registry.registered(&plugin_id),
-            vec!["sentinel-token".to_string()],
-        );
+        let mut text = "sentinel-token".to_string();
+        receiver.borrow().redact_text(&mut text);
+        assert_eq!(text, REDACTION_PLACEHOLDER);
     }
 
     /// Without a model context (the legacy route) nothing is registered.
@@ -249,9 +249,9 @@ mod tests {
     fn register_model_token_registers_nothing_without_a_context() {
         let registry = RedactionRegistry::default();
         let plugin_id = PluginId::parse("official/example").expect("plugin id");
-        registry.begin_generation(&plugin_id, 1);
+        let receiver = registry.begin_generation(&plugin_id, 1);
         register_model_token(&plugin_id, None, &registry);
-        assert!(registry.registered(&plugin_id).is_empty());
+        assert!(receiver.borrow().is_empty());
     }
 }
 

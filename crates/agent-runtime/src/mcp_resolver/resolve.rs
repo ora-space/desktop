@@ -235,10 +235,14 @@ pub fn revalidate_stdio_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ora_plugin_config::McpStdioTransport;
+    use crate::mcp_resolver::{EligibleMcpMember, InstalledMcpCandidate};
+    use ora_domain::PluginId;
+    use ora_plugin_config::{McpHttpTransport, McpStdioTransport, SettingValue};
     use ora_utils::path::PortableRelativePath;
     use pretty_assertions::assert_eq;
+    use semver::Version;
     use std::collections::BTreeMap;
+    use url::Url;
 
     /// Only the settings a transport references are collected: a `--key=` prefix on the argument is
     /// irrelevant to the collected id, and literals, the workspace placeholder and unbound settings
@@ -273,5 +277,134 @@ mod tests {
             referenced_setting_ids(&configuration),
             BTreeSet::from(["token".to_string()]),
         );
+    }
+
+    /// Builds one stdio member whose transport binds two distinct argument ids and one env id.
+    fn stdio_member(root: &std::path::Path) -> EligibleMcpMember {
+        let configuration = CompiledMcpConfiguration {
+            schema_version: 1,
+            settings: None,
+            transport: McpTransport::Stdio(McpStdioTransport {
+                command: PortableRelativePath::parse("server.cmd").expect("relative path"),
+                args: vec![
+                    McpArgument::Value(McpValueExpression::Setting {
+                        id: "token".to_string(),
+                        prefix: "Bearer ".to_string(),
+                        suffix: String::new(),
+                    }),
+                    McpArgument::Value(McpValueExpression::Setting {
+                        id: "region".to_string(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    }),
+                ],
+                env: BTreeMap::from([(
+                    "SERVER_TOKEN".to_string(),
+                    McpValueExpression::Setting {
+                        id: "env_token".to_string(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    },
+                )]),
+            }),
+        };
+        EligibleMcpMember {
+            candidate: InstalledMcpCandidate {
+                plugin_id: PluginId::parse("official/example").expect("plugin id"),
+                version: Version::new(1, 0, 0),
+                package_root: root.to_path_buf(),
+                configuration,
+            },
+            configuration_revision: 1,
+            values: BTreeMap::from([
+                (
+                    "token".to_string(),
+                    SettingValue::String("secret-token".to_string()),
+                ),
+                (
+                    "region".to_string(),
+                    SettingValue::String("us-east".to_string()),
+                ),
+                (
+                    "env_token".to_string(),
+                    SettingValue::String("env-secret".to_string()),
+                ),
+                (
+                    "unbound".to_string(),
+                    SettingValue::String("unbound-value".to_string()),
+                ),
+            ]),
+        }
+    }
+
+    /// `build_snapshot` registers only the String values the transport actually binds: distinct args
+    /// and env ids are all kept as their original text (a `Bearer ` prefix does not change the value),
+    /// while an unbound setting never reaches the snapshot (ADR D4).
+    #[test]
+    fn build_snapshot_registers_only_bound_string_settings() {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(directory.path().join("server.cmd"), "").expect("write command");
+        let snapshot = build_snapshot(
+            &[stdio_member(directory.path())],
+            directory.path(),
+            AgentSessionMcpCapabilities::new(/*load_session*/ true, /*http*/ false),
+        )
+        .expect("build snapshot");
+        assert_eq!(
+            snapshot.redactable_values(),
+            &[
+                "env-secret".to_string(),
+                "us-east".to_string(),
+                "secret-token".to_string(),
+            ],
+        );
+    }
+
+    /// Http headers reference the same `Bearer ` prefixed setting, and the snapshot keeps the raw
+    /// token text rather than the rendered header value.
+    #[test]
+    fn build_snapshot_registers_bound_header_settings() {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let configuration = CompiledMcpConfiguration {
+            schema_version: 1,
+            settings: None,
+            transport: McpTransport::Http(McpHttpTransport {
+                url: Url::parse("https://mcp.example.test").expect("url"),
+                headers: BTreeMap::from([(
+                    "Authorization".to_string(),
+                    McpValueExpression::Setting {
+                        id: "token".to_string(),
+                        prefix: "Bearer ".to_string(),
+                        suffix: String::new(),
+                    },
+                )]),
+            }),
+        };
+        let member = EligibleMcpMember {
+            candidate: InstalledMcpCandidate {
+                plugin_id: PluginId::parse("official/example").expect("plugin id"),
+                version: Version::new(1, 0, 0),
+                package_root: directory.path().to_path_buf(),
+                configuration,
+            },
+            configuration_revision: 1,
+            values: BTreeMap::from([
+                (
+                    "token".to_string(),
+                    SettingValue::String("secret-token".to_string()),
+                ),
+                (
+                    "unbound".to_string(),
+                    SettingValue::String("unbound-value".to_string()),
+                ),
+            ]),
+        };
+        let snapshot = build_snapshot(
+            &[member],
+            directory.path(),
+            AgentSessionMcpCapabilities::new(/*load_session*/ true, /*http*/ true),
+        )
+        .expect("build snapshot");
+        assert_eq!(snapshot.redactable_values(), &["secret-token".to_string()],);
     }
 }
