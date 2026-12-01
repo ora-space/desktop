@@ -464,3 +464,39 @@ fn purging_removes_every_leftover_without_following_links() {
         (3, 0, "keep".to_string())
     );
 }
+
+/// Reports one fixed secret through `environment_secrets`, standing in for Deno.
+#[derive(Clone)]
+struct SecretForwardingLauncher;
+
+impl PluginRuntimeLauncher for SecretForwardingLauncher {
+    type Runtime = DenoPluginRuntime;
+
+    /// The one secret the Node session environment would carry.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        vec!["legacy-secret-token".to_string()]
+    }
+
+    fn launch(
+        &self,
+        _request: PluginLaunchRequest,
+        _log: PluginLogSetup,
+    ) -> impl Future<Output = Result<LaunchedRuntime<Self::Runtime>, PluginRuntimeFailure>> + Send
+    {
+        async { Err(PluginRuntimeFailure::new("unused")) }
+    }
+}
+
+/// The view launcher forwards the inner launcher's environment secrets so the legacy model token is
+/// registered before launch, regardless of where the package is actually placed.
+#[test]
+fn the_view_launcher_forwards_environment_secrets() {
+    let launcher = PackageViewLauncher {
+        inner: SecretForwardingLauncher,
+        location: PackageLocation::Installed,
+    };
+    assert_eq!(
+        launcher.environment_secrets("plugin"),
+        vec!["legacy-secret-token".to_string()],
+    );
+}

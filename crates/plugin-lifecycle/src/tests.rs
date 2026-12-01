@@ -645,6 +645,62 @@ async fn stops_running_plugin() {
     );
 }
 
+/// Stopping a plugin ends its redaction generation, so a later delivery cannot register values
+/// (the stopped transition calls `end_generation`).
+#[tokio::test]
+async fn stop_ends_the_redaction_generation() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (runtime, mut stop_started, release_stop) = ControllableStopRuntime::new();
+    let launcher = ImmediateRuntimeLauncher { runtime };
+    let (publisher, mut events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example".to_string(),
+        })
+        .await
+        .expect("activate plugin");
+    let plugin_id = PluginId::new("official", "ora.example").expect("plugin id");
+    assert_eq!(events.recv().await, Some(plugin_id.clone()));
+    assert_eq!(events.recv().await, Some(plugin_id.clone()));
+
+    let stop_lifecycle = lifecycle.clone();
+    let stop_task = tokio::spawn(async move {
+        stop_lifecycle
+            .stop_plugin(StopPluginRequest {
+                plugin_id: "official/ora.example".to_string(),
+            })
+            .await
+    });
+    assert_eq!(stop_started.recv().await, Some(()));
+    release_stop.send(()).expect("release runtime stop");
+    let _response = stop_task
+        .await
+        .expect("join stop task")
+        .expect("stop plugin");
+
+    // The stopped transition ended the generation, so a fresh distinct value is not accepted.
+    assert_eq!(
+        lifecycle
+            .redaction_registry()
+            .register(&plugin_id, ["secret_value_three".to_string()]),
+        0,
+        "a stopped generation accepts nothing",
+    );
+}
+
 /// Activate and stop of a derived-namespace plugin carry its marketplace origin, not just official.
 #[tokio::test]
 async fn activate_and_stop_carry_the_derived_namespace_origin() {
