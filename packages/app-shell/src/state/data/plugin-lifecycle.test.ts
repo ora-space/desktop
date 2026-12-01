@@ -50,6 +50,24 @@ function caches() {
   };
 }
 
+/** Collects every value one query is ever given, including any overwritten right away. */
+function written(client: QueryClient, queryKey: readonly unknown[]) {
+  const values: unknown[] = [];
+  const key = JSON.stringify(queryKey);
+  client.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      JSON.stringify(event.query.queryKey) === key
+    )
+      values.push(event.action.data);
+  });
+  return values;
+}
+
+/** Lets a discovery that was just answered reach the cache and its observers. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe("plugin lifecycle cache ownership", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -277,15 +295,24 @@ describe("plugin lifecycle cache ownership", () => {
           }),
         staleTime: 5 * 60 * 1000,
       });
-      const leave = observer.subscribe(() => {});
+      const cached = written(client, queryKey);
+      const shown: unknown[] = [];
+      const leave = observer.subscribe((result) => shown.push(result.data));
       if (!isShown) leave();
 
       const refreshed = invalidateAgentCommands(client, "agent-a");
       answers[0]?.({ models: [], commands: ["before"] });
-      await Promise.resolve();
+      await settled();
+      expect(observer.getCurrentResult().data).toBeUndefined();
       answers[1]?.({ models: [], commands: ["after"] });
       await refreshed;
+      await settled();
 
+      const after = { models: [], commands: ["after"] };
+      expect(cached).toEqual(isShown ? [after] : []);
+      expect(shown.filter((data) => data !== undefined)).toEqual(
+        isShown ? [after] : [],
+      );
       expect(answers).toHaveLength(isShown ? 2 : 1);
       expect(client.getQueryData(queryKey)).toEqual(
         isShown ? { models: [], commands: ["after"] } : undefined,
@@ -295,6 +322,54 @@ describe("plugin lifecycle cache ownership", () => {
           agentRuntimeKeys.agentDiscovery("agent-a", "workspace-1", "models"),
         ),
       ).toBeUndefined();
+      leave();
+      client.clear();
+    },
+  );
+
+  it.each([
+    ["a surface is showing it", true],
+    ["a surface opens it after the change", false],
+  ])(
+    "keeps the newer commands when the older discovery answers last while %s",
+    async (_case, isShown) => {
+      const client = new QueryClient();
+      const answers: ((answer: object) => void)[] = [];
+      const queryKey = agentRuntimeKeys.agentDiscovery(
+        "agent-a",
+        "workspace-1",
+        "modelsAndCommands",
+      );
+      const observer = new QueryObserver(client, {
+        queryKey,
+        queryFn: () =>
+          new Promise<object>((resolve) => {
+            answers.push(resolve);
+          }),
+        staleTime: 5 * 60 * 1000,
+      });
+      const cached = written(client, queryKey);
+      const shown: unknown[] = [];
+      const show = () =>
+        observer.subscribe((result) => shown.push(result.data));
+      let leave = show();
+      if (!isShown) leave();
+
+      void invalidateAgentCommands(client, "agent-a");
+      if (!isShown) leave = show();
+      expect(answers).toHaveLength(2);
+      const after = { models: [], commands: ["after"] };
+      answers[1]?.(after);
+      await settled();
+      expect(observer.getCurrentResult().data).toEqual(after);
+
+      answers[0]?.({ models: [], commands: ["before"] });
+      await settled();
+
+      expect(client.getQueryData(queryKey)).toEqual(after);
+      expect(observer.getCurrentResult().data).toEqual(after);
+      expect(cached).toEqual([after]);
+      expect(shown.filter((data) => data !== undefined)).toEqual([after]);
       leave();
       client.clear();
     },
