@@ -795,4 +795,41 @@ mod tests {
             }
         );
     }
+
+    /// Unknown commands are absent on the wire and an empty list is present, so a client reads back
+    /// the same one of the three values.
+    #[test]
+    fn discovery_response_keeps_unknown_commands_apart_from_empty_on_the_wire() {
+        let command = super::AgentCommand {
+            name: "review".to_string(),
+            description: "Review changes".to_string(),
+            input_hint: Some("scope".to_string()),
+        };
+        for (commands, wire) in [
+            (None, json!({"models": []})),
+            (Some(Vec::new()), json!({"models": [], "commands": []})),
+            (
+                Some(vec![command]),
+                json!({"models": [], "commands": [{
+                    "name": "review",
+                    "description": "Review changes",
+                    "inputHint": "scope",
+                }]}),
+            ),
+        ] {
+            let response = super::DiscoverAgentResponse {
+                models: Vec::new(),
+                commands,
+            };
+            assert_eq!(
+                serde_json::to_value(&response).expect("serialize discovery response"),
+                wire
+            );
+            assert_eq!(
+                serde_json::from_value::<super::DiscoverAgentResponse>(wire)
+                    .expect("deserialize discovery response"),
+                response
+            );
+        }
+    }
 }

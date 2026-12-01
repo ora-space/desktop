@@ -40,6 +40,8 @@ describe("presentable commands", () => {
       "c1\u0085",
       "spoof\u202egnp",
       "zero\u200bwidth",
+      "non\u200cjoiner",
+      "zero\u200djoiner",
       "x".repeat(129),
       "字".repeat(43),
     ];
