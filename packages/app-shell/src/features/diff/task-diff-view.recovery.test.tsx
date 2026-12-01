@@ -1,7 +1,10 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { RemoteContractError } from "@ora/contracts";
+import {
+  RemoteContractError,
+  type GetWorkspaceDiffResponse,
+} from "@ora/contracts";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ContractsClientContext } from "../../contracts-client-context";
@@ -135,11 +138,13 @@ describe("Git diff recovery in the workspace review panel", () => {
           kind: "files",
           files: [
             { path: "huge.txt", oldPath: null, status: "modified" },
+            { path: "deleted.txt", oldPath: null, status: "deleted" },
             { path: "small.txt", oldPath: null, status: "added" },
           ],
         };
       }
-      if (selection.path === "huge.txt") throw tooLarge();
+      if (selection.path === "huge.txt" || selection.path === "deleted.txt")
+        throw tooLarge();
       return {
         kind: "file",
         baseCommitId: patch.baseCommitId,
@@ -168,6 +173,14 @@ describe("Git diff recovery in the workspace review panel", () => {
       { kind: "files" },
       { kind: "file", path: "huge.txt", oldPath: null },
     ]);
+    expect(
+      screen.getByRole("button", { name: "在文件资源管理器中打开" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /deleted\.txt/ }));
+    expect(await screen.findByText("该文件的 Diff 过大")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "在文件资源管理器中打开" }),
+    ).toBeNull();
     await user.click(screen.getByRole("button", { name: /small\.txt/ }));
     expect(await screen.findByText("small change")).toBeInTheDocument();
     expect(screen.queryByText("该文件的 Diff 过大")).toBeNull();
@@ -268,6 +281,87 @@ describe("Git diff recovery in the workspace review panel", () => {
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("small change")).toBeInTheDocument();
     expect(reads).toEqual(["files", "file", "files", "file"]);
+  });
+
+  it("retries the original file when the selection changes during the list refresh", async () => {
+    const list = {
+      kind: "files",
+      baseCommitId: null,
+      headCommitId: patch.headCommitId,
+      files: [
+        { path: "small.txt", oldPath: "previous.txt", status: "renamed" },
+        { path: "other.txt", oldPath: null, status: "added" },
+      ],
+    } satisfies GetWorkspaceDiffResponse;
+    let resolveRefresh!: (refreshed: typeof list) => void;
+    const refresh = new Promise<typeof list>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    let listReads = 0;
+    let originalReads = 0;
+    const getWorkspaceDiff = vi.fn<
+      NonNullable<TestHandlers["getWorkspaceDiff"]>
+    >(async ({ selection }) => {
+      if (selection.kind === "patch") throw tooLarge();
+      if (selection.kind === "files")
+        return ++listReads === 1 ? list : refresh;
+      const original = selection.path === "small.txt";
+      return {
+        kind: "file",
+        baseCommitId: null,
+        headCommitId:
+          original && ++originalReads === 1 ? "different" : patch.headCommitId,
+        patch: patch.patch.replace(
+          "small change",
+          `preview of ${selection.path}`,
+        ),
+      };
+    });
+    const queries = mountReview("retry-original", getWorkspaceDiff);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    const retry = await screen.findByRole("button", { name: "重试" });
+    await user.click(retry);
+    expect(retry).toBeDisabled();
+    expect(listReads).toBe(2);
+    const other = screen.getByRole("button", { name: /other\.txt/ });
+    await user.click(other);
+    await screen.findByText("preview of other.txt");
+    expect(originalReads).toBe(1);
+
+    await act(async () => resolveRefresh(list));
+    const originalSelection = {
+      kind: "file",
+      path: "small.txt",
+      oldPath: "previous.txt",
+    } as const;
+    await waitFor(() => {
+      expect(
+        queries.getQueryData(
+          diffKeys.workspaceDiffSelection(
+            "retry-original",
+            "unstaged",
+            originalSelection,
+            patch.headCommitId,
+          ),
+        ),
+      ).toMatchObject({
+        patch: expect.stringContaining("preview of small.txt"),
+      });
+    });
+    expect(other).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("preview of other.txt")).toBeInTheDocument();
+    expect(
+      getWorkspaceDiff.mock.calls.map(([request]) => request.selection),
+    ).toEqual([
+      { kind: "patch" },
+      { kind: "files" },
+      originalSelection,
+      { kind: "files" },
+      { kind: "file", path: "other.txt", oldPath: null },
+      originalSelection,
+    ]);
   });
 
   it("keeps a same-HEAD file preview readable after refresh fails and retries it", async () => {

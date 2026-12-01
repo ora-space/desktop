@@ -212,6 +212,13 @@ describe("TaskDiffView file requests", () => {
     );
     expect(onFileNotFound).not.toHaveBeenCalled();
 
+    await user.click(screen.getByRole("button", { name: /demo-spec\.md/ }));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("将继续定位");
+    requestFile({ path: "missing.txt", requestId: 3 });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "刷新成功后将继续定位 missing.txt。",
+    );
+
     failList = false;
     await user.click(screen.getByRole("button", { name: "刷新变更" }));
     await waitFor(() => {
@@ -223,35 +230,91 @@ describe("TaskDiffView file requests", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps the cached preview and offers Files when a refresh exceeds the size limit", async () => {
-    let previewTooLarge = false;
-    const onFileNotFound = vi.fn();
-    renderRequestedDiff({
-      onFileNotFound,
-      getWorkspaceDiff: async ({ selection }) => {
-        if (selection.kind === "patch") throw diffTooLarge();
-        if (selection.kind === "files") {
-          return requestedFileList;
-        }
-        if (previewTooLarge) throw diffTooLarge();
-        return requestedFilePreview;
+  it.each(["added", "deleted"] as const)(
+    "keeps the cached %s file preview when a refresh exceeds the size limit",
+    async (status) => {
+      let previewTooLarge = false;
+      const onFileNotFound = vi.fn();
+      renderRequestedDiff({
+        onFileNotFound,
+        getWorkspaceDiff: async ({ selection }) => {
+          if (selection.kind === "patch") throw diffTooLarge();
+          if (selection.kind === "files") {
+            return {
+              ...requestedFileList,
+              files: [{ path: REQUESTED_FILE, oldPath: null, status }],
+            };
+          }
+          if (previewTooLarge) throw diffTooLarge();
+          if (status === "added") return requestedFilePreview;
+          return {
+            ...requestedFilePreview,
+            patch: requestedFilePreview.patch
+              .replace("new file mode", "deleted file mode")
+              .replace("--- /dev/null", `--- a/${REQUESTED_FILE}`)
+              .replace(`+++ b/${REQUESTED_FILE}`, "+++ /dev/null")
+              .replace("@@ -0,0 +1,1 @@", "@@ -1,1 +0,0 @@")
+              .replace("+# demo", "-# demo"),
+          };
+        },
+      });
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole("button", { name: "按文件查看" }),
+      );
+      await screen.findByText("# demo");
+      previewTooLarge = true;
+      await user.click(screen.getByRole("button", { name: "刷新变更" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "文件 Diff 超出预览上限，正在显示上次加载的内容。",
+      );
+      expect(screen.getByText("# demo")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      const open = screen.queryByRole("button", {
+        name: "在文件资源管理器中打开",
+      });
+      if (status === "deleted") {
+        expect(open).toBeNull();
+        expect(onFileNotFound).not.toHaveBeenCalled();
+      } else {
+        expect(open).toBeInTheDocument();
+        await user.click(open!);
+        expect(onFileNotFound).toHaveBeenCalledExactlyOnceWith(REQUESTED_FILE);
+      }
+    },
+  );
+
+  it("does not ask to continue locating a chat request already applied before a scope change", async () => {
+    const requestFile = renderRequestedDiff({
+      getWorkspaceDiff: async ({ scope }) => {
+        if (scope === "staged") throw diffTooLarge();
+        return {
+          kind: "patch",
+          contextLimited: false,
+          baseCommitId: "base",
+          headCommitId: "head",
+          patch: MULTI_FILE_PATCH,
+        };
       },
     });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "demo-spec.md" }),
+      ).toHaveAttribute("aria-current", "page");
+    });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
-    await screen.findByText("# demo");
-    previewTooLarge = true;
-    await user.click(screen.getByRole("button", { name: "刷新变更" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "文件 Diff 超出预览上限，正在显示上次加载的内容。",
-    );
-    expect(screen.getByText("# demo")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    await user.click(
-      screen.getByRole("button", { name: "在文件资源管理器中打开" }),
-    );
-    expect(onFileNotFound).toHaveBeenCalledExactlyOnceWith(REQUESTED_FILE);
+    act(() => screen.getByRole("combobox", { name: "变更范围" }).focus());
+    await user.keyboard("{ArrowDown}");
+    await user.click(await screen.findByRole("option", { name: "已暂存" }));
+    await screen.findByRole("button", { name: "按文件查看" });
+    expect(screen.queryByText(/按文件查看后将继续定位/)).toBeNull();
+
+    requestFile({ path: LAST_FILE, requestId: 2 });
+    expect(
+      screen.getByText(`按文件查看后将继续定位 ${LAST_FILE}。`),
+    ).toBeInTheDocument();
   });
+
   it("keeps a chat file request pending through a failed diff read and applies it on retry", async () => {
     let fail = true;
     const onFileNotFound = vi.fn();
@@ -262,6 +325,7 @@ describe("TaskDiffView file requests", () => {
       onFileNotFound,
     });
     const retry = await screen.findByRole("button", { name: "重试" });
+    expect(screen.queryByText(/按文件查看后将继续定位/)).toBeNull();
     expect(onFileNotFound).not.toHaveBeenCalled();
     fail = false;
     await userEvent.setup().click(retry);
