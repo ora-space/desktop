@@ -42,8 +42,10 @@ CREATE TEMP TABLE debug_restore_epochs AS
 WITH archived(run_id,revision) AS (
     SELECT run_id,revision FROM debug_archive_operations WHERE revision IS NOT NULL
     UNION ALL SELECT run_id,revision FROM debug_archive_baselines
+    UNION ALL SELECT run_id,0 FROM debug_archive_switched_runs
 ), live(run_id) AS (
-    SELECT DISTINCT run_id FROM workflow_debug_revisions
+    -- A snapshot switch at 0025 precedes every admission by a rebuilt 0026.
+    SELECT run_id FROM workflow_debug_revisions UNION SELECT run_id FROM debug_archive_switched_runs
 )
 SELECT a.run_id,MAX(a.revision)+1 AS offset FROM archived a JOIN live USING(run_id)
 WHERE EXISTS(SELECT 1 FROM debug_archive_boundary) GROUP BY a.run_id;
@@ -111,22 +113,14 @@ BEGIN
     INSERT INTO workflow_debug_baselines
     SELECT b.* FROM debug_archive_baselines b JOIN workflow_runs r ON r.id=b.run_id
     JOIN workflow_snapshots snap ON snap.id=b.snapshot_id;
-    INSERT INTO workflow_debug_baselines
-    SELECT r.id,COALESCE(MAX(v.revision),0)+1,r.snapshot_id FROM debug_archive_switched_runs switched
-    JOIN workflow_runs r ON r.id=switched.run_id
-    LEFT JOIN workflow_debug_revisions v ON v.run_id=r.id
-    WHERE NOT EXISTS(SELECT 1 FROM debug_restore_epochs ep WHERE ep.run_id=r.id) GROUP BY r.id;
+
     -- A confirmation accepted on revision zero still needs its own baseline if it
     -- succeeds. Reserve the next revision for it without discarding archived edits.
-    -- A switch on 0025 already established the required snapshot baseline.
-    UPDATE workflow_debug_previews SET
-        base_revision=top.revision+(switched.run_id IS NULL),
-        plan=json_set(plan,'$.baseRevision',top.revision+(switched.run_id IS NULL),
-            '$.deferredArchiveBase',CASE WHEN switched.run_id IS NULL THEN top.revision END)
+    UPDATE workflow_debug_previews SET base_revision=top.revision+1,
+        plan=json_set(plan,'$.baseRevision',top.revision+1,'$.deferredArchiveBase',top.revision)
     FROM workflow_debug_operations o
     JOIN (SELECT run_id,MAX(revision) AS revision FROM workflow_debug_revisions GROUP BY run_id) top
         ON top.run_id=o.run_id
-    LEFT JOIN debug_archive_switched_runs switched ON switched.run_id=o.run_id
     WHERE o.state='stopping' AND workflow_debug_previews.id=o.preview_id
       AND NOT EXISTS(SELECT 1 FROM debug_restore_epochs ep WHERE ep.run_id=o.run_id);
     DELETE FROM debug_archive_switched_runs;
@@ -182,11 +176,19 @@ END;
 
 -- This update is inside the coordinator's projection savepoint, including in
 -- older builds after a shallow downgrade. A rejected projection rolls the baseline back.
-CREATE TRIGGER IF NOT EXISTS workflow_debug_apply_deferred_baseline
-AFTER UPDATE OF state ON workflow_debug_operations
-WHEN OLD.state='stopping' AND NEW.state='applied'
+DROP TRIGGER IF EXISTS workflow_debug_apply_deferred_baseline;
+CREATE TRIGGER workflow_debug_apply_deferred_baseline AFTER UPDATE OF state ON workflow_debug_operations
+WHEN OLD.state='stopping' AND NEW.state='applied' AND EXISTS(
+    SELECT 1 FROM workflow_debug_previews WHERE id=NEW.preview_id AND plan ->> '$.deferredArchiveBase' IS NOT NULL)
 BEGIN
     INSERT INTO workflow_debug_baselines(run_id,revision,snapshot_id)
-    SELECT p.run_id,p.base_revision,p.snapshot_id FROM workflow_debug_previews p
-    WHERE p.id=NEW.preview_id AND p.plan ->> '$.deferredArchiveBase' IS NOT NULL;
+    SELECT run_id,base_revision,snapshot_id FROM workflow_debug_previews WHERE id=NEW.preview_id;
+
+    -- The selected attempt and any confirmed retry source used the intermediate
+    -- snapshot at revision zero. The new baseline represents that same configuration.
+    -- Bind the receipt's inputs before Foreach validates and projects them.
+    UPDATE workflow_debug_attempts SET revision=p.base_revision FROM workflow_debug_previews p
+    WHERE p.id=NEW.preview_id AND workflow_debug_attempts.snapshot_id=p.snapshot_id
+      AND workflow_debug_attempts.revision=0 AND workflow_debug_attempts.node_run_id IN
+          (p.plan ->> '$.target.nodeRunId', p.plan ->> '$.inputSourceNodeRunId');
 END;

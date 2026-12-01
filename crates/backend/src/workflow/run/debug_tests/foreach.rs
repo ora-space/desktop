@@ -1,5 +1,6 @@
 use super::*;
 
+mod archive;
 mod boundaries;
 use ora_application::WorkflowRunPayload;
 use pretty_assertions::assert_eq;
