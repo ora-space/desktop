@@ -60,7 +60,7 @@ is the only source of truth for the schema; there is no checked-in `schema.sql`.
 
 If an older Desktop cannot downgrade to `0025` because a debug operation has unsettled attempts, open the database with the newer Desktop first. Let the operation finish or resolve its failed stop before retrying the downgrade.
 
-A database that has reached `0030` restores its archived debug history when reopened at `0030`. If you open the file with a `0026`–`0029` build after a visit to `0025`, open it at `0030` before downgrading to `0025` again. This combines both histories and preserves the inputs recorded by each build.
+After a downgrade to `0025`, reopening the file at `0030` restores both the archived debug history and the inputs recorded by intermediate builds. If a `0026`–`0029` build applied a debug edit or switched the run's snapshot, its configuration stays active. Earlier archived revisions remain available as history. Otherwise the archived revision becomes active again. A confirmation still in progress resumes against the configuration that was previewed. Open the file at `0030` before downgrading from an intermediate build to `0025` a second time.
 
 When rolling back `0028`, SQLite keeps the operation ID for each pending replay in the existing round state. On a `0027` build, a Loop with a pending replay cannot advance because inserting the same round index violates its unique constraint. Upgrading restores those slots so the scheduler can reuse the original round indices. Completed retirement records in this table are dropped on downgrade.
 
