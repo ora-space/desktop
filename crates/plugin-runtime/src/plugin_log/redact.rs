@@ -52,7 +52,7 @@ impl Redactions {
 
     /// Replaces every registered value in `text`, merging overlapping or adjacent spans into one
     /// placeholder each so no registered byte leaks between spans (ADR D3).
-    fn redact_text(&self, text: &mut String) {
+    pub fn redact_text(&self, text: &mut String) {
         let Some(matcher) = &self.matcher else {
             return;
         };

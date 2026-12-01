@@ -72,16 +72,6 @@ impl RedactionRegistry {
         }
     }
 
-    /// Returns the values currently registered for `plugin_id`, for tests and diagnostics.
-    pub fn registered(&self, plugin_id: &PluginId) -> Vec<String> {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(plugin_id)
-            .map(|entry| entry.values.clone())
-            .unwrap_or_default()
-    }
-
     /// Registers each eligible value before delivery, appending it to the generation's matcher.
     ///
     /// Returns how many values were newly accepted. A plugin without an active generation accepts
@@ -246,8 +236,9 @@ mod tests {
         // The newer generation is untouched and still registers.
         assert_eq!(registry.register(&id(), eligible_values()), 2);
         registry.end_generation(&id(), 2);
+        // A fresh, distinct value proves the entry is gone rather than just a duplicate.
         assert_eq!(
-            registry.register(&id(), eligible_values()),
+            registry.register(&id(), ["secret_value_three".to_string()]),
             0,
             "an ended generation accepts nothing",
         );
