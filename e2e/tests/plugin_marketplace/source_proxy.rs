@@ -230,6 +230,8 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
                 .args([
                     "--exact",
                     "source_proxy::marketplace_407_never_falls_back_to_direct",
+                    "--format",
+                    "terse",
                 ])
                 .env(CHILD, "1")
                 .env("GIT_CONFIG_GLOBAL", &git_config)
@@ -240,10 +242,15 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
                 .output(),
         )
         .await??;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // A stale exact filter can exit successfully without running the fixture.
+        let ran_one_test = stdout
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;"));
         assert!(
-            output.status.success(),
-            "407 fixture failed:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            output.status.success() && ran_one_test,
+            "407 fixture must pass exactly one test (exit status {}):\n{stdout}\n{}",
+            output.status,
             String::from_utf8_lossy(&output.stderr)
         );
         return Ok(());

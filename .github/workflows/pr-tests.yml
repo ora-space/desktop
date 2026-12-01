@@ -1,4 +1,4 @@
-# PR test workflow (cross-platform crates; other blocks run on Linux).
+# PR test workflow (cross-platform crates and targeted Windows proxy coverage).
 #
 # Triggers:
 # - pull_request (any base branch): runs the test blocks affected by the change set.
@@ -248,12 +248,38 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: task test:e2e
 
+  windows-proxy-407:
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.tauri == 'true' || needs.changes.outputs.e2e == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-proxy-407
+          workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test connection checks and marketplace after proxy 407
+        shell: bash
+        run: |
+          run_one_proxy_test() {
+            # A filter that matches no tests also exits with status zero.
+            local output
+            output="$(mktemp)"
+            cargo test --locked "$@" -- --exact --format terse | tee "$output"
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$output"
+          }
+          run_one_proxy_test -p ora-desktop --lib network_proxy::tests::check_reports_proxy_authentication_failures
+          run_one_proxy_test -p ora-desktop-tests --test plugin-marketplace source_proxy::marketplace_407_never_falls_back_to_direct
+
   # Aggregate gate: the single check to mark as "required" in branch
   # protection. Skipped blocks count as success; failures and cancellations
   # propagate. Without this, a required-but-path-skipped job would leave the
   # PR pending forever.
   ci-ok:
-    needs: [changes, frontend, crates, tauri, e2e]
+    needs: [changes, frontend, crates, tauri, e2e, windows-proxy-407]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -265,6 +291,7 @@ jobs:
             crates=${{ needs.crates.result }}
             tauri=${{ needs.tauri.result }}
             e2e=${{ needs.e2e.result }}
+            windows-proxy-407=${{ needs.windows-proxy-407.result }}
         run: |
           echo "$RESULTS"
           for entry in $RESULTS; do
