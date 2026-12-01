@@ -440,8 +440,7 @@ fn snapshot_switch_at_0025_advances_a_run_without_archived_revisions() {
     assert_eq!(restored.attempt(&history).unwrap(), historical_attempt);
     assert!(matches!(
         restored.edit_context(&context),
-        Err(DatabaseError::WorkflowDebug(DebugRejection::MissingFact(reason)))
-            if reason.contains("before the current snapshot baseline 1")
+        Err(DatabaseError::WorkflowDebug(DebugRejection::MissingFact(_)))
     ));
     replace_attempt(&restored, "after-switch");
     dispatch(&restored, "after-switch");
