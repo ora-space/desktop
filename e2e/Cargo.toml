@@ -39,6 +39,11 @@ rusqlite = { workspace = true }
 tempfile = { workspace = true }
 zip = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+
 [dependencies]
 agent-client-protocol-schema = { workspace = true }
 ora-plugin-protocol = { workspace = true }
