@@ -6,15 +6,15 @@ Changes 面板评审任意 Workspace checkout（任务 worktree 或项目的 mai
 
 ## 操作
 
-| 操作                                               | 用途                                   |
-| -------------------------------------------------- | -------------------------------------- |
-| `getWorkspaceDiff`                                 | 某个范围的有上限的 unified patch       |
-| `getWorkspaceStatus`                               | 按文件的暂存状态                       |
-| `stageWorkspaceChanges`、`unstageWorkspaceChanges` | 暂存或取消暂存路径；空列表表示全部改动 |
-| `commitWorkspaceChanges`                           | 精确地提交已暂存的改动                 |
-| `pushWorkspaceBranch`                              | 把当前分支推送到 `origin`              |
+| 操作                                               | 用途                                                         |
+| -------------------------------------------------- | ------------------------------------------------------------ |
+| `getWorkspaceDiff`                                 | 读取某个范围内有大小上限的统一补丁、变更文件清单或单文件预览 |
+| `getWorkspaceStatus`                               | 按文件的暂存状态                                             |
+| `stageWorkspaceChanges`、`unstageWorkspaceChanges` | 暂存或取消暂存路径；空列表表示全部改动                       |
+| `commitWorkspaceChanges`                           | 精确地提交已暂存的改动                                       |
+| `pushWorkspaceBranch`                              | 把当前分支推送到 `origin`                                    |
 
-请求携带 `WorkspaceId`；backend 解析当前的 checkout，从不接受前端给的路径或 `TaskId`。
+请求通过 `WorkspaceId` 标识 checkout。后端找到当前的 checkout，并以它为基准解析所选文件的相对路径。
 
 ## 没有 Git 的目录
 
@@ -58,6 +58,17 @@ patch 在进入内存之前就有上限：过大的 patch 返回 `workspace_diff
 
 ## 渲染大量改动
 
+Changes 先读取带完整上下文的补丁。超限时会重试，只读取变更行附近的上下文。如果精简后的补丁仍然超限，点击
+**按文件查看**，加载变更文件清单并逐个预览。刷新失败时，上次加载的补丁可能仍然可见。如果还有待定位的聊天引用，
+**按文件查看**会根据变更文件清单继续定位。
+
+如果单个文件超出预览上限，可以继续评审其他文件，也可以在有打开入口时通过工作区的文件资源管理器查看文件。
+如果刷新时超限，面板会保留此前加载的预览。
+
+如果 Changes 提示 **Git 比较已更新**，点击 **重试**。面板先刷新变更文件清单。HEAD 更新时，面板根据新清单加载预览。
+如果清单刷新成功且 HEAD 未变，即使等待期间切换了文件，面板也只会重试点击时的文件。清单刷新失败时，再点
+**重试**仍会先刷新清单。
+
 面板把 backend 的 patch 拆成按文件的片段，并缓存每个解析后的文件，所以只改了少数文件的刷新会保留其余文件的 memo 渲染。超过大约 512 KiB 字符的 patch 在首次绘制之后再解析，期间显示加载状态。
 
-显示方式由 diff 的规模决定，没有手动切换。小 diff 使用一个连续滚动的主体。大的 diff（文件多、改动行多，或者某个文件大到需要分窗口）切换为由文件树驱动的单文件聚焦主体。在聚焦主体中，改动超过 400 行的文件被切成固定大小的原生 `react-diff-view` hunk，只用 `@tanstack/react-virtual` 挂载可见的窗口，所以聊天引用跳转、按行引用和折叠展开在真实的行上照常工作。导航细节见 [`features/diff/README.md`](../../packages/app-shell/src/features/diff/README.md)。
+在聚合补丁中，小 diff 使用一个连续滚动的主体。大的 diff（文件多、改动行多，或者某个文件大到需要分窗口）切换为由文件树驱动的单文件聚焦主体。在聚焦主体中，改动超过 400 行的文件被切成固定大小的原生 `react-diff-view` hunk，只用 `@tanstack/react-virtual` 挂载可见的窗口，所以聊天引用跳转、按行引用和折叠展开在真实的行上照常工作。导航细节见 [`features/diff/README.md`](../../packages/app-shell/src/features/diff/README.md)。
