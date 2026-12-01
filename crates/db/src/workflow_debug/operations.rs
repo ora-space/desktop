@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::{Row, Transaction};
 
 const OPERATION: &str =
-    "SELECT o.id,o.request_id,p.base_revision,o.state,o.revision,o.failure,p.plan,p.patch,
+    "SELECT o.id,COALESCE(json_extract(p.plan,'$.archivedRequestId'),o.request_id),p.base_revision,o.state,o.revision,o.failure,p.plan,p.patch,
         o.unsettled_attempts,o.prior_status,o.prior_error,
         (SELECT node_run_id FROM workflow_debug_first_attempts bound WHERE bound.operation_id=o.id)
     FROM workflow_debug_operations o JOIN workflow_debug_previews p ON p.id=o.preview_id

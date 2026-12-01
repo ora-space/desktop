@@ -4,6 +4,8 @@ use ora_application::WorkflowRunEngineRepository;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+#[path = "archive_tests.rs"]
+mod archive_tests;
 #[path = "pending_tests.rs"]
 mod pending_tests;
 #[path = "storage_measurement.rs"]
