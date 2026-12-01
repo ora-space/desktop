@@ -342,6 +342,8 @@ mod proxy_tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
+    const PROXY_AUTH_CHALLENGE: &str = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
     /// A routable loopback manifest does not hide a later unroutable manifest.
     #[test]
     fn proxy_preflight_checks_later_manifest_targets() {
@@ -493,6 +495,63 @@ mod proxy_tests {
             .unwrap()
             .unwrap();
         assert!(request.starts_with("GET /update.json "));
+    }
+
+    /// The real package download publishes a redacted authentication failure from CONNECT.
+    #[tokio::test]
+    async fn package_407_publishes_an_authentication_failure() {
+        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let policy = HostProxy::manual(
+            format!(
+                "http://fixture-user:fixture-password@{}",
+                proxy.local_addr().unwrap()
+            )
+            .parse()
+            .unwrap(),
+        );
+        let (manifest_request, connect, published) =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    proxy_exchange(
+                        manifest,
+                        updater_manifest_response(
+                            "https://package.example.test/update.zip?token=fixture-token",
+                        ),
+                    ),
+                    async {
+                        let (socket, _) = proxy.accept().await.unwrap();
+                        reply_to_request(socket, PROXY_AUTH_CHALLENGE).await
+                    },
+                    published_proxy_statuses(&manifest_url, policy),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(manifest_request.starts_with("GET /update.json "));
+        assert!(connect.starts_with("CONNECT package.example.test:443 "));
+        assert_eq!(
+            published,
+            vec![
+                DesktopUpdateStatus::Checking,
+                DesktopUpdateStatus::Downloading {
+                    version: "9.9.9".to_owned(),
+                    downloaded: 0,
+                    total: None,
+                },
+                DesktopUpdateStatus::Failed {
+                    operation: FailedOperation::Check,
+                    message: "update request failed at https://package.example.test/update.zip: proxy authentication failed (HTTP 407)".to_owned(),
+                },
+            ],
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), proxy.accept())
+                .await
+                .is_err(),
+            "package download retried at the proxy after the 407"
+        );
     }
 
     /// The actual updater check publishes the redirected manifest target without URL secrets.
@@ -649,37 +708,60 @@ mod proxy_tests {
     #[tokio::test]
     async fn updater_reports_the_initial_target_for_a_first_hop_failure() {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = direct.local_addr().unwrap();
+        let host = "manifest.example.test";
+        let authority = format!("{host}:{}", address.port());
         let policy = HostProxy::manual(
-            format!("http://{}", proxy.local_addr().unwrap())
-                .parse()
-                .unwrap(),
+            format!(
+                "http://fixture-user:fixture-password@{}",
+                proxy.local_addr().unwrap()
+            )
+            .parse()
+            .unwrap(),
         );
         let redirects = UpdateRedirects::default();
         redirects.record(
             &Url::parse("https://previous.example.test/update.json").unwrap(),
             &Url::parse("https://unrelated.example.test/bundle.zip").unwrap(),
         );
-        let client = client_for(&policy);
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client =
+            crate::network_proxy::configure_client(updater_http::Client::builder(), &policy)
+                .resolve(host, address)
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap();
         let (request, result) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                proxy_exchange(
-                    proxy,
-                    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\n\r\n".to_owned(),
-                ),
+                async {
+                    let (socket, _) = proxy.accept().await.unwrap();
+                    reply_to_request(socket, PROXY_AUTH_CHALLENGE).await
+                },
                 client
-                    .get("https://manifest.example.test/latest.json?token=secret")
+                    .get(format!("https://{authority}/latest.json?token=secret"))
                     .send(),
             )
         })
         .await
         .unwrap();
-        assert!(request.starts_with("CONNECT manifest.example.test:443 "));
+        assert!(request.starts_with(&format!("CONNECT {authority} ")));
         assert_eq!(
             ora_utils::error::error_chain(
                 &redirects.request_error(result.unwrap_err().into(), None)
             ),
-            "update request failed at https://manifest.example.test/latest.json: proxy authentication failed (HTTP 407)",
+            format!(
+                "update request failed at https://{authority}/latest.json: proxy authentication failed (HTTP 407)"
+            ),
         );
+        let unexpected_request = tokio::time::timeout(Duration::from_millis(100), async {
+            tokio::select! {
+                _ = proxy.accept() => "the proxy received an authentication retry",
+                _ = direct.accept() => "the origin received a direct fallback",
+            }
+        })
+        .await;
+        assert!(unexpected_request.is_err(), "{unexpected_request:?}");
     }
 
     /// Reports the redirected package even when the body error carries no URL.
@@ -742,7 +824,12 @@ mod proxy_tests {
 
     /// Captures a request at the configured proxy and returns a controlled HTTP response.
     async fn proxy_exchange(listener: TcpListener, response: String) -> String {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        reply_to_request(socket, &response).await
+    }
+
+    /// Responds on an accepted connection while leaving listener ownership with the fixture.
+    async fn reply_to_request(mut socket: tokio::net::TcpStream, response: &str) -> String {
         let mut reader = BufReader::new(&mut socket);
         let mut request = String::new();
         reader.read_line(&mut request).await.unwrap();

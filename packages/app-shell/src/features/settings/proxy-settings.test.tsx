@@ -860,6 +860,45 @@ it("tests an edited URL using an unsaved proxy draft", async () => {
   expect(save).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["system", /系统代理|system proxy/i],
+  ["environment", /环境变量代理|environment proxy/i],
+  ["manual", /手动代理|manual proxy/i],
+  ["direct", /直连|direct/i],
+] as const)(
+  "reports the %s route returned by the connection check",
+  async (route, label) => {
+    const state = createFixtureState();
+    const handlers = createFixtureHandlers(state);
+    handlers.checkProxySettings = async () => ({
+      outcome: "reachable",
+      status: 204,
+      route,
+    });
+    const client = createTestClient(handlers);
+    const save = vi.spyOn(client.proxy, "set");
+    const success = vi.spyOn(toast, "success");
+    const user = userEvent.setup();
+    renderProxy(client);
+
+    await user.click(
+      await screen.findByRole("button", { name: /验证代理|Check connection/ }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: /^验证$|^Check$/ }),
+    );
+    await waitFor(() => {
+      expect(success).toHaveBeenCalledWith(expect.any(String), {
+        description: expect.stringMatching(label),
+      });
+      expect(dialog).not.toBeInTheDocument();
+    });
+    expect(save).not.toHaveBeenCalled();
+    success.mockRestore();
+  },
+);
+
 it("warns when an HTTP success bypasses the manual proxy", async () => {
   const state = createFixtureState();
   state.proxySettings = {

@@ -73,6 +73,48 @@ fn parse_static(
 mod tests {
     use super::*;
     use crate::http::{HostProxy, ProxyOrigin};
+    use pretty_assertions::assert_eq;
+
+    /// Models the static entries returned by WinHTTP for one HTTPS destination.
+    #[test]
+    fn host_proxy_windows_https_uses_only_https_or_general_entries() {
+        let url = "https://origin.example/".parse().unwrap();
+        for (entries, origin, endpoint) in [
+            ("http=http.example:8080", ProxyOrigin::Direct, None),
+            (
+                "http=http.example:8080;general.example:8081",
+                ProxyOrigin::System,
+                Some("http://general.example:8081/"),
+            ),
+            (
+                "http=http.example:8080;general.example:8081;https=https.example:8082",
+                ProxyOrigin::System,
+                Some("http://https.example:8082/"),
+            ),
+        ] {
+            let policy = HostProxy {
+                settings: parse_static(Some(entries), /*bypass*/ None, /*pac*/ None),
+                origin: ProxyOrigin::System,
+            };
+            let route = policy.route(&url).unwrap();
+            assert_eq!(
+                (route.origin, route.endpoint.as_ref().map(url::Url::as_str)),
+                (origin, endpoint)
+            );
+        }
+        let policy = HostProxy {
+            settings: parse_static(
+                Some("general.example:8081;https=https.example:65536"),
+                /*bypass*/ None,
+                /*pac*/ None,
+            ),
+            origin: ProxyOrigin::System,
+        };
+        assert!(matches!(
+            policy.route(&url),
+            Err(HostProxyError::InvalidEndpoint)
+        ));
+    }
 
     /// Stock Windows auto-detection supplies no static endpoint or PAC URL.
     #[test]

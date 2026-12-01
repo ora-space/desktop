@@ -1146,8 +1146,8 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
     preferences.manual = Some(serde_json::from_value(serde_json::json!({
         "host": "http://127.0.0.1",
         "port": proxy.local_addr()?.port(),
-        "username": null,
-        "password": null,
+        "username": "market-proxy-fixture-user",
+        "password": "market-proxy-fixture-password",
     }))?);
     let saved = settings.set_network_proxy_preferences(preferences).await?;
     assert_eq!(
@@ -1160,14 +1160,27 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         &["remote", "set-url", "origin", THIRD_PARTY_URL],
     )?;
     set_source(THIRD_PARTY_URL, true, true)?;
+    let (git_finished, mut git_done) = tokio::sync::oneshot::channel();
     let challenge = tokio::spawn(async move {
-        reject_marketplace_connect(&proxy, "github.com:443").await?;
-        Ok::<_, std::io::Error>(proxy)
+        let mut requests = 0;
+        loop {
+            tokio::select! {
+                biased;
+                request = reject_marketplace_connect(&proxy, "github.com:443") => {
+                    request?;
+                    requests += 1;
+                }
+                _ = &mut git_done => return Ok::<_, std::io::Error>((proxy, requests)),
+            }
+        }
     });
-    let refreshed = plugins.sync_available(SyncAvailablePluginsRequest {})?;
-    let proxy = tokio::time::timeout(std::time::Duration::from_secs(5), challenge)
+    let refreshed = plugins.sync_available(SyncAvailablePluginsRequest {});
+    let _ = git_finished.send(());
+    let (proxy, requests) = tokio::time::timeout(std::time::Duration::from_secs(5), challenge)
         .await
         .map_err(|_| "Git sync did not reach the saved proxy")???;
+    assert!(requests > 0, "Git must reach the proxy");
+    let refreshed = refreshed?;
     assert_eq!(
         refreshed.failed_sources,
         vec![MarketplaceSourceSyncFailure {
@@ -1206,6 +1219,12 @@ async fn marketplace_sync_isolates_sources_that_fail_to_refresh()
         error.public_error(),
         &ora_contracts::PublicError::ProxyAuthenticationFailed(ora_contracts::EmptyErrorParams {}),
     );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), proxy.accept())
+            .await
+            .is_err(),
+        "package download retried at the proxy after the 407"
+    );
     Ok(())
 }
 
@@ -1222,7 +1241,13 @@ async fn reject_marketplace_connect(
         let mut request_line = String::new();
         reader.read_line(&mut request_line).await?;
         let mut header = String::new();
+        let mut authorization = None;
         while reader.read_line(&mut header).await? != 0 && header != "\r\n" {
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("proxy-authorization")
+            {
+                authorization = Some(value.trim().to_owned());
+            }
             header.clear();
         }
         if !request_line.starts_with(&expected) {
@@ -1234,8 +1259,15 @@ async fn reject_marketplace_connect(
                 .await?;
             continue;
         }
+        let expected_authorization =
+            "Basic bWFya2V0LXByb3h5LWZpeHR1cmUtdXNlcjptYXJrZXQtcHJveHktZml4dHVyZS1wYXNzd29yZA==";
+        if authorization.as_deref() != Some(expected_authorization) {
+            return Err(io::Error::other(
+                "the proxy did not receive the fixture's Basic authentication",
+            ));
+        }
         socket.write_all(
-            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ).await?;
         return Ok(());
     }
