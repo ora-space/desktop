@@ -4,7 +4,7 @@ use ora_application::{NetworkProxyMode, NetworkProxyPreferences, NetworkProxySet
 use ora_backend::Settings;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -15,7 +15,13 @@ async fn respond(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     response: &str,
 ) -> (String, Option<String>) {
-    let mut reader = BufReader::new(&mut *stream);
+    let request = read_request(&mut BufReader::new(&mut *stream)).await;
+    stream.write_all(response.as_bytes()).await.unwrap();
+    request
+}
+
+/// Preserves buffered bytes so a challenge fixture can observe the rest of the connection.
+async fn read_request(reader: &mut (impl AsyncBufRead + Unpin)) -> (String, Option<String>) {
     let mut line = String::new();
     reader.read_line(&mut line).await.unwrap();
     let mut authorization = None;
@@ -30,7 +36,6 @@ async fn respond(
             authorization = Some(value.trim().to_owned());
         }
     }
-    stream.write_all(response.as_bytes()).await.unwrap();
     (line, authorization)
 }
 
@@ -337,25 +342,45 @@ async fn check_reports_proxy_authentication_failures() {
                 password: credentials.map(|(_, password)| password.to_owned()),
             }),
         };
-        let challenge = async {
-            let (mut socket, _) = proxy.accept().await.unwrap();
-            respond(
-                &mut socket,
-                &format!(
-                    "{version} 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                ),
-            )
-            .await
-        };
         let ((request, authorization), response) =
             tokio::time::timeout(Duration::from_secs(5), async {
+                let (check_finished, check_done) = tokio::sync::oneshot::channel();
                 tokio::join!(
-                    challenge,
-                    check(
-                        updater_http::Client::builder().resolve(host, direct_address),
-                        &url,
-                        || { Settings::network_proxy_policy_for(&preferences) }
-                    )
+                    async {
+                        let (socket, _) = proxy.accept().await.unwrap();
+                        let mut reader = BufReader::new(socket);
+                        let request = read_request(&mut reader).await;
+                        // Keep the original socket open for both HTTP/1.0 and HTTP/1.1.
+                        let challenge = format!(
+                            "{version} 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=ora\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                        );
+                        reader.get_mut().write_all(challenge.as_bytes()).await.unwrap();
+                        tokio::select! {
+                            biased;
+                            _ = async {
+                                if reader.fill_buf().await.unwrap().is_empty() {
+                                    std::future::pending::<()>().await;
+                                }
+                            } => panic!("the proxy received more bytes on the original connection after 407"),
+                            _ = proxy.accept() => panic!("the proxy received another connection after 407"),
+                            _ = direct.accept() => panic!("the origin was contacted directly after 407"),
+                            _ = async {
+                                check_done.await.unwrap();
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                            } => {},
+                        }
+                        request
+                    },
+                    async {
+                        let response = check(
+                            updater_http::Client::builder().resolve(host, direct_address),
+                            &url,
+                            || Settings::network_proxy_policy_for(&preferences),
+                        )
+                        .await;
+                        check_finished.send(()).unwrap();
+                        response
+                    },
                 )
             })
             .await
@@ -379,17 +404,6 @@ async fn check_reports_proxy_authentication_failures() {
             )
         });
         assert_eq!(authorization, expected_authorization);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), async {
-                tokio::select! {
-                    _ = proxy.accept() => "the proxy received an authentication retry",
-                    _ = direct.accept() => "the origin received a direct fallback",
-                }
-            })
-            .await
-            .is_err(),
-            "the 407 must terminate the request"
-        );
     }
 }
 
