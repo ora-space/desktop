@@ -143,11 +143,13 @@ impl<R: GitRunner> Git<R> {
     }
 }
 
-/// Keeps preview selections inside the checkout.
+/// Checks that a preview selection names a repository-relative file path.
 fn validate_review_path(request: &DiffRequest<'_>, path: &str) -> Result<(), GitlancerError> {
     let relative = Path::new(path);
+    // Path::components drops trailing slashes, which Git treats as directory selectors.
     if path.is_empty()
         || path.contains('\0')
+        || path.ends_with('/')
         || relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))

@@ -657,6 +657,17 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
     assert!(deleted.patch.contains("-deleted content"));
     assert!(!deleted.patch.contains("replacement child"));
     assert!(!deleted.patch.contains("replacement grandchild"));
+    for (path, old_path) in [
+        ("replaced [1]/", None),
+        ("moved/renamed.txt", Some("moved/")),
+    ] {
+        assert!(matches!(
+            git.diff_file(request.clone(), path, old_path),
+            Err(GitlancerError::Domain(
+                gitlancer::DomainError::PathOutsideWorktree { .. }
+            ))
+        ));
+    }
     for variable in ["GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"] {
         let preview = Git::new(PathspecEnvRunner(variable))
             .diff_file(request.clone(), "replaced [1]", /*old_path*/ None)
