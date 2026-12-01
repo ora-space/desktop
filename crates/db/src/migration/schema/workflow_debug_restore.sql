@@ -115,9 +115,15 @@ BEGIN
     JOIN workflow_snapshots snap ON snap.id=b.snapshot_id;
 
     -- A confirmation accepted on revision zero still needs its own baseline if it
-    -- succeeds. Reserve the next revision for it without discarding archived edits.
+    -- succeeds. Capture the intermediate attempts before inserting archived rows.
+    -- Attempts dispatched while the restored confirmation is stopping keep the archived configuration.
     UPDATE workflow_debug_previews SET base_revision=top.revision+1,
-        plan=json_set(plan,'$.baseRevision',top.revision+1,'$.deferredArchiveBase',top.revision)
+        plan=json_set(plan,'$.baseRevision',top.revision+1,'$.deferredArchiveBase',top.revision,
+            '$.deferredArchiveAttempts',json((
+                SELECT json_group_array(a.node_run_id)
+                FROM workflow_debug_attempts a JOIN workflow_node_runs n ON n.id=a.node_run_id
+                WHERE n.run_id=o.run_id AND a.snapshot_id=workflow_debug_previews.snapshot_id AND a.revision=0
+            )))
     FROM workflow_debug_operations o
     JOIN (SELECT run_id,MAX(revision) AS revision FROM workflow_debug_revisions GROUP BY run_id) top
         ON top.run_id=o.run_id
@@ -184,11 +190,10 @@ BEGIN
     INSERT INTO workflow_debug_baselines(run_id,revision,snapshot_id)
     SELECT run_id,base_revision,snapshot_id FROM workflow_debug_previews WHERE id=NEW.preview_id;
 
-    -- The selected attempt and any confirmed retry source used the intermediate
-    -- snapshot at revision zero. The new baseline represents that same configuration.
-    -- Bind the receipt's inputs before Foreach validates and projects them.
+    -- The new baseline represents the same configuration as these attempts.
+    -- Rebind the retry source before projection and keep retained attempts selectable.
     UPDATE workflow_debug_attempts SET revision=p.base_revision FROM workflow_debug_previews p
     WHERE p.id=NEW.preview_id AND workflow_debug_attempts.snapshot_id=p.snapshot_id
       AND workflow_debug_attempts.revision=0 AND workflow_debug_attempts.node_run_id IN
-          (p.plan ->> '$.target.nodeRunId', p.plan ->> '$.inputSourceNodeRunId');
+          (SELECT value FROM json_each(p.plan,'$.deferredArchiveAttempts'));
 END;

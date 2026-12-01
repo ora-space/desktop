@@ -401,3 +401,53 @@ fn intermediate_snapshot_switch_without_an_edit_starts_a_new_baseline() {
         WorkflowDebugPhase::Applied { revision: 1 }
     );
 }
+
+/// An away-and-back switch at 0025 separates even a revision-zero attempt from the new lineage.
+#[test]
+fn snapshot_switch_at_0025_advances_a_run_without_archived_revisions() {
+    let (_dir, path, store) = fixture();
+    dispatch(&store, "t3");
+    let context = GetWorkflowDebugContextRequest {
+        run_id: "F".into(),
+        selection: WorkflowDebugSelection::NodeRunId("t3".into()),
+    };
+    assert_eq!(store.edit_context(&context).unwrap().base_revision, 0);
+    let history = GetWorkflowDebugAttemptRequest {
+        run_id: "F".into(),
+        node_run_id: "t3".into(),
+    };
+    let historical_attempt = store.attempt(&history).unwrap();
+    drop(store);
+
+    let legacy = open_version(&path, "0025");
+    legacy
+        .pool
+        .with_connection(|db| {
+            // The older executable changes the run's snapshot without a debug baseline table.
+            db.execute_batch(
+                "INSERT INTO workflow_snapshots(id,workflow_id,version,graph,created_at)
+                 SELECT 'replacement',workflow_id,'2',graph,2 FROM workflow_snapshots WHERE id='snap';
+                 UPDATE workflow_runs SET run_status=3 WHERE id='F';
+                 UPDATE workflow_runs SET snapshot_id='replacement' WHERE id='F';
+                 UPDATE workflow_runs SET snapshot_id='snap' WHERE id='F';",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(legacy);
+
+    let restored = open_version(&path, "0030");
+    assert_eq!(restored.attempt(&history).unwrap(), historical_attempt);
+    assert!(matches!(
+        restored.edit_context(&context),
+        Err(DatabaseError::WorkflowDebug(DebugRejection::MissingFact(reason)))
+            if reason.contains("before the current snapshot baseline 1")
+    ));
+    replace_attempt(&restored, "after-switch");
+    dispatch(&restored, "after-switch");
+    let context = GetWorkflowDebugContextRequest {
+        selection: WorkflowDebugSelection::NodeRunId("after-switch".into()),
+        ..context
+    };
+    assert_eq!(restored.edit_context(&context).unwrap().base_revision, 1);
+}

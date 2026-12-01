@@ -146,6 +146,8 @@ Rolling back `0006` removes only Generic Effect state and durable Effect work, l
 
 Migration `0026` records evidence for new workflow attempts and run-local debug operations. Its original rollback drops the debug tables. Once a file has reached `0030`, the persisted rollback archives accepted operations and packed inputs before those tables disappear. Returning to `0030` restores that history, including writes made by intermediate versions. Attempts admitted by `0025` have no debug input evidence. Connections that insert node runs or write debug evidence must register the `ora_debug_hash` SQL function as the application does. A stock `sqlite3` connection cannot perform those writes.
 
+Migration `0030` also replaces the `workflow_debug_revisions` view. Any future rebuild must retain the reserved revisions from pending confirmations with a deferred archive baseline so that recovery can validate and apply those confirmations.
+
 Migration `0027` adds three objects for workflow debug recovery.
 
 - The `workflow_debug_boot_protected` view identifies attempts to invalidate or stop and their enclosing
