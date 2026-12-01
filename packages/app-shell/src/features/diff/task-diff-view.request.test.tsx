@@ -230,6 +230,43 @@ describe("TaskDiffView file requests", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("continues a pending chat request by file when a cached patch refresh exceeds the limit", async () => {
+    let patchTooLarge = false;
+    const onFileNotFound = vi.fn();
+    const requestFile = renderRequestedDiff({
+      path: FIRST_FILE,
+      onFileNotFound,
+      getWorkspaceDiff: async ({ selection }) => {
+        if (selection.kind === "files") return requestedFileList;
+        if (selection.kind === "file") return requestedFilePreview;
+        if (patchTooLarge) throw diffTooLarge();
+        return {
+          kind: "patch",
+          contextLimited: false,
+          baseCommitId: "base",
+          headCommitId: "head",
+          patch: addedFilePatch(FIRST_FILE, "# design"),
+        };
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByText("# design");
+    patchTooLarge = true;
+    await user.click(screen.getByRole("button", { name: "刷新变更" }));
+    const alert = await screen.findByRole("alert");
+    requestFile({ path: REQUESTED_FILE, requestId: 2 });
+    expect(alert).toHaveTextContent(
+      `按文件查看后将继续定位 ${REQUESTED_FILE}。`,
+    );
+    expect(screen.getByText("# design")).toBeInTheDocument();
+    expect(onFileNotFound).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "按文件查看" }));
+    expect(await screen.findByText("# demo")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onFileNotFound).not.toHaveBeenCalled();
+  });
+
   it.each(["added", "deleted"] as const)(
     "keeps the cached %s file preview when a refresh exceeds the size limit",
     async (status) => {

@@ -842,7 +842,12 @@ export function TaskDiffView({
               !canApplyFileRequest &&
               fileRequest.requestId !== appliedFileRequestId && (
                 <div>
-                  {t("diff.pendingFileRequest", { path: fileRequest.path })}
+                  {t(
+                    sizeError
+                      ? "diff.pendingFileRequestByFile"
+                      : "diff.pendingFileRequest",
+                    { path: fileRequest.path },
+                  )}
                 </div>
               )}
           </div>

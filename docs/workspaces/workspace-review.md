@@ -8,16 +8,16 @@ checkout) and stages, commits and pushes them. Use cases live in
 
 ## Operations
 
-| Operation                                          | Purpose                                                 |
-| -------------------------------------------------- | ------------------------------------------------------- |
-| `getWorkspaceDiff`                                 | A bounded unified patch for one scope                   |
-| `getWorkspaceStatus`                               | Per-file staging status                                 |
-| `stageWorkspaceChanges`, `unstageWorkspaceChanges` | Stage or unstage paths; an empty list means all changes |
-| `commitWorkspaceChanges`                           | Commit exactly the staged change set                    |
-| `pushWorkspaceBranch`                              | Push the checked-out branch to `origin`                 |
+| Operation                                          | Purpose                                                                   |
+| -------------------------------------------------- | ------------------------------------------------------------------------- |
+| `getWorkspaceDiff`                                 | A bounded unified patch, changed-file list, or file preview for one scope |
+| `getWorkspaceStatus`                               | Per-file staging status                                                   |
+| `stageWorkspaceChanges`, `unstageWorkspaceChanges` | Stage or unstage paths; an empty list means all changes                   |
+| `commitWorkspaceChanges`                           | Commit exactly the staged change set                                      |
+| `pushWorkspaceBranch`                              | Push the checked-out branch to `origin`                                   |
 
-Requests carry the `WorkspaceId`; the backend resolves the live checkout and never accepts a
-frontend path or a `TaskId`.
+Requests identify the checkout by `WorkspaceId`. The backend resolves the live checkout and
+interprets selected file paths relative to it.
 
 ## Folders without Git
 
@@ -83,12 +83,27 @@ concurrently, inactive ones become stale, and other Workspaces keep their cache.
 
 ## Rendering large change sets
 
+Changes starts with a full-context patch. If that patch exceeds the size limit, it retries with
+only the context near changed lines. If the reduced patch also exceeds the limit, choose
+**View by file** to load the changed-file list and preview files individually. A failed refresh can
+leave the previous patch visible. If a chat citation is still waiting to be located, **View by file**
+continues the lookup against the changed-file list.
+
+If a single file exceeds the preview limit, you can review other files or open the file in the
+workspace file browser when that action is available. When a refresh exceeds the limit, the panel
+keeps any previously loaded preview visible.
+
+If Changes reports **The Git comparison changed**, click **Retry**. The panel refreshes the
+changed-file list first. A new HEAD starts a preview from the updated list. If the list refresh
+succeeds with the same HEAD, the panel retries the original file, even if you selected another file
+while waiting. If the list refresh fails, click **Retry** again to start with the list.
+
 The panel splits the backend's patch into per-file slices and caches each parsed file, so a refresh
 that rewrites a few files keeps every unchanged file's memoized rendering. Patches above about
 512 KiB of characters are parsed after the first paint behind a loading state.
 
-The body is chosen from the diff size, with no manual toggle. Small diffs use one continuous scroll
-body. Large ones (many files, many changed lines, or one file big enough to need windowing) switch
+Within the aggregate patch, small diffs use one continuous scroll body. Large ones (many files,
+many changed lines, or one file big enough to need windowing) switch
 to a single-file focus body driven by the file tree. In the focus body a file above 400 changed lines
 is cut into fixed-size native `react-diff-view` hunks and only the visible window is mounted with
 `@tanstack/react-virtual`, so chat citation jumps, line quoting and collapse/expand keep working on
