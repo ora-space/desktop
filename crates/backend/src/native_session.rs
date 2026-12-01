@@ -116,16 +116,17 @@ impl NativeSessions {
                 }
             }
             // Ownership comes from Ora's binding facts, never from directory shape. When the
-            // projection cannot be read the list still renders unmarked; resume generation
-            // fails closed separately, so an unmarked row can never be resumed blindly.
-            let owned = match owned_projection(&bindings) {
-                Ok(owned) => owned,
+            // projection is unreadable or incomplete, unmatched rows are marked "unknown"
+            // (never "external": no match found is not proof of external ownership), and
+            // resume generation fails closed separately.
+            let (owned, complete) = match owned_projection(&bindings) {
+                Ok(projection) => projection,
                 Err(error) => {
                     ora_warn!(
                         error = %error,
-                        "native session ownership projection unavailable; listing unmarked"
+                        "native session ownership projection unavailable; marking unknown"
                     );
-                    HashSet::new()
+                    (HashSet::new(), false)
                 }
             };
             let mut sessions: Vec<NativeSessionSummary> = found_sessions
@@ -135,8 +136,10 @@ impl NativeSessions {
                         .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
                     {
                         "ora"
-                    } else {
+                    } else if complete {
                         "external"
+                    } else {
+                        "unknown"
                     };
                     summary_dto(summary, origin)
                 })
@@ -223,7 +226,7 @@ impl NativeSessions {
         let harness = request.harness;
         let native_session_id = request.native_session_id;
         tokio::task::spawn_blocking(move || {
-            let owned = owned_projection(&bindings).map_err(|error| {
+            let (owned, complete) = owned_projection(&bindings).map_err(|error| {
                 BackendError::with_source(
                     ErrorClassification::HostUnavailable,
                     PublicError::InvalidRequest(EmptyErrorParams {}),
@@ -231,6 +234,14 @@ impl NativeSessions {
                     error,
                 )
             })?;
+            if !complete {
+                return Err(BackendError::new(
+                    ErrorClassification::HostUnavailable,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "Ora binding history is incomplete; resume refused until ownership is verifiable"
+                        .to_owned(),
+                ));
+            }
             if owned.contains(&(harness, native_session_id)) {
                 return Err(BackendError::new(
                     ErrorClassification::InvalidRequest,
@@ -246,32 +257,54 @@ impl NativeSessions {
     }
 }
 
-/// Projects Ora's binding facts into the set of `(harness, nativeSessionId)` pairs Ora owns.
+/// Projects Ora's binding facts into the set of `(harness, nativeSessionId)` pairs Ora owns,
+/// plus whether that knowledge is complete. An unregistered `agent_ref` makes the projection
+/// incomplete: its sessions cannot be proven to write any known harness's store.
 fn owned_projection(
     bindings: &OraBindingSource,
-) -> Result<HashSet<(String, String)>, ora_application::RepositoryError> {
-    let pairs = crate::session::bindings::owned_agent_session_ids(
+) -> Result<(HashSet<(String, String)>, bool), ora_application::RepositoryError> {
+    let owned = crate::session::bindings::owned_agent_session_ids(
         &bindings.repository,
         &bindings.sessions_root,
     )?;
-    Ok(pairs
-        .into_iter()
-        .filter_map(|(agent_ref, native_session_id)| {
-            harness_for_agent_ref(&agent_ref).map(|harness| (harness.to_owned(), native_session_id))
-        })
-        .collect())
+    let mut complete = owned.complete;
+    let mut set = HashSet::new();
+    for (agent_ref, native_session_id) in owned.pairs {
+        match registered_harness(&agent_ref) {
+            Some(RegisteredHarness::Maps(harness)) => {
+                set.insert((harness.to_owned(), native_session_id));
+            }
+            Some(RegisteredHarness::NoHarness) => {}
+            None => complete = false,
+        }
+    }
+    Ok((set, complete))
 }
 
-/// Maps an Ora agent reference to the harness whose native store that agent writes.
-///
-/// The reference is a canonical plugin id, optionally prefixed with its marketplace source;
-/// only the bare namespaced name identifies the agent. Pi Agent has no Ora adapter plugin yet
-/// (circus#206), so it has no entry; adding an adapter registers its name here.
-fn harness_for_agent_ref(agent_ref: &str) -> Option<&'static str> {
-    let bare = agent_ref.rsplit('/').next().unwrap_or(agent_ref);
-    match bare {
-        "ora-space.claude" => Some(ora_session_store::HARNESS_CLAUDE_CODE),
-        "ora-space.opencode" => Some(ora_session_store::HARNESS_OPENCODE),
+/// What a registered agent reference is verified to write.
+enum RegisteredHarness {
+    /// The agent's ACP session ids are its native store's session ids in this harness.
+    Maps(&'static str),
+    /// Verified to write a store unrelated to every first-batch harness.
+    NoHarness,
+}
+
+/// Registry of verified agent references, keyed by the FULL source-derived canonical id
+/// (`<namespace>/<identifier>`): same-identifier plugins from different sources are different
+/// plugins and must never be attributed by bare name (root ADR D5). Each `Maps` entry carries
+/// the per-harness premise that the ACP `agent_session_id` equals the native store id — true
+/// by construction for the bundled official adapters, re-verified with real plugins on
+/// adapter upgrades (see the core case). Unregistered references fail the projection closed.
+fn registered_harness(agent_ref: &str) -> Option<RegisteredHarness> {
+    match agent_ref {
+        "official/ora-space.claude" => Some(RegisteredHarness::Maps(
+            ora_session_store::HARNESS_CLAUDE_CODE,
+        )),
+        "official/ora-space.opencode" => {
+            Some(RegisteredHarness::Maps(ora_session_store::HARNESS_OPENCODE))
+        }
+        // Codex keeps its own ~/.codex store, unrelated to the first-batch harnesses.
+        "official/ora-space.codex" => Some(RegisteredHarness::NoHarness),
         _ => None,
     }
 }
@@ -455,7 +488,9 @@ fn powershell_quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeSessions, harness_for_agent_ref, is_safe_token, unavailable_reason};
+    use super::{
+        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, unavailable_reason,
+    };
     use crate::error::ErrorClassification;
     use crate::test_backend::backend_paths;
     use ora_application::SessionRepository;
@@ -516,7 +551,9 @@ mod tests {
             self.runtime.block_on(self.native().resume_command(request))
         }
 
-        /// Seeds one Ora session row bound to `agent_session_id` under `agent_ref`.
+        /// Seeds one Ora session row bound to `agent_session_id` under `agent_ref`, with the
+        /// Meta history header the runtime writes at session creation, so the ownership
+        /// projection is complete the way a real session's is.
         fn seed_session(&self, id: &str, agent_ref: &str, agent_session_id: &str) {
             self.backend
                 .projects()
@@ -544,6 +581,33 @@ mod tests {
                     AuditFields::new(1, 1, /*is_deleted*/ false),
                 ))
                 .expect("session row");
+            self.write_meta_history(id, agent_ref, agent_session_id);
+        }
+
+        /// Writes the Meta header record for a seeded session.
+        fn write_meta_history(&self, id: &str, agent_ref: &str, agent_session_id: &str) {
+            use ora_history::{HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+            let root = self.temporary.path().join("sessions");
+            let path = ora_history::history_path(&root, id).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let workspace_id = self
+                .backend
+                .workspaces()
+                .list(ora_contracts::ListWorkspacesRequest {})
+                .unwrap()
+                .workspaces
+                .remove(0)
+                .id;
+            let meta = HistoryRecord::Meta(SessionMeta {
+                schema_version: SCHEMA_VERSION,
+                session_id: id.into(),
+                workspace_id,
+                agent_ref: AgentRef::parse(agent_ref).unwrap(),
+                agent_session_id: agent_session_id.into(),
+                cwd: self.temporary.path().into(),
+            });
+            let line = HistoryLine::new("2026-11-20T10:00:00+08:00", 0, meta);
+            std::fs::write(path, format!("{}\n", serde_json::to_string(&line).unwrap())).unwrap();
         }
 
         fn repository(&self) -> SqliteSessionRepository {
@@ -744,19 +808,27 @@ mod tests {
         assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
     }
 
-    /// The agent mapping ignores the marketplace source prefix and knows only registered agents.
+    /// The registry keys on the full source-derived agent_ref: a same-identifier plugin from
+    /// another source is unregistered, and codex is explicitly verified as writing no
+    /// first-batch store.
     #[test]
-    fn maps_agent_refs_to_harnesses_by_bare_name() {
-        assert_eq!(
-            harness_for_agent_ref("official/ora-space.claude"),
-            Some("claude_code")
-        );
-        assert_eq!(
-            harness_for_agent_ref("ora-space.opencode"),
-            Some("opencode")
-        );
-        assert_eq!(harness_for_agent_ref("ora-space.pi"), None);
-        assert_eq!(harness_for_agent_ref("other/ora-space.fixture"), None);
+    fn registry_keys_on_full_agent_refs() {
+        assert!(matches!(
+            registered_harness("official/ora-space.claude"),
+            Some(RegisteredHarness::Maps("claude_code"))
+        ));
+        assert!(matches!(
+            registered_harness("official/ora-space.opencode"),
+            Some(RegisteredHarness::Maps("opencode"))
+        ));
+        assert!(matches!(
+            registered_harness("official/ora-space.codex"),
+            Some(RegisteredHarness::NoHarness)
+        ));
+        // Bare names and other sources never match by identifier alone.
+        assert!(registered_harness("ora-space.claude").is_none());
+        assert!(registered_harness("other/ora-space.claude").is_none());
+        assert!(registered_harness("official/ora-space.pi").is_none());
     }
 
     /// A native session proven by the current binding is marked Ora and never resumable, while
@@ -826,13 +898,13 @@ mod tests {
         let old_id = "11111111-2222-3333-4444-555555555555";
         let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
         fixture.write_claude_session(old_id, "D:/plain/project");
-        fixture.seed_session("session-1", "ora-space.claude", current_id);
+        fixture.seed_session("session-1", "official/ora-space.claude", current_id);
 
         // The history records the original binding and the switch that rotated it away.
         let root = fixture.temporary.path().join("sessions");
         let path = ora_history::history_path(&root, "session-1").unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let agent = AgentRef::parse("ora-space.claude").unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
         let records = [
             HistoryRecord::Meta(SessionMeta {
                 schema_version: SCHEMA_VERSION,
@@ -915,7 +987,7 @@ mod tests {
             )
             .expect("list still renders");
         assert_eq!(response.sessions.len(), 1);
-        assert_eq!(response.sessions[0].origin, "external");
+        assert_eq!(response.sessions[0].origin, "unknown");
 
         let refused = fixture
             .resume(GetNativeResumeCommandRequest {
@@ -925,6 +997,141 @@ mod tests {
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("must fail closed");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::HostUnavailable
+        );
+    }
+
+    /// A binding under an unregistered agent_ref (same identifier, different source) cannot be
+    /// attributed to any harness: the projection is incomplete, unmatched rows stay "unknown",
+    /// and resume is refused even for a session that looks external.
+    #[test]
+    fn unregistered_agent_ref_fails_the_projection_closed() {
+        let fixture = Fixture::new();
+        let id = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
+        fixture.write_claude_session(id, "D:/plain/project");
+        fixture.seed_session("session-1", "other/ora-space.claude", "some-other-id");
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        assert_eq!(response.sessions[0].origin, "unknown");
+
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: id.to_owned(),
+                cwd: "D:/plain/project".to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("unregistered ref must fail closed");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::HostUnavailable
+        );
+    }
+
+    /// An old binding that only exists past the 8 MiB history truncation point is unknown, not
+    /// external: the truncated projection fails closed and the rotated native session is neither
+    /// marked external nor resumable.
+    #[test]
+    fn truncated_history_fails_the_projection_closed() {
+        use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+        let fixture = Fixture::new();
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        fixture.write_claude_session(old_id, "D:/plain/project");
+        fixture.seed_session("session-1", "official/ora-space.claude", current_id);
+
+        // Rebuild the history past the 8 MiB cap: Meta, then enough rotations to push the
+        // switch back to old_id beyond the truncation point.
+        let root = fixture.temporary.path().join("sessions");
+        let path = ora_history::history_path(&root, "session-1").unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
+        let workspace_id = fixture
+            .backend
+            .workspaces()
+            .list(ora_contracts::ListWorkspacesRequest {})
+            .unwrap()
+            .workspaces
+            .remove(0)
+            .id;
+        let mut bytes = String::new();
+        let meta = HistoryRecord::Meta(SessionMeta {
+            schema_version: SCHEMA_VERSION,
+            session_id: "session-1".into(),
+            workspace_id,
+            agent_ref: agent.clone(),
+            agent_session_id: "start-id".into(),
+            cwd: fixture.temporary.path().into(),
+        });
+        bytes.push_str(
+            &serde_json::to_string(&HistoryLine::new("2026-11-20T10:00:00+08:00", 0, meta))
+                .unwrap(),
+        );
+        bytes.push('\n');
+        let mut seq = 1u32;
+        // Each padded rotation is ~300 bytes; 40000 of them exceed the 8 MiB read cap.
+        for index in 0..40_000 {
+            let switch = HistoryRecord::AgentSwitched(AgentSwitch {
+                from: agent.clone(),
+                to: agent.clone(),
+                agent_session_id: format!("pad-{index:0>200}"),
+            });
+            bytes.push_str(
+                &serde_json::to_string(&HistoryLine::new("2026-11-20T10:00:00+08:00", seq, switch))
+                    .unwrap(),
+            );
+            bytes.push('\n');
+            seq += 1;
+        }
+        let final_switch = HistoryRecord::AgentSwitched(AgentSwitch {
+            from: agent.clone(),
+            to: agent,
+            agent_session_id: old_id.into(),
+        });
+        bytes.push_str(
+            &serde_json::to_string(&HistoryLine::new(
+                "2026-11-20T10:00:00+08:00",
+                seq,
+                final_switch,
+            ))
+            .unwrap(),
+        );
+        bytes.push('\n');
+        assert!(bytes.len() > 8 * 1024 * 1024);
+        std::fs::write(path, bytes).unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        let old = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == old_id)
+            .expect("rotated row");
+        assert_eq!(old.origin, "unknown");
+
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: old_id.to_owned(),
+                cwd: "D:/plain/project".to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("truncated history must fail closed");
         assert_eq!(
             refused.classification(),
             ErrorClassification::HostUnavailable

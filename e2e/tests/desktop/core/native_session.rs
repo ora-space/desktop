@@ -332,13 +332,33 @@ fn backend_marks_ora_owned_sessions_and_refuses_their_resume() -> TestResult {
         )?;
         SqliteSessionRepository::new(pool).create_session(Session::new(
             SessionId::new("session-ownership"),
-            WorkspaceId::new(workspace_id),
+            WorkspaceId::new(workspace_id.clone()),
             AgentRef::parse("official/ora-space.claude")?,
             CLAUDE_SESSION_ID,
             ora_domain::SessionStatus::Stopped,
             ora_domain::SessionMcpSelection::Automatic,
             AuditFields::new(1, 1, false),
         ))?;
+
+        // Write the Meta history header the runtime writes at session creation, so the
+        // ownership projection is complete and the refusal below is proven by ownership,
+        // not by an incomplete projection.
+        let sessions_root = setup.backend_paths().app_data_directory.join("sessions");
+        let history_path = ora_history::history_path(&sessions_root, "session-ownership")?;
+        fs::create_dir_all(history_path.parent().ok_or("history path has no parent")?)?;
+        let meta = ora_history::HistoryRecord::Meta(ora_history::SessionMeta {
+            schema_version: ora_history::SCHEMA_VERSION,
+            session_id: "session-ownership".into(),
+            workspace_id: workspace_id.clone(),
+            agent_ref: AgentRef::parse("official/ora-space.claude")?,
+            agent_session_id: CLAUDE_SESSION_ID.into(),
+            cwd: setup.root().into(),
+        });
+        let line = ora_history::HistoryLine::new("2026-11-20T10:00:00+08:00", 0, meta);
+        fs::write(
+            history_path,
+            format!("{}{}", serde_json::to_string(&line)?, '\n'),
+        )?;
 
         let response = sessions.list(ListNativeSessionsRequest {}).await?;
         let row = response

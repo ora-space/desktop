@@ -55,7 +55,9 @@ pub struct NativeSessionSummary {
     /// Open stable harness identifier matching one `NativeHarnessDescriptor.id`.
     pub harness: String,
     pub native_session_id: String,
-    /// Whether the session originated in an Ora worktree (`"ora"`) or externally (`"external"`).
+    /// Ownership proven from Ora binding history: `"ora"` (Ora created it), `"external"`
+    /// (ownership verifiably not Ora), or `"unknown"` (the projection was unreadable or
+    /// incomplete, so ownership is unverified and no resume command is offered).
     pub origin: String,
     /// Working directory the session ran in; the agent's own record is authoritative.
     pub cwd: String,

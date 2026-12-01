@@ -497,16 +497,22 @@ export function NativeSessionDetail({
               {title}
             </h2>
           </DragRegion>
-          {session.origin === "ora" ? (
+          {session.origin === "external" ? (
+            <ResumeControl session={session} />
+          ) : (
             <span
               className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground"
-              title={t("nativeSessions.oraManagedHint")}
+              title={
+                session.origin === "ora"
+                  ? t("nativeSessions.oraManagedHint")
+                  : t("nativeSessions.ownershipUnknownHint")
+              }
             >
               <IconHistory className="size-3.5" />
-              {t("nativeSessions.oraManaged")}
+              {session.origin === "ora"
+                ? t("nativeSessions.oraManaged")
+                : t("nativeSessions.ownershipUnknown")}
             </span>
-          ) : (
-            <ResumeControl session={session} />
           )}
           <WindowControls />
         </div>

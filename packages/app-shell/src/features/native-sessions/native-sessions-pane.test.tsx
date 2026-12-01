@@ -510,4 +510,38 @@ describe("native sessions formatting and layout", () => {
       screen.getByText(/only the most recent messages are shown/i),
     ).toBeTruthy();
   });
+
+  it("offers no resume command when ownership is unverified", async () => {
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            origin: "unknown",
+            title: "Unverified ownership run",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Unverified ownership run")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Unverified ownership run"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Ownership unverified")).toBeTruthy();
+    });
+    expect(
+      screen.queryByRole("button", { name: /copy resume command/i }),
+    ).toBeNull();
+  });
 });

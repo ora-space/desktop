@@ -128,7 +128,9 @@ export type NativeSessionSummary = {
   harness: string;
   nativeSessionId: string;
   /**
-   * Whether the session originated in an Ora worktree (`"ora"`) or externally (`"external"`).
+   * Ownership proven from Ora binding history: `"ora"` (Ora created it), `"external"`
+   * (ownership verifiably not Ora), or `"unknown"` (the projection was unreadable or
+   * incomplete, so ownership is unverified and no resume command is offered).
    */
   origin: string;
   /**

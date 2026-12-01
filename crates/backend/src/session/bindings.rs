@@ -13,14 +13,25 @@ const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Collects every `(agent_ref, agent_session_id)` pair Ora's binding facts can prove: each
 /// visible session's current binding plus its readable history segments (including ids that
-/// were rotated away). Consumers that need ownership facts over the whole session store use
-/// this instead of reading one session's projection; a repository failure fails the whole
-/// projection so callers can fail closed rather than guess ownership.
+/// were rotated away), and whether that knowledge is complete.
+///
+/// `complete` is false when any session's history is not fully readable (missing, corrupted,
+/// unsupported, or truncated at the 8 MiB cap): an old binding may sit past the unreadable
+/// part, so "no match found" must not be treated as "proven external". A repository failure
+/// fails the whole projection so callers can fail closed rather than guess ownership.
+pub(crate) struct OwnedAgentSessionIds {
+    /// Current bindings and readable history segments, as raw `(agent_ref, id)` pairs.
+    pub pairs: Vec<(String, String)>,
+    /// True only when every session's binding history was fully readable.
+    pub complete: bool,
+}
+
 pub(crate) fn owned_agent_session_ids(
     repository: &SqliteSessionRepository,
     root: &Path,
-) -> Result<Vec<(String, String)>, ora_application::RepositoryError> {
+) -> Result<OwnedAgentSessionIds, ora_application::RepositoryError> {
     let mut pairs = Vec::new();
+    let mut complete = true;
     for session in repository.list_sessions()? {
         if !session.agent_session_id.trim().is_empty() {
             pairs.push((
@@ -28,14 +39,15 @@ pub(crate) fn owned_agent_session_ids(
                 session.agent_session_id.clone(),
             ));
         }
-        // An unreadable history degrades to its current binding only; it never fails the
-        // projection, because the row itself is still an authoritative ownership fact.
-        let (_, segments) = read_history(root, &session);
+        let (state, segments) = read_history(root, &session);
+        if state != BindingHistoryState::Readable {
+            complete = false;
+        }
         for segment in segments {
             pairs.push((segment.agent_ref, segment.agent_session_id));
         }
     }
-    Ok(pairs)
+    Ok(OwnedAgentSessionIds { pairs, complete })
 }
 
 /// Rechecks the row after file IO, retrying once rather than locking a prompt across disk reads.

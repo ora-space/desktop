@@ -14,6 +14,9 @@ export const nativeSessionsTranslations = {
     "nativeSessions.branches": "{{count}} 条分支",
     "nativeSessions.originOra": "Ora",
     "nativeSessions.oraManaged": "Ora 会话",
+    "nativeSessions.ownershipUnknown": "归属未确认",
+    "nativeSessions.ownershipUnknownHint":
+      "无法完整读取 Ora 绑定历史，暂不能确认该会话是否由 Ora 创建，因此不提供恢复命令",
     "nativeSessions.oraManagedHint":
       "该会话由 Ora 创建，请在对应的 Ora 会话中继续对话，避免与原 CLI 双写",
     "nativeSessions.listTruncated":
@@ -96,6 +99,9 @@ export const nativeSessionsTranslations = {
     "nativeSessions.branches": "{{count}} branches",
     "nativeSessions.originOra": "Ora",
     "nativeSessions.oraManaged": "Ora session",
+    "nativeSessions.ownershipUnknown": "Ownership unverified",
+    "nativeSessions.ownershipUnknownHint":
+      "Ora binding history could not be fully read, so this session's ownership is unverified and no resume command is offered",
     "nativeSessions.oraManagedHint":
       "Created by Ora; continue it in its Ora session instead of the original CLI",
     "nativeSessions.listTruncated":
