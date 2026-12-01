@@ -13,14 +13,20 @@ END;
 -- The old runner deletes the version row inside the same transaction as its
 -- destructive statements. ABORT therefore restores the entire 0026 schema.
 -- Mirror the coordinator's persisted-backoff proof, including the attempt owner.
+CREATE TABLE debug_archive_boundary(crossed INTEGER PRIMARY KEY);
 CREATE TRIGGER debug_archive_guard BEFORE DELETE ON migrations WHEN OLD.version='0026'
 BEGIN
+    -- Recreating 0026 with an old executable does not recreate its archive mirrors.
+    -- Its new writes must reach 0030 before another destructive rollback.
+    SELECT RAISE(ABORT,'Open the database with the newer Desktop first to preserve intervening workflow debug history, then retry the downgrade.')
+    WHERE EXISTS(SELECT 1 FROM debug_archive_boundary);
     SELECT RAISE(ABORT,'Unsettled workflow debug operation. Open the database with the newer Desktop first and let the debug operation finish, then retry the downgrade.')
     WHERE EXISTS (
         SELECT 1 FROM debug_archive_operations o
         LEFT JOIN debug_archive_previews p ON p.id=o.preview_id AND p.run_id=o.run_id
         WHERE (o.state='stopping' OR (o.state='stop_failed' AND o.released=0))
-          AND (p.id IS NULL OR EXISTS (
+          AND (p.id IS NULL OR CASE WHEN o.state='stopping' THEN json_type(p.plan,'$.stop')
+                                    ELSE json_type(o.unsettled_attempts) END IS NOT 'array' OR EXISTS (
               SELECT 1 FROM json_each(CASE WHEN o.state='stopping' THEN p.plan -> '$.stop'
                                            ELSE o.unsettled_attempts END) stop
               WHERE NOT EXISTS (
@@ -41,59 +47,12 @@ BEGIN
     INSERT OR IGNORE INTO debug_archive_switched_runs VALUES(NEW.id);
 END;
 
--- This fires in the transaction that recreates 0026, before any intermediate build
--- can allocate a conflicting operation or content ID. A shallow rollback leaves its
--- live tables and authority alone. 0029 up only discards the now-redundant archive.
-CREATE TRIGGER debug_archive_restore AFTER INSERT ON migrations WHEN NEW.version='0026'
+-- The old runner's deletion of 0026 commits together with the schema teardown.
+-- Record that fact without installing an INSERT trigger on the migration ledger:
+-- older builds must still be able to prepare their own migration bookkeeping.
+CREATE TRIGGER debug_archive_crossed AFTER DELETE ON migrations WHEN OLD.version='0026'
 BEGIN
-    INSERT INTO workflow_debug_previews
-        (id,run_id,snapshot_id,root_scope,node_type,base_revision,patch,plan,read_nodes,read_facts)
-    SELECT p.id,p.run_id,p.snapshot_id,p.root_scope,p.node_type,p.base_revision,p.patch,p.plan,'[]','null'
-    FROM debug_archive_previews p
-    JOIN debug_archive_operations o ON o.preview_id=p.id AND o.run_id=p.run_id
-    JOIN workflow_execution_scopes s ON s.id=p.root_scope AND s.run_id=p.run_id
-    JOIN workflow_runs r ON r.id=p.run_id
-    JOIN workflow_snapshots snap ON snap.id=p.snapshot_id;
-
-    INSERT INTO workflow_debug_operations
-        (id,run_id,request_id,preview_id,state,revision,failure,unsettled_attempts,
-         prior_status,prior_error,prior_output,prior_finished_at,released)
-    SELECT o.id,o.run_id,o.request_id,o.preview_id,
-           CASE WHEN o.state='stopping' THEN 'stop_failed' ELSE o.state END,
-           o.revision,CASE WHEN o.state='stopping' THEN 'interrupted_by_downgrade' ELSE o.failure END,
-           CASE WHEN o.state='stopping' THEN COALESCE(p.plan -> '$.stop','[]') ELSE o.unsettled_attempts END,
-           o.prior_status,o.prior_error,o.prior_output,o.prior_finished_at,1
-    FROM debug_archive_operations o JOIN workflow_debug_previews p ON p.id=o.preview_id;
-
-    INSERT INTO workflow_debug_baselines
-    SELECT b.* FROM debug_archive_baselines b JOIN workflow_runs r ON r.id=b.run_id
-    JOIN workflow_snapshots snap ON snap.id=b.snapshot_id;
-    INSERT INTO workflow_debug_baselines
-    SELECT r.id,COALESCE(MAX(v.revision),0)+1,r.snapshot_id FROM debug_archive_switched_runs switched
-    JOIN workflow_runs r ON r.id=switched.run_id
-    LEFT JOIN workflow_debug_revisions v ON v.run_id=r.id GROUP BY r.id;
-    DELETE FROM debug_archive_switched_runs;
-
-    INSERT INTO workflow_debug_outcomes
-    SELECT o.* FROM debug_archive_outcomes o JOIN workflow_runs r ON r.id=o.run_id;
-    INSERT INTO workflow_debug_documents
-    SELECT d.* FROM debug_archive_documents d JOIN workflow_node_runs n ON n.id=d.node_run_id;
-    -- These are the already-packed records. INSERT avoids invoking the dispatch UPDATE codec.
-    INSERT INTO workflow_debug_attempts
-    SELECT a.node_run_id,a.snapshot_id,a.revision,owner.id,a.entry_state,a.dispatch_input
-    FROM debug_archive_attempts a JOIN workflow_node_runs n ON n.id=a.node_run_id
-    JOIN workflow_snapshots snap ON snap.id=a.snapshot_id
-    LEFT JOIN workflow_node_runs owner ON owner.id=a.container_attempt AND owner.run_id=n.run_id;
-
-    INSERT INTO workflow_debug_first_attempts
-    SELECT f.* FROM debug_archive_first_attempts f JOIN workflow_debug_operations o ON o.id=f.operation_id
-    JOIN workflow_node_runs n ON n.id=f.node_run_id AND n.run_id=o.run_id;
-    INSERT INTO workflow_debug_retired_attempts
-    SELECT t.* FROM debug_archive_retired_attempts t JOIN workflow_debug_operations o ON o.id=t.operation_id
-    JOIN workflow_node_runs n ON n.id=t.node_run_id AND n.run_id=o.run_id;
-
-    -- 0028 down left these markers for a 0027 coordinator. Once 0026 was also
-    -- removed, that coordinator lost its dispatch authority.
+    INSERT OR IGNORE INTO debug_archive_boundary VALUES(1);
     UPDATE workflow_execution_scopes SET state=json_remove(state,'$.debugAwaitingReplay')
     WHERE json_type(CASE WHEN json_valid(state) THEN state END,'$.debugAwaitingReplay') IS NOT NULL;
 END;

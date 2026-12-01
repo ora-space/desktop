@@ -54,6 +54,19 @@ macro_rules! mirror {
     };
 }
 
+// A first installation and a shallow return have no detached generation to import.
+macro_rules! archive_shape {
+    ($table:literal) => {
+        concat!(
+            "CREATE TABLE IF NOT EXISTS debug_archive_",
+            $table,
+            " AS SELECT * FROM workflow_debug_",
+            $table,
+            " WHERE 0;"
+        )
+    };
+}
+
 macro_rules! discard {
     ($table:literal) => {
         concat!(
@@ -78,8 +91,17 @@ pub fn migration() -> Migration {
     Migration::new(
         "0030",
         &[
+            archive_shape!("operations"),
+            archive_shape!("baselines"),
+            archive_shape!("attempts"),
+            archive_shape!("documents"),
+            archive_shape!("outcomes"),
+            archive_shape!("first_attempts"),
+            archive_shape!("retired_attempts"),
+            include_str!("workflow_debug_restore.sql"),
             "DROP TRIGGER IF EXISTS debug_archive_guard;
-             DROP TRIGGER IF EXISTS debug_archive_restore;
+             DROP TRIGGER IF EXISTS debug_archive_crossed;
+             DROP TABLE debug_archive_boundary;
              DROP TRIGGER IF EXISTS debug_archive_accepted;
              DROP TRIGGER IF EXISTS debug_archive_snapshot_switch;
              DROP TABLE IF EXISTS debug_archive_switched_runs;

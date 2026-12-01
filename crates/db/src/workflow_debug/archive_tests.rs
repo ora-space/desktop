@@ -180,6 +180,175 @@ fn deep_downgrade_preserves_evidence_and_expires_authority() {
     }
 }
 
+/// A legacy admission at revision zero cannot reset a previously applied configuration.
+#[test]
+fn legacy_admission_keeps_its_snapshot_without_resetting_the_active_revision() {
+    let (_dir, path, store) = fixture();
+    assert!(
+        store
+            .record_agent_dispatch(
+                "F",
+                "t3",
+                &json!({"variablePool":WorkflowVariablePool::default()})
+            )
+            .unwrap()
+    );
+    let preview = store.preview(&edit("archived edit", 0), impact).unwrap();
+    store
+        .claim(&CommitWorkflowDebugRequest {
+            run_id: "F".into(),
+            request_id: "edit".into(),
+            preview_id: preview.preview_id,
+        })
+        .unwrap();
+    store
+        .apply_after_stop("F", "edit", 3, |_, _| Ok(()))
+        .unwrap();
+    drop(store);
+    drop(open_version(&path, "0025"));
+    let legacy = open_version(&path, "0026");
+    legacy.pool.with_connection(|db| {
+        db.execute_batch("UPDATE workflow_node_runs SET is_deleted=1 WHERE id='t3';
+            INSERT INTO workflow_node_runs(id,run_id,scope_id,node_id,node_type,status,created_at,updated_at)
+            VALUES('legacy','F','root:F','agent','agent',1,4,4);")?;
+        Ok(())
+    }).unwrap();
+    let request = GetWorkflowDebugAttemptRequest {
+        run_id: "F".into(),
+        node_run_id: "legacy".into(),
+    };
+    let attempt = legacy.attempt(&request).unwrap();
+    assert_eq!(
+        attempt.configuration.as_ref().unwrap()["agentConfig"]["prompt"],
+        "old"
+    );
+    drop(legacy);
+    let restored = open_version(&path, "0030");
+    assert_eq!(restored.attempt(&request).unwrap(), attempt);
+    assert_eq!(
+        restored
+            .pool
+            .with_connection(|db| run_version(db, "F"))
+            .unwrap(),
+        1
+    );
+}
+
+/// A historical client can create a second debug generation before the fixed build returns.
+#[test]
+fn merges_independent_legacy_history_and_content_ids() {
+    let (_dir, path, original) = fixture();
+    let record = |store: &WorkflowDebugStore, node: &str, text: &str| {
+        let mut pool = WorkflowVariablePool::default();
+        pool.declare("start.text", "string", "start");
+        pool.set("start.text", "start", json!(text)).unwrap();
+        assert!(
+            store
+                .record_agent_dispatch("F", node, &json!({"variablePool":pool}))
+                .unwrap()
+        );
+        let mut edit = edit(text, 0);
+        edit.selection = WorkflowDebugSelection::NodeRunId(node.into());
+        let request = CommitWorkflowDebugRequest {
+            run_id: "F".into(),
+            request_id: "same-key".into(),
+            preview_id: store.preview(&edit, impact).unwrap().preview_id,
+        };
+        store.claim(&request).unwrap();
+        store
+            .apply_after_stop("F", "same-key", 3, |_, _| Ok(()))
+            .unwrap();
+        request
+    };
+    let archived = record(&original, "t3", "first generation");
+    let original_input = evidence(&original);
+    drop(original);
+    drop(open_version(&path, "0025"));
+    let legacy = open_version(&path, "0028");
+    legacy.pool.with_connection(|db| {
+        db.execute_batch("UPDATE workflow_node_runs SET is_deleted=1 WHERE id='t3';
+            INSERT INTO workflow_node_runs(id,run_id,scope_id,node_id,node_type,status,created_at,updated_at)
+            VALUES('new-node','F','root:F','agent','agent',1,2,2);")?;
+        Ok(())
+    }).unwrap();
+    let new = record(&legacy, "new-node", "second generation");
+    let read_new_input = |store: &WorkflowDebugStore| {
+        store.pool.with_connection(|db|
+        Ok(db.query_row("SELECT dispatch_input FROM workflow_debug_entries WHERE node_run_id='new-node'", [], |r| r.get::<_,String>(0))?)
+    ).unwrap()
+    };
+    let after_edit = GetWorkflowDebugAttemptRequest {
+        run_id: "F".into(),
+        node_run_id: "after-edit".into(),
+    };
+    legacy.pool.with_connection(|db| {
+        db.execute_batch("UPDATE workflow_node_runs SET is_deleted=1 WHERE id='new-node';
+            INSERT INTO workflow_node_runs(id,run_id,scope_id,node_id,node_type,status,created_at,updated_at)
+            VALUES('after-edit','F','root:F','agent','agent',1,3,3);")?;
+        Ok(())
+    }).unwrap();
+    let new_configuration = legacy.attempt(&after_edit).unwrap().configuration.unwrap();
+    assert_eq!(
+        new_configuration["agentConfig"]["prompt"],
+        "second generation"
+    );
+    let new_input = read_new_input(&legacy);
+    assert!(new_input.contains("second generation"));
+    drop(legacy);
+    let refused = DatabaseBootstrapper::system()
+        .bootstrap_repository_pool(&path, &catalog_through("0025"))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&refused, DatabaseError::MigrationStepFailed {version, source, ..}
+        if version == "0026" && source.to_string().contains("newer Desktop")),
+        "{refused:?}"
+    );
+    for _ in 0..2 {
+        let store = open_version(&path, "0030");
+        let history = store.history("F").unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].preview.preview_id, archived.preview_id);
+        assert_eq!(history[1].preview.preview_id, new.preview_id);
+        assert!(
+            history
+                .iter()
+                .all(|entry| entry.operation.request_id == "same-key")
+        );
+        assert_ne!(
+            history[0].operation.operation_id,
+            history[1].operation.operation_id
+        );
+        assert_eq!(
+            history[0].operation.phase,
+            WorkflowDebugPhase::Applied { revision: 1 }
+        );
+        assert_eq!(
+            history[1].operation.phase,
+            WorkflowDebugPhase::Applied { revision: 3 }
+        );
+        assert!(matches!(
+            store.claim(&new).unwrap(),
+            DebugClaim::Existing(_)
+        ));
+        assert_eq!(evidence(&store), original_input);
+        assert_eq!(read_new_input(&store), new_input);
+        assert_eq!(
+            store.attempt(&after_edit).unwrap().configuration.as_ref(),
+            Some(&new_configuration)
+        );
+        store
+            .pool
+            .with_connection(|db| {
+                assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        drop(open_version(&path, "0025"));
+    }
+}
+
 /// The rollback runs inside the old client's transaction and preserves a rejected operation.
 #[test]
 fn downgrade_requires_proven_stop_and_can_retry_after_recovery() {
