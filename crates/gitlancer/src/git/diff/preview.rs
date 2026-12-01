@@ -174,10 +174,10 @@ fn preview_pathspecs(path: &str, old_path: Option<&str>) -> Vec<String> {
         .into_iter()
         .flatten()
         .flat_map(|path| {
-            // Requiring a character after the slash keeps the gitlink itself.
+            // An explicit recursive glob ignores the caller's default pathspec mode.
             [
                 format!(":(top,literal){path}"),
-                format!(":(top,exclude){}/?*", escape_pathspec(path)),
+                format!(":(top,glob,exclude){}/**", escape_pathspec(path)),
             ]
         })
         .collect()
@@ -227,16 +227,16 @@ mod tests {
             preview_pathspecs("dir/new[1].txt", /*old_path*/ None),
             [
                 ":(top,literal)dir/new[1].txt",
-                r":(top,exclude)dir/new\[1].txt/?*",
+                r":(top,glob,exclude)dir/new\[1].txt/**",
             ],
         );
         assert_eq!(
             preview_pathspecs("dir/new.txt", Some("dir/new")),
             [
                 ":(top,literal)dir/new.txt",
-                ":(top,exclude)dir/new.txt/?*",
+                ":(top,glob,exclude)dir/new.txt/**",
                 ":(top,literal)dir/new",
-                ":(top,exclude)dir/new/?*",
+                ":(top,glob,exclude)dir/new/**",
             ],
         );
         for (path, old_path) in [("dir/file", "dir"), ("dir", "dir/file")] {
