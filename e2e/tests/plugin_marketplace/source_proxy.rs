@@ -271,7 +271,7 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
         (git_address.port(), Arc::clone(&git_requests)),
         (package_address.port(), Arc::clone(&package_requests)),
     ));
-    let error = tokio::time::timeout(
+    let Err(error) = tokio::time::timeout(
         Duration::from_secs(5),
         plugins.install(InstallPluginRequest {
             plugin_id: format!("official/{MEMBER}"),
@@ -279,7 +279,9 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
         }),
     )
     .await?
-    .expect_err("the fixture returns 407 for the package");
+    else {
+        return Err("the package install succeeded after the proxy returned 407".into());
+    };
     assert!(matches!(
         error.public_error(),
         PublicError::ProxyAuthenticationFailed(_)
@@ -414,7 +416,7 @@ fn marketplace_fixture(
         SOURCE_URL,
         PluginNamespace::official(),
         "main",
-        &home.join("plugins").join("sources"),
+        home.join("plugins").join("sources"),
     )?;
     let checkout = source.checkout_dir();
     fs::create_dir_all(checkout.parent().ok_or("missing checkout parent")?)?;
