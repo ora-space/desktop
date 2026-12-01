@@ -580,6 +580,18 @@ fn staged_submodule_has_a_file_preview() {
     );
 }
 
+/// Runs real Git with the selected pathspec default, without changing the test process.
+struct PathspecEnvRunner(&'static str);
+
+impl GitRunner for PathspecEnvRunner {
+    /// Supplies the same Git environment override as a caller launching Desktop with it set.
+    fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
+        let mut command = command.clone();
+        command.env = command.env.with_variable(self.0, "1");
+        CliGitRunner.run(&command)
+    }
+}
+
 /// Verifies that selecting a replaced file cannot pull in its new directory's patches.
 #[test]
 fn preview_keeps_replaced_files_and_nested_renames_exact() {
@@ -602,6 +614,13 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
     }
     scaffold
         .write_file(root, "replaced [1]/child.txt", "replacement child\n")
+        .unwrap();
+    scaffold
+        .write_file(
+            root,
+            "replaced [1]/nested/grandchild.txt",
+            "replacement grandchild\n",
+        )
         .unwrap();
     scaffold
         .write_file(root, "moved/renamed.txt", &rename_content)
@@ -637,6 +656,13 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
         .unwrap();
     assert!(deleted.patch.contains("-deleted content"));
     assert!(!deleted.patch.contains("replacement child"));
+    assert!(!deleted.patch.contains("replacement grandchild"));
+    for variable in ["GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"] {
+        let preview = Git::new(PathspecEnvRunner(variable))
+            .diff_file(request.clone(), "replaced [1]", /*old_path*/ None)
+            .unwrap();
+        assert_eq!(preview, deleted, "with {variable}=1");
+    }
 
     let listing = git.diff_files(request.clone()).unwrap();
     assert_eq!(
@@ -656,6 +682,7 @@ fn preview_keeps_replaced_files_and_nested_renames_exact() {
             ("moved/unrelated.txt", None, "A"),
             ("replaced [1]", None, "D"),
             ("replaced [1]/child.txt", None, "A"),
+            ("replaced [1]/nested/grandchild.txt", None, "A"),
             ("变更.txt", None, "A"),
         ]
     );

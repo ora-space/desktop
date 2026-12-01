@@ -100,10 +100,7 @@ impl<R: GitRunner> Git<R> {
             COMPACT_CONTEXT_ARGS,
             head_commit_id.as_str(),
         );
-        command.args.push(exact_pathspec(path));
-        if let Some(old_path) = old_path {
-            command.args.push(exact_pathspec(old_path));
-        }
+        command.args.extend(preview_pathspecs(path, old_path));
         let mut patch = self.review_output(&command, REVIEW_DIFF_BYTES)?;
         if includes_untracked(request.scope) {
             let mut command = build_untracked_command(request.worktree, &[]);
@@ -164,13 +161,48 @@ fn validate_review_path(request: &DiffRequest<'_>, path: &str) -> Result<(), Git
     Ok(())
 }
 
+/// Keeps literal prefixes available for Git's tree pruning while excluding directory contents.
+fn preview_pathspecs(path: &str, old_path: Option<&str>) -> Vec<String> {
+    if let Some(old_path) = old_path
+        && (is_git_descendant(path, old_path) || is_git_descendant(old_path, path))
+    {
+        // Excluding either directory here would also remove an explicit rename candidate.
+        return vec![exact_pathspec(path), exact_pathspec(old_path)];
+    }
+
+    [Some(path), old_path]
+        .into_iter()
+        .flatten()
+        .flat_map(|path| {
+            // An explicit recursive glob ignores the caller's default pathspec mode.
+            [
+                format!(":(top,literal){path}"),
+                format!(":(top,glob,exclude){}/**", escape_pathspec(path)),
+            ]
+        })
+        .collect()
+}
+
+/// Git reports slash-delimited repository paths on every platform.
+fn is_git_descendant(path: &str, parent: &str) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
 /// Anchors a preview path so Git can pair rename candidates without including descendants.
 fn exact_pathspec(path: &str) -> String {
-    let mut pattern = String::from(":(top,glob)");
-    for (index, character) in path.char_indices() {
-        // Force glob matching from the first byte. Git otherwise accepts a
-        // literal prefix followed by a slash as a directory match.
-        if index == 0 || matches!(character, '\\' | '*' | '?' | '[') {
+    // Force glob matching from the first byte. Git otherwise accepts a
+    // literal prefix followed by a slash as a directory match.
+    let escaped = escape_pathspec(path);
+    let anchor = if escaped.starts_with('\\') { "" } else { "\\" };
+    format!(":(top,glob){anchor}{escaped}")
+}
+
+/// Quotes Git wildmatch metacharacters without changing repository path bytes.
+fn escape_pathspec(path: &str) -> String {
+    let mut pattern = String::new();
+    for character in path.chars() {
+        if matches!(character, '\\' | '*' | '?' | '[') {
             pattern.push('\\');
         }
         pattern.push(character);
@@ -181,4 +213,40 @@ fn exact_pathspec(path: &str) -> String {
 /// Only comparisons against the live worktree include untracked files.
 fn includes_untracked(scope: DiffScope) -> bool {
     matches!(scope, DiffScope::Branch | DiffScope::Unstaged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_pathspecs;
+    use pretty_assertions::assert_eq;
+
+    /// Pins the literal include used for pruning and the component boundary for renames.
+    #[test]
+    fn preview_uses_literal_includes_except_for_nested_renames() {
+        assert_eq!(
+            preview_pathspecs("dir/new[1].txt", /*old_path*/ None),
+            [
+                ":(top,literal)dir/new[1].txt",
+                r":(top,glob,exclude)dir/new\[1].txt/**",
+            ],
+        );
+        assert_eq!(
+            preview_pathspecs("dir/new.txt", Some("dir/new")),
+            [
+                ":(top,literal)dir/new.txt",
+                ":(top,glob,exclude)dir/new.txt/**",
+                ":(top,literal)dir/new",
+                ":(top,glob,exclude)dir/new/**",
+            ],
+        );
+        for (path, old_path) in [("dir/file", "dir"), ("dir", "dir/file")] {
+            assert_eq!(
+                preview_pathspecs(path, Some(old_path)),
+                [
+                    format!(r":(top,glob)\{path}"),
+                    format!(r":(top,glob)\{old_path}"),
+                ],
+            );
+        }
+    }
 }

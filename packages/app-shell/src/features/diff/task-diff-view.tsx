@@ -889,7 +889,20 @@ export function TaskDiffView({
         ) : blockingError ? (
           <DiffMessage
             title={t("diff.loadError")}
-            detail={localizeContractError(diffQuery.error, t)}
+            detail={
+              <>
+                {localizeContractError(diffQuery.error, t)}
+                {sizeError &&
+                  fileRequest !== undefined &&
+                  fileRequest.requestId !== appliedFileRequestId && (
+                    <span className="mt-1 block">
+                      {t("diff.pendingFileRequestByFile", {
+                        path: fileRequest.path,
+                      })}
+                    </span>
+                  )}
+              </>
+            }
             action={
               sizeError ? (
                 viewFilesAction
