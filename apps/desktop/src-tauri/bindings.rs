@@ -21,6 +21,8 @@ mod file_system;
 mod git_identity;
 #[path = "bindings/native.rs"]
 mod native;
+#[path = "bindings/native_session.rs"]
+mod native_session;
 #[path = "bindings/plugin.rs"]
 mod plugin;
 #[path = "bindings/project.rs"]
@@ -69,6 +71,7 @@ pub(crate) fn bindings() -> Vec<Binding> {
         workflow::BINDINGS,
         workflow_run::BINDINGS,
         workspace::BINDINGS,
+        native_session::BINDINGS,
         native::BINDINGS,
     ]
     .into_iter()

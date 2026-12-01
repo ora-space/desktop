@@ -8,6 +8,7 @@ mod cloud_connection;
 mod developer_mode;
 mod file_system;
 mod git;
+mod native_session;
 mod plugin;
 mod project;
 mod proxy;
@@ -46,6 +47,7 @@ pub(super) fn frontend_endpoints() -> Vec<FrontendEndpoint> {
         cloud_connection::ENDPOINTS,
         file_system::ENDPOINTS,
         git::ENDPOINTS,
+        native_session::ENDPOINTS,
         workflow::ENDPOINTS,
         workflow_run::ENDPOINTS,
         workspace::ENDPOINTS,

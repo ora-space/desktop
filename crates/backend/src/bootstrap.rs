@@ -3,6 +3,7 @@ use crate::agent_runtime::{AgentRuntime, AgentRuntimeSetup, open_agent_runtime};
 use crate::app_event::AppEventHub;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
+use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
@@ -407,6 +408,11 @@ impl Backend {
     /// Shares session use cases without exposing actor or workflow synchronization internals.
     pub fn sessions(&self) -> Arc<Sessions> {
         self.session.clone()
+    }
+
+    /// Shares read-only views of agent-native sessions; the handle is stateless.
+    pub fn native_sessions(&self) -> NativeSessions {
+        NativeSessions::new()
     }
 
     /// Shares the application invalidation source without giving consumers its publisher.

@@ -38,6 +38,7 @@ ora-plugin-registry = { workspace = true }
 ora-process = { workspace = true }
 ora-runtime-settings = { workspace = true }
 ora-scheduler = { workspace = true }
+ora-session-store = { workspace = true }
 ora-skill-package = { workspace = true }
 ora-utils = { workspace = true, features = ["http-reqwest", "mcp"] }
 ora-user-config = { workspace = true }
