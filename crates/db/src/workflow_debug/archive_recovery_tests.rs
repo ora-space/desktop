@@ -52,7 +52,7 @@ fn applied_archive(store: &WorkflowDebugStore) {
 /// The intermediate build can stop after acceptance, before creating its first or next revision.
 #[test]
 fn boot_finishes_the_intermediate_confirmation_with_its_own_preview() {
-    for intermediate_revision in [0, 1] {
+    for (intermediate_revision, resume_at) in [(0, "0030"), (0, "0028"), (1, "0030")] {
         let (_dir, path, store) = fixture();
         applied_archive(&store);
         drop(store);
@@ -66,10 +66,44 @@ fn boot_finishes_the_intermediate_confirmation_with_its_own_preview() {
                 .apply_after_stop("F", "first legacy edit", 2, |_, _| Ok(()))
                 .unwrap();
         }
-        claim_edit(&legacy, "legacy", "in flight", intermediate_revision);
+        let mut request = edit("in flight", intermediate_revision);
+        request.selection = WorkflowDebugSelection::NodeRunId("legacy".into());
+        request.patch = vec![WorkflowDebugPatch::Replace {
+            path: "/agentConfig/executor/modelId".into(),
+            value: json!("intermediate model"),
+        }];
+        let preview = legacy.preview(&request, impact).unwrap();
+        legacy
+            .claim(&CommitWorkflowDebugRequest {
+                run_id: "F".into(),
+                preview_id: preview.preview_id,
+                request_id: "in flight".into(),
+            })
+            .unwrap();
         drop(legacy);
-        let restored = open_version(&path, "0030");
+        drop(open_version(&path, "0030"));
+        // The persisted migration must also work if the next boot uses the older coordinator.
+        let restored = open_version(&path, resume_at);
         let base = intermediate_revision + 2;
+        restored.pool.with_connection(|db| {
+            db.execute("INSERT INTO workflow_node_runs(id,run_id,scope_id,node_id,node_type,iteration,status,created_at,updated_at)
+                VALUES('alongside','F','root:F','agent','agent',1,1,2,2)", [])?;
+            Ok(())
+        }).unwrap();
+        let sibling = GetWorkflowDebugAttemptRequest {
+            run_id: "F".into(),
+            node_run_id: "alongside".into(),
+        };
+        let before = restored.attempt(&sibling).unwrap();
+        let prior_prompt = if intermediate_revision == 0 {
+            "archived"
+        } else {
+            "first legacy edit"
+        };
+        assert_eq!(
+            before.configuration.as_ref().unwrap()["agentConfig"]["prompt"],
+            prior_prompt
+        );
         assert!(restored.dispatch_fence("F").unwrap().is_some());
         restored
             .recover_stopping("F", 3, |_, preview| {
@@ -89,6 +123,7 @@ fn boot_finishes_the_intermediate_confirmation_with_its_own_preview() {
             receipt.operation.phase,
             WorkflowDebugPhase::Applied { revision: base + 1 }
         );
+        assert_eq!(reopened.attempt(&sibling).unwrap(), before);
         replace_attempt(&reopened, "after");
         let attempt = reopened
             .attempt(&GetWorkflowDebugAttemptRequest {
@@ -96,9 +131,120 @@ fn boot_finishes_the_intermediate_confirmation_with_its_own_preview() {
                 node_run_id: "after".into(),
             })
             .unwrap();
+        let config = attempt.configuration.unwrap();
+        assert_eq!(
+            config["agentConfig"]["executor"]["modelId"],
+            "intermediate model"
+        );
+        let previewed_prompt = if intermediate_revision == 0 {
+            "old"
+        } else {
+            "first legacy edit"
+        };
+        assert_eq!(config["agentConfig"]["prompt"], previewed_prompt);
+    }
+}
+
+/// A rejected or cancelled intermediate confirmation cannot replace an applied archived edit.
+#[test]
+fn unapplied_intermediate_confirmation_keeps_the_archived_configuration() {
+    enum Outcome {
+        StopFailedBeforeRestore,
+        StopFailedAfterRestore,
+        Cancelled,
+        ProjectionRejected,
+    }
+    for outcome in [
+        Outcome::StopFailedBeforeRestore,
+        Outcome::StopFailedAfterRestore,
+        Outcome::Cancelled,
+        Outcome::ProjectionRejected,
+    ] {
+        let (_dir, path, original) = fixture();
+        applied_archive(&original);
+        drop(original);
+        drop(open_version(&path, "0025"));
+        let legacy = open_version(&path, "0028");
+        replace_attempt(&legacy, "legacy");
+        dispatch(&legacy, "legacy");
+        let mut edit = edit("never applied", 0);
+        edit.selection = WorkflowDebugSelection::NodeRunId("legacy".into());
+        let preview = legacy
+            .preview(&edit, |input| {
+                let (mut plan, nodes) = impact(input)?;
+                if matches!(
+                    outcome,
+                    Outcome::StopFailedBeforeRestore | Outcome::StopFailedAfterRestore
+                ) {
+                    plan.stop.push("legacy".into());
+                }
+                Ok((plan, nodes))
+            })
+            .unwrap();
+        legacy
+            .claim(&CommitWorkflowDebugRequest {
+                run_id: "F".into(),
+                preview_id: preview.preview_id,
+                request_id: "pending".into(),
+            })
+            .unwrap();
+        if matches!(outcome, Outcome::StopFailedBeforeRestore) {
+            legacy
+                .recover_stopping("F", 2, |_, _| panic!("unsafe stop"))
+                .unwrap();
+        }
+        drop(legacy);
+        let restored = open_version(&path, "0030");
+        match outcome {
+            Outcome::Cancelled => {
+                SqliteWorkflowRunEngineRepository::new(restored.pool.clone())
+                    .cancel_run(&WorkflowRunId::new("F"), 3)
+                    .unwrap();
+            }
+            Outcome::ProjectionRejected => {
+                restored
+                    .recover_stopping("F", 3, |_, _| {
+                        Err(DatabaseError::ForeachProjection(Box::new(
+                            DebugRejection::InvalidTarget.into(),
+                        )))
+                    })
+                    .unwrap();
+            }
+            Outcome::StopFailedAfterRestore | Outcome::StopFailedBeforeRestore => {
+                restored
+                    .recover_stopping("F", 3, |_, _| panic!("unsafe stop"))
+                    .unwrap();
+                assert!(restored.release_failed_stop("F", "pending").unwrap());
+            }
+        }
+        drop(restored);
+        let store = open_version(&path, "0030");
+        let receipt = store.history("F").unwrap().pop().unwrap();
+        assert!(matches!(
+            receipt.operation.phase,
+            WorkflowDebugPhase::StopFailed { .. }
+        ));
+        if matches!(outcome, Outcome::StopFailedBeforeRestore) {
+            assert_eq!(receipt.preview.base_revision, 0);
+        }
+        assert!(store.dispatch_fence("F").unwrap().is_none());
+        assert_eq!(
+            store
+                .pool
+                .with_connection(|db| run_version(db, "F"))
+                .unwrap(),
+            1
+        );
+        replace_attempt(&store, "after");
+        let attempt = store
+            .attempt(&GetWorkflowDebugAttemptRequest {
+                run_id: "F".into(),
+                node_run_id: "after".into(),
+            })
+            .unwrap();
         assert_eq!(
             attempt.configuration.unwrap()["agentConfig"]["prompt"],
-            "in flight"
+            "archived"
         );
     }
 }
@@ -173,25 +319,29 @@ fn refused_downgrade_preserves_the_terminal_debug_schedule_and_outcome() {
 /// An ordinary restart at 0026 must not inherit an earlier dispatch restriction.
 #[test]
 fn ending_the_run_at_0026_expires_the_saved_dispatch_pointer() {
-    let (_dir, path, store) = fixture();
-    applied_archive(&store);
-    assert!(store.has_dispatch("F").unwrap());
-    drop(store);
-    let legacy = open_version(&path, "0026");
-    legacy
-        .pool
-        .with_connection(|db| {
-            db.execute_batch(
-                "UPDATE workflow_runs SET run_status=3 WHERE id='F';
-            UPDATE workflow_runs SET run_status=1 WHERE id='F';",
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    drop(legacy);
-    let restored = open_version(&path, "0030");
-    assert!(!restored.has_dispatch("F").unwrap());
-    assert_eq!(restored.history("F").unwrap().len(), 1);
+    use ora_domain::WorkflowRunStatus::{Cancelled, Failed, Succeeded};
+    for status in [Succeeded, Failed, Cancelled] {
+        let (_dir, path, store) = fixture();
+        applied_archive(&store);
+        assert!(store.has_dispatch("F").unwrap());
+        drop(store);
+        let legacy = open_version(&path, "0026");
+        legacy
+            .pool
+            .with_connection(|db| {
+                db.execute(
+                    "UPDATE workflow_runs SET run_status=?1 WHERE id='F'",
+                    [status.database_value()],
+                )?;
+                db.execute("UPDATE workflow_runs SET run_status=1 WHERE id='F'", [])?;
+                Ok(())
+            })
+            .unwrap();
+        drop(legacy);
+        let restored = open_version(&path, "0030");
+        assert!(!restored.has_dispatch("F").unwrap());
+        assert_eq!(restored.history("F").unwrap().len(), 1);
+    }
 }
 
 /// Switching away and back resets the lineage even when both generations end on the same snapshot.

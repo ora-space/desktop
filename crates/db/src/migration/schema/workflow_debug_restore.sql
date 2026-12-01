@@ -43,10 +43,7 @@ WITH archived(run_id,revision) AS (
     SELECT run_id,revision FROM debug_archive_operations WHERE revision IS NOT NULL
     UNION ALL SELECT run_id,revision FROM debug_archive_baselines
 ), live(run_id) AS (
-    -- Attempts recorded at revision zero already replay the original snapshot.
-    -- A stopping confirmation must also keep the baseline its user previewed.
-    SELECT run_id FROM workflow_debug_revisions
-    UNION SELECT run_id FROM workflow_debug_operations WHERE state='stopping'
+    SELECT DISTINCT run_id FROM workflow_debug_revisions
 )
 SELECT a.run_id,MAX(a.revision)+1 AS offset FROM archived a JOIN live USING(run_id)
 WHERE EXISTS(SELECT 1 FROM debug_archive_boundary) GROUP BY a.run_id;
@@ -119,6 +116,19 @@ BEGIN
     JOIN workflow_runs r ON r.id=switched.run_id
     LEFT JOIN workflow_debug_revisions v ON v.run_id=r.id
     WHERE NOT EXISTS(SELECT 1 FROM debug_restore_epochs ep WHERE ep.run_id=r.id) GROUP BY r.id;
+    -- A confirmation accepted on revision zero still needs its own baseline if it
+    -- succeeds. Reserve the next revision for it without discarding archived edits.
+    -- A switch on 0025 already established the required snapshot baseline.
+    UPDATE workflow_debug_previews SET
+        base_revision=top.revision+(switched.run_id IS NULL),
+        plan=json_set(plan,'$.baseRevision',top.revision+(switched.run_id IS NULL),
+            '$.deferredArchiveBase',CASE WHEN switched.run_id IS NULL THEN top.revision END)
+    FROM workflow_debug_operations o
+    JOIN (SELECT run_id,MAX(revision) AS revision FROM workflow_debug_revisions GROUP BY run_id) top
+        ON top.run_id=o.run_id
+    LEFT JOIN debug_archive_switched_runs switched ON switched.run_id=o.run_id
+    WHERE o.state='stopping' AND workflow_debug_previews.id=o.preview_id
+      AND NOT EXISTS(SELECT 1 FROM debug_restore_epochs ep WHERE ep.run_id=o.run_id);
     DELETE FROM debug_archive_switched_runs;
 
     INSERT OR IGNORE INTO workflow_debug_outcomes(id,run_id,outcome,digest)
@@ -147,3 +157,36 @@ DROP TABLE debug_restore_start;
 DROP TABLE debug_restore_epochs;
 DROP TABLE debug_restore_values;
 DROP TABLE debug_restore_operations;
+
+-- All supported coordinators read this view to validate a confirmation and assign
+-- its next revision. A reservation counts for that check, but never for patch replay.
+DROP VIEW workflow_debug_revisions;
+CREATE VIEW workflow_debug_revisions AS
+    SELECT run_id,revision FROM workflow_debug_baselines
+    UNION ALL SELECT run_id,revision FROM workflow_debug_operations WHERE revision IS NOT NULL
+    UNION ALL SELECT o.run_id,p.base_revision FROM workflow_debug_operations o
+        JOIN workflow_debug_previews p ON p.id=o.preview_id
+        WHERE o.state='stopping' AND p.plan ->> '$.deferredArchiveBase' IS NOT NULL;
+
+-- An independent attempt admitted while the stop is pending used the archived
+-- configuration. Keep that historical binding even if the confirmation later applies.
+CREATE TRIGGER IF NOT EXISTS workflow_debug_bind_before_deferred_edit
+AFTER INSERT ON workflow_debug_attempts
+WHEN NEW.revision>0 AND EXISTS(SELECT 1 FROM workflow_node_runs n JOIN workflow_debug_operations o ON o.run_id=n.run_id
+    JOIN workflow_debug_previews p ON p.id=o.preview_id
+    WHERE n.id=NEW.node_run_id AND o.state='stopping' AND p.base_revision=NEW.revision
+      AND p.plan ->> '$.deferredArchiveBase' IS NOT NULL)
+BEGIN
+    UPDATE workflow_debug_attempts SET revision=NEW.revision-1 WHERE node_run_id=NEW.node_run_id;
+END;
+
+-- This update is inside the coordinator's projection savepoint, including in
+-- older builds after a shallow downgrade. A rejected projection rolls the baseline back.
+CREATE TRIGGER IF NOT EXISTS workflow_debug_apply_deferred_baseline
+AFTER UPDATE OF state ON workflow_debug_operations
+WHEN OLD.state='stopping' AND NEW.state='applied'
+BEGIN
+    INSERT INTO workflow_debug_baselines(run_id,revision,snapshot_id)
+    SELECT p.run_id,p.base_revision,p.snapshot_id FROM workflow_debug_previews p
+    WHERE p.id=NEW.preview_id AND p.plan ->> '$.deferredArchiveBase' IS NOT NULL;
+END;
