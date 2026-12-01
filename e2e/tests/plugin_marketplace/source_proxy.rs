@@ -50,6 +50,8 @@ async fn signed_pack_download_does_not_forward_to_redirect_target()
             format!("https://{}", signed_origin.local_addr()?),
         )
         .env("ORA_MARKETPLACE_TEST_ROOT", fixture.path())
+        .env("GIT_CONFIG_GLOBAL", fixture.path().join("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
             "ORA_MARKETPLACE_TEST_GIT_ORIGIN",
             format!("http://{}/registry.git", git_origin.local_addr()?),
