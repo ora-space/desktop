@@ -34,11 +34,14 @@ fn run_case(test: impl std::future::Future<Output = TestResult>) -> TestResult {
 fn write_claude_store(config_dir: &Path) -> io::Result<()> {
     let projects = config_dir.join("projects");
     let cwd = config_dir.join("project-with spaces");
+    // Claude Code encodes every path separator: `\` and `:` on Windows, `/` on POSIX.
+    // Leaving `/` intact would make `projects.join(encoded)` an absolute path on Linux and
+    // place the transcript outside the projects root.
     let encoded: String = cwd
         .to_string_lossy()
         .chars()
         .map(|character| match character {
-            '\\' | ':' | ' ' => '-',
+            '\\' | '/' | ':' | ' ' => '-',
             other => other,
         })
         .collect();
