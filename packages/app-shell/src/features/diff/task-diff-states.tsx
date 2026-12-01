@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 interface DiffMessageProps {
   title: string;
-  detail: string;
+  detail: ReactNode;
   action?: ReactNode;
 }
 

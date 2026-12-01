@@ -89,14 +89,18 @@ export function TaskDiffLargeChanges({
   );
   const previewOutdated = isWorkspaceDiffComparisonChanged(preview.error);
   const patch = preview.data?.kind === "file" ? preview.data.patch : undefined;
+  const pendingFileRequest =
+    fileRequest !== undefined &&
+    selectRequested &&
+    requestedFile === undefined ? (
+      <span className="block">
+        {t("diff.pendingFileRequest", { path: fileRequest.path })}
+      </span>
+    ) : null;
   const overviewRefreshError = overview.isError && files !== undefined && (
     <div role="alert" className="border-b px-3 py-2 text-xs text-destructive">
       {localizeContractError(overview.error, t)}
-      {fileRequest !== undefined &&
-        selectRequested &&
-        requestedFile === undefined && (
-          <div>{t("diff.pendingFileRequest", { path: fileRequest.path })}</div>
-        )}
+      {pendingFileRequest}
     </div>
   );
   const activePath = activeFile?.path;
@@ -162,7 +166,12 @@ export function TaskDiffLargeChanges({
     return (
       <DiffMessage
         title={t("diff.loadError")}
-        detail={localizeContractError(overview.error, t)}
+        detail={
+          <>
+            {localizeContractError(overview.error, t)}
+            {pendingFileRequest}
+          </>
+        }
         action={
           <Button onClick={() => void overview.refetch()}>
             {t("diff.retry")}
@@ -186,10 +195,20 @@ export function TaskDiffLargeChanges({
   const target =
     activeFile === requestedFile && selectRequested ? fileRequest : undefined;
   const tooLarge = isWorkspaceDiffTooLarge(preview.error);
-  const retryPreview = () =>
-    previewOutdated
-      ? Promise.all([overview.refetch(), preview.refetch()])
-      : preview.refetch();
+  const retryPreview = async () => {
+    if (previewOutdated) {
+      const refreshed = await overview.refetch({ cancelRefetch: false });
+      // An updated HEAD starts its own preview query. Keep the mismatch
+      // visible when the list refresh fails so retry still starts with the list.
+      if (
+        !refreshed.isSuccess ||
+        refreshed.data.headCommitId !== overview.data?.headCommitId
+      ) {
+        return;
+      }
+    }
+    await preview.refetch();
+  };
   const rows = virtualized
     ? fileList.getVirtualItems()
     : files.map((_, index) => ({ index, start: index * FILE_ROW_HEIGHT }));
@@ -259,17 +278,28 @@ export function TaskDiffLargeChanges({
               className="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs text-destructive"
             >
               {t(
-                previewOutdated
-                  ? "diff.comparisonChangedDetail"
-                  : "diff.fileRefreshError",
+                tooLarge
+                  ? "diff.fileTooLargeRefresh"
+                  : previewOutdated
+                    ? "diff.comparisonChangedDetail"
+                    : "diff.fileRefreshError",
               )}
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void retryPreview()}
-              >
-                {t("diff.retry")}
-              </Button>
+              {tooLarge ? (
+                openFile && (
+                  <Button size="sm" variant="outline" onClick={openFile}>
+                    {t("diff.openInFiles")}
+                  </Button>
+                )
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={previewOutdated && overview.isFetching}
+                  onClick={() => void retryPreview()}
+                >
+                  {t("diff.retry")}
+                </Button>
+              )}
             </div>
           )}
           {preview.isPending ? (
@@ -300,7 +330,10 @@ export function TaskDiffLargeChanges({
               title={t("diff.comparisonChanged")}
               detail={t("diff.comparisonChangedDetail")}
               action={
-                <Button onClick={() => void retryPreview()}>
+                <Button
+                  disabled={overview.isFetching}
+                  onClick={() => void retryPreview()}
+                >
                   {t("diff.retry")}
                 </Button>
               }

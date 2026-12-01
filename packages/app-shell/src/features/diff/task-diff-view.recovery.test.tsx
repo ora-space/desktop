@@ -44,7 +44,7 @@ function mountReview(
     }),
   });
   const queries = new QueryClient({
-    defaultOptions: { queries: { retry } },
+    defaultOptions: { queries: { retry, retryDelay: 0 } },
   });
   const host = createSurfaceTestPlatform({ embedded: false });
   render(
@@ -193,31 +193,81 @@ describe("Git diff recovery in the workspace review panel", () => {
 
   it("refreshes the list when the file preview belongs to a different HEAD", async () => {
     let listHead = "old";
-    mountReview("moved-head", async ({ selection }) => {
+    let listUnavailable = false;
+    const reads: string[] = [];
+    mountReview(
+      "moved-head",
+      async ({ selection }) => {
+        if (selection.kind === "patch") throw tooLarge();
+        reads.push(selection.kind);
+        if (selection.kind === "files") {
+          if (listUnavailable) throw new Error("list unavailable");
+          return {
+            baseCommitId: patch.baseCommitId,
+            headCommitId: listHead,
+            kind: "files",
+            files: [{ path: "small.txt", oldPath: null, status: "added" }],
+          };
+        }
+        return {
+          kind: "file",
+          baseCommitId: patch.baseCommitId,
+          headCommitId: patch.headCommitId,
+          patch: patch.patch,
+        };
+      },
+      1,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "变更" }));
+    await user.click(await screen.findByRole("button", { name: "按文件查看" }));
+    expect(await screen.findByText("Git 比较已更新")).toBeInTheDocument();
+    expect(screen.queryByText("small change")).toBeNull();
+    // The client retries ordinary errors, but the mismatched preview stays at one read.
+    expect(reads).toEqual(["files", "file"]);
+
+    listUnavailable = true;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByRole("alert");
+    expect(screen.getByText("Git 比较已更新")).toBeInTheDocument();
+    expect(reads).toEqual(["files", "file", "files", "files"]);
+
+    listUnavailable = false;
+    listHead = patch.headCommitId;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("small change")).toBeInTheDocument();
+    expect(reads).toEqual(["files", "file", "files", "files", "files", "file"]);
+  });
+
+  it("retries the preview after a successful list refresh with the same HEAD", async () => {
+    const reads: string[] = [];
+    let previewHead = "different";
+    mountReview("same-head", async ({ selection }) => {
       if (selection.kind === "patch") throw tooLarge();
+      reads.push(selection.kind);
       if (selection.kind === "files") {
         return {
-          baseCommitId: patch.baseCommitId,
-          headCommitId: listHead,
           kind: "files",
+          baseCommitId: null,
+          headCommitId: patch.headCommitId,
           files: [{ path: "small.txt", oldPath: null, status: "added" }],
         };
       }
       return {
         kind: "file",
-        baseCommitId: patch.baseCommitId,
-        headCommitId: patch.headCommitId,
+        baseCommitId: null,
+        headCommitId: previewHead,
         patch: patch.patch,
       };
     });
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "变更" }));
     await user.click(await screen.findByRole("button", { name: "按文件查看" }));
-    expect(await screen.findByText("Git 比较已更新")).toBeInTheDocument();
-    expect(screen.queryByText("small change")).toBeNull();
-    listHead = patch.headCommitId;
+    await screen.findByText("Git 比较已更新");
+    previewHead = patch.headCommitId;
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("small change")).toBeInTheDocument();
+    expect(reads).toEqual(["files", "file", "files", "file"]);
   });
 
   it("keeps a same-HEAD file preview readable after refresh fails and retries it", async () => {
