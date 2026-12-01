@@ -16,6 +16,10 @@ export const nativeSessionsTranslations = {
     "nativeSessions.oraManaged": "Ora 会话",
     "nativeSessions.oraManagedHint":
       "该会话由 Ora 创建，请在对应的 Ora 会话中继续对话，避免与原 CLI 双写",
+    "nativeSessions.listTruncated":
+      "会话过多，列表仅保留每个 Agent 最近的部分会话；可用搜索或筛选缩小范围",
+    "nativeSessions.detail.transcriptTruncated":
+      "该会话历史过大，仅显示最近部分消息；完整历史请在原 Agent CLI 中查看",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.cost": "${{cost}}",
     "nativeSessions.count": "{{count}} 个会话",
@@ -94,6 +98,10 @@ export const nativeSessionsTranslations = {
     "nativeSessions.oraManaged": "Ora session",
     "nativeSessions.oraManagedHint":
       "Created by Ora; continue it in its Ora session instead of the original CLI",
+    "nativeSessions.listTruncated":
+      "Too many sessions: the list keeps only each agent's most recent ones; search or filter to narrow down",
+    "nativeSessions.detail.transcriptTruncated":
+      "This history is too large: only the most recent messages are shown; use the original agent CLI for the full history",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.cost": "${{cost}}",
     "nativeSessions.count": "{{count}} sessions",

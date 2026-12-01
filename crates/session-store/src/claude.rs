@@ -249,10 +249,10 @@ pub(super) fn read_transcript(
     let mut usage = NativeUsage::default();
     let mut skipped = 0usize;
     let mut entries = Vec::new();
-    read_file(&path, &mut entries, &mut usage, &mut skipped)?;
+    let mut truncated = read_file(&path, &mut entries, &mut usage, &mut skipped)?;
     for subagent in subagent_files(&path)? {
         let before = entries.len();
-        read_file(&subagent, &mut entries, &mut usage, &mut skipped)?;
+        truncated |= read_file(&subagent, &mut entries, &mut usage, &mut skipped)?;
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -278,6 +278,7 @@ pub(super) fn read_transcript(
             entries: page,
             usage,
             skipped_entries: skipped,
+            truncated,
         },
         has_more: next < total,
         next_offset: (next < total).then_some(next),
@@ -320,13 +321,14 @@ fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SessionStoreError
 }
 
 /// Reads one JSONL file into ordered transcript entries, pairing tool uses with their results.
+/// Returns whether the file exceeded the transcript byte cap and only its tail was read.
 fn read_file(
     path: &Path,
     entries: &mut Vec<NativeTranscriptEntry>,
     usage: &mut NativeUsage,
     skipped: &mut usize,
-) -> Result<(), SessionStoreError> {
-    let mut file = JsonlFile::open(path)?;
+) -> Result<bool, SessionStoreError> {
+    let (mut file, truncated) = JsonlFile::open_capped(path)?;
     let mut line = String::new();
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.
@@ -393,7 +395,7 @@ fn read_file(
             _ => *skipped += 1,
         }
     }
-    Ok(())
+    Ok(truncated)
 }
 
 /// Converts a message's `content` into transcript parts; `None` means no displayable content.

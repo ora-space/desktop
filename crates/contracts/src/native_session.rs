@@ -23,6 +23,9 @@ pub struct NativeHarnessDescriptor {
     pub session_count: usize,
     /// Availability state: `"available"`, `"not_installed"`, `"unsupported_layout"`, or `"read_failed"`.
     pub status: String,
+    /// True when older sessions were dropped to stay within the per-harness list cap; the UI
+    /// shows a truncation notice and `sessionCount` is the number of rows actually returned.
+    pub truncated: bool,
 }
 
 /// Token and cost counters an agent persisted for one session.
@@ -162,6 +165,9 @@ pub struct GetNativeTranscriptResponse {
     /// Set when more entries exist after this page; pass it as the next `offsetEntries`.
     #[ts(type = "number | null")]
     pub next_offset: Option<usize>,
+    /// True when a source file exceeded the transcript byte cap and only its tail window was
+    /// read; earlier entries are not available and the UI shows a truncation notice.
+    pub truncated: bool,
 }
 
 /// Requests the shell command that resumes a native session in its own agent.
@@ -244,6 +250,7 @@ mod tests {
                     display_name: "OpenCode".to_owned(),
                     session_count: 0,
                     status: "not_installed".to_owned(),
+                    truncated: false,
                 }],
             })
             .expect("response"),
@@ -270,7 +277,8 @@ mod tests {
                     "id": "opencode",
                     "displayName": "OpenCode",
                     "sessionCount": 0,
-                    "status": "not_installed"
+                    "status": "not_installed",
+                    "truncated": false
                 }],
             })
         );

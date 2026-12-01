@@ -53,7 +53,7 @@ fn claude_golden_records_list_and_render() {
         root: root.path().to_path_buf(),
     };
 
-    let sessions = store.list_sessions().unwrap();
+    let sessions = store.list_sessions().unwrap().sessions;
     assert_eq!(sessions.len(), 1);
     let session = &sessions[0];
     assert_eq!(session.harness, HARNESS_CLAUDE_CODE);
@@ -191,7 +191,7 @@ fn opencode_v2_golden_records_list_and_render() {
         database: path.clone(),
     };
 
-    let sessions = store.list_sessions().unwrap();
+    let sessions = store.list_sessions().unwrap().sessions;
     // Two parents; the child session is counted, not listed.
     assert_eq!(sessions.len(), 2);
     assert_eq!(
@@ -269,7 +269,7 @@ fn opencode_v2_session_without_messages_lists_with_no_prompt() {
         ))
         .unwrap();
     let store = ora_session_store::NativeStore::OpenCode { database: path };
-    let sessions = store.list_sessions().unwrap();
+    let sessions = store.list_sessions().unwrap().sessions;
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].title, None);
     assert_eq!(sessions[0].first_prompt, None);
@@ -306,7 +306,7 @@ fn pi_v3_golden_records_list_and_render() {
     let store = ora_session_store::NativeStore::Pi {
         root: root.path().to_path_buf(),
     };
-    let sessions = store.list_sessions().unwrap();
+    let sessions = store.list_sessions().unwrap().sessions;
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].harness, HARNESS_PI);
     assert_eq!(sessions[0].native_session_id, id);

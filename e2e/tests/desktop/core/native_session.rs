@@ -348,7 +348,7 @@ fn backend_marks_ora_owned_sessions_and_refuses_their_resume() -> TestResult {
             .ok_or("fixture session missing from list")?;
         assert_eq!(row.origin, "ora");
 
-        let error = sessions
+        let error = match sessions
             .resume_command(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: CLAUDE_SESSION_ID.to_owned(),
@@ -356,7 +356,10 @@ fn backend_marks_ora_owned_sessions_and_refuses_their_resume() -> TestResult {
                 shell: NativeResumeShell::PowerShell,
             })
             .await
-            .expect_err("Ora-owned session must not be resumable");
+        {
+            Ok(_) => return Err("Ora-owned session must not be resumable".into()),
+            Err(error) => error,
+        };
         assert_eq!(
             error.classification(),
             ora_backend::ErrorClassification::InvalidRequest

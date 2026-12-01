@@ -78,6 +78,7 @@ function renderWithClient(options: {
           entries: [],
           usage: EMPTY_USAGE,
           nextOffset: null,
+          truncated: false,
         },
       ),
     getNativeResumeCommand: () =>
@@ -240,18 +241,21 @@ describe("native sessions formatting and layout", () => {
             displayName: "Pi Agent",
             sessionCount: 1,
             status: "available",
+            truncated: false,
           },
           {
             id: "opencode",
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
+            truncated: false,
           },
           {
             id: "claude_code",
             displayName: "Claude Code",
             sessionCount: 0,
             status: "not_installed",
+            truncated: false,
           },
         ],
       },
@@ -284,6 +288,7 @@ describe("native sessions formatting and layout", () => {
           costUsd: 0.01,
         },
         nextOffset: null,
+        truncated: false,
       },
       resumeCommand:
         "Set-Location -LiteralPath 'D:/ora-project'; pi --session pi_1",
@@ -332,6 +337,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "Pi Agent",
             sessionCount: 1,
             status: "available",
+            truncated: false,
           },
         ],
       },
@@ -369,6 +375,7 @@ describe("native sessions formatting and layout", () => {
         ],
         usage: EMPTY_USAGE,
         nextOffset: null,
+        truncated: false,
       },
     });
 
@@ -417,6 +424,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
+            truncated: false,
           },
         ],
       },
@@ -434,5 +442,72 @@ describe("native sessions formatting and layout", () => {
     expect(
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
+  });
+
+  it("shows a truncation notice when a harness list exceeds the hard cap", async () => {
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Newest kept session" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 2000,
+            status: "available",
+            truncated: true,
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Newest kept session")).toBeTruthy();
+    });
+    expect(
+      screen.getByText(/the list keeps only each agent's most recent ones/i),
+    ).toBeTruthy();
+  });
+
+  it("shows a truncation banner when the transcript only covers the tail window", async () => {
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Huge history" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: "Recent tail answer" }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: true,
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Huge history")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Huge history"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Recent tail answer")).toBeTruthy();
+    });
+    expect(
+      screen.getByText(/only the most recent messages are shown/i),
+    ).toBeTruthy();
   });
 });

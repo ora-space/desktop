@@ -125,6 +125,9 @@ pub(super) fn read_transcript(
             entries: page,
             usage: NativeUsage::default(),
             skipped_entries: 0,
+            // OpenCode pages in SQL rather than by file-byte window; an oversized store is
+            // refused wholesale at snapshot time (StoreTooLarge), not tail-truncated here.
+            truncated: false,
         },
         has_more,
         next_offset,

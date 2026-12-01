@@ -49,6 +49,11 @@ export type GetNativeTranscriptResponse = {
    * Set when more entries exist after this page; pass it as the next `offsetEntries`.
    */
   nextOffset: number | null;
+  /**
+   * True when a source file exceeded the transcript byte cap and only its tail window was
+   * read; earlier entries are not available and the UI shows a truncation notice.
+   */
+  truncated: boolean;
 };
 
 /**
@@ -87,6 +92,11 @@ export type NativeHarnessDescriptor = {
    * Availability state: `"available"`, `"not_installed"`, `"unsupported_layout"`, or `"read_failed"`.
    */
   status: string;
+  /**
+   * True when older sessions were dropped to stay within the per-harness list cap; the UI
+   * shows a truncation notice and `sessionCount` is the number of rows actually returned.
+   */
+  truncated: boolean;
 };
 
 /**

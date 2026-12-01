@@ -4,12 +4,12 @@
 //! hand out lines terminated by a newline, so a partially written tail never reaches a parser.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::SessionStoreError;
+use crate::{MAX_TRANSCRIPT_FILE_BYTES, SessionStoreError};
 
 /// A read-only handle on one JSONL file, tracking how many bytes have been consumed.
 pub(super) struct JsonlFile {
@@ -26,6 +26,47 @@ impl JsonlFile {
         Ok(Self {
             reader: BufReader::new(file),
         })
+    }
+
+    /// Opens `path` for transcript reading under the byte cap (root ADR D6): files larger than
+    /// [`MAX_TRANSCRIPT_FILE_BYTES`] are read as a tail window starting at the first complete
+    /// line inside the window. Returns whether older bytes were dropped.
+    pub(super) fn open_capped(path: &Path) -> Result<(Self, bool), SessionStoreError> {
+        let mut file = File::open(path).map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let len = file
+            .metadata()
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .len();
+        if len <= MAX_TRANSCRIPT_FILE_BYTES {
+            return Ok((
+                Self {
+                    reader: BufReader::new(file),
+                },
+                false,
+            ));
+        }
+        file.seek(SeekFrom::Start(len - MAX_TRANSCRIPT_FILE_BYTES))
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let mut reader = BufReader::new(file);
+        // The window almost always starts mid-line; drop that fragment so parsing begins at
+        // the first complete record inside the window.
+        let mut fragment = String::new();
+        reader
+            .read_line(&mut fragment)
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        Ok((Self { reader }, true))
     }
 
     /// Reads the next complete line into `line`, returning its byte length or `None` at end of

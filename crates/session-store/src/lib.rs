@@ -25,6 +25,15 @@ pub const HARNESS_OPENCODE: &str = "opencode";
 /// Stable harness identifier for Pi Agent.
 pub const HARNESS_PI: &str = "pi";
 
+/// Hard cap on list rows returned per harness, newest activity first (root ADR D6).
+pub const MAX_LIST_SESSIONS: usize = 2000;
+
+/// Hard cap on bytes read from one JSONL file for a transcript: the tail window (root ADR D6).
+pub const MAX_TRANSCRIPT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Hard cap on the combined main-database + WAL size copied into a private snapshot (root ADR D6).
+pub const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Static metadata for one supported agent harness so higher layers stay data-driven.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HarnessDescriptor {
@@ -96,6 +105,9 @@ pub enum SessionStoreError {
         #[source]
         source: rusqlite::Error,
     },
+    /// The store exceeds a declared hard limit and is not read at all (root ADR D6).
+    #[error("native session store at {path:?} exceeds the {limit_bytes}-byte read limit")]
+    StoreTooLarge { path: PathBuf, limit_bytes: u64 },
 }
 
 /// Picks the first human-typed line from a user message, skipping agent-injected XML context
@@ -206,6 +218,9 @@ pub struct NativeTranscript {
     pub usage: NativeUsage,
     /// Number of source records that carried no displayable conversation content.
     pub skipped_entries: usize,
+    /// True when a source file exceeded the byte limit and only its tail window was read;
+    /// earlier entries are not available (root ADR D6).
+    pub truncated: bool,
 }
 
 /// A transcript page plus paging state for callers that read large sessions in chunks.
@@ -219,13 +234,33 @@ pub struct TranscriptRead {
     pub next_offset: Option<usize>,
 }
 
+/// A session list page plus the truncation state declared by root ADR D6.
+#[derive(Clone, Debug)]
+pub struct SessionListRead {
+    /// Session summaries, newest activity first, at most [`MAX_LIST_SESSIONS`] rows.
+    pub sessions: Vec<NativeSessionSummary>,
+    /// True when older sessions were dropped to stay within the list cap.
+    pub truncated: bool,
+}
+
+/// Sorts summaries newest-first and applies the per-harness list cap (root ADR D6).
+pub(crate) fn cap_list(mut sessions: Vec<NativeSessionSummary>) -> SessionListRead {
+    sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    let truncated = sessions.len() > MAX_LIST_SESSIONS;
+    sessions.truncate(MAX_LIST_SESSIONS);
+    SessionListRead {
+        sessions,
+        truncated,
+    }
+}
+
 /// Reads agent-native session storage without ever writing to it.
 pub trait NativeSessionStore: Send + Sync {
     /// Returns the stable harness identifier this reader handles.
     fn harness_id(&self) -> &'static str;
 
     /// Lists session summaries, reading only what is needed for list columns.
-    fn list_sessions(&self) -> Result<Vec<NativeSessionSummary>>;
+    fn list_sessions(&self) -> Result<SessionListRead>;
 
     /// Reads the transcript of one session, starting after `offset_entries` entries.
     fn read_transcript(
@@ -274,11 +309,11 @@ impl NativeSessionStore for NativeStore {
     }
 
     /// Lists session summaries, reading only what is needed for list columns.
-    fn list_sessions(&self) -> Result<Vec<NativeSessionSummary>> {
+    fn list_sessions(&self) -> Result<SessionListRead> {
         match self {
-            Self::Claude { root } => claude::list_sessions(root),
-            Self::OpenCode { database } => opencode::list_sessions(database),
-            Self::Pi { root } => pi::list_sessions(root),
+            Self::Claude { root } => claude::list_sessions(root).map(cap_list),
+            Self::OpenCode { database } => opencode::list_sessions(database).map(cap_list),
+            Self::Pi { root } => pi::list_sessions(root).map(cap_list),
         }
     }
 
@@ -383,7 +418,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![HARNESS_CLAUDE_CODE, HARNESS_OPENCODE, HARNESS_PI]
         );
-        assert_eq!(stores[0].list_sessions().unwrap(), Vec::new());
-        assert_eq!(stores[2].list_sessions().unwrap(), Vec::new());
+        assert_eq!(stores[0].list_sessions().unwrap().sessions, Vec::new());
+        assert_eq!(stores[2].list_sessions().unwrap().sessions, Vec::new());
     }
 }

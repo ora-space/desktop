@@ -458,7 +458,9 @@ pub(super) fn read_transcript(
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
-    let mut file = JsonlFile::open(&path)?;
+    // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
+    // fall outside the window become roots of their own branch (root ADR D6).
+    let (mut file, truncated) = JsonlFile::open_capped(&path)?;
     let mut line = String::new();
     let mut nodes: Vec<TreeNode> = Vec::new();
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
@@ -538,6 +540,7 @@ pub(super) fn read_transcript(
             entries: entries[start..end].to_vec(),
             usage,
             skipped_entries,
+            truncated,
         },
         has_more,
         next_offset: has_more.then_some(end),

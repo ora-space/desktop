@@ -466,6 +466,8 @@ export function NativeSessionDetail({
     session.firstPrompt?.trim() ||
     t("nativeSessions.untitled");
   const usage = transcriptQuery.data?.pages[0]?.usage ?? session.usage;
+  const transcriptTruncated =
+    transcriptQuery.data?.pages.some((page) => page.truncated) ?? false;
   const tokens = totalTokens(usage);
   const cost = prettyCost(usage.costUsd);
   const when = prettyDateTime(
@@ -560,6 +562,15 @@ export function NativeSessionDetail({
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div className="mx-auto flex w-full max-w-3xl flex-col">
+          {transcriptTruncated && (
+            <p
+              data-selectable
+              role="status"
+              className="mb-3 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-[11px] leading-snug text-muted-foreground"
+            >
+              {t("nativeSessions.detail.transcriptTruncated")}
+            </p>
+          )}
           {transcriptQuery.isPending && (
             <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
               <Spinner className="size-3.5" />

@@ -550,6 +550,15 @@ export function NativeSessionsSidebar() {
             </button>
           )}
         </div>
+
+        {harnesses.some((harness) => harness.truncated) && (
+          <p
+            className="rounded-md border border-border/60 bg-muted/30 px-2 py-1 text-[10.5px] leading-snug text-muted-foreground"
+            role="status"
+          >
+            {t("nativeSessions.listTruncated")}
+          </p>
+        )}
       </div>
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">

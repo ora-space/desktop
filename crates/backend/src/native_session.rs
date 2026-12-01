@@ -102,16 +102,16 @@ impl NativeSessions {
         tokio::task::spawn_blocking(move || {
             let stores = resolve_stores(&*lookup);
             let mut found_sessions = Vec::new();
-            let mut outcomes: HashMap<&'static str, (usize, &'static str)> = HashMap::new();
+            let mut outcomes: HashMap<&'static str, (usize, &'static str, bool)> = HashMap::new();
             for store in &stores {
                 match store.list_sessions() {
                     Ok(found) => {
-                        let count = found.len();
-                        found_sessions.extend(found);
-                        outcomes.insert(store.harness_id(), (count, "available"));
+                        let count = found.sessions.len();
+                        found_sessions.extend(found.sessions);
+                        outcomes.insert(store.harness_id(), (count, "available", found.truncated));
                     }
                     Err(error) => {
-                        outcomes.insert(store.harness_id(), (0, unavailable_reason(&error)));
+                        outcomes.insert(store.harness_id(), (0, unavailable_reason(&error), false));
                     }
                 }
             }
@@ -145,15 +145,16 @@ impl NativeSessions {
             let harnesses = known_harnesses()
                 .iter()
                 .map(|descriptor| {
-                    let (session_count, status) = outcomes
+                    let (session_count, status, truncated) = outcomes
                         .get(descriptor.id)
                         .copied()
-                        .unwrap_or((0, "not_installed"));
+                        .unwrap_or((0, "not_installed", false));
                     NativeHarnessDescriptor {
                         id: descriptor.id.to_owned(),
                         display_name: descriptor.display_name.to_owned(),
                         session_count,
                         status: status.to_owned(),
+                        truncated,
                     }
                 })
                 .collect();
@@ -256,8 +257,7 @@ fn owned_projection(
     Ok(pairs
         .into_iter()
         .filter_map(|(agent_ref, native_session_id)| {
-            harness_for_agent_ref(&agent_ref)
-                .map(|harness| (harness.to_owned(), native_session_id))
+            harness_for_agent_ref(&agent_ref).map(|harness| (harness.to_owned(), native_session_id))
         })
         .collect())
 }
@@ -321,7 +321,10 @@ fn invalid_request(context: &str) -> BackendError {
 }
 
 /// Converts one store summary into the list-row contract, stamping the proven origin.
-fn summary_dto(summary: ora_session_store::NativeSessionSummary, origin: &str) -> NativeSessionSummary {
+fn summary_dto(
+    summary: ora_session_store::NativeSessionSummary,
+    origin: &str,
+) -> NativeSessionSummary {
     NativeSessionSummary {
         harness: summary.harness,
         native_session_id: summary.native_session_id,
@@ -356,6 +359,7 @@ fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
             .collect(),
         usage: usage_dto(read.transcript.usage),
         next_offset: read.next_offset,
+        truncated: read.transcript.truncated,
     }
 }
 
@@ -401,7 +405,8 @@ fn unavailable_reason(error: &ora_session_store::SessionStoreError) -> &'static 
         SessionStoreError::UnsupportedLayout { .. } => "unsupported_layout",
         SessionStoreError::Io { .. }
         | SessionStoreError::Sqlite { .. }
-        | SessionStoreError::Parse { .. } => "read_failed",
+        | SessionStoreError::Parse { .. }
+        | SessionStoreError::StoreTooLarge { .. } => "read_failed",
     }
 }
 
@@ -410,7 +415,9 @@ fn error_classification(error: &ora_session_store::SessionStoreError) -> ErrorCl
     use ora_session_store::SessionStoreError;
     match error {
         SessionStoreError::UnsupportedLayout { .. } => ErrorClassification::NotFound,
-        SessionStoreError::Parse { .. } => ErrorClassification::Unprocessable,
+        SessionStoreError::Parse { .. } | SessionStoreError::StoreTooLarge { .. } => {
+            ErrorClassification::Unprocessable
+        }
         SessionStoreError::Io { .. } | SessionStoreError::Sqlite { .. } => {
             ErrorClassification::Internal
         }
@@ -472,9 +479,8 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let temporary = tempfile::TempDir::new().expect("fixture root");
-            let backend =
-                crate::Backend::open(backend_paths(temporary.path(), temporary.path()))
-                    .expect("backend");
+            let backend = crate::Backend::open(backend_paths(temporary.path(), temporary.path()))
+                .expect("backend");
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -490,16 +496,16 @@ mod tests {
         /// temporary root while ownership reads the real composed session repository.
         fn native(&self) -> NativeSessions {
             let root = self.temporary.path().to_path_buf();
-            self.backend.native_sessions().with_store_lookup(move |name| {
-                match name {
+            self.backend
+                .native_sessions()
+                .with_store_lookup(move |name| match name {
                     "CLAUDE_CONFIG_DIR" => Some(root.join("claude").into_os_string()),
                     "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
                     "PI_CODING_AGENT_SESSION_DIR" => {
                         Some(root.join("pi-sessions").into_os_string())
                     }
                     _ => None,
-                }
-            })
+                })
         }
 
         fn resume(
@@ -507,8 +513,7 @@ mod tests {
             request: GetNativeResumeCommandRequest,
         ) -> Result<ora_contracts::GetNativeResumeCommandResponse, crate::error::BackendError>
         {
-            self.runtime
-                .block_on(self.native().resume_command(request))
+            self.runtime.block_on(self.native().resume_command(request))
         }
 
         /// Seeds one Ora session row bound to `agent_session_id` under `agent_ref`.
@@ -554,7 +559,12 @@ mod tests {
 
         /// Writes one Claude Code session file whose id and cwd are fixed for assertions.
         fn write_claude_session(&self, native_session_id: &str, cwd: &str) {
-            let directory = self.temporary.path().join("claude").join("projects").join("p");
+            let directory = self
+                .temporary
+                .path()
+                .join("claude")
+                .join("projects")
+                .join("p");
             std::fs::create_dir_all(&directory).unwrap();
             let line = serde_json::json!({
                 "type": "user", "cwd": cwd, "sessionId": native_session_id,
@@ -673,7 +683,10 @@ mod tests {
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("must reject unknown harness");
-        assert_eq!(unknown.classification(), ErrorClassification::InvalidRequest);
+        assert_eq!(
+            unknown.classification(),
+            ErrorClassification::InvalidRequest
+        );
     }
 
     /// An empty working directory or id is an invalid request, not a crash.
@@ -705,6 +718,30 @@ mod tests {
             source: std::io::Error::other("boom"),
         };
         assert_eq!(unavailable_reason(&io), "read_failed");
+        let too_large = SessionStoreError::StoreTooLarge {
+            path: PathBuf::from("/x"),
+            limit_bytes: 1,
+        };
+        assert_eq!(unavailable_reason(&too_large), "read_failed");
+    }
+
+    /// A transcript page request above the hard cap is rejected before any store read.
+    #[test]
+    fn rejects_transcript_pages_above_the_hard_cap() {
+        let fixture = Fixture::new();
+        let error =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "id-1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 501,
+                    },
+                ))
+                .expect_err("must reject");
+        assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
     }
 
     /// The agent mapping ignores the marketplace source prefix and knows only registered agents.
@@ -714,7 +751,10 @@ mod tests {
             harness_for_agent_ref("official/ora-space.claude"),
             Some("claude_code")
         );
-        assert_eq!(harness_for_agent_ref("ora-space.opencode"), Some("opencode"));
+        assert_eq!(
+            harness_for_agent_ref("ora-space.opencode"),
+            Some("opencode")
+        );
         assert_eq!(harness_for_agent_ref("ora-space.pi"), None);
         assert_eq!(harness_for_agent_ref("other/ora-space.fixture"), None);
     }
@@ -733,7 +773,11 @@ mod tests {
 
         let response = fixture
             .runtime
-            .block_on(fixture.native().list(ora_contracts::ListNativeSessionsRequest {}))
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
             .expect("list");
         let owned = response
             .sessions
@@ -756,7 +800,10 @@ mod tests {
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("Ora-owned session must not be resumable");
-        assert_eq!(refused.classification(), ErrorClassification::InvalidRequest);
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::InvalidRequest
+        );
 
         let allowed = fixture
             .resume(GetNativeResumeCommandRequest {
@@ -818,7 +865,11 @@ mod tests {
 
         let response = fixture
             .runtime
-            .block_on(fixture.native().list(ora_contracts::ListNativeSessionsRequest {}))
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
             .expect("list");
         let old = response
             .sessions
@@ -834,7 +885,10 @@ mod tests {
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("rotated Ora session must not be resumable");
-        assert_eq!(refused.classification(), ErrorClassification::InvalidRequest);
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::InvalidRequest
+        );
     }
 
     /// When the ownership projection cannot be read, resume generation fails closed instead of
@@ -854,7 +908,11 @@ mod tests {
 
         let response = fixture
             .runtime
-            .block_on(fixture.native().list(ora_contracts::ListNativeSessionsRequest {}))
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
             .expect("list still renders");
         assert_eq!(response.sessions.len(), 1);
         assert_eq!(response.sessions[0].origin, "external");
@@ -867,7 +925,9 @@ mod tests {
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("must fail closed");
-        assert_eq!(refused.classification(), ErrorClassification::HostUnavailable);
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::HostUnavailable
+        );
     }
-
 }

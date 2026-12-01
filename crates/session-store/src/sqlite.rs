@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use crate::SessionStoreError;
+use crate::{MAX_SNAPSHOT_BYTES, SessionStoreError};
 
 /// An open read-only connection plus the temporary snapshot backing it, if one was taken.
 pub(super) struct UntouchedConnection {
@@ -74,7 +74,29 @@ impl UntouchedConnection {
     }
 
     /// Copies the database and its WAL into a private directory, then opens the copy.
+    ///
+    /// The combined size is capped (root ADR D6): an oversized store is refused without
+    /// copying or opening anything, so a huge live database can never stall the browser.
     fn open_snapshot(path: &Path, wal_path: &Path) -> Result<Self, SessionStoreError> {
+        let db_len = fs::metadata(path)
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .len();
+        let wal_len = wal_path
+            .metadata()
+            .map_err(|source| SessionStoreError::Io {
+                path: wal_path.to_path_buf(),
+                source,
+            })?
+            .len();
+        if db_len.saturating_add(wal_len) > MAX_SNAPSHOT_BYTES {
+            return Err(SessionStoreError::StoreTooLarge {
+                path: path.to_path_buf(),
+                limit_bytes: MAX_SNAPSHOT_BYTES,
+            });
+        }
         let snapshot = tempfile::tempdir().map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
