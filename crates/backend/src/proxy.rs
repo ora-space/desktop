@@ -30,6 +30,7 @@ pub(crate) fn proxy_error(error: HostProxyError) -> BackendError {
 /// Recognizes Git's English HTTP and CONNECT proxy authentication diagnostics.
 pub(crate) fn git_proxy_auth_failure(message: &str) -> bool {
     message.contains("CONNECT tunnel failed, response 407")
+        || message.contains("Received HTTP code 407 from proxy after CONNECT")
         || message.contains("returned error: 407")
 }
 
