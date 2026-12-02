@@ -238,6 +238,12 @@ fn opencode_v2_golden_records_list_and_render() {
             NativePart::Thinking {
                 text: "Let me count the files.".to_owned()
             },
+            // The finished call keeps its name and input next to its result.
+            NativePart::ToolUse {
+                id: "call_0faa9cb0155142ba80e4ba86".to_owned(),
+                name: "read".to_owned(),
+                input: serde_json::json!({"filePath": "D:\\ora-project"}),
+            },
             NativePart::ToolResult {
                 tool_use_id: "call_0faa9cb0155142ba80e4ba86".to_owned(),
                 text: "<path>D:/ora-project</path>".to_owned(),

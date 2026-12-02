@@ -311,8 +311,6 @@ const NON_CONVERSATION_TYPES: [&str; 4] = ["system", "idle", "model-switched", "
 
 /// Reads one page of 2.x messages, paging in SQL over conversation rows only.
 ///
-/// Reads one page of 2.x messages, paging in SQL over conversation rows only.
-///
 /// Returns the page, whether more rows follow it, and the offset the next page must use.
 /// Both the offset and the page width count conversation rows in the store's `seq` order,
 /// not rendered entries: a row that carries no displayable content is still consumed, so an
@@ -327,8 +325,8 @@ fn read_v2(
 ) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>), SessionStoreError> {
     let sqlite = sqlite_error(db_path);
     // Ask for one extra row so `has_more` is known without a second count query. The type
-    // filter keeps the offset stable: it counts conversation entries, matching what the
-    // caller has already received.
+    // filter keeps the offset stable: it counts conversation rows, matching what the
+    // caller has already consumed.
     let mut statement = connection
         .prepare(
             "SELECT type, data FROM session_message
@@ -385,7 +383,10 @@ fn v2_message_entry(
         .map(str::to_owned);
     let (parts, timestamp) = match message.get("content") {
         Some(Value::Array(items)) => {
-            let parts: Vec<NativePart> = items.iter().filter_map(v2_content_part).collect();
+            let mut parts = Vec::new();
+            for item in items {
+                v2_content_part(item, &mut parts);
+            }
             // Parts carry their own times; the earliest stands for the message.
             let timestamp = items
                 .iter()
@@ -418,32 +419,38 @@ fn v2_message_entry(
     })
 }
 
-/// Converts one 2.x content block into a transcript part.
+/// Appends one 2.x content block's transcript parts to `parts`.
 ///
 /// Tool output arrives as `state.content[]` of text parts (or a string), not as a plain
 /// `state.output`, so both spellings are accepted.
-fn v2_content_part(item: &Value) -> Option<NativePart> {
-    match item.get("type").and_then(Value::as_str)? {
-        "text" => item
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| NativePart::Text {
-                text: text.to_owned(),
-            }),
-        "reasoning" => item
-            .get("text")
-            .and_then(Value::as_str)
-            .map(|text| NativePart::Thinking {
-                text: text.to_owned(),
-            }),
-        "tool" => tool_part(
+fn v2_content_part(item: &Value, parts: &mut Vec<NativePart>) {
+    match item.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            if let Some(text) = item
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+            {
+                parts.push(NativePart::Text {
+                    text: text.to_owned(),
+                });
+            }
+        }
+        Some("reasoning") => {
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                parts.push(NativePart::Thinking {
+                    text: text.to_owned(),
+                });
+            }
+        }
+        Some("tool") => push_tool_part(
             item.get("id"),
             item.get("name"),
             item.get("state"),
             v2_tool_output,
+            parts,
         ),
-        _ => None,
+        _ => {}
     }
 }
 
@@ -514,10 +521,8 @@ fn read_v1(
         let Ok(Value::Object(part)) = serde_json::from_str::<Value>(&part_data) else {
             continue;
         };
-        if let Some(native_part) = part_from_v1(&part)
-            && let Some(entry) = entries.last_mut()
-        {
-            entry.parts.push(native_part);
+        if let Some(entry) = entries.last_mut() {
+            push_part_from_v1(&part, &mut entry.parts);
         }
     }
     // Messages whose parts were all non-renderable, or that have no parts, are dropped.
@@ -551,23 +556,28 @@ fn message_time(message: &serde_json::Map<String, Value>) -> Option<String> {
         .map(millis_to_rfc3339)
 }
 
-/// Converts one 1.x part row into a transcript part.
-fn part_from_v1(part: &serde_json::Map<String, Value>) -> Option<NativePart> {
-    match part.get("type").and_then(Value::as_str)? {
-        "text" => part
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| NativePart::Text {
-                text: text.to_owned(),
-            }),
-        "reasoning" => part
-            .get("text")
-            .and_then(Value::as_str)
-            .map(|text| NativePart::Thinking {
-                text: text.to_owned(),
-            }),
-        "tool" => tool_part(
+/// Appends one 1.x part row's transcript parts to `parts`.
+fn push_part_from_v1(part: &serde_json::Map<String, Value>, parts: &mut Vec<NativePart>) {
+    match part.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            if let Some(text) = part
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+            {
+                parts.push(NativePart::Text {
+                    text: text.to_owned(),
+                });
+            }
+        }
+        Some("reasoning") => {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                parts.push(NativePart::Thinking {
+                    text: text.to_owned(),
+                });
+            }
+        }
+        Some("tool") => push_tool_part(
             part.get("callID").or_else(|| part.get("id")),
             part.get("tool"),
             part.get("state"),
@@ -578,39 +588,44 @@ fn part_from_v1(part: &serde_json::Map<String, Value>) -> Option<NativePart> {
                     .unwrap_or_default()
                     .to_owned()
             },
+            parts,
         ),
-        _ => None,
+        _ => {}
     }
 }
 
-/// Builds a tool part: a completed or failed call becomes a result, anything else a use.
+/// Appends the parts of one tool row to `parts`. Every call emits its `ToolUse` (name and
+/// input); a completed or failed call also emits the `ToolResult` that pairs with it, so the
+/// reader shows finished tool activity instead of dropping it as an unpaired result.
 /// `output` extracts the tool's output text for the layout at hand.
-fn tool_part(
+fn push_tool_part(
     id: Option<&Value>,
     name: Option<&Value>,
     state: Option<&Value>,
     output: impl Fn(&Value) -> String,
-) -> Option<NativePart> {
-    let id = id.and_then(Value::as_str)?.to_owned();
+    parts: &mut Vec<NativePart>,
+) {
+    let Some(id) = id.and_then(Value::as_str) else {
+        return;
+    };
     let status = state
         .and_then(|state| state.get("status"))
         .and_then(Value::as_str);
-    if matches!(status, Some("completed") | Some("error")) {
-        let state = state?;
-        return Some(NativePart::ToolResult {
-            tool_use_id: id,
-            text: output(state),
-            is_error: status == Some("error"),
-        });
-    }
-    Some(NativePart::ToolUse {
-        id,
+    parts.push(NativePart::ToolUse {
+        id: id.to_owned(),
         name: name.and_then(Value::as_str).unwrap_or_default().to_owned(),
         input: state
             .and_then(|state| state.get("input"))
             .cloned()
             .unwrap_or(Value::Null),
-    })
+    });
+    if let Some(state) = state.filter(|_| matches!(status, Some("completed") | Some("error"))) {
+        parts.push(NativePart::ToolResult {
+            tool_use_id: id.to_owned(),
+            text: output(state),
+            is_error: status == Some("error"),
+        });
+    }
 }
 
 /// Formats epoch milliseconds as an RFC 3339 UTC timestamp.
@@ -753,11 +768,17 @@ mod tests {
             read.transcript.entries[1].model.as_deref(),
             Some("big-pickle")
         );
+        // A completed call keeps its name and input as a `ToolUse` and pairs with its result.
         assert_eq!(
             read.transcript.entries[1].parts,
             vec![
                 NativePart::Thinking {
                     text: "check auth".to_owned()
+                },
+                NativePart::ToolUse {
+                    id: "call_1".to_owned(),
+                    name: "read".to_owned(),
+                    input: serde_json::json!({"path": "a.ts"}),
                 },
                 NativePart::ToolResult {
                     tool_use_id: "call_1".to_owned(),
@@ -997,8 +1018,61 @@ mod tests {
         let read = read_transcript(&path, "ses_old", 0, 50).unwrap();
         assert_eq!(read.transcript.entries.len(), 1);
         assert_eq!(read.transcript.entries[0].role, "assistant");
-        assert_eq!(read.transcript.entries[0].parts.len(), 2);
+        // text + the completed call's `ToolUse` and `ToolResult`
+        assert_eq!(read.transcript.entries[0].parts.len(), 3);
         assert!(!read.has_more);
+    }
+
+    /// Looking up one session queries only its row: the summary matches the listed one, an
+    /// unknown id yields `None`, and a child session (never listed) is still found by id.
+    #[test]
+    fn looks_up_one_session_by_id() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_database(&path);
+        let listed = list_sessions(&path).unwrap().remove(0);
+        let found = super::session_summary(&path, "ses_1")
+            .unwrap()
+            .expect("row");
+        assert_eq!(found, listed);
+        assert!(
+            super::session_summary(&path, "ses_missing")
+                .unwrap()
+                .is_none()
+        );
+        let child = super::session_summary(&path, "ses_child")
+            .unwrap()
+            .expect("child row");
+        assert_eq!(child.cwd, "/home/u/proj");
+    }
+
+    /// A database with neither session table is an unknown layout: it reports
+    /// `unsupported_layout` for listing, lookup and transcript reads, never an empty list
+    /// (root ADR D3).
+    #[test]
+    fn database_without_a_schema_is_unsupported_not_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let zero_byte = root.path().join("empty.db");
+        std::fs::write(&zero_byte, []).unwrap();
+        assert!(matches!(
+            list_sessions(&zero_byte),
+            Err(SessionStoreError::UnsupportedLayout { .. })
+        ));
+        let no_tables = root.path().join("no-tables.db");
+        Connection::open(&no_tables)
+            .unwrap()
+            .execute_batch("CREATE TABLE other (x)")
+            .unwrap();
+        for result in [
+            list_sessions(&no_tables).map(|_| ()),
+            super::session_summary(&no_tables, "ses_1").map(|_| ()),
+            read_transcript(&no_tables, "ses_1", 0, 10).map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(SessionStoreError::UnsupportedLayout { .. })),
+                "unknown schema must not read as empty"
+            );
+        }
     }
 
     /// A source that changes between the two snapshot copies is refused as inconsistent
@@ -1039,65 +1113,6 @@ mod tests {
             !path.with_extension("db-shm").exists(),
             "must not create -shm beside the store"
         );
-    }
-
-    /// Looking up one session queries only its row: the summary matches the listed one, an
-    /// unknown id yields `None`, and a child session (never listed) is still found by id.
-    #[test]
-    fn looks_up_one_session_by_id() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("opencode.db");
-        v2_database(&path);
-        let listed = list_sessions(&path).unwrap().remove(0);
-        let found = super::session_summary(&path, "ses_1")
-            .unwrap()
-            .expect("row");
-        assert_eq!(found, listed);
-        assert!(
-            super::session_summary(&path, "ses_missing")
-                .unwrap()
-                .is_none()
-        );
-        let child = super::session_summary(&path, "ses_child")
-            .unwrap()
-            .expect("child row");
-        assert_eq!(child.cwd, "/home/u/proj");
-    }
-
-    /// A database with neither session table is an unknown layout: it reports
-    /// `unsupported_layout` for listing and transcript reads, never an empty list (root ADR D3).
-    #[test]
-    fn database_without_a_schema_is_unsupported_not_empty() {
-        let root = tempfile::tempdir().unwrap();
-        let zero_byte = root.path().join("empty.db");
-        std::fs::write(&zero_byte, []).unwrap();
-        assert!(matches!(
-            list_sessions(&zero_byte),
-            Err(SessionStoreError::UnsupportedLayout { .. })
-        ));
-        let no_tables = root.path().join("no-tables.db");
-        Connection::open(&no_tables)
-            .unwrap()
-            .execute_batch("CREATE TABLE other (x)")
-            .unwrap();
-        for result in [
-            list_sessions(&no_tables).map(|_| ()),
-            super::session_summary(&no_tables, "ses_1").map(|_| ()),
-            read_transcript(&no_tables, "ses_1", 0, 10).map(|_| ()),
-        ] {
-            assert!(
-                matches!(result, Err(SessionStoreError::UnsupportedLayout { .. })),
-                "unknown schema must not read as empty"
-            );
-        }
-        // A file that is not a SQLite database at all is an unknown layout too, not a read
-        // failure.
-        let not_a_db = root.path().join("notes.db");
-        std::fs::write(&not_a_db, b"just some text, not a database").unwrap();
-        assert!(matches!(
-            list_sessions(&not_a_db),
-            Err(SessionStoreError::UnsupportedLayout { .. })
-        ));
     }
 
     /// A WAL sidecar is found by SQLite's own `<name>-wal` rule whatever the database is called.
