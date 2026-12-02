@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
-use ora_contracts::{InstallOutcome, MarketplaceS3CredentialsUpdate};
 use ora_contracts::{
-    InstallPluginRequest, MarketplaceArtifactRetrievalUpdate, PublicError,
+    EmptyErrorParams, InstallPluginRequest, MarketplaceArtifactRetrievalUpdate, PublicError,
     UpdateMarketplaceSourceRequest,
 };
+#[cfg(target_os = "linux")]
+use ora_contracts::{InstallOutcome, MarketplaceS3CredentialsUpdate};
 use pretty_assertions::assert_eq;
 #[cfg(target_os = "linux")]
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -27,6 +27,12 @@ const CHILD_ORIGIN: &str = "ORA_MARKETPLACE_TEST_S3_ORIGIN";
 const MEMBER: &str = "ora-space.fixture-member";
 #[cfg(target_os = "linux")]
 const PACK: &str = "ora-space.fixture-pack";
+
+struct ProxyCredentials {
+    username: &'static str,
+    password: &'static str,
+    basic_authorization: &'static str,
+}
 
 /// Drives Pack installation against a signed HTTPS source and an observable redirect target.
 #[cfg(target_os = "linux")]
@@ -215,7 +221,7 @@ async fn install_pack_from_s3(s3_origin: &str) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-/// A real Git sync and package install stop at 407 without retrying or going direct.
+/// Real Git sync and package install stop at 407 with or without proxy credentials.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std::error::Error>> {
     const CHILD: &str = "ORA_MARKETPLACE_TEST_407_CHILD";
@@ -257,6 +263,32 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
     }
 
     initialize_process_logging()?;
+    for credentials in [
+        None,
+        Some(ProxyCredentials {
+            username: "fixture-user",
+            password: "fixture-password",
+            basic_authorization: "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ=",
+        }),
+    ] {
+        exercise_marketplace_407(credentials.as_ref())
+            .await
+            .map_err(|error| {
+                let mode = if credentials.is_some() {
+                    "with"
+                } else {
+                    "without"
+                };
+                format!("marketplace 407 {mode} proxy credentials: {error}")
+            })?;
+    }
+    Ok(())
+}
+
+/// Uses fresh endpoints and Marketplace state for each proxy credential configuration.
+async fn exercise_marketplace_407(
+    credentials: Option<&ProxyCredentials>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let ip = local_routed_ip()?;
     let package_origin = TcpListener::bind((ip, 0)).await?;
     let git_origin = TcpListener::bind((ip, 0)).await?;
@@ -297,9 +329,10 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
     preferences.manual = Some(serde_json::from_value(serde_json::json!({
         "host": "127.0.0.1",
         "port": proxy.local_addr()?.port(),
-        "username": null,
-        "password": null,
+        "username": credentials.map(|credentials| credentials.username),
+        "password": credentials.map(|credentials| credentials.password),
     }))?);
+    let expected_authorization = credentials.map(|credentials| credentials.basic_authorization);
     settings.set_network_proxy_preferences(preferences).await?;
     plugins.update_source(UpdateMarketplaceSourceRequest {
         url: SOURCE_URL.to_owned(),
@@ -312,6 +345,7 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
     let Err(error) = observe_407(
         &proxy,
         &package_origin,
+        expected_authorization,
         plugins.install(InstallPluginRequest {
             plugin_id: format!("official/{MEMBER}"),
             hook_execution_acknowledged: false,
@@ -321,10 +355,10 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
     else {
         return Err("the package install succeeded after the proxy returned 407".into());
     };
-    assert!(matches!(
+    assert_eq!(
         error.public_error(),
-        PublicError::ProxyAuthenticationFailed(_)
-    ));
+        &PublicError::ProxyAuthenticationFailed(EmptyErrorParams {})
+    );
     run_git(
         &checkout,
         &root.join("gitconfig"),
@@ -338,6 +372,7 @@ async fn marketplace_407_never_falls_back_to_direct() -> Result<(), Box<dyn std:
     let failed = observe_407(
         &proxy,
         &git_origin,
+        expected_authorization,
         tokio::task::spawn_blocking(move || {
             backend
                 .plugins()
@@ -406,6 +441,7 @@ async fn serve_git_refs(
 async fn observe_407<T>(
     proxy: &TcpListener,
     origin: &TcpListener,
+    expected_authorization: Option<&str>,
     operation: impl Future<Output = T>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     let authority = origin.local_addr()?;
@@ -422,11 +458,18 @@ async fn observe_407<T>(
             };
             let mut stream = BufReader::new(socket);
             let request = read_http_headers(&mut stream).await?;
-            assert!(request.starts_with(&format!("CONNECT {authority} ")), "{request}");
-            assert!(!request.lines().skip(1).any(|line| {
-                line.split_once(':')
-                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
-            }), "an unconfigured client sent proxy authorization to {authority}");
+            assert!(
+                request.starts_with(&format!("CONNECT {authority} ")),
+                "the proxy did not receive a CONNECT for {authority}"
+            );
+            let mut authorization = request.lines().skip(1).filter_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("Proxy-Authorization").then(|| value.trim())
+            });
+            assert!(
+                authorization.next() == expected_authorization && authorization.next().is_none(),
+                "the initial CONNECT for {authority} had unexpected proxy authorization"
+            );
             stream.get_mut().write_all(
                 b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nProxy-Authenticate: NTLM\r\nProxy-Authenticate: Basic realm=fixture\r\nContent-Length: 0\r\n\r\n",
             ).await?;
