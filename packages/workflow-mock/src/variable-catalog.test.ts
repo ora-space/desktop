@@ -112,6 +112,49 @@ describe("deriveWorkflowVariableCatalog iteration scope rules", () => {
     expect(bySelector.has("iter.item")).toBe(false);
   });
 
+  it("exposes structured array leaves and types the corresponding iteration item", () => {
+    const reviewer = node("rev", {
+      ...FIX.data,
+      agentConfig: {
+        ...FIX.data.agentConfig!,
+        outputContract: {
+          type: "structured",
+          schema: {
+            type: "object",
+            properties: {
+              result: {
+                type: "object",
+                properties: {
+                  items: { type: "array", items: { type: "string" } },
+                  label: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const selector = ["rev", "structured_output", "result", "items"];
+    const iter = node("iter", iterationData(selector, ["fix", "output"]));
+    const nodes = [START, reviewer, iter, FIX];
+    const edges = [
+      { id: "e1", source: "start", target: "rev" },
+      { id: "e2", source: "rev", target: "iter" },
+      { id: "e3", source: "iter", target: "fix" },
+    ];
+    const sources = deriveWorkflowVariableCatalog(nodes, edges, "iter").filter(
+      (entry) => entry.valueType.startsWith("array"),
+    );
+    expect(sources.map((entry) => entry.selector)).toEqual([
+      ["start", "prs"],
+      selector,
+    ]);
+    const bodyVariables = deriveWorkflowVariableCatalog(nodes, edges, "fix");
+    expect(
+      bodyVariables.find((entry) => entry.variableName === "item")?.valueType,
+    ).toBe("string");
+  });
+
   it("keeps the exposed types identical across error strategies", () => {
     for (const errorStrategy of ["fail", "continue"] as const) {
       const iter = node(

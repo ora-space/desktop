@@ -420,6 +420,92 @@ mod tests {
         );
     }
 
+    /// The definition's structured-output schema types the source path, and startup reads its value.
+    #[test]
+    fn startup_uses_a_declared_structured_output_array() {
+        let mut definition = json!({
+            "nodes": [
+                { "id": "start", "data": { "kind": "start" } },
+                { "id": "rev", "data": { "kind": "agent", "agentConfig": {
+                    "executor": { "agentCli": "c", "modelId": "m" },
+                    "outputContract": { "type": "structured", "schema": {
+                        "type": "object", "properties": { "result": {
+                            "type": "object", "properties": {
+                                "items": { "type": "array", "items": { "type": "string" } },
+                                "label": { "type": "string" }
+                            }
+                        } }
+                    } }
+                } } },
+                { "id": "iter", "data": { "kind": "iteration", "iterationConfig": {
+                    "iteratorSelector": ["rev", "structured_output", "result", "items"],
+                    "collectSelector": ["fix", "output"]
+                } } },
+                { "id": "fix", "parentId": "iter", "data": { "kind": "agent", "agentConfig": {
+                    "executor": { "agentCli": "c", "modelId": "m" }, "prompt": "fix {{#iter.item#}}"
+                } } }
+            ],
+            "edges": [
+                { "source": "start", "target": "rev" },
+                { "source": "rev", "target": "iter" },
+                { "source": "iter", "target": "fix" }
+            ]
+        });
+        let graph = WorkflowGraph::parse(&definition.to_string()).unwrap();
+        let mut payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        payload.variable_pool = WorkflowVariablePool::from_graph(&graph);
+        assert_eq!(
+            payload.variable_pool.catalog["iter.item"].value_type,
+            "string"
+        );
+        payload
+            .variable_pool
+            .set(
+                "rev.structured_output",
+                "rev",
+                json!({ "result": { "items": ["first", "second"], "label": "review" } }),
+            )
+            .unwrap();
+        assert_eq!(
+            plan(&graph, &[], &payload).unwrap(),
+            CompositeAdvancePlan::StartRound {
+                round: 0,
+                item: json!("first"),
+                node_ids: vec!["fix".to_string()],
+            }
+        );
+
+        for (value, expected_error) in [
+            (
+                json!({ "result": { "items": "wrong" } }),
+                "did not resolve to an array",
+            ),
+            (json!({ "result": {} }), "has no object path segment items"),
+        ] {
+            payload
+                .variable_pool
+                .set("rev.structured_output", "rev", value)
+                .unwrap();
+            let error = plan(&graph, &[], &payload).unwrap_err();
+            assert!(error.contains(expected_error), "{error}");
+        }
+
+        for (leaf, expected_error) in [
+            ("label", "must be an array type"),
+            ("absent", "is not declared"),
+        ] {
+            definition["nodes"][2]["data"]["iterationConfig"]["iteratorSelector"][3] = json!(leaf);
+            let error = WorkflowGraph::parse(&definition.to_string())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("rev.structured_output.result.{leaf}")),
+                "{error}"
+            );
+            assert!(error.contains(expected_error), "{error}");
+        }
+    }
+
     /// An empty source completes immediately with empty exposed variables and no round.
     #[test]
     fn startup_completes_immediately_on_an_empty_source() {
