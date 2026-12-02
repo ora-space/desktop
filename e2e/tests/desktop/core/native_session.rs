@@ -271,7 +271,9 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
         // The directory comes from the Pi store's own header record, not from the request.
         assert_eq!(
             resume.command,
-            format!("Set-Location -LiteralPath 'D:/circus'; pi --session {PI_SESSION_ID}")
+            format!(
+                "Set-Location -LiteralPath 'D:/circus' -ErrorAction Stop; pi --session {PI_SESSION_ID}"
+            )
         );
         Ok(())
     })

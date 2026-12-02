@@ -424,8 +424,11 @@ fn render_resume_command(
         NativeResumeShell::Posix => format!("cd -- {} && {resume}", posix_quote(cwd)),
         // PowerShell accepts forward slashes everywhere, so the command shows one form on
         // every platform; `-LiteralPath` takes the value verbatim without wildcard expansion.
+        // `-ErrorAction Stop` turns a missing directory into a terminating error, so the agent
+        // never starts in whatever happens to be the current directory (verified on
+        // powershell.exe 5.1: without it the `;` lets the resume command run regardless).
         NativeResumeShell::PowerShell => format!(
-            "Set-Location -LiteralPath {}; {resume}",
+            "Set-Location -LiteralPath {} -ErrorAction Stop; {resume}",
             powershell_quote(&cwd.replace('\\', "/"))
         ),
     };
@@ -863,7 +866,7 @@ mod tests {
             .expect("command");
         assert_eq!(
             opencode.command,
-            "Set-Location -LiteralPath 'C:/Users/me/proj'; opencode --session ses_abc123"
+            "Set-Location -LiteralPath 'C:/Users/me/proj' -ErrorAction Stop; opencode --session ses_abc123"
         );
 
         fixture.write_pi_session(
@@ -879,7 +882,7 @@ mod tests {
             .expect("pi command");
         assert_eq!(
             pi.command,
-            "Set-Location -LiteralPath 'D:/project/circus'; pi --session 01a2270e-d805-77e5-9ab7-daa76c9cab00"
+            "Set-Location -LiteralPath 'D:/project/circus' -ErrorAction Stop; pi --session 01a2270e-d805-77e5-9ab7-daa76c9cab00"
         );
     }
 
@@ -908,7 +911,7 @@ mod tests {
             .expect("command");
         assert_eq!(
             powershell.command,
-            "Set-Location -LiteralPath '/tmp/it''s'; claude --resume id-1"
+            "Set-Location -LiteralPath '/tmp/it''s' -ErrorAction Stop; claude --resume id-1"
         );
     }
 
@@ -930,7 +933,7 @@ mod tests {
             .expect("command");
         assert_eq!(
             powershell.command,
-            "Set-Location -LiteralPath 'C:/work/x’’; Write-Output INJECTED; ’’'; claude --resume id-1"
+            "Set-Location -LiteralPath 'C:/work/x’’; Write-Output INJECTED; ’’' -ErrorAction Stop; claude --resume id-1"
         );
         // POSIX shells know only the ASCII quote: the path is one literal single-quoted word.
         let posix = fixture
@@ -955,7 +958,7 @@ mod tests {
             .expect("command");
         assert_eq!(
             benign.command,
-            "Set-Location -LiteralPath 'C:/work/Bob’’s project'; claude --resume id-2"
+            "Set-Location -LiteralPath 'C:/work/Bob’’s project' -ErrorAction Stop; claude --resume id-2"
         );
 
         for quote in ['\u{2018}', '\u{201A}', '\u{201B}'] {

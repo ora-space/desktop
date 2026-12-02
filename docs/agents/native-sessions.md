@@ -107,9 +107,11 @@ empty or contains control characters. Session ids that are not plain tokens (any
 or the agent's CLI could read as syntax, including a leading `-`) are refused too. The POSIX
 form is `cd -- '<dir>' && …` (the `--` keeps a directory that starts with `-` a path;
 backslashes are kept as the filename characters they are on POSIX); the PowerShell form is
-`Set-Location -LiteralPath '<dir>'; …` with every single quote PowerShell recognizes — `'` and
-the typographic `‘ ’ ‚ ‛` — doubled, so a directory such as `Bob’s project` reproduces exactly
-and nothing in a name can end the quoted string.
+`Set-Location -LiteralPath '<dir>' -ErrorAction Stop; …` with every single quote PowerShell
+recognizes — `'` and the typographic `‘ ’ ‚ ‛` — doubled, so a directory such as `Bob’s project`
+reproduces exactly and nothing in a name can end the quoted string. `-ErrorAction Stop` makes a
+moved or deleted directory a terminating error, so the agent command after it never runs in
+whatever directory the shell happens to be in.
 
 The sidebar refresh re-reads the list, the open transcript and its resume command together,
 because agent files change outside Ora's event stream.

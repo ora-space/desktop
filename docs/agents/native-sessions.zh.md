@@ -57,7 +57,7 @@ Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，
 
 对非 Ora 创建的会话，继续会话命令由后端按目标 Shell 转义组装：`claude --resume <id>`、`opencode --session <id>` 或 `pi --session <id>`，前置工作目录切换。顶栏主按钮一键复制当前系统 Shell 命令，旁侧下拉可预览完整命令并在 PowerShell 与 Bash/Zsh 间切换。
 
-请求只带会话与目标 Shell。工作目录由后端从该 Agent 对这条会话的原生记录中读取，绝不取自调用方；目录为空或含控制字符时拒绝生成。会话 id 必须是纯标识 token（任何可能被 Shell 或 Agent CLI 当作语法的字符都不行，包括开头的 `-`）。POSIX 形式为 `cd -- '<dir>' && …`（`--` 保证以 `-` 开头的目录仍是路径；反斜杠按 POSIX 文件名原样保留）；PowerShell 形式为 `Set-Location -LiteralPath '<dir>'; …`，并把 PowerShell 识别为单引号的全部字符——`'` 与弯引号 `‘ ’ ‚ ‛`——逐一翻倍，因此 `Bob’s project` 这样的目录能原样还原，名字里的任何字符都无法结束引号串。
+请求只带会话与目标 Shell。工作目录由后端从该 Agent 对这条会话的原生记录中读取，绝不取自调用方；目录为空或含控制字符时拒绝生成。会话 id 必须是纯标识 token（任何可能被 Shell 或 Agent CLI 当作语法的字符都不行，包括开头的 `-`）。POSIX 形式为 `cd -- '<dir>' && …`（`--` 保证以 `-` 开头的目录仍是路径；反斜杠按 POSIX 文件名原样保留）；PowerShell 形式为 `Set-Location -LiteralPath '<dir>' -ErrorAction Stop; …`，并把 PowerShell 识别为单引号的全部字符——`'` 与弯引号 `‘ ’ ‚ ‛`——逐一翻倍，因此 `Bob’s project` 这样的目录能原样还原，名字里的任何字符都无法结束引号串。`-ErrorAction Stop` 让目录被移走或删除时成为终止错误，后面的 Agent 命令不会在 Shell 当前目录里照常启动。
 
 侧栏的刷新会一并重读列表、当前打开的转录及其恢复命令，因为 Agent 文件在 Ora 的事件流之外变化。
 
