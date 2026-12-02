@@ -23,8 +23,7 @@ pub(super) struct UntouchedConnection {
 impl UntouchedConnection {
     /// Opens `path` without taking locks against the live database.
     pub(super) fn open(path: &Path) -> Result<Self, SessionStoreError> {
-        // SQLite's WAL sidecar is named after the database's own file name.
-        let wal_path = PathBuf::from(path).with_extension("db-wal");
+        let wal_path = wal_path(path);
         let metadata = fs::metadata(path).map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
@@ -155,6 +154,14 @@ impl UntouchedConnection {
     ) -> Result<T, SessionStoreError> {
         operation(&self.connection)
     }
+}
+
+/// SQLite names the WAL sidecar by appending `-wal` to the database's own file name, so
+/// `opencode.sqlite` keeps `opencode.sqlite-wal`; replacing an extension would miss it.
+fn wal_path(database: &Path) -> PathBuf {
+    let mut wal = database.as_os_str().to_os_string();
+    wal.push("-wal");
+    PathBuf::from(wal)
 }
 
 /// Maps SQLite's `SQLITE_NOTADB` (the file is not a database) onto `unsupported_layout`.

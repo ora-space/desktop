@@ -996,6 +996,18 @@ mod tests {
         ));
     }
 
+    /// A WAL sidecar is found by SQLite's own `<name>-wal` rule whatever the database is called.
+    #[test]
+    fn finds_the_wal_beside_a_differently_named_database() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.sqlite");
+        v2_database(&path);
+        std::fs::write(root.path().join("opencode.sqlite-wal"), [0u8; 32]).unwrap();
+        // Snapshotting (instead of the immutable open) proves the WAL was seen.
+        let sessions = list_sessions(&path).unwrap();
+        assert_eq!(sessions.len(), 2);
+    }
+
     /// The database path follows OPENCODE_DB, then XDG_DATA_HOME, then the user home.
     #[test]
     fn resolves_database_path_from_environment() {
