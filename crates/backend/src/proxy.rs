@@ -400,6 +400,14 @@ mod tests {
         );
     }
 
+    /// Older Git/cURL CONNECT diagnostics must work regardless of the local Git version.
+    #[test]
+    fn legacy_git_connect_407_is_recognized() {
+        assert!(git_proxy_auth_failure(
+            "fatal: unable to access 'https://origin.example/marketplace.git/': Received HTTP code 407 from proxy after CONNECT"
+        ));
+    }
+
     /// Real Git diagnostics from both proxy handshakes are recognized by marketplace sync.
     #[test]
     fn git_reports_proxy_authentication_failure() {
