@@ -90,8 +90,10 @@ pub(super) fn list_sessions(
     })
 }
 
-/// Returns the summary of the one session `native_session_id` names, or `None` when the store
-/// has no such session. Only that row is queried, so a single lookup never scans the store.
+/// Returns the summary of the one top-level session `native_session_id` names, or `None` when
+/// the store has no such session or the id belongs to a child session (children are never
+/// listed, and a child of an Ora-owned parent must not reach the resume command as external).
+/// Only that row is queried, so a single lookup never scans the store.
 pub(super) fn session_summary(
     database: &Path,
     native_session_id: &str,
@@ -182,10 +184,11 @@ fn list_v2(
                       WHERE m.session_id = s.id AND m.type IN ('user', 'assistant'))
              FROM session_v2 s WHERE ",
     );
-    // A lookup by id is a primary-key read and may name a child session; only the full
-    // list hides children, which the parent row counts as subagents instead.
+    // Children are hidden from the list and from the single-session lookup alike: the parent
+    // row counts them as subagents, and a child of an Ora-owned parent must not be reachable
+    // by id as if it were an independent external session.
     match only {
-        Some(_) => sql.push_str("s.id = ?1 ORDER BY s.time_updated DESC"),
+        Some(_) => sql.push_str("s.id = ?1 AND s.parent_id IS NULL ORDER BY s.time_updated DESC"),
         None => sql.push_str("s.parent_id IS NULL ORDER BY s.time_updated DESC"),
     }
     let mut statement = connection.prepare(&sql).map_err(sqlite)?;
@@ -1023,8 +1026,9 @@ mod tests {
         assert!(!read.has_more);
     }
 
-    /// Looking up one session queries only its row: the summary matches the listed one, an
-    /// unknown id yields `None`, and a child session (never listed) is still found by id.
+    /// Looking up one session queries only its row: the summary matches the listed one and an
+    /// unknown id yields `None`. A child session is hidden from the list, and it is hidden from
+    /// the lookup too, so an Ora-owned parent's child can never obtain a resume command by id.
     #[test]
     fn looks_up_one_session_by_id() {
         let root = tempfile::tempdir().unwrap();
@@ -1035,15 +1039,12 @@ mod tests {
             .unwrap()
             .expect("row");
         assert_eq!(found, listed);
-        assert!(
-            super::session_summary(&path, "ses_missing")
-                .unwrap()
-                .is_none()
-        );
-        let child = super::session_summary(&path, "ses_child")
-            .unwrap()
-            .expect("child row");
-        assert_eq!(child.cwd, "/home/u/proj");
+        for id in ["ses_missing", "ses_child"] {
+            assert!(
+                super::session_summary(&path, id).unwrap().is_none(),
+                "{id} must not be found"
+            );
+        }
     }
 
     /// A database with neither session table is an unknown layout: it reports
