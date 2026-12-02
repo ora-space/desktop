@@ -488,8 +488,10 @@ export function NativeSessionsSidebar() {
             title={t("nativeSessions.refresh")}
             disabled={sessionsQuery.isFetching}
             onClick={() =>
+              // The list, the open transcript and its resume command all read live
+              // agent files, so one refresh refetches every native-session query.
               void queryClient.invalidateQueries({
-                queryKey: nativeSessionKeys.list(),
+                queryKey: nativeSessionKeys.all,
               })
             }
           >

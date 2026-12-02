@@ -544,14 +544,7 @@ export function NativeSessionDetail({
           {session.origin === "external" ? (
             <ResumeControl session={session} />
           ) : (
-            <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground"
-              title={
-                session.origin === "ora"
-                  ? t("nativeSessions.oraManagedHint")
-                  : t("nativeSessions.ownershipUnknownHint")
-              }
-            >
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
               <IconHistory className="size-3.5" />
               {session.origin === "ora"
                 ? t("nativeSessions.oraManaged")
@@ -619,6 +612,17 @@ export function NativeSessionDetail({
             </span>
           )}
         </div>
+        {/* Why there is no resume control is stated in visible text, not only in a tooltip. */}
+        {session.origin !== "external" && (
+          <p
+            role="status"
+            className="shrink-0 border-b border-border/70 bg-muted/20 px-4 py-1.5 text-[11px] leading-snug text-muted-foreground"
+          >
+            {session.origin === "ora"
+              ? t("nativeSessions.oraManagedHint")
+              : t("nativeSessions.ownershipUnknownHint")}
+          </p>
+        )}
       </header>
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

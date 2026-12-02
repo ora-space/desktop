@@ -70,24 +70,32 @@ function renderWithClient(options: {
   list: ListNativeSessionsResponse;
   transcript?: GetNativeTranscriptResponse;
   resumeCommand?: string;
+  /** Spies that observe every transcript and resume call the view makes. */
+  transcriptSpy?: NonNullable<TestHandlers["getNativeTranscript"]>;
+  resumeSpy?: NonNullable<TestHandlers["getNativeResumeCommand"]>;
 }) {
+  const transcriptPage =
+    options.transcript ?? {
+      entries: [],
+      usage: EMPTY_USAGE,
+      nextOffset: null,
+      truncated: false,
+    };
+  const resumeCommand = {
+    command:
+      options.resumeCommand ??
+      "Set-Location -LiteralPath 'D:/ora-project'; opencode --session ses_1",
+  };
   const handlers: TestHandlers = {
     listNativeSessions: () => Promise.resolve(options.list),
-    getNativeTranscript: () =>
-      Promise.resolve(
-        options.transcript ?? {
-          entries: [],
-          usage: EMPTY_USAGE,
-          nextOffset: null,
-          truncated: false,
-        },
-      ),
-    getNativeResumeCommand: () =>
-      Promise.resolve({
-        command:
-          options.resumeCommand ??
-          "Set-Location -LiteralPath 'D:/ora-project'; opencode --session ses_1",
-      }),
+    getNativeTranscript: (request, callOptions) => {
+      void options.transcriptSpy?.(request, callOptions);
+      return Promise.resolve(transcriptPage);
+    },
+    getNativeResumeCommand: (request, callOptions) => {
+      void options.resumeSpy?.(request, callOptions);
+      return Promise.resolve(resumeCommand);
+    },
   };
   const client = createTestClient(handlers);
   const queryClient = createTestQueryClient();
@@ -443,6 +451,10 @@ describe("native sessions formatting and layout", () => {
     expect(
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
+    // The reason is visible status text, not only a tooltip.
+    expect(
+      screen.getByText(/continue it in its Ora session instead of the original CLI/i),
+    ).toBeTruthy();
   });
 
   it("shows a truncation notice when a harness list exceeds the hard cap", async () => {
@@ -544,6 +556,189 @@ describe("native sessions formatting and layout", () => {
     expect(
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
+    expect(
+      screen.getByText(/ownership is unverified and no resume command is offered/i),
+    ).toBeTruthy();
+  });
+
+  // Remote, reference-style, local-path and `file:` images in both the user bubble and the
+  // assistant body all render as placeholders; only embedded data: images become <img>.
+  const IMAGE_SPELLINGS = [
+    "![remote](https://example.com/a.png)",
+    "![secure](http://example.com/b.png)",
+    "![by reference][shot]",
+    "![local](C:/Users/me/pictures/c.png)",
+    "![posix](/home/me/pictures/d.png)",
+    "![file url](file:///E:/pictures/e.png)",
+    "![embedded](data:image/png;base64,AAAA)",
+  ];
+  const IMAGE_DEFINITIONS = "[shot]: https://example.com/ref.png";
+
+  it("never requests external markdown images from the user bubble or the assistant body", async () => {
+    const body = [IMAGE_DEFINITIONS, ...IMAGE_SPELLINGS].join("\n\n");
+    const { container } = renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "External image history" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "user",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: body }],
+          },
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: body }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("External image history")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("External image history"));
+
+    // Six blocked spellings per role: two placeholders per image spelling...
+    await waitFor(() => {
+      expect(screen.getAllByText(/external image not loaded/i)).toHaveLength(
+        (IMAGE_SPELLINGS.length - 1) * 2,
+      );
+    });
+    // ...and exactly the two embedded data: images render, one per role.
+    const images = Array.from(container.querySelectorAll("img"));
+    expect(images).toHaveLength(2);
+    for (const image of images) {
+      expect(image.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+    }
+  });
+
+  it("renders an embedded image part as a thumbnail that previews in place", async () => {
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Screenshot session" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "user",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [
+              { kind: "text", text: "Look at this" },
+              { kind: "image", mimeType: "image/jpeg", data: "BBBB" },
+            ],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Screenshot session")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Screenshot session"));
+
+    const thumbnail = await screen.findByRole("button", {
+      name: "Image preview",
+    });
+    expect(
+      thumbnail.querySelector("img")?.getAttribute("src"),
+    ).toBe("data:image/jpeg;base64,BBBB");
+
+    fireEvent.click(thumbnail);
+    // The preview opens in a dialog portal; both images stay on the embedded data: source.
+    const dialog = await screen.findByRole("dialog");
+    const preview = dialog.querySelector("img");
+    expect(preview?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
+    expect(document.querySelectorAll("img")).toHaveLength(2);
+    expect(screen.queryByText(/external image not loaded/i)).toBeNull();
+  });
+
+  it("refresh refetches the open transcript and its resume command along with the list", async () => {
+    const transcriptSpy = vi.fn<
+      NonNullable<TestHandlers["getNativeTranscript"]>
+    >();
+    const resumeSpy = vi.fn<
+      NonNullable<TestHandlers["getNativeResumeCommand"]>
+    >();
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Live history" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: "Answer so far" }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+      },
+      transcriptSpy,
+      resumeSpy,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Live history")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Live history"));
+    await waitFor(() => {
+      expect(screen.getByText("Answer so far")).toBeTruthy();
+    });
+    expect(transcriptSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(resumeSpy).toHaveBeenCalledTimes(1));
+
+    // Agent files change outside Ora's event stream; one refresh re-reads everything shown.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+    await waitFor(() => {
+      expect(transcriptSpy).toHaveBeenCalledTimes(2);
+      expect(resumeSpy).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("never requests external markdown images when opening a transcript", async () => {
