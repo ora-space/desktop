@@ -42,6 +42,7 @@ impl Running {
         let events = RecordedEvents::default();
         let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
         let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SkillTestHost> {
+            redactions: RedactionRegistry::default(),
             attach: attach.clone(),
             store: MemorySessionStore::default(),
             directory: FixedDir(directory.path().to_path_buf()),
