@@ -85,9 +85,22 @@ pub(super) fn list_sessions(
     database: &Path,
 ) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
     with_generation(database, |generation, connection| match generation {
-        Generation::V1 => list_v1(connection, database),
-        Generation::V2 => list_v2(connection, database),
+        Generation::V1 => list_v1(connection, database, None),
+        Generation::V2 => list_v2(connection, database, None),
     })
+}
+
+/// Returns the summary of the one session `native_session_id` names, or `None` when the store
+/// has no such session. Only that row is queried, so a single lookup never scans the store.
+pub(super) fn session_summary(
+    database: &Path,
+    native_session_id: &str,
+) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+    with_generation(database, |generation, connection| match generation {
+        Generation::V1 => list_v1(connection, database, Some(native_session_id)),
+        Generation::V2 => list_v2(connection, database, Some(native_session_id)),
+    })
+    .map(|mut sessions| sessions.pop())
 }
 
 /// Reads one page of a session's transcript in sequence order.
@@ -148,15 +161,16 @@ fn sqlite_error(db_path: &Path) -> impl Fn(rusqlite::Error) -> SessionStoreError
 /// Reads the 2.x session table, where directory, title, tokens and cost are stored directly.
 ///
 /// The first user message is read as the prompt because most rows carry no title. The model
-/// is stored as a JSON object, so only its `id` is surfaced.
+/// is stored as a JSON object, so only its `id` is surfaced. `only` restricts the read to one
+/// session id; `None` lists every top-level session.
 fn list_v2(
     connection: &Connection,
     db_path: &Path,
+    only: Option<&str>,
 ) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
     let sqlite = sqlite_error(db_path);
-    let mut statement = connection
-        .prepare(
-            "SELECT s.id, s.directory, s.title, s.time_created, s.time_updated,
+    let mut sql = String::from(
+        "SELECT s.id, s.directory, s.title, s.time_created, s.time_updated,
                     s.tokens_input, s.tokens_output, s.tokens_reasoning,
                     s.tokens_cache_read, s.tokens_cache_write, s.cost, s.model,
                     (SELECT COUNT(*) FROM session_v2 c WHERE c.parent_id = s.id),
@@ -166,13 +180,17 @@ fn list_v2(
                       ORDER BY m.seq LIMIT 1),
                     (SELECT COUNT(*) FROM session_message m
                       WHERE m.session_id = s.id AND m.type IN ('user', 'assistant'))
-             FROM session_v2 s
-             WHERE s.parent_id IS NULL
-             ORDER BY s.time_updated DESC",
-        )
-        .map_err(sqlite)?;
+             FROM session_v2 s WHERE ",
+    );
+    // A lookup by id is a primary-key read and may name a child session; only the full
+    // list hides children, which the parent row counts as subagents instead.
+    match only {
+        Some(_) => sql.push_str("s.id = ?1 ORDER BY s.time_updated DESC"),
+        None => sql.push_str("s.parent_id IS NULL ORDER BY s.time_updated DESC"),
+    }
+    let mut statement = connection.prepare(&sql).map_err(sqlite)?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map(rusqlite::params_from_iter(only), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -235,20 +253,25 @@ fn model_id(model_json: &str) -> Option<String> {
 }
 
 /// Reads the 1.x session table, which carries identity and time but no token counters.
+/// `only` restricts the read to one session id; `None` lists every session.
 fn list_v1(
     connection: &Connection,
     db_path: &Path,
+    only: Option<&str>,
 ) -> Result<Vec<NativeSessionSummary>, SessionStoreError> {
     let sqlite = sqlite_error(db_path);
-    let mut statement = connection
-        .prepare(
-            "SELECT s.id, s.directory, s.title, s.time_created, s.time_updated,
+    let mut sql = String::from(
+        "SELECT s.id, s.directory, s.title, s.time_created, s.time_updated,
                     (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id)
-             FROM session s ORDER BY s.time_updated DESC",
-        )
-        .map_err(sqlite)?;
+             FROM session s",
+    );
+    match only {
+        Some(_) => sql.push_str(" WHERE s.id = ?1 ORDER BY s.time_updated DESC"),
+        None => sql.push_str(" ORDER BY s.time_updated DESC"),
+    }
+    let mut statement = connection.prepare(&sql).map_err(sqlite)?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map(rusqlite::params_from_iter(only), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -961,6 +984,29 @@ mod tests {
         );
     }
 
+    /// Looking up one session queries only its row: the summary matches the listed one, an
+    /// unknown id yields `None`, and a child session (never listed) is still found by id.
+    #[test]
+    fn looks_up_one_session_by_id() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_database(&path);
+        let listed = list_sessions(&path).unwrap().remove(0);
+        let found = super::session_summary(&path, "ses_1")
+            .unwrap()
+            .expect("row");
+        assert_eq!(found, listed);
+        assert!(
+            super::session_summary(&path, "ses_missing")
+                .unwrap()
+                .is_none()
+        );
+        let child = super::session_summary(&path, "ses_child")
+            .unwrap()
+            .expect("child row");
+        assert_eq!(child.cwd, "/home/u/proj");
+    }
+
     /// A database with neither session table is an unknown layout: it reports
     /// `unsupported_layout` for listing and transcript reads, never an empty list (root ADR D3).
     #[test]
@@ -979,6 +1025,7 @@ mod tests {
             .unwrap();
         for result in [
             list_sessions(&no_tables).map(|_| ()),
+            super::session_summary(&no_tables, "ses_1").map(|_| ()),
             read_transcript(&no_tables, "ses_1", 0, 10).map(|_| ()),
         ] {
             assert!(

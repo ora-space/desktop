@@ -297,6 +297,11 @@ pub trait NativeSessionStore: Send + Sync {
     /// Lists session summaries, reading only what is needed for list columns.
     fn list_sessions(&self) -> Result<SessionListRead>;
 
+    /// Returns the summary of the session `native_session_id` names, or `None` when the store
+    /// has no such session. Reads only that session's own record, never the whole store, so a
+    /// single lookup stays cheap however many sessions the agent keeps.
+    fn session_summary(&self, native_session_id: &str) -> Result<Option<NativeSessionSummary>>;
+
     /// Reads the transcript of one session, starting after `offset_entries` entries.
     fn read_transcript(
         &self,
@@ -360,6 +365,16 @@ impl NativeSessionStore for NativeStore {
             sessions: capped.sessions,
             truncated: capped.truncated || read.truncated,
         })
+    }
+
+    /// Returns the summary of the session `native_session_id` names, or `None` when the store
+    /// has no such session.
+    fn session_summary(&self, native_session_id: &str) -> Result<Option<NativeSessionSummary>> {
+        match self {
+            Self::Claude { root } => claude::session_summary(root, native_session_id),
+            Self::OpenCode { database } => opencode::session_summary(database, native_session_id),
+            Self::Pi { root } => pi::session_summary(root, native_session_id),
+        }
     }
 
     /// Reads the transcript of one session, starting after `offset_entries` entries.

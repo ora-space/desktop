@@ -381,6 +381,21 @@ fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, Se
         })
 }
 
+/// Summarizes the one session file `native_session_id` names, or `None` when no file carries
+/// that id. Only that file is scanned, within the same list-scan windows as the list.
+pub(super) fn session_summary(
+    root: &Path,
+    native_session_id: &str,
+) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+    let Some(path) = session_files(root)?.into_iter().find(|path| {
+        path.file_stem()
+            .is_some_and(|stem| stem == native_session_id)
+    }) else {
+        return Ok(None);
+    };
+    summarize(&path)
+}
+
 /// Lists subagent transcript files beside a session, excluding internal compaction runs.
 fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
     let Ok(entries) = fs::read_dir(subagents_dir(session_path)) else {

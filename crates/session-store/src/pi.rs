@@ -497,6 +497,20 @@ fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, Se
     })
 }
 
+/// Summarizes the one session `native_session_id` names, or `None` when no file carries that
+/// id. Only that file is scanned, within the same list-scan windows as the list.
+pub(super) fn session_summary(
+    root: &Path,
+    native_session_id: &str,
+) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+    let path = match find_session_file(root, native_session_id) {
+        Ok(path) => path,
+        Err(SessionStoreError::UnsupportedLayout { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    summarize(&path)
+}
+
 /// Reads one page of the active branch of a Pi session transcript.
 pub(super) fn read_transcript(
     root: &Path,
