@@ -2,6 +2,7 @@ use crate::workflow_run::engine::aggregator::AggregatorConfig;
 use crate::workflow_run::engine::graph::{AgentOutputContract, WorkflowGraph, WorkflowGraphNode};
 use crate::workflow_run::engine::iteration::IterationConfig;
 use crate::workflow_run::engine::node_type::NodeType;
+use crate::workflow_run::engine::structured_output::declared_property_type;
 use crate::workflow_run::engine::variable_value::normalize_workflow_value;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -342,28 +343,45 @@ fn declare_one_iteration(
     node_id: &str,
     config: &IterationConfig,
 ) -> Result<(), IterationDeclarationError> {
-    let iterator_selector = config.iterator_selector.qualified();
-    let source_type = pool
-        .catalog
-        .get(&iterator_selector)
-        .map(|definition| definition.value_type.clone())
-        .ok_or_else(|| IterationDeclarationError::IteratorUndeclared {
-            selector: iterator_selector.clone(),
-        })?;
+    let selector = &config.iterator_selector;
+    let root = selector.qualified();
+    let iterator_selector = if selector.nested.is_empty() {
+        root.clone()
+    } else {
+        format!("{root}.{}", selector.nested.join("."))
+    };
+    let undeclared = || IterationDeclarationError::IteratorUndeclared {
+        selector: iterator_selector.clone(),
+    };
+    let definition = pool.catalog.get(&root).ok_or_else(undeclared)?;
+    let source_type = if selector.nested.is_empty() {
+        definition.value_type.clone()
+    } else {
+        // Runtime values live under the root key. Only the producer's schema can type a path
+        // before the Agent runs, so a bare object declaration cannot authorize a nested source.
+        let contract = graph
+            .node(&selector.node_id)
+            .and_then(|node| node.agent_config.as_ref())
+            .and_then(|config| config.output_contract.as_ref());
+        match contract {
+            Some(AgentOutputContract::Structured { schema, .. })
+                if selector.root == "structured_output"
+                    && definition.writer == selector.node_id =>
+            {
+                declared_property_type(schema, &selector.nested).ok_or_else(undeclared)?
+            }
+            _ => return Err(undeclared()),
+        }
+    };
     if !source_type.starts_with("array") {
         return Err(IterationDeclarationError::IteratorNotArray {
             selector: iterator_selector,
             value_type: source_type,
         });
     }
-    let iterator_writer = pool
-        .catalog
-        .get(&iterator_selector)
-        .map(|definition| definition.writer.clone())
-        .unwrap_or_default();
     if graph
         .region(node_id)
-        .is_some_and(|region| region.contains(&iterator_writer))
+        .is_some_and(|region| region.contains(&definition.writer))
     {
         return Err(IterationDeclarationError::IteratorInsideOwnRegion {
             selector: iterator_selector,

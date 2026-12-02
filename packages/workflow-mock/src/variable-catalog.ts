@@ -5,6 +5,7 @@ import type {
   WorkflowNodeData,
   WorkflowVariableValueType,
 } from "./node-data";
+import { WORKFLOW_VARIABLE_VALUE_TYPES } from "./variable-value";
 
 /** Built-in globals available in every workflow. Runtime fills their values at run creation. */
 export const DEFAULT_WORKFLOW_GLOBAL_VARIABLES: WorkflowGlobalVariable[] = [
@@ -353,9 +354,9 @@ function resolveDeclaredVariableType(
   if (global !== undefined) {
     return global.valueType;
   }
+  const [nodeId, variableName, ...path] = selector;
+  const owner = nodes.find((node) => node.id === nodeId);
   if (selector.length === 2) {
-    const [nodeId, variableName] = selector;
-    const owner = nodes.find((node) => node.id === nodeId);
     if (owner?.data.kind === "start") {
       return (
         owner.data.inputVariables?.find(
@@ -370,6 +371,24 @@ function resolveDeclaredVariableType(
       if (variableName === "entries") {
         return "array[object]";
       }
+    }
+  }
+  if (
+    path.length > 0 &&
+    variableName === "structured_output" &&
+    owner?.data.kind === "agent"
+  ) {
+    const contract = owner.data.agentConfig?.outputContract;
+    if (contract?.type === "structured") {
+      const properties: WorkflowVariableCatalogEntry[] = [];
+      appendStructuredProperties(properties, owner, contract.schema, []);
+      return (
+        properties.find(
+          (property) =>
+            property.selector.length === selector.length &&
+            property.selector.every((part, index) => part === selector[index]),
+        )?.valueType ?? "any"
+      );
     }
   }
   return "any";
@@ -583,37 +602,20 @@ function schemaValueType(
   schema: Record<string, unknown>,
 ): WorkflowVariableValueType {
   const value = schema.type;
-  if (
-    value === "string" ||
-    value === "integer" ||
-    value === "number" ||
-    value === "boolean" ||
-    value === "secret" ||
-    value === "file" ||
-    value === "object" ||
-    value === "any"
-  ) {
-    return value;
-  }
   if (value === "array") {
     const items = schema.items;
     if (items === null || typeof items !== "object" || Array.isArray(items)) {
       return "array";
     }
     const itemType = (items as Record<string, unknown>).type;
-    if (
-      itemType === "string" ||
-      itemType === "number" ||
-      itemType === "object" ||
-      itemType === "boolean" ||
-      itemType === "file" ||
-      itemType === "any"
-    ) {
-      return `array[${itemType}]`;
-    }
-    return "array";
+    const typedArray =
+      `array[${typeof itemType === "string" ? itemType : ""}]` as WorkflowVariableValueType;
+    return WORKFLOW_VARIABLE_VALUE_TYPES.includes(typedArray)
+      ? typedArray
+      : "array";
   }
-  return "any";
+  const type = value as WorkflowVariableValueType;
+  return WORKFLOW_VARIABLE_VALUE_TYPES.includes(type) ? type : "any";
 }
 
 /** Converts one qualified global declaration into a selectable catalog entry. */

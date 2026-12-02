@@ -136,6 +136,26 @@ pub(super) fn validate_structured_output_schema(
     Ok(())
 }
 
+/// Reads the workflow type of an explicitly declared object property path.
+pub(super) fn declared_property_type(schema: &Value, path: &[String]) -> Option<String> {
+    let property = path.iter().try_fold(schema, |schema, segment| {
+        schema.get("properties")?.get(segment)
+    })?;
+    let value_type = property.get("type")?.as_str()?;
+    if value_type == "array"
+        && let Some(item_type) = property
+            .get("items")
+            .and_then(|items| items.get("type"))
+            .and_then(Value::as_str)
+    {
+        let typed_array = format!("array[{item_type}]");
+        if is_supported_variable_type(&typed_array) {
+            return Some(typed_array);
+        }
+    }
+    Some(value_type.to_string())
+}
+
 /// Validates the supported Schema subset before using it to accept Agent output.
 fn validate_schema_node(schema: &Value, path: &str) -> Result<(), StructuredOutputError> {
     let object = schema
