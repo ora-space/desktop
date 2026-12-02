@@ -208,7 +208,10 @@ function ResumeControl({ session }: { session: NativeSessionSummary }) {
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const command = commandQuery.data?.command ?? null;
+  // react-query keeps the last successful `data` when a refetch fails, so a command the
+  // backend now refuses (after a refresh, say) would otherwise stay copyable; a refused
+  // command is no command.
+  const command = commandQuery.isError ? null : (commandQuery.data?.command ?? null);
   const copyCommand = () => {
     if (!command) return;
     navigator.clipboard?.writeText(command).then(

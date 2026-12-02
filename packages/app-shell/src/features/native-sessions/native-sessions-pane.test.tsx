@@ -5,6 +5,7 @@ import type {
   ListNativeSessionsResponse,
   NativeSessionSummary,
 } from "@ora/contracts";
+import { RemoteContractError } from "@ora/contracts";
 import { createChatStore } from "@ora/chat";
 import { TooltipProvider } from "@ora/ui";
 import { PlatformProvider } from "../../platform";
@@ -70,6 +71,8 @@ function renderWithClient(options: {
   list: ListNativeSessionsResponse;
   transcript?: GetNativeTranscriptResponse;
   resumeCommand?: string;
+  /** Replaces the default resume handler, for sequences such as succeed-then-refuse. */
+  resumeHandler?: NonNullable<TestHandlers["getNativeResumeCommand"]>;
   /** Spies that observe every transcript and resume call the view makes. */
   transcriptSpy?: NonNullable<TestHandlers["getNativeTranscript"]>;
   resumeSpy?: NonNullable<TestHandlers["getNativeResumeCommand"]>;
@@ -94,7 +97,10 @@ function renderWithClient(options: {
     },
     getNativeResumeCommand: (request, callOptions) => {
       void options.resumeSpy?.(request, callOptions);
-      return Promise.resolve(resumeCommand);
+      return (
+        options.resumeHandler?.(request, callOptions) ??
+        Promise.resolve(resumeCommand)
+      );
     },
   };
   const client = createTestClient(handlers);
@@ -739,6 +745,68 @@ describe("native sessions formatting and layout", () => {
       expect(transcriptSpy).toHaveBeenCalledTimes(2);
       expect(resumeSpy).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("stops offering the resume command once the backend refuses it after a refresh", async () => {
+    let calls = 0;
+    const resumeSpy = vi.fn<
+      NonNullable<TestHandlers["getNativeResumeCommand"]>
+    >(() => {
+      calls += 1;
+      // The first read succeeds; the refresh re-reads a store that no longer proves the
+      // session external (the bindings changed underneath it), and the backend refuses.
+      return calls === 1
+        ? Promise.resolve({
+            command:
+              "Set-Location -LiteralPath 'D:/ora-project' -ErrorAction Stop; opencode --session ses_1",
+          })
+        : Promise.reject(
+            new RemoteContractError(
+              {
+                code: "invalid_request",
+                params: {},
+                requestId: "00000000-0000-4000-8000-000000000001",
+              },
+              null,
+            ),
+          );
+    });
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Newly Ora-owned" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+      resumeHandler: resumeSpy,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Newly Ora-owned")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Newly Ora-owned"));
+    const resumeBtn = await screen.findByRole("button", {
+      name: /copy resume command/i,
+    });
+    await waitFor(() => expect(resumeBtn).not.toBeDisabled());
+    // The request names only the session and the shell: the directory comes from the store.
+    expect(resumeSpy.mock.calls[0]?.[0]).toEqual({
+      harness: "opencode",
+      nativeSessionId: "ses_1",
+      shell: "posix",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+    await waitFor(() => expect(resumeSpy).toHaveBeenCalledTimes(2));
+    // react-query keeps the last good `data` on a failed refetch; the stale command must
+    // not stay copyable.
+    await waitFor(() => expect(resumeBtn).toBeDisabled());
   });
 
   it("never requests external markdown images when opening a transcript", async () => {
