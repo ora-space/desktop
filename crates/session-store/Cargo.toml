@@ -1,0 +1,26 @@
+[package]
+name = "ora-session-store"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "ora_session_store"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Match ora-db's feature set so SQLite is compiled in instead of linking a system library.
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }

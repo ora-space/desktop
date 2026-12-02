@@ -1,0 +1,544 @@
+//! Hard-limit regression for the native session readers (root ADR D6).
+//!
+//! Each case builds a store that exceeds one declared limit and asserts the declared
+//! degradation: list truncation keeps the newest rows, oversized JSONL transcripts read only
+//! their tail window, and an oversized SQLite snapshot is refused without touching the store.
+
+use std::fs;
+use std::path::Path;
+
+use ora_session_store::{
+    MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_WINDOW_BYTES, MAX_LIST_SESSIONS, MAX_SNAPSHOT_BYTES,
+    MAX_TRANSCRIPT_FILE_BYTES, NativeSessionStore, NativeStore, SessionStoreError,
+};
+use pretty_assertions::assert_eq;
+
+/// Writes one Claude session file with a single user line at the given fractional second.
+fn write_claude_session(project: &Path, id: &str, fraction: u32) {
+    let line = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": id,
+        "timestamp": format!("2026-01-01T00:00:00.{fraction:09}Z"),
+        "message": {"role": "user", "content": "q"}
+    });
+    fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+}
+
+/// A store with more than the list cap returns the newest rows and flags the truncation.
+#[test]
+fn list_keeps_only_the_newest_sessions_and_flags_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    for index in 0..=MAX_LIST_SESSIONS {
+        write_claude_session(&project, &format!("s{index}"), index as u32);
+    }
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), MAX_LIST_SESSIONS);
+    // Newest activity first: the newest file survives, the oldest is dropped.
+    assert_eq!(
+        read.sessions[0].native_session_id,
+        format!("s{MAX_LIST_SESSIONS}")
+    );
+    assert!(
+        read.sessions
+            .iter()
+            .all(|session| session.native_session_id != "s0")
+    );
+}
+
+/// A list at or under the cap is not flagged.
+#[test]
+fn list_under_the_cap_is_not_truncated() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    write_claude_session(&project, "only", 0);
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert!(!read.truncated);
+    assert_eq!(read.sessions.len(), 1);
+}
+
+/// Builds a JSONL file whose first line alone exceeds the transcript byte cap, followed by
+/// two small complete lines. The tail window must start inside the huge line, drop that
+/// fragment, and render only the small trailing records.
+fn write_oversized_jsonl(path: &Path, huge_line: serde_json::Value, tail: &[serde_json::Value]) {
+    let mut body = huge_line.to_string();
+    assert!(body.len() as u64 > MAX_TRANSCRIPT_FILE_BYTES);
+    body.push('\n');
+    for line in tail {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(path, body).unwrap();
+}
+
+/// An oversized Claude transcript reads only its tail window and reports the truncation.
+#[test]
+fn oversized_claude_transcript_reads_the_tail_window() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "big",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}
+    });
+    let tail = [
+        serde_json::json!({
+            "type": "user", "cwd": "/tmp/proj", "sessionId": "big",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"role": "user", "content": "recent question"}
+        }),
+        serde_json::json!({
+            "type": "assistant", "sessionId": "big",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "message": {"id": "m1", "model": "m", "content": [{"type": "text", "text": "recent answer"}]}
+        }),
+    ];
+    write_oversized_jsonl(&project.join("big.jsonl"), huge, &tail);
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript("big", 0, 50).unwrap();
+    assert!(read.transcript.truncated);
+    assert_eq!(read.transcript.entries.len(), 2);
+    assert_eq!(
+        read.transcript.entries[0].parts,
+        vec![ora_session_store::NativePart::Text {
+            text: "recent question".to_owned()
+        }]
+    );
+}
+
+/// A >8 MiB transcript written mostly in CJK has its 4 MiB tail window start inside a
+/// multi-byte character. The list scan must skip that fragment by bytes and still summarize
+/// the session instead of failing the whole harness as `read_failed`.
+#[test]
+fn cjk_tail_window_starting_mid_character_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let head = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "cjk",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "head question"}
+    });
+    // Pad the head line by one ASCII byte when needed so the window cut lands mid-character.
+    let build = |pad: usize| {
+        let huge = serde_json::json!({
+            "type": "assistant", "sessionId": "cjk",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"id": "m_huge", "model": "m",
+                "content": [{"type": "text", "text": format!("{}{}", " ".repeat(pad), "中".repeat(3 * 1024 * 1024))}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+        });
+        let tail = serde_json::json!({
+            "type": "assistant", "sessionId": "cjk",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+        });
+        format!("{head}\n{huge}\n{tail}\n")
+    };
+    let mut body = build(0);
+    let run_start = |body: &str| body.find("中中中").unwrap();
+    let cut = |body: &str| body.len() - MAX_LIST_SCAN_WINDOW_BYTES as usize;
+    assert!(
+        cut(&body) > run_start(&body),
+        "window must start inside the CJK run"
+    );
+    // A cut at `run_start + 3k` falls on a character boundary; anything else splits one.
+    let on_boundary = |body: &str| (cut(&body) - run_start(&body)) % 3 == 0;
+    if on_boundary(&body) {
+        body = build(1);
+    }
+    assert!(!on_boundary(&body), "window must start inside a character");
+    assert!(body.len() > MAX_LIST_SCAN_FILE_BYTES as usize);
+    fs::write(project.join("cjk.jsonl"), &body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(
+        read.sessions[0].first_prompt.as_deref(),
+        Some("head question")
+    );
+    assert_eq!(
+        read.sessions[0].updated_at.as_deref(),
+        Some("2026-01-01T00:00:02.000Z")
+    );
+    assert!(read.sessions[0].stats_truncated);
+}
+
+/// A single corrupted (non-UTF-8) line inside a session file is skipped like a malformed
+/// record: the harness list still loads and the session is still summarized.
+#[test]
+fn corrupted_line_in_one_session_does_not_fail_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let first = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "corrupt",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "first question"}
+    });
+    let last = serde_json::json!({
+        "type": "assistant", "sessionId": "corrupt",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": {"id": "m1", "model": "m", "content": [{"type": "text", "text": "last answer"}]}
+    });
+    let mut body = format!("{first}\n").into_bytes();
+    body.extend_from_slice(&[0xFF, 0xFE, 0xFD, b'\n']);
+    body.extend_from_slice(format!("{last}\n").as_bytes());
+    fs::write(project.join("corrupt.jsonl"), &body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(
+        read.sessions[0].first_prompt.as_deref(),
+        Some("first question")
+    );
+    assert_eq!(
+        read.sessions[0].updated_at.as_deref(),
+        Some("2026-01-01T00:00:02.000Z")
+    );
+    assert_eq!(read.sessions[0].message_count, 2);
+    let transcript = store.read_transcript("corrupt", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 2);
+}
+
+/// Skipped bad lines spend the list-scan budget (root ADR D6). A >8 MiB transcript whose
+/// head window is mostly non-UTF-8 lines stops scanning at the 4 MiB budget instead of reading
+/// on to the first decodable user line, which sits outside both windows and would otherwise
+/// surface as the session's first prompt.
+#[test]
+fn skipped_bad_lines_spend_the_head_window_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let mut body = Vec::new();
+    // Identity columns come from the first line, which is not a user prompt.
+    body.extend_from_slice(
+        serde_json::json!({
+            "type": "assistant", "cwd": "/tmp/proj", "sessionId": "badlines",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {"id": "m0", "model": "m", "content": []}
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    body.push(b'\n');
+    // Six MiB of bad lines: more than the head window, so the budget is spent before any
+    // decodable line follows.
+    for _ in 0..6 * 1024 {
+        body.extend_from_slice(&[0xFF; 1023]);
+        body.push(b'\n');
+    }
+    let user_line_at = body.len();
+    body.extend_from_slice(
+        serde_json::json!({
+            "type": "user", "cwd": "/tmp/proj", "sessionId": "badlines",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"role": "user", "content": "question outside both windows"}
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    body.push(b'\n');
+    // Valid padding past the user line so it falls outside the tail window as well.
+    for index in 0..96 {
+        body.extend_from_slice(
+            serde_json::json!({
+                "type": "assistant", "sessionId": "badlines",
+                "timestamp": "2026-01-01T00:00:02.000Z",
+                "message": {"id": format!("m{index}"), "model": "m",
+                    "content": [{"type": "text", "text": "p".repeat(64 * 1024)}]}
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        body.push(b'\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    assert!(
+        user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize,
+        "the user line must lie outside the head window"
+    );
+    assert!(
+        body.len() - user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize,
+        "the user line must lie outside the tail window"
+    );
+    fs::write(project.join("badlines.jsonl"), &body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(read.sessions[0].cwd, "/tmp/proj");
+    assert_eq!(read.sessions[0].first_prompt, None);
+    assert!(read.sessions[0].stats_truncated);
+}
+
+/// An oversized Pi tree transcript rebuilds from the tail window: nodes whose parents fall
+/// outside the window become roots, and the truncation is reported.
+#[test]
+fn oversized_pi_transcript_reads_the_tail_window() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let id = "01a2270e-d805-77e5-9ab7-daa76c9cab00";
+    let huge = serde_json::json!({
+        "type": "message", "id": "old", "parentId": null,
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "y".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}]}
+    });
+    let tail = [
+        serde_json::json!({
+            "type": "message", "id": "u1", "parentId": "old",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "recent pi question"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "a1", "parentId": "u1",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "message": {"role": "assistant", "model": "m", "content": [{"type": "text", "text": "recent pi answer"}]}
+        }),
+    ];
+    write_oversized_jsonl(
+        &project.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl")),
+        huge,
+        &tail,
+    );
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript(id, 0, 50).unwrap();
+    assert!(read.transcript.truncated);
+    // `u1`'s parent `old` is outside the window, so the branch starts at `u1`.
+    assert_eq!(read.transcript.entries.len(), 2);
+    assert_eq!(read.transcript.entries[0].role, "user");
+    assert_eq!(read.transcript.entries[1].role, "assistant");
+}
+
+/// A database whose main file + WAL exceed the snapshot cap is refused without copying or
+/// opening anything; the original files stay byte-for-byte untouched.
+#[test]
+fn oversized_sqlite_snapshot_is_refused_without_touching_the_store() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("opencode.db");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
+                tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+                tokens_cache_write INTEGER, cost REAL, model TEXT);",
+        )
+        .unwrap();
+    let db_before = fs::read(&database).unwrap();
+    // A sparse WAL past the cap: only its metadata size matters to the refusal check.
+    let wal = root.path().join("opencode.db-wal");
+    let file = fs::File::create(&wal).unwrap();
+    file.set_len(MAX_SNAPSHOT_BYTES + 1).unwrap();
+    drop(file);
+
+    let store = NativeStore::OpenCode {
+        database: database.clone(),
+    };
+    let error = store
+        .list_sessions()
+        .expect_err("must refuse the oversized store");
+    assert!(matches!(
+        error,
+        SessionStoreError::StoreTooLarge { limit_bytes, .. } if limit_bytes == MAX_SNAPSHOT_BYTES
+    ));
+    let error = store
+        .read_transcript("ses_x", 0, 50)
+        .expect_err("transcript must refuse too");
+    assert!(matches!(error, SessionStoreError::StoreTooLarge { .. }));
+
+    // Nothing was copied, opened, or written beside the original files.
+    assert_eq!(fs::read(&database).unwrap(), db_before);
+    let mut names: Vec<String> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["opencode.db", "opencode.db-wal"]);
+}
+/// An oversized Claude session file is summarized from head/tail windows: identity from the
+/// head, last activity from the tail, and stats flagged as lower bounds. Lines fully outside
+/// both windows are not counted.
+#[test]
+fn oversized_claude_list_stats_use_head_and_tail_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let head = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "win",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "head question"}
+    });
+    let huge = |id: &str| {
+        serde_json::json!({
+            "type": "assistant", "sessionId": "win",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"id": id, "model": "m",
+                "content": [{"type": "text", "text": "z".repeat(10 * 1024 * 1024)}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+        })
+    };
+    let tail_assistant = serde_json::json!({
+        "type": "assistant", "sessionId": "win",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": {"id": "m_tail", "model": "m",
+            "content": [{"type": "text", "text": "tail answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 9}}
+    });
+    let tail_user = serde_json::json!({
+        "type": "user", "sessionId": "win",
+        "timestamp": "2026-01-01T00:00:03.000Z",
+        "message": {"role": "user", "content": "tail question"}
+    });
+    let mut body = String::new();
+    for line in [
+        head,
+        huge("m_huge1"),
+        huge("m_huge2"),
+        tail_assistant,
+        tail_user,
+    ] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(project.join("win.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert!(!read.truncated);
+    let summary = &read.sessions[0];
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "/tmp/proj");
+    assert_eq!(summary.first_prompt.as_deref(), Some("head question"));
+    assert_eq!(
+        summary.created_at.as_deref(),
+        Some("2026-01-01T00:00:00.000Z")
+    );
+    // Last activity comes from the tail window, not the head.
+    assert_eq!(
+        summary.updated_at.as_deref(),
+        Some("2026-01-01T00:00:03.000Z")
+    );
+    // Head pass reads the user line plus the first huge line (it crosses the head budget);
+    // the tail pass reads the two trailing lines. The second huge line sits outside both
+    // windows and is not counted: 4 messages, usage from m_huge1 + m_tail only.
+    assert_eq!(summary.message_count, 4);
+    assert_eq!(summary.usage.input_tokens, 8);
+    assert_eq!(summary.usage.output_tokens, 10);
+}
+
+/// An oversized Pi session file is summarized from head/tail windows with lower-bound stats.
+#[test]
+fn oversized_pi_list_stats_use_head_and_tail_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let id = "01a2270e-d805-77e5-9ab7-daa76c9cab00";
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": id,
+        "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "C:\\repo"
+    });
+    let huge = serde_json::json!({
+        "type": "message", "id": "huge", "parentId": null,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "z".repeat(10 * 1024 * 1024)}]}
+    });
+    let tail_user = serde_json::json!({
+        "type": "message", "id": "u1", "parentId": "huge",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "tail pi question"}]}
+    });
+    let tail_assistant = serde_json::json!({
+        "type": "message", "id": "a1", "parentId": "u1",
+        "timestamp": "2026-01-01T00:00:03.000Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "tail pi answer"}],
+            "usage": {"input": 5, "output": 6}}
+    });
+    let mut body = String::new();
+    for line in [header, huge, tail_user, tail_assistant] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl")),
+        body,
+    )
+    .unwrap();
+
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    let summary = &read.sessions[0];
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "C:\\repo");
+    assert_eq!(
+        summary.updated_at.as_deref(),
+        Some("2026-01-01T00:00:03.000Z")
+    );
+    // Branch leaves seen across the windows are a lower bound, never reported as exact.
+    assert!(summary.branch_count >= 1);
+}
+
+/// The total scan budget keeps the newest-mtime files and flags the dropped remainder.
+#[test]
+fn total_scan_budget_keeps_newest_files_and_flags_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let mut sizes = Vec::new();
+    for index in 0..3 {
+        let id = format!("b{index}");
+        write_claude_session(&project, &id, index as u32);
+        let path = project.join(format!("{id}.jsonl"));
+        // Distinct modification times: b2 newest, b0 oldest.
+        let modified =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60 * (3 - index as u64));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        sizes.push(fs::metadata(&path).unwrap().len());
+    }
+    // Budget covers exactly the two newest files (b2 + b1); b0 must be dropped.
+    let budget = sizes[2] + sizes[1];
+    let read = ora_session_store::claude_list_sessions_with_budget(root.path(), budget).unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 2);
+    assert!(read.sessions.iter().all(|s| s.native_session_id != "b0"));
+
+    // A budget covering everything drops nothing.
+    let full =
+        ora_session_store::claude_list_sessions_with_budget(root.path(), sizes.iter().sum::<u64>())
+            .unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.sessions.len(), 3);
+}

@@ -1,0 +1,22 @@
+{
+  "owner": "Read-only browser for agent-native sessions",
+  "modules": {
+    "./native-sessions-pane": {
+      "exports": ["NativeSessionsPane"],
+      "purpose": "The workspace view mounts the full-width native transcript reader through this named interface."
+    },
+    "./native-sessions-sidebar": {
+      "exports": ["NativeSessionsSidebar"],
+      "purpose": "The workspace sidebar hosts the virtualized, filterable native session list."
+    },
+    "./native-sessions-store": {
+      "exports": ["useNativeSessionsStore"],
+      "purpose": "Coordinates session selection and filters between the sidebar list and main reader."
+    },
+    "./translations": {
+      "exports": ["nativeSessionsTranslations"],
+      "purpose": "The single i18n composition loads this feature's pure resource bundle.",
+      "kind": "resources"
+    }
+  }
+}

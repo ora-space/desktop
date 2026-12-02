@@ -114,6 +114,8 @@ interface UiState {
   workflowEditorOpen: boolean;
   /** First-class Scheduled Task definition manager; session-only, not persisted. */
   scheduledTasksOpen: boolean;
+  /** Read-only browser for agent-native sessions; session-only, not persisted. */
+  nativeSessionsOpen: boolean;
   expandedProjects: Set<string>;
   expandedTasks: Set<string>;
   /**
@@ -135,6 +137,7 @@ interface UiState {
   setSettingsOpen: (open: boolean) => void;
   setWorkflowEditorOpen: (open: boolean) => void;
   setScheduledTasksOpen: (open: boolean) => void;
+  setNativeSessionsOpen: (open: boolean) => void;
   toggleProjectExpand: (projectId: string) => void;
   toggleTaskExpand: (taskId: string) => void;
   /** Expands a project without toggling it closed (used after mutations select a child). */
@@ -261,6 +264,31 @@ export function readUiPersistFromDisk(): UiPersistFields {
 
 const initialPersist = readUiPersistFromDisk();
 
+/** Session-only panes that share the workspace surface; at most one is open at a time. */
+type SessionPane =
+  "workflowEditorOpen" | "scheduledTasksOpen" | "nativeSessionsOpen";
+
+/**
+ * Builds the patch that opens or closes one workspace pane, keeping the panes exclusive:
+ * opening one closes the others, closing one leaves the others untouched.
+ */
+function sessionPanePatch(
+  current: Pick<UiState, SessionPane>,
+  pane: SessionPane,
+  open: boolean,
+): Partial<Pick<UiState, SessionPane>> {
+  const patch: Partial<Pick<UiState, SessionPane>> = { [pane]: open };
+  if (!open) return patch;
+  for (const other of [
+    "workflowEditorOpen",
+    "scheduledTasksOpen",
+    "nativeSessionsOpen",
+  ] as const) {
+    if (other !== pane && current[other]) patch[other] = false;
+  }
+  return patch;
+}
+
 /**
  * Global UI state for the app shell: sidebar folding, tree expansion, and dialog
  * switches. Layout preferences that should survive restart are mirrored to
@@ -276,6 +304,7 @@ export const useUiStore = create<UiState>()(
       scheduledTaskHistoryRequest: null,
       workflowEditorOpen: false,
       scheduledTasksOpen: false,
+      nativeSessionsOpen: false,
       expandedProjects: initialPersist.expandedProjects,
       expandedTasks: initialPersist.expandedTasks,
       treeExpansionBootstrapped: initialPersist.treeExpansionBootstrapped,
@@ -300,19 +329,11 @@ export const useUiStore = create<UiState>()(
       clearScheduledTaskHistoryRequest: () =>
         set({ scheduledTaskHistoryRequest: null }),
       setWorkflowEditorOpen: (workflowEditorOpen) =>
-        set({
-          workflowEditorOpen,
-          scheduledTasksOpen: workflowEditorOpen
-            ? false
-            : get().scheduledTasksOpen,
-        }),
+        set(sessionPanePatch(get(), "workflowEditorOpen", workflowEditorOpen)),
       setScheduledTasksOpen: (scheduledTasksOpen) =>
-        set({
-          scheduledTasksOpen,
-          workflowEditorOpen: scheduledTasksOpen
-            ? false
-            : get().workflowEditorOpen,
-        }),
+        set(sessionPanePatch(get(), "scheduledTasksOpen", scheduledTasksOpen)),
+      setNativeSessionsOpen: (nativeSessionsOpen) =>
+        set(sessionPanePatch(get(), "nativeSessionsOpen", nativeSessionsOpen)),
       toggleProjectExpand: (projectId) =>
         set((state) => {
           const next = new Set(state.expandedProjects);

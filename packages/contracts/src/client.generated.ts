@@ -55,6 +55,11 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     gitIdentity: {
       get: (request, options) => executeOperation("getGitIdentity", request, transport, options),
     },
+    nativeSession: {
+      getResumeCommand: (request, options) => executeOperation("getNativeResumeCommand", request, transport, options),
+      getTranscript: (request, options) => executeOperation("getNativeTranscript", request, transport, options),
+      list: (request, options) => executeOperation("listNativeSessions", request, transport, options),
+    },
     plugin: {
       activate: (request, options) => executeOperation("activatePlugin", request, transport, options),
       addSource: (request, options) => executeOperation("addMarketplaceSource", request, transport, options),

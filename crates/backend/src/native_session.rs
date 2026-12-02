@@ -1,0 +1,1562 @@
+//! Read-only use cases over agent-native session stores.
+//!
+//! This module is the Desktop-side consumer of `ora-session-store`. It owns three things the
+//! store crate deliberately does not: mapping store errors onto the public contract, merging
+//! every discovered store into one list alongside dynamic harness descriptors, and rendering
+//! the resume command for the user's shell. It never writes to an agent's files or runs CLIs.
+
+use crate::error::{BackendError, ErrorClassification};
+use ora_contracts::*;
+use ora_db::SqliteSessionRepository;
+use ora_logging::ora_warn;
+use ora_session_store::{
+    NativeSessionStore, TranscriptRead, known_harnesses, process_env_lookup, resolve_stores,
+    resume_cli_command,
+};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Largest transcript page a client may request, so one call cannot read an unbounded file.
+const MAX_PAGE_ENTRIES: usize = 500;
+
+/// Default page size when the client asks for zero.
+const DEFAULT_PAGE_ENTRIES: usize = 200;
+
+/// Reads one environment variable; store discovery is routed through this seam.
+type EnvLookup = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
+/// Read-only use cases over agent-native session stores, reached through a narrow handle so the
+/// Desktop adapter never touches store discovery or error mapping itself.
+///
+/// The handle holds the environment lookup that store discovery reads and the Ora binding
+/// facts that prove which native sessions Ora itself created; both are cheap to clone, and the
+/// stores themselves are discovered per call (see [`NativeSessions::list`]).
+#[derive(Clone)]
+pub struct NativeSessions {
+    lookup: Arc<EnvLookup>,
+    bindings: OraBindingSource,
+}
+
+/// The Ora-owned facts behind native-session ownership: the session repository's current
+/// bindings and the binding histories beside it. Read-only; never starts plugins.
+#[derive(Clone)]
+struct OraBindingSource {
+    repository: SqliteSessionRepository,
+    sessions_root: PathBuf,
+}
+
+impl std::fmt::Debug for NativeSessions {
+    /// Names the handle without printing the lookup closure it carries.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeSessions")
+    }
+}
+
+impl NativeSessions {
+    /// Builds the handle over the live process environment and the shared session store.
+    pub fn new(repository: SqliteSessionRepository, sessions_root: PathBuf) -> Self {
+        Self::with_lookup(repository, sessions_root, process_env_lookup)
+    }
+
+    /// Builds the handle over an injected environment lookup, so tests can point store discovery
+    /// at fixture directories without mutating the process environment. Ownership still reads
+    /// the real session repository and binding histories.
+    pub fn with_lookup(
+        repository: SqliteSessionRepository,
+        sessions_root: PathBuf,
+        lookup: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            lookup: Arc::new(lookup),
+            bindings: OraBindingSource {
+                repository,
+                sessions_root,
+            },
+        }
+    }
+
+    /// Replaces only the store-discovery environment, keeping the ownership facts; used by
+    /// composed-backend tests that point discovery at fixture stores.
+    pub fn with_store_lookup(
+        mut self,
+        lookup: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+    ) -> Self {
+        self.lookup = Arc::new(lookup);
+        self
+    }
+
+    /// Lists sessions from every native store on this machine, newest activity first, together
+    /// with dynamic harness descriptors carrying per-agent counts and availability status.
+    ///
+    /// Stores are discovered on each call rather than cached: an agent installed while Desktop
+    /// is running should appear without a restart, and discovery is a few `stat` calls.
+    pub async fn list(
+        &self,
+        request: ListNativeSessionsRequest,
+    ) -> Result<ListNativeSessionsResponse, BackendError> {
+        let _ = request;
+        let lookup = Arc::clone(&self.lookup);
+        let bindings = self.bindings.clone();
+        tokio::task::spawn_blocking(move || {
+            let stores = resolve_stores(&*lookup);
+            let mut found_sessions = Vec::new();
+            let mut outcomes: HashMap<&'static str, (usize, &'static str, bool)> = HashMap::new();
+            for store in &stores {
+                match store.list_sessions() {
+                    Ok(found) => {
+                        let count = found.sessions.len();
+                        found_sessions.extend(found.sessions);
+                        outcomes.insert(store.harness_id(), (count, "available", found.truncated));
+                    }
+                    Err(error) => {
+                        outcomes.insert(store.harness_id(), (0, unavailable_reason(&error), false));
+                    }
+                }
+            }
+            // Ownership comes from Ora's binding facts, never from directory shape. When the
+            // projection is unreadable or incomplete, unmatched rows are marked "unknown"
+            // (never "external": no match found is not proof of external ownership), and
+            // resume generation fails closed separately.
+            let projection = match owned_projection(&bindings) {
+                Ok(projection) => projection,
+                Err(error) => {
+                    ora_warn!(
+                        error = %error,
+                        "native session ownership projection unavailable; marking unknown"
+                    );
+                    OwnershipProjection {
+                        owned: HashSet::new(),
+                        complete: false,
+                        blocked_ids: HashSet::new(),
+                    }
+                }
+            };
+            let mut sessions: Vec<NativeSessionSummary> = found_sessions
+                .into_iter()
+                .map(|summary| {
+                    let origin = if projection
+                        .owned
+                        .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
+                    {
+                        "ora"
+                    } else if !projection.complete
+                        || projection.blocked_ids.contains(&summary.native_session_id)
+                    {
+                        "unknown"
+                    } else {
+                        "external"
+                    };
+                    summary_dto(summary, origin)
+                })
+                .collect();
+            sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+            let harnesses = known_harnesses()
+                .iter()
+                .map(|descriptor| {
+                    let (session_count, status, truncated) = outcomes
+                        .get(descriptor.id)
+                        .copied()
+                        .unwrap_or((0, "not_installed", false));
+                    NativeHarnessDescriptor {
+                        id: descriptor.id.to_owned(),
+                        display_name: descriptor.display_name.to_owned(),
+                        session_count,
+                        status: status.to_owned(),
+                        truncated,
+                    }
+                })
+                .collect();
+            ListNativeSessionsResponse {
+                sessions,
+                harnesses,
+            }
+        })
+        .await
+        .map_err(|error| BackendError::internal("native session listing worker failed", error))
+    }
+
+    /// Reads one page of a native transcript from the store that owns the session.
+    pub async fn get_transcript(
+        &self,
+        request: GetNativeTranscriptRequest,
+    ) -> Result<GetNativeTranscriptResponse, BackendError> {
+        if request.max_entries > MAX_PAGE_ENTRIES {
+            return Err(invalid_request(&format!(
+                "at most {MAX_PAGE_ENTRIES} transcript entries per page, requested {}",
+                request.max_entries
+            )));
+        }
+        let max_entries = match request.max_entries {
+            0 => DEFAULT_PAGE_ENTRIES,
+            requested => requested,
+        };
+        let harness = request.harness;
+        let native_session_id = request.native_session_id;
+        let offset_entries = request.offset_entries;
+        let lookup = Arc::clone(&self.lookup);
+        tokio::task::spawn_blocking(move || {
+            let stores = resolve_stores(&*lookup);
+            let store = stores
+                .iter()
+                .find(|store| store.harness_id() == harness)
+                .ok_or_else(|| missing_store(&harness))?;
+            let read = store
+                .read_transcript(&native_session_id, offset_entries, max_entries)
+                .map_err(|error| {
+                    BackendError::with_source(
+                        error_classification(&error),
+                        PublicError::InternalError(EmptyErrorParams {}),
+                        "failed to read the native transcript",
+                        error,
+                    )
+                })?;
+            Ok(transcript_dto(read))
+        })
+        .await
+        .map_err(|error| BackendError::internal("native transcript worker failed", error))?
+    }
+
+    /// Renders the command that resumes a native session in its own agent's CLI.
+    ///
+    /// String assembly never runs the command and never writes to the store. Two things are
+    /// verified before anything is rendered, both from the host's own facts rather than the
+    /// request: the working directory comes from the agent's record for that session (the
+    /// caller cannot redirect the command elsewhere), and ownership is checked against Ora's
+    /// binding facts, because a session Ora created must be continued in its Ora session, never
+    /// double-written from a terminal. When ownership cannot be verified the command is
+    /// refused (fail closed) rather than risking a double write.
+    pub async fn resume_command(
+        &self,
+        request: GetNativeResumeCommandRequest,
+    ) -> Result<GetNativeResumeCommandResponse, BackendError> {
+        let (harness, native_session_id) = validate_resume_target(&request)?;
+        let shell = request.shell;
+        let lookup = Arc::clone(&self.lookup);
+        let bindings = self.bindings.clone();
+        tokio::task::spawn_blocking(move || {
+            let stores = resolve_stores(&*lookup);
+            let store = stores
+                .iter()
+                .find(|store| store.harness_id() == harness)
+                .ok_or_else(|| missing_store(&harness))?;
+            let summary = store
+                .session_summary(&native_session_id)
+                .map_err(|error| {
+                    BackendError::with_source(
+                        error_classification(&error),
+                        PublicError::InternalError(EmptyErrorParams {}),
+                        "failed to read the native session's record",
+                        error,
+                    )
+                })?
+                .ok_or_else(|| missing_session(&harness, &native_session_id))?;
+            let cwd = resume_directory(&summary.cwd)?;
+            let projection = owned_projection(&bindings).map_err(|error| {
+                BackendError::with_source(
+                    ErrorClassification::HostUnavailable,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "cannot verify whether this native session belongs to Ora; resume refused",
+                    error,
+                )
+            })?;
+            if !projection.complete {
+                return Err(BackendError::new(
+                    ErrorClassification::HostUnavailable,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "Ora binding history is incomplete; resume refused until ownership is verifiable"
+                        .to_owned(),
+                ));
+            }
+            if projection.blocked_ids.contains(&native_session_id) {
+                return Err(BackendError::new(
+                    ErrorClassification::HostUnavailable,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "this session's id matches a binding under an unregistered agent; resume refused until ownership is verifiable"
+                        .to_owned(),
+                ));
+            }
+            if projection.owned.contains(&(harness.clone(), native_session_id.clone())) {
+                return Err(BackendError::new(
+                    ErrorClassification::InvalidRequest,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "this native session was created by Ora; continue it in its Ora session"
+                        .to_owned(),
+                ));
+            }
+            Ok(GetNativeResumeCommandResponse {
+                command: render_resume_command(&harness, &native_session_id, &cwd, shell)?,
+            })
+        })
+        .await
+        .map_err(|error| BackendError::internal("native resume ownership worker failed", error))?
+    }
+}
+
+/// Projects Ora's binding facts into the set of `(harness, nativeSessionId)` pairs Ora owns,
+/// whether that knowledge is complete, and the ids blocked by unregistered agent references.
+///
+/// An unregistered `agent_ref` cannot be proven to write any known harness's store, so its
+/// binding blocks exactly the native sessions whose id equals its `agent_session_id` (in any
+/// harness) — not the whole list (root ADR D5, scoped fail-closed).
+fn owned_projection(
+    bindings: &OraBindingSource,
+) -> Result<OwnershipProjection, ora_application::RepositoryError> {
+    let owned = crate::session::bindings::owned_agent_session_ids(
+        &bindings.repository,
+        &bindings.sessions_root,
+    )?;
+    let complete = owned.complete;
+    let mut set = HashSet::new();
+    let mut blocked_ids = HashSet::new();
+    for (agent_ref, native_session_id) in owned.pairs {
+        match registered_harness(&agent_ref) {
+            Some(RegisteredHarness::Maps(harness)) => {
+                set.insert((harness.to_owned(), native_session_id));
+            }
+            None => {
+                blocked_ids.insert(native_session_id);
+            }
+        }
+    }
+    Ok(OwnershipProjection {
+        owned: set,
+        complete,
+        blocked_ids,
+    })
+}
+
+/// The ownership facts one projection pass proves over the native session stores.
+struct OwnershipProjection {
+    /// `(harness, nativeSessionId)` pairs proven to belong to Ora.
+    owned: HashSet<(String, String)>,
+    /// False when the repository or any binding history was unreadable or incomplete.
+    complete: bool,
+    /// Session ids blocked by bindings under unregistered agent references (any harness).
+    blocked_ids: HashSet<String>,
+}
+
+/// What a registered agent reference is verified to write.
+enum RegisteredHarness {
+    /// The agent's ACP session ids are its native store's session ids in this harness.
+    Maps(&'static str),
+}
+
+/// Registry of verified agent references, keyed by the FULL source-derived canonical id
+/// (`<namespace>/<identifier>`): same-identifier plugins from different sources are different
+/// plugins and must never be attributed by bare name (root ADR D5). Each entry carries the
+/// per-harness premise that the ACP `agent_session_id` equals the native store id — true by
+/// construction for the bundled official adapters, re-verified with real plugins on adapter
+/// upgrades (see the core case). Unregistered references fail the projection closed.
+///
+/// The ADR also allows registering a reference as verified to write no first-batch harness.
+/// No reference has that evidence yet, so none is registered; such an entry is added together
+/// with its verification, and until then the reference is unregistered like any other.
+fn registered_harness(agent_ref: &str) -> Option<RegisteredHarness> {
+    match agent_ref {
+        "official/ora-space.claude" => Some(RegisteredHarness::Maps(
+            ora_session_store::HARNESS_CLAUDE_CODE,
+        )),
+        "official/ora-space.opencode" => {
+            Some(RegisteredHarness::Maps(ora_session_store::HARNESS_OPENCODE))
+        }
+        _ => None,
+    }
+}
+
+/// Checks the resume target the request names and returns it in owned form: the id must be a
+/// non-empty shell-safe token and the harness a known one. A leading `-` is refused because
+/// the CLI would read it as an option rather than a session id.
+fn validate_resume_target(
+    request: &GetNativeResumeCommandRequest,
+) -> Result<(String, String), BackendError> {
+    let id = request.native_session_id.trim();
+    if id.is_empty() {
+        return Err(invalid_request("a native session id is required to resume"));
+    }
+    // Session ids are opaque agent strings. Reject anything that could break out of the
+    // quoting below rather than trusting the store to have produced a safe identifier.
+    if !is_safe_token(id) {
+        return Err(invalid_request(
+            "the native session id contains characters that cannot be placed in a shell command",
+        ));
+    }
+    if resume_cli_command(&request.harness, id).is_none() {
+        return Err(invalid_request(&format!(
+            "unsupported native session harness: {}",
+            request.harness
+        )));
+    }
+    Ok((request.harness.clone(), id.to_owned()))
+}
+
+/// Validates the working directory recorded for a session before it is placed in a command.
+fn resume_directory(cwd: &str) -> Result<String, BackendError> {
+    let cwd = cwd.trim();
+    if cwd.is_empty() {
+        return Err(invalid_request(
+            "the native session records no working directory to resume in",
+        ));
+    }
+    if cwd.chars().any(char::is_control) {
+        return Err(invalid_request(
+            "the native session's working directory contains control characters",
+        ));
+    }
+    Ok(cwd.to_owned())
+}
+
+/// Renders the one-line resume command for `shell`. The id is already a safe token; the
+/// directory is quoted per shell.
+fn render_resume_command(
+    harness: &str,
+    native_session_id: &str,
+    cwd: &str,
+    shell: NativeResumeShell,
+) -> Result<String, BackendError> {
+    let resume = resume_cli_command(harness, native_session_id).ok_or_else(|| {
+        invalid_request(&format!("unsupported native session harness: {harness}"))
+    })?;
+    let command = match shell {
+        // `--` ends option parsing so a directory that happens to start with `-` is still a
+        // path. Backslashes are kept: on POSIX they are ordinary filename characters.
+        NativeResumeShell::Posix => format!("cd -- {} && {resume}", posix_quote(cwd)),
+        // PowerShell accepts forward slashes everywhere, so the command shows one form on
+        // every platform; `-LiteralPath` takes the value verbatim without wildcard expansion.
+        // `-ErrorAction Stop` turns a missing directory into a terminating error, so the agent
+        // never starts in whatever happens to be the current directory (verified on
+        // powershell.exe 5.1: without it the `;` lets the resume command run regardless).
+        NativeResumeShell::PowerShell => format!(
+            "Set-Location -LiteralPath {} -ErrorAction Stop; {resume}",
+            powershell_quote(&cwd.replace('\\', "/"))
+        ),
+    };
+    Ok(command)
+}
+
+/// Builds an invalid-request failure with the public contract's generic code.
+fn invalid_request(context: &str) -> BackendError {
+    BackendError::new(
+        ErrorClassification::InvalidRequest,
+        PublicError::InvalidRequest(EmptyErrorParams {}),
+        context.to_owned(),
+    )
+}
+
+/// Converts one store summary into the list-row contract, stamping the proven origin.
+fn summary_dto(
+    summary: ora_session_store::NativeSessionSummary,
+    origin: &str,
+) -> NativeSessionSummary {
+    NativeSessionSummary {
+        harness: summary.harness,
+        native_session_id: summary.native_session_id,
+        origin: origin.to_owned(),
+        cwd: summary.cwd,
+        title: summary.title,
+        first_prompt: summary.first_prompt,
+        model: summary.model,
+        created_at: summary.created_at,
+        updated_at: summary.updated_at,
+        usage: usage_dto(summary.usage),
+        subagent_count: summary.subagent_count,
+        message_count: summary.message_count,
+        branch_count: summary.branch_count,
+        stats_truncated: summary.stats_truncated,
+    }
+}
+
+/// Converts one transcript page into the contract response.
+fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
+    GetNativeTranscriptResponse {
+        entries: read
+            .transcript
+            .entries
+            .into_iter()
+            .map(|entry| NativeTranscriptEntry {
+                role: entry.role,
+                timestamp: entry.timestamp,
+                model: entry.model,
+                parts: entry.parts.into_iter().map(part_dto).collect(),
+                subagent_of: entry.subagent_of,
+            })
+            .collect(),
+        usage: usage_dto(read.transcript.usage),
+        next_offset: read.next_offset,
+        truncated: read.transcript.truncated,
+    }
+}
+
+/// Converts one transcript part into the contract counterpart.
+fn part_dto(part: ora_session_store::NativePart) -> NativePart {
+    match part {
+        ora_session_store::NativePart::Text { text } => NativePart::Text { text },
+        ora_session_store::NativePart::Thinking { text } => NativePart::Thinking { text },
+        ora_session_store::NativePart::ToolUse { id, name, input } => {
+            NativePart::ToolUse { id, name, input }
+        }
+        ora_session_store::NativePart::ToolResult {
+            tool_use_id,
+            text,
+            is_error,
+        } => NativePart::ToolResult {
+            tool_use_id,
+            text,
+            is_error,
+        },
+        ora_session_store::NativePart::Image { mime_type, data } => {
+            NativePart::Image { mime_type, data }
+        }
+    }
+}
+
+/// Converts usage counters; the two types have the same fields and only differ by crate.
+fn usage_dto(usage: ora_session_store::NativeUsage) -> NativeUsage {
+    NativeUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        reasoning_tokens: usage.reasoning_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        cost_usd: usage.cost_usd,
+    }
+}
+
+/// Maps a store failure onto the closed set of reasons the contract exposes.
+fn unavailable_reason(error: &ora_session_store::SessionStoreError) -> &'static str {
+    use ora_session_store::SessionStoreError;
+    match error {
+        SessionStoreError::UnsupportedLayout { .. } => "unsupported_layout",
+        SessionStoreError::Io { .. }
+        | SessionStoreError::Sqlite { .. }
+        | SessionStoreError::Parse { .. }
+        | SessionStoreError::StoreTooLarge { .. }
+        | SessionStoreError::SnapshotInconsistent { .. } => "read_failed",
+    }
+}
+
+/// Classifies a store failure for the transcript endpoint, which surfaces errors directly.
+fn error_classification(error: &ora_session_store::SessionStoreError) -> ErrorClassification {
+    use ora_session_store::SessionStoreError;
+    match error {
+        SessionStoreError::UnsupportedLayout { .. } => ErrorClassification::NotFound,
+        SessionStoreError::Parse { .. }
+        | SessionStoreError::StoreTooLarge { .. }
+        | SessionStoreError::SnapshotInconsistent { .. } => ErrorClassification::Unprocessable,
+        SessionStoreError::Io { .. } | SessionStoreError::Sqlite { .. } => {
+            ErrorClassification::Internal
+        }
+    }
+}
+
+/// Builds the error for a harness whose store is not present on this machine.
+fn missing_store(harness: &str) -> BackendError {
+    BackendError::new(
+        ErrorClassification::NotFound,
+        PublicError::InternalError(EmptyErrorParams {}),
+        format!("no native session store is installed for {harness}"),
+    )
+}
+
+/// Builds the error for a session the harness's store does not hold.
+fn missing_session(harness: &str, native_session_id: &str) -> BackendError {
+    BackendError::new(
+        ErrorClassification::NotFound,
+        PublicError::InternalError(EmptyErrorParams {}),
+        format!("no native session {native_session_id} in the {harness} store"),
+    )
+}
+
+/// Accepts only identifiers that are safe inside any of the shells we render for. A leading
+/// dash would be parsed as an option by the resuming CLI, so it is refused too.
+fn is_safe_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.starts_with('-')
+        && token.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// Quotes a path for a POSIX shell using single quotes, the only quoting that disables every
+/// expansion. A literal single quote inside the path is closed, escaped and reopened.
+fn posix_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Every character PowerShell's parser accepts as a single quote: ASCII `'` plus the four
+/// typographic single quotes. Each one ends a single-quoted string, so each must be doubled.
+const POWERSHELL_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+
+/// Quotes a path for PowerShell using single quotes, where the only special character is the
+/// single quote itself (in any of its accepted spellings), escaped by doubling it.
+fn powershell_quote(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for character in value.chars() {
+        if POWERSHELL_SINGLE_QUOTES.contains(&character) {
+            quoted.push(character);
+        }
+        quoted.push(character);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, unavailable_reason,
+    };
+    use crate::error::ErrorClassification;
+    use crate::test_backend::backend_paths;
+    use ora_application::SessionRepository;
+    use ora_contracts::{GetNativeResumeCommandRequest, NativeResumeShell};
+    use ora_db::{
+        DatabaseBootstrapper, DatabaseLocation, SqliteSessionRepository, default_migration_catalog,
+    };
+    use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
+    use ora_session_store::SessionStoreError;
+    use pretty_assertions::assert_eq;
+    use std::path::PathBuf;
+
+    /// One composed backend over a temporary data root, with a current-thread runtime for the
+    /// async use cases and a second pool for seeding session rows the way session tests do.
+    struct Fixture {
+        backend: crate::Backend,
+        runtime: tokio::runtime::Runtime,
+        temporary: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let temporary = tempfile::TempDir::new().expect("fixture root");
+            let backend = crate::Backend::open(backend_paths(temporary.path(), temporary.path()))
+                .expect("backend");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            Self {
+                backend,
+                runtime,
+                temporary,
+            }
+        }
+
+        /// A native-session handle whose store discovery reads fixture directories under the
+        /// temporary root while ownership reads the real composed session repository.
+        fn native(&self) -> NativeSessions {
+            let root = self.temporary.path().to_path_buf();
+            self.backend
+                .native_sessions()
+                .with_store_lookup(move |name| match name {
+                    "CLAUDE_CONFIG_DIR" => Some(root.join("claude").into_os_string()),
+                    "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
+                    "PI_CODING_AGENT_SESSION_DIR" => {
+                        Some(root.join("pi-sessions").into_os_string())
+                    }
+                    _ => None,
+                })
+        }
+
+        fn resume(
+            &self,
+            request: GetNativeResumeCommandRequest,
+        ) -> Result<ora_contracts::GetNativeResumeCommandResponse, crate::error::BackendError>
+        {
+            self.runtime.block_on(self.native().resume_command(request))
+        }
+
+        /// Seeds one Ora session row bound to `agent_session_id` under `agent_ref`, with the
+        /// Meta history header the runtime writes at session creation, so the ownership
+        /// projection is complete the way a real session's is.
+        fn seed_session(&self, id: &str, agent_ref: &str, agent_session_id: &str) {
+            self.backend
+                .projects()
+                .create(ora_contracts::CreateProjectRequest {
+                    name: "Native fixture".to_string(),
+                    main_workspace_path: self.temporary.path().to_string_lossy().into_owned(),
+                })
+                .expect("project");
+            let workspace_id = self
+                .backend
+                .workspaces()
+                .list(ora_contracts::ListWorkspacesRequest {})
+                .expect("workspaces")
+                .workspaces
+                .remove(0)
+                .id;
+            self.repository()
+                .create_session(Session::new(
+                    SessionId::new(id),
+                    WorkspaceId::new(workspace_id),
+                    AgentRef::parse(agent_ref).expect("agent identity"),
+                    agent_session_id,
+                    ora_domain::SessionStatus::Stopped,
+                    ora_domain::SessionMcpSelection::Automatic,
+                    AuditFields::new(1, 1, /*is_deleted*/ false),
+                ))
+                .expect("session row");
+            self.write_meta_history(id, agent_ref, agent_session_id);
+        }
+
+        /// Writes the Meta header record for a seeded session.
+        fn write_meta_history(&self, id: &str, agent_ref: &str, agent_session_id: &str) {
+            use ora_history::{HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+            let root = self.temporary.path().join("sessions");
+            let path = ora_history::history_path(&root, id).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let workspace_id = self
+                .backend
+                .workspaces()
+                .list(ora_contracts::ListWorkspacesRequest {})
+                .unwrap()
+                .workspaces
+                .remove(0)
+                .id;
+            let meta = HistoryRecord::Meta(SessionMeta {
+                schema_version: SCHEMA_VERSION,
+                session_id: id.into(),
+                workspace_id,
+                agent_ref: AgentRef::parse(agent_ref).unwrap(),
+                agent_session_id: agent_session_id.into(),
+                cwd: self.temporary.path().into(),
+            });
+            let line = HistoryLine::new("2026-11-20T10:00:00+08:00", 0, meta);
+            std::fs::write(path, format!("{}\n", serde_json::to_string(&line).unwrap())).unwrap();
+        }
+
+        fn repository(&self) -> SqliteSessionRepository {
+            let database = self.temporary.path().join("ora.sqlite3");
+            let pool = DatabaseBootstrapper::system()
+                .bootstrap_repository_pool(
+                    &DatabaseLocation::path(&database),
+                    &default_migration_catalog().expect("catalog"),
+                )
+                .expect("fixture pool");
+            SqliteSessionRepository::new(pool)
+        }
+
+        /// Writes one Claude Code session file whose id and cwd are fixed for assertions.
+        fn write_claude_session(&self, native_session_id: &str, cwd: &str) {
+            let directory = self
+                .temporary
+                .path()
+                .join("claude")
+                .join("projects")
+                .join("p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let line = serde_json::json!({
+                "type": "user", "cwd": cwd, "sessionId": native_session_id,
+                "timestamp": "2026-11-20T08:00:00.000Z",
+                "message": {"role": "user", "content": "hello"}
+            });
+            std::fs::write(
+                directory.join(format!("{native_session_id}.jsonl")),
+                format!("{line}\n"),
+            )
+            .unwrap();
+        }
+
+        /// Writes one OpenCode 2.x session row whose directory is fixed for assertions.
+        fn write_opencode_session(&self, native_session_id: &str, cwd: &str) {
+            let directory = self.temporary.path().join("data").join("opencode");
+            std::fs::create_dir_all(&directory).unwrap();
+            let connection = rusqlite::Connection::open(directory.join("opencode.db")).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                        title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
+                        tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+                        tokens_cache_write INTEGER, cost REAL, model TEXT);
+                     CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                        seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO session_v2 VALUES (?1, NULL, ?2, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)",
+                    rusqlite::params![native_session_id, cwd],
+                )
+                .unwrap();
+        }
+
+        /// Writes one Pi session file (header plus one message) whose cwd is fixed for assertions.
+        fn write_pi_session(&self, native_session_id: &str, cwd: &str) {
+            let directory = self.temporary.path().join("pi-sessions").join("--p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "version": 3, "id": native_session_id,
+                "timestamp": "2026-11-20T08:00:00.000Z", "cwd": cwd
+            });
+            let message = serde_json::json!({
+                "type": "message", "id": "m1", "parentId": null,
+                "timestamp": "2026-11-20T08:00:01.000Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+            });
+            std::fs::write(
+                directory.join(format!(
+                    "2026-11-20T08-00-00-000Z_{native_session_id}.jsonl"
+                )),
+                format!("{header}\n{message}\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    /// A resume request names only the session and shell; the directory comes from the store.
+    fn resume_request(
+        harness: &str,
+        native_session_id: &str,
+        shell: NativeResumeShell,
+    ) -> GetNativeResumeCommandRequest {
+        GetNativeResumeCommandRequest {
+            harness: harness.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            shell,
+        }
+    }
+
+    /// Claude Code resumes with `--resume`; the POSIX form changes directory first with `--`
+    /// so a directory starting with a dash is still a path, and keeps backslashes as the
+    /// ordinary filename characters they are on POSIX.
+    #[test]
+    fn renders_posix_resume_for_claude() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session("3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f", "/home/user/my repo");
+        let response = fixture
+            .resume(resume_request(
+                "claude_code",
+                "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
+        assert_eq!(
+            response.command,
+            "cd -- '/home/user/my repo' && claude --resume 3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f"
+        );
+
+        fixture.write_claude_session("dash-dir", "-weird/dir\\name");
+        let dashed = fixture
+            .resume(resume_request(
+                "claude_code",
+                "dash-dir",
+                NativeResumeShell::Posix,
+            ))
+            .expect("dashed directory");
+        assert_eq!(
+            dashed.command,
+            "cd -- '-weird/dir\\name' && claude --resume dash-dir"
+        );
+    }
+
+    /// OpenCode and Pi resume with `--session`; PowerShell uses `Set-Location -LiteralPath`
+    /// and shows forward slashes. Each harness reads the directory from its own store.
+    #[test]
+    fn renders_powershell_resume_for_opencode_and_pi() {
+        let fixture = Fixture::new();
+        fixture.write_opencode_session("ses_abc123", "C:\\Users\\me\\proj");
+        let opencode = fixture
+            .resume(resume_request(
+                "opencode",
+                "ses_abc123",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("command");
+        assert_eq!(
+            opencode.command,
+            "Set-Location -LiteralPath 'C:/Users/me/proj' -ErrorAction Stop; opencode --session ses_abc123"
+        );
+
+        fixture.write_pi_session(
+            "01a2270e-d805-77e5-9ab7-daa76c9cab00",
+            "D:\\project\\circus",
+        );
+        let pi = fixture
+            .resume(resume_request(
+                "pi",
+                "01a2270e-d805-77e5-9ab7-daa76c9cab00",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("pi command");
+        assert_eq!(
+            pi.command,
+            "Set-Location -LiteralPath 'D:/project/circus' -ErrorAction Stop; pi --session 01a2270e-d805-77e5-9ab7-daa76c9cab00"
+        );
+    }
+
+    /// A single quote in a path is escaped per shell instead of ending the quoted string.
+    #[test]
+    fn escapes_single_quotes_in_paths() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session("id-1", "/tmp/it's");
+        let posix = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
+        assert_eq!(
+            posix.command,
+            "cd -- '/tmp/it'\\''s' && claude --resume id-1"
+        );
+        let powershell = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("command");
+        assert_eq!(
+            powershell.command,
+            "Set-Location -LiteralPath '/tmp/it''s' -ErrorAction Stop; claude --resume id-1"
+        );
+    }
+
+    /// PowerShell ends a single-quoted string at any of its four typographic single quotes as
+    /// well as at `'`. Each must be doubled, or a directory recorded by the agent could close
+    /// the string and run the rest of its name as a command; a plain `Bob’s project` must
+    /// survive too. Spellings verified against powershell.exe.
+    #[test]
+    fn doubles_every_powershell_single_quote() {
+        let fixture = Fixture::new();
+        let injected = "C:/work/x’; Write-Output INJECTED; ’";
+        fixture.write_claude_session("id-1", injected);
+        let powershell = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("command");
+        assert_eq!(
+            powershell.command,
+            "Set-Location -LiteralPath 'C:/work/x’’; Write-Output INJECTED; ’’' -ErrorAction Stop; claude --resume id-1"
+        );
+        // POSIX shells know only the ASCII quote: the path is one literal single-quoted word.
+        let posix = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
+        assert_eq!(
+            posix.command,
+            "cd -- 'C:/work/x’; Write-Output INJECTED; ’' && claude --resume id-1"
+        );
+
+        fixture.write_claude_session("id-2", "C:/work/Bob’s project");
+        let benign = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-2",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("command");
+        assert_eq!(
+            benign.command,
+            "Set-Location -LiteralPath 'C:/work/Bob’’s project' -ErrorAction Stop; claude --resume id-2"
+        );
+
+        for quote in ['\u{2018}', '\u{201A}', '\u{201B}'] {
+            assert_eq!(
+                super::powershell_quote(&format!("a{quote}b")),
+                format!("'a{quote}{quote}b'")
+            );
+        }
+    }
+
+    /// A session id carrying shell metacharacters, a leading dash, or an unknown harness is
+    /// rejected before any store is read.
+    #[test]
+    fn rejects_unsafe_session_ids_and_unknown_harnesses() {
+        let fixture = Fixture::new();
+        for id in [
+            "abc; rm -rf /",
+            "--dangerously-skip-permissions",
+            "-",
+            "it's",
+        ] {
+            let error = fixture
+                .resume(resume_request("claude_code", id, NativeResumeShell::Posix))
+                .expect_err("must reject");
+            assert_eq!(
+                error.classification(),
+                ErrorClassification::InvalidRequest,
+                "{id}"
+            );
+        }
+        assert!(!is_safe_token("a b") && !is_safe_token("$(x)") && is_safe_token("a.b_c-1"));
+
+        let unknown = fixture
+            .resume(resume_request(
+                "unknown_agent",
+                "id-1",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("must reject unknown harness");
+        assert_eq!(
+            unknown.classification(),
+            ErrorClassification::InvalidRequest
+        );
+    }
+
+    /// An empty id is an invalid request; a session whose record carries no usable directory
+    /// (empty, or containing control characters) is refused rather than rendered into a
+    /// command that a newline or bell could break.
+    #[test]
+    fn rejects_empty_ids_and_unusable_directories() {
+        let fixture = Fixture::new();
+        let error = fixture
+            .resume(resume_request("opencode", "  ", NativeResumeShell::Posix))
+            .expect_err("must reject");
+        assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+
+        fixture.write_claude_session("no-cwd", "");
+        fixture.write_claude_session("bell-cwd", "D:/work\u{7}");
+        fixture.write_claude_session("newline-cwd", "D:/work\nrm -rf /");
+        for id in ["no-cwd", "bell-cwd", "newline-cwd"] {
+            for shell in [NativeResumeShell::Posix, NativeResumeShell::PowerShell] {
+                let error = fixture
+                    .resume(resume_request("claude_code", id, shell))
+                    .expect_err("must refuse the directory");
+                assert_eq!(
+                    error.classification(),
+                    ErrorClassification::InvalidRequest,
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    /// A session the harness's store does not hold, or a harness whose store is not
+    /// installed, is reported as not found instead of rendering a command from request data.
+    #[test]
+    fn rejects_sessions_missing_from_the_store() {
+        let fixture = Fixture::new();
+        let missing = fixture
+            .resume(resume_request(
+                "claude_code",
+                "absent",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("no Claude store yet");
+        assert_eq!(missing.classification(), ErrorClassification::NotFound);
+
+        fixture.write_claude_session("present", "/tmp");
+        let present = fixture
+            .resume(resume_request(
+                "claude_code",
+                "present",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
+        assert_eq!(present.command, "cd -- '/tmp' && claude --resume present");
+        let other_id = fixture
+            .resume(resume_request(
+                "claude_code",
+                "absent",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("store holds no such session");
+        assert_eq!(other_id.classification(), ErrorClassification::NotFound);
+        let other_harness = fixture
+            .resume(resume_request("pi", "present", NativeResumeShell::Posix))
+            .expect_err("no Pi store");
+        assert_eq!(
+            other_harness.classification(),
+            ErrorClassification::NotFound
+        );
+    }
+
+    /// Every store error maps onto a reason the contract can express.
+    #[test]
+    fn maps_store_errors_to_unavailable_reasons() {
+        let unsupported = SessionStoreError::UnsupportedLayout {
+            path: PathBuf::from("/x"),
+        };
+        assert_eq!(unavailable_reason(&unsupported), "unsupported_layout");
+        let io = SessionStoreError::Io {
+            path: PathBuf::from("/x"),
+            source: std::io::Error::other("boom"),
+        };
+        assert_eq!(unavailable_reason(&io), "read_failed");
+        let too_large = SessionStoreError::StoreTooLarge {
+            path: PathBuf::from("/x"),
+            limit_bytes: 1,
+        };
+        assert_eq!(unavailable_reason(&too_large), "read_failed");
+    }
+
+    /// A transcript page request above the hard cap is rejected before any store read.
+    #[test]
+    fn rejects_transcript_pages_above_the_hard_cap() {
+        let fixture = Fixture::new();
+        let error =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "id-1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 501,
+                    },
+                ))
+                .expect_err("must reject");
+        assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+    }
+
+    /// The registry keys on the full source-derived agent_ref: a same-identifier plugin from
+    /// another source is unregistered, and so is codex, which has no verification evidence
+    /// that it writes none of the first-batch stores.
+    #[test]
+    fn registry_keys_on_full_agent_refs() {
+        assert!(matches!(
+            registered_harness("official/ora-space.claude"),
+            Some(RegisteredHarness::Maps("claude_code"))
+        ));
+        assert!(matches!(
+            registered_harness("official/ora-space.opencode"),
+            Some(RegisteredHarness::Maps("opencode"))
+        ));
+        // Bare names, other sources and unverified agents never match by identifier alone.
+        assert!(registered_harness("official/ora-space.codex").is_none());
+        assert!(registered_harness("ora-space.claude").is_none());
+        assert!(registered_harness("other/ora-space.claude").is_none());
+        assert!(registered_harness("official/ora-space.pi").is_none());
+    }
+    /// A native session proven by the current binding is marked Ora and never resumable, while
+    /// an external session in the same store stays resumable. Directory shape is irrelevant:
+    /// the external session sits inside an Ora-looking worktree path and must stay external.
+    #[test]
+    fn ora_owned_sessions_are_marked_and_never_resumable() {
+        let fixture = Fixture::new();
+        let owned_id = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
+        let external_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_claude_session(owned_id, "D:/plain/project");
+        fixture.write_claude_session(external_id, "C:/Users/u/.ora/worktrees/dadb0e76");
+        fixture.seed_session("session-1", "official/ora-space.claude", owned_id);
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list");
+        let owned = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == owned_id)
+            .expect("owned row");
+        assert_eq!(owned.origin, "ora");
+        let external = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == external_id)
+            .expect("external row");
+        assert_eq!(external.origin, "external");
+
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: owned_id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("Ora-owned session must not be resumable");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::InvalidRequest
+        );
+
+        let allowed = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: external_id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect("external session stays resumable");
+        assert!(allowed.command.contains(external_id));
+    }
+
+    /// A binding id that was rotated away is still an Ora ownership fact: the history segment
+    /// keeps the old native session marked and unresumable after the current binding moved on.
+    #[test]
+    fn rotated_binding_ids_still_mark_ora_sessions() {
+        use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+        let fixture = Fixture::new();
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        fixture.write_claude_session(old_id, "D:/plain/project");
+        fixture.seed_session("session-1", "official/ora-space.claude", current_id);
+
+        // The history records the original binding and the switch that rotated it away.
+        let root = fixture.temporary.path().join("sessions");
+        let path = ora_history::history_path(&root, "session-1").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
+        let records = [
+            HistoryRecord::Meta(SessionMeta {
+                schema_version: SCHEMA_VERSION,
+                session_id: "session-1".into(),
+                workspace_id: fixture
+                    .backend
+                    .workspaces()
+                    .list(ora_contracts::ListWorkspacesRequest {})
+                    .unwrap()
+                    .workspaces
+                    .remove(0)
+                    .id,
+                agent_ref: agent.clone(),
+                agent_session_id: old_id.into(),
+                cwd: fixture.temporary.path().into(),
+            }),
+            HistoryRecord::AgentSwitched(AgentSwitch {
+                from: agent.clone(),
+                to: agent,
+                agent_session_id: current_id.into(),
+            }),
+        ];
+        let mut bytes = String::new();
+        for (seq, record) in records.into_iter().enumerate() {
+            let line = HistoryLine::new("2026-11-20T10:00:00+08:00", seq as u32, record);
+            bytes.push_str(&serde_json::to_string(&line).unwrap());
+            bytes.push('\n');
+        }
+        std::fs::write(path, bytes).unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list");
+        let old = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == old_id)
+            .expect("rotated row");
+        assert_eq!(old.origin, "ora");
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: old_id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("rotated Ora session must not be resumable");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::InvalidRequest
+        );
+    }
+
+    /// When the ownership projection cannot be read, resume generation fails closed instead of
+    /// risking a double write; the list itself still renders.
+    #[test]
+    fn unverifiable_ownership_refuses_resume() {
+        let fixture = Fixture::new();
+        let id = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
+        fixture.write_claude_session(id, "D:/plain/project");
+        // Break the session store so the ownership projection fails: drop the sessions table
+        // through an independent connection, the way a corrupted database would fail reads.
+        let database = fixture.temporary.path().join("ora.sqlite3");
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch("DROP TABLE sessions;")
+            .unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        assert_eq!(response.sessions.len(), 1);
+        assert_eq!(response.sessions[0].origin, "unknown");
+
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("must fail closed");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::HostUnavailable
+        );
+    }
+
+    /// A binding under an unregistered agent_ref (same identifier, different source) blocks
+    /// exactly the native sessions whose id equals its agent_session_id; other sessions in the
+    /// same store stay external and resumable (scoped fail-closed, root ADR D5).
+    #[test]
+    fn unregistered_agent_ref_blocks_only_matching_ids() {
+        let fixture = Fixture::new();
+        let blocked_id = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
+        let free_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_claude_session(blocked_id, "D:/plain/project");
+        fixture.write_claude_session(free_id, "D:/plain/project");
+        fixture.seed_session("session-1", "other/ora-space.claude", blocked_id);
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        let blocked = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == blocked_id)
+            .expect("blocked row");
+        assert_eq!(blocked.origin, "unknown");
+        let free = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == free_id)
+            .expect("free row");
+        assert_eq!(free.origin, "external");
+
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: blocked_id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("id matching an unregistered binding must fail closed");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::HostUnavailable
+        );
+
+        let allowed = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: free_id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect("unmatched sessions stay resumable");
+        assert!(allowed.command.contains(free_id));
+    }
+
+    /// An old binding that only exists past the 8 MiB history truncation point is unknown, not
+    /// external: the truncated projection fails closed and the rotated native session is neither
+    /// marked external nor resumable.
+    #[test]
+    fn truncated_history_fails_the_projection_closed() {
+        use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+        let fixture = Fixture::new();
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        fixture.write_claude_session(old_id, "D:/plain/project");
+        fixture.seed_session("session-1", "official/ora-space.claude", current_id);
+
+        // Rebuild the history past the 8 MiB cap: Meta, then enough rotations to push the
+        // switch back to old_id beyond the truncation point.
+        let root = fixture.temporary.path().join("sessions");
+        let path = ora_history::history_path(&root, "session-1").unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
+        let workspace_id = fixture
+            .backend
+            .workspaces()
+            .list(ora_contracts::ListWorkspacesRequest {})
+            .unwrap()
+            .workspaces
+            .remove(0)
+            .id;
+        let mut bytes = String::new();
+        let meta = HistoryRecord::Meta(SessionMeta {
+            schema_version: SCHEMA_VERSION,
+            session_id: "session-1".into(),
+            workspace_id,
+            agent_ref: agent.clone(),
+            agent_session_id: "start-id".into(),
+            cwd: fixture.temporary.path().into(),
+        });
+        bytes.push_str(
+            &serde_json::to_string(&HistoryLine::new("2026-11-20T10:00:00+08:00", 0, meta))
+                .unwrap(),
+        );
+        bytes.push('\n');
+        let mut seq = 1u32;
+        // Each padded rotation is ~300 bytes; 40000 of them exceed the 8 MiB read cap.
+        for index in 0..40_000 {
+            let switch = HistoryRecord::AgentSwitched(AgentSwitch {
+                from: agent.clone(),
+                to: agent.clone(),
+                agent_session_id: format!("pad-{index:0>200}"),
+            });
+            bytes.push_str(
+                &serde_json::to_string(&HistoryLine::new("2026-11-20T10:00:00+08:00", seq, switch))
+                    .unwrap(),
+            );
+            bytes.push('\n');
+            seq += 1;
+        }
+        let final_switch = HistoryRecord::AgentSwitched(AgentSwitch {
+            from: agent.clone(),
+            to: agent,
+            agent_session_id: old_id.into(),
+        });
+        bytes.push_str(
+            &serde_json::to_string(&HistoryLine::new(
+                "2026-11-20T10:00:00+08:00",
+                seq,
+                final_switch,
+            ))
+            .unwrap(),
+        );
+        bytes.push('\n');
+        assert!(bytes.len() > 8 * 1024 * 1024);
+        std::fs::write(path, bytes).unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        let old = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == old_id)
+            .expect("rotated row");
+        assert_eq!(old.origin, "unknown");
+
+        let refused = fixture
+            .resume(GetNativeResumeCommandRequest {
+                harness: "claude_code".to_owned(),
+                native_session_id: old_id.to_owned(),
+                shell: NativeResumeShell::Posix,
+            })
+            .expect_err("truncated history must fail closed");
+        assert_eq!(
+            refused.classification(),
+            ErrorClassification::HostUnavailable
+        );
+    }
+
+    /// A rebound Ora session whose history file was truncated to zero bytes has lost the only
+    /// record of its old binding. An empty file is not a readable history (the runtime writes
+    /// Meta before persisting the session row, so no healthy session has one): the projection
+    /// fails closed, the rotated native session is `unknown` rather than `external`, and no
+    /// resume command is rendered while the current binding still marks its own session `ora`.
+    #[test]
+    fn empty_history_fails_the_projection_closed() {
+        use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+        let fixture = Fixture::new();
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        let outsider_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_claude_session(old_id, "D:/plain/project");
+        fixture.write_claude_session(current_id, "D:/plain/project");
+        fixture.write_claude_session(outsider_id, "C:/Users/u/scratch");
+        fixture.seed_session("session-1", "official/ora-space.claude", current_id);
+
+        // The history once recorded the original binding and its rotation, then was truncated.
+        let root = fixture.temporary.path().join("sessions");
+        let path = ora_history::history_path(&root, "session-1").unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
+        let workspace_id = fixture
+            .backend
+            .workspaces()
+            .list(ora_contracts::ListWorkspacesRequest {})
+            .unwrap()
+            .workspaces
+            .remove(0)
+            .id;
+        let records = [
+            HistoryRecord::Meta(SessionMeta {
+                schema_version: SCHEMA_VERSION,
+                session_id: "session-1".into(),
+                workspace_id,
+                agent_ref: agent.clone(),
+                agent_session_id: old_id.into(),
+                cwd: fixture.temporary.path().into(),
+            }),
+            HistoryRecord::AgentSwitched(AgentSwitch {
+                from: agent.clone(),
+                to: agent,
+                agent_session_id: current_id.into(),
+            }),
+        ];
+        let mut bytes = Vec::new();
+        for (seq, record) in records.into_iter().enumerate() {
+            let line = HistoryLine::new("2026-11-20T10:00:00+08:00", seq as u32, record);
+            serde_json::to_writer(&mut bytes, &line).unwrap();
+            bytes.push(b'\n');
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let before = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .unwrap();
+        assert_eq!(
+            before
+                .sessions
+                .iter()
+                .find(|session| session.native_session_id == old_id)
+                .unwrap()
+                .origin,
+            "ora"
+        );
+        std::fs::write(&path, []).unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        let origin = |id: &str| {
+            response
+                .sessions
+                .iter()
+                .find(|session| session.native_session_id == id)
+                .unwrap_or_else(|| panic!("row for {id}"))
+                .origin
+                .as_str()
+        };
+        // The current binding still comes from the row; everything else is unknown.
+        assert_eq!(origin(current_id), "ora");
+        assert_eq!(origin(old_id), "unknown");
+        assert_eq!(origin(outsider_id), "unknown");
+
+        for id in [old_id, outsider_id] {
+            let refused = fixture
+                .resume(GetNativeResumeCommandRequest {
+                    harness: "claude_code".to_owned(),
+                    native_session_id: id.to_owned(),
+                    shell: NativeResumeShell::Posix,
+                })
+                .expect_err("an empty binding history must fail closed");
+            assert_eq!(
+                refused.classification(),
+                ErrorClassification::HostUnavailable
+            );
+        }
+    }
+}

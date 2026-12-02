@@ -1,0 +1,127 @@
+# Native Sessions
+
+English | [中文](native-sessions.zh.md)
+
+Ora can show conversations that Claude Code, OpenCode, and Pi Agent stored on this machine,
+including ones that were never started from Ora. The view is read-only: Ora never writes to an
+agent's files, never starts an agent process to read them, and does not adopt a native session
+as an Ora session. From a native session the user can read the formatted transcript and copy
+the command that resumes it in its own agent's CLI — unless Ora created that session itself
+(see below).
+
+The first batch covers the three agents verified on real machines. CodeAgentCLI is not included
+yet: its storage layout and resume command still need verification on a machine with the CLI
+installed, after which it joins through the same open contract without frontend changes.
+
+This is distinct from [Session history](session-history.md), which covers Ora's own recorded
+conversations. Native sessions are identified by `(harness, nativeSessionId)` where `harness`
+is an open stable identifier (`"claude_code"`, `"opencode"`, `"pi"`, and future harnesses),
+paired with dynamic descriptors so adding new agents requires no frontend enum changes.
+
+## Where the data comes from
+
+Each agent owns its store. Ora resolves the same locations the agent's CLI uses:
+
+| Agent       | Location                                                                                                 | Format                                                                                     |
+| ----------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Claude Code | `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`               | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<id>.jsonl` directory |
+| OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`     |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root |
+
+A store is discovered on every request rather than cached, so an agent installed while Desktop
+is running appears without a restart. The list response returns `harnesses[]` descriptors with
+each agent's display name, returned session count, availability status (`available`,
+`not_installed`, `unsupported_layout`, `read_failed`), and a `truncated` flag, so the filter
+menu stays dynamic and never crowds the header as more agents are added.
+
+## Reading without disturbing the agent
+
+- **Claude Code and Pi Agent JSONL** are read line by line; a trailing line without a newline
+  is an in-flight write and is skipped until complete.
+- **OpenCode SQLite** is opened with `immutable=1`, taking no locks and creating no `-shm`
+  sidecar; when a non-empty WAL is present, the database and WAL are copied to a private
+  snapshot directory for the duration of the read.
+
+## Sessions Ora created itself
+
+Desktop starts Claude Code and OpenCode without isolating their data directories, so native
+sessions created inside Ora sessions land in the same stores as terminal sessions. The browser
+tells them apart using Ora's binding facts — each Ora session's current binding plus its
+binding history segments, including ids that were rotated away — matched against the native
+session id for the same harness. Directory shape is never used as evidence.
+
+- Ora-created sessions stay in the list with an **Ora** badge; they are not hidden.
+- They get **no resume command**: the backend refuses to render one, and the reader shows a
+  hint to continue in the corresponding Ora session instead. Resuming such a session from a
+  terminal would double-write it against Ora.
+- Ownership is keyed by the **full source-derived agent reference** (`official/ora-space.claude`,
+  `official/ora-space.opencode`); same-identifier plugins from other sources are different
+  plugins and never match. When the binding history cannot be fully read (missing, empty,
+  corrupted, or truncated at its 8 MiB cap), unmatched sessions are marked **ownership unverified**
+  (`origin: "unknown"`, never "external") and every resume command is refused. A binding under
+  an unregistered agent blocks only the sessions whose id equals that binding's session id;
+  other sessions stay resumable.
+
+## Hard limits
+
+Browsing local history is bounded; exceeding a limit degrades explicitly instead of reading
+without bound:
+
+| Resource                          | Limit                          | Degradation                                                            |
+| --------------------------------- | ------------------------------ | ---------------------------------------------------------------------- |
+| List rows per harness             | 2000, newest activity first    | Older rows dropped; descriptor `truncated: true`; sidebar notice       |
+| List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head, last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
+| Total list scan per harness query | 256 MiB, newest files first    | Remaining files dropped; descriptor `truncated: true`; sidebar notice  |
+| Bytes read per JSONL transcript   | 64 MiB tail window             | Window starts at the first complete line; response `truncated: true`; reader notice |
+| SQLite snapshot copy (main + WAL) | 256 MiB combined               | Nothing copied or opened; harness status `read_failed`                 |
+| Transcript entries per page       | 500 (default 200)              | Larger requests rejected                                               |
+
+The full history always remains with the owning agent; use its own CLI to read beyond these
+limits.
+
+## Presentation and formatting
+
+- **Two-pane layout**: entering Local Sessions replaces the workspace tree in the resizable
+  left sidebar with a virtualized, time-grouped session list (search, multi-select Agent
+  filter, project filter, and a toggle for zero-message empty sessions), leaving the main pane
+  full-width for reading.
+- **Readable transcripts**: user prompts and assistant replies render with Ora's
+  `MarkdownDocument` (GFM + Shiki highlighting). Agent-injected XML context blocks
+  (`<available_skills>`, `<system-reminder>`, etc.) collapse into an expandable chip above the
+  prompt. Consecutive thinking and paired tool calls group into a collapsible activity timeline
+  with colored line diffs for file edits and terminal styling for shell commands. Only images
+  embedded in the session record render (with click-to-preview); any other image source shows
+  a placeholder and is never requested, because the main WebView has no CSP.
+
+## Resuming in the agent
+
+For sessions Ora did not create, the resume command is rendered by the backend with
+shell-specific quoting: `claude --resume <id>`, `opencode --session <id>`, or
+`pi --session <id>`, preceded by a change to the session's working directory. The header action
+copies the host OS shell command in one click, with a dropdown to inspect the full command or
+switch between PowerShell and POSIX shells.
+
+The request names only the session and the shell. The working directory is read from the
+agent's own record for that session, never taken from the caller, and is refused when it is
+empty or contains control characters. Session ids that are not plain tokens (anything a shell
+or the agent's CLI could read as syntax, including a leading `-`) are refused too. The POSIX
+form is `cd -- '<dir>' && …` (the `--` keeps a directory that starts with `-` a path;
+backslashes are kept as the filename characters they are on POSIX); the PowerShell form is
+`Set-Location -LiteralPath '<dir>' -ErrorAction Stop; …` with every single quote PowerShell
+recognizes — `'` and the typographic `‘ ’ ‚ ‛` — doubled, so a directory such as `Bob’s project`
+reproduces exactly and nothing in a name can end the quoted string. `-ErrorAction Stop` makes a
+moved or deleted directory a terminating error, so the agent command after it never runs in
+whatever directory the shell happens to be in.
+
+The sidebar refresh re-reads the list, the open transcript and its resume command together,
+because agent files change outside Ora's event stream.
+
+## Scope
+
+Read-only. Ora does not delete, rename, or modify native sessions, does not continue one
+inside Ora, and does not carry a native session over to another agent.
+
+Implementation: [`ora-session-store`](../../crates/session-store/README.md) reads the stores;
+`crates/backend/src/native_session.rs` maps them onto `crates/contracts/src/native_session.rs`
+and proves ownership from the session repository; the `native-sessions` feature in
+`packages/app-shell` renders the sidebar list and reader.

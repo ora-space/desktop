@@ -9,6 +9,7 @@ export * from "./dto/file-system.ts";
 export * from "./dto/git.ts";
 export * from "./dto/marketplace-sync.ts";
 export * from "./dto/mcp-health.ts";
+export * from "./dto/native-session.ts";
 export * from "./dto/plugin-log-level.ts";
 export * from "./dto/plugin-origin.ts";
 export * from "./dto/plugin.ts";

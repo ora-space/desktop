@@ -32,6 +32,7 @@ members = [
     "crates/pty",
     "crates/runtime-settings",
     "crates/scheduler",
+    "crates/session-store",
     "crates/skill-package",
     "crates/surface",
     "crates/test-support",
@@ -70,6 +71,7 @@ default-members = [
     "crates/process",
     "crates/pty",
     "crates/scheduler",
+    "crates/session-store",
     "crates/skill-package",
     "crates/surface",
     "crates/test-support",
@@ -122,6 +124,7 @@ ora-process = { path = "crates/process" }
 ora-pty = { path = "crates/pty" }
 ora-runtime-settings = { path = "crates/runtime-settings" }
 ora-scheduler = { path = "crates/scheduler" }
+ora-session-store = { path = "crates/session-store" }
 ora-skill-package = { path = "crates/skill-package" }
 ora-surface = { path = "crates/surface" }
 ora-test-support = { path = "crates/test-support" }

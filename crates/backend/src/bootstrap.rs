@@ -3,6 +3,7 @@ use crate::agent_runtime::{AgentRuntime, AgentRuntimeSetup, open_agent_runtime};
 use crate::app_event::AppEventHub;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
+use crate::native_session::NativeSessions;
 use crate::plugin::{PluginApi, Plugins};
 use crate::project::ProjectApi;
 use crate::scheduled_task::{ScheduledTaskApi, ScheduledTaskSetup};
@@ -20,7 +21,7 @@ use crate::workspace::WorkspaceApi;
 use ora_application::ApplicationError;
 use ora_db::{
     BootstrappedDatabase, DatabaseBootstrapper, DatabaseLocation, DatabaseOrigin,
-    default_migration_catalog,
+    SqliteSessionRepository, default_migration_catalog,
 };
 use ora_scheduler::Scheduler;
 use std::fs;
@@ -89,6 +90,7 @@ pub struct Backend {
     workspace: WorkspaceApi,
     settings: Arc<Settings>,
     session: Arc<Sessions>,
+    native_sessions: NativeSessions,
     agent_runtime: AgentRuntime,
     plugin: Plugins,
     skill: Arc<SkillApi>,
@@ -290,6 +292,13 @@ impl Backend {
             app_events.publisher(),
         ));
 
+        // Native-session ownership reads the same session rows and binding histories the
+        // session domain owns; the handle stays read-only over both.
+        let native_sessions = NativeSessions::new(
+            SqliteSessionRepository::new(pool.clone()),
+            sessions_root.clone(),
+        );
+
         let task = Arc::new(TaskApi::new(TaskSetup {
             pool: pool.clone(),
             worktree_root: worktree_root.clone(),
@@ -329,6 +338,7 @@ impl Backend {
             ),
             settings,
             session,
+            native_sessions,
             plugin: Plugins::new(
                 plugin,
                 agent_runtime.clone(),
@@ -407,6 +417,12 @@ impl Backend {
     /// Shares session use cases without exposing actor or workflow synchronization internals.
     pub fn sessions(&self) -> Arc<Sessions> {
         self.session.clone()
+    }
+
+    /// Shares read-only views of agent-native sessions, including Ora-ownership identification
+    /// backed by the shared session repository and binding histories.
+    pub fn native_sessions(&self) -> NativeSessions {
+        self.native_sessions.clone()
     }
 
     /// Shares the application invalidation source without giving consumers its publisher.

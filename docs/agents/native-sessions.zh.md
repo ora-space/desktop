@@ -1,0 +1,68 @@
+# 本地会话
+
+[English](native-sessions.md) | 中文
+
+Ora 可以集中展示 Claude Code、OpenCode 与 Pi Agent 在本机留下的全部对话，包括从未在 Ora 里启动过的。这个视图保持只读：Ora 不写入 Agent 的文件，不为读取而启动 Agent 进程，也不把原生会话收编为 Ora 会话。用户可以格式化阅读完整对话，并一键复制在原 Agent CLI 里继续对话的命令——由 Ora 自己创建的会话除外（见下文）。
+
+首批只纳入已在真机验证过的三个 Agent。CodeAgentCLI 暂未纳入：其存储布局与恢复命令还需在装有该 CLI 的机器上核实，核实后按同一开放契约加入，前端无需改动。
+
+它与[会话历史](session-history.zh.md)不同：后者是 Ora 自己记录的对话。原生会话以 `(harness, nativeSessionId)` 标识；其中 `harness` 采用开放稳定字符串 ID（`"claude_code"`、`"opencode"`、`"pi"` 及未来的 `"codex"` 等），并由后端返回动态描述符清单，新增 Agent 时前端筛选器无需硬编码改动。
+
+## 数据从哪里来
+
+每个 Agent 拥有自己的存储，Ora 按与各自 CLI 一致的优先级解析：
+
+| Agent       | 位置                                                                                                     | 格式                                                                             |
+| ----------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录 |
+| OpenCode    | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message` |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数 |
+
+存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、本次返回的会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`，以及截断标记 `truncated`），供侧栏下拉筛选器动态渲染。
+
+## 不打扰 Agent 的读取方式
+
+- **Claude Code 与 Pi Agent JSONL** 逐行读取，跳过末尾尚未写完的半行。
+- **OpenCode SQLite** 以 `immutable=1` 打开，不取锁、不生成 `-shm`；存在非空 WAL 时将库与 WAL 拷贝到私有快照目录读取，读完即删。
+
+## Ora 自己创建的会话
+
+Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，Ora 会话里创建的原生会话与终端会话写进同一存储。浏览器用 Ora 的绑定事实区分两者：每个 Ora 会话的当前绑定加上绑定历史段（含轮换后被替换的旧 id），按同一 harness 与原生会话 id 匹配；绝不以工作目录形状作为归属依据。
+
+- Ora 创建的会话保留在列表中并显示 **Ora** 徽章，不隐藏。
+- 它们**没有恢复命令**：后端拒绝为其生成，阅读器改为提示到对应 Ora 会话中继续。在终端里恢复这类会话会与 Ora 双写同一会话。
+- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史无法完整读取（缺失、为空、损坏或达到 8 MiB 上限截断）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
+
+## 资源硬上限
+
+浏览本机历史有界；超限按声明的方式显式降级，而不是无界读取：
+
+| 资源                     | 上限                    | 降级方式                                             |
+| ------------------------ | ----------------------- | ---------------------------------------------------- |
+| 单 harness 列表条数      | 2000 条，按最近活动倒序 | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示     |
+| 单个 JSONL 文件的列表元数据扫描 | 8 MiB（头尾各 4 MiB 窗口） | 身份取头窗口、最近活动取尾窗口；计数与用量为下界（`statsTruncated`，显示「至少」） |
+| 单 harness 单次列表总扫描 | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示 |
+| 单个 JSONL 转录读取字节  | 64 MiB 末尾窗口         | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示 |
+| SQLite 快照复制（主库+WAL） | 合计 256 MiB         | 不复制、不打开；该 harness 状态 `read_failed`        |
+| 单页转录条数             | 500 条（默认 200）      | 超限请求直接拒绝                                     |
+
+完整历史始终归外部 Agent 所有；超出上限的部分请用其原生 CLI 查阅。
+
+## 界面与格式化呈现
+
+- **两栏布局**：进入「本地会话」后，可拖拽宽度的左侧边栏直接切换为虚拟滚动的本地会话列表（按今天 / 昨天 / 近 7 天 / 更早分组，支持搜索、Agent 多选筛选、项目筛选及默认隐藏 0 消息空会话），右侧全宽用于阅读对话。
+- **对齐主聊天页的阅读体验**：用户提问与助手正文均走 `MarkdownDocument`（GFM + Shiki 高亮）；自动折叠 OpenCode/Claude 等注入在用户消息前的 XML 上下文块（如 `<available_skills>`、`<system-reminder>`）；连续的思考与已配对的工具调用归并为折叠式活动时间线，文件编辑工具直接渲染彩色行级 Diff，终端命令用命令块展示。图片只渲染会话记录内嵌的数据（可点击预览）；其他来源一律显示占位、不发起请求（主 WebView 未配置 CSP）。
+
+## 在原 Agent 里继续
+
+对非 Ora 创建的会话，继续会话命令由后端按目标 Shell 转义组装：`claude --resume <id>`、`opencode --session <id>` 或 `pi --session <id>`，前置工作目录切换。顶栏主按钮一键复制当前系统 Shell 命令，旁侧下拉可预览完整命令并在 PowerShell 与 Bash/Zsh 间切换。
+
+请求只带会话与目标 Shell。工作目录由后端从该 Agent 对这条会话的原生记录中读取，绝不取自调用方；目录为空或含控制字符时拒绝生成。会话 id 必须是纯标识 token（任何可能被 Shell 或 Agent CLI 当作语法的字符都不行，包括开头的 `-`）。POSIX 形式为 `cd -- '<dir>' && …`（`--` 保证以 `-` 开头的目录仍是路径；反斜杠按 POSIX 文件名原样保留）；PowerShell 形式为 `Set-Location -LiteralPath '<dir>' -ErrorAction Stop; …`，并把 PowerShell 识别为单引号的全部字符——`'` 与弯引号 `‘ ’ ‚ ‛`——逐一翻倍，因此 `Bob’s project` 这样的目录能原样还原，名字里的任何字符都无法结束引号串。`-ErrorAction Stop` 让目录被移走或删除时成为终止错误，后面的 Agent 命令不会在 Shell 当前目录里照常启动。
+
+侧栏的刷新会一并重读列表、当前打开的转录及其恢复命令，因为 Agent 文件在 Ora 的事件流之外变化。
+
+## 范围
+
+只读。Ora 不删除、重命名或修改原生会话，不在 Ora 内部接续，也不做跨 Agent 接续转换。
+
+实现：[`ora-session-store`](../../crates/session-store/README.md) 读取存储；`crates/backend/src/native_session.rs` 映射至 `crates/contracts/src/native_session.rs` 并从会话仓库证明归属；`packages/app-shell` 的 `native-sessions` 功能提供侧栏列表与详情阅读器。
