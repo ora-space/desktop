@@ -43,8 +43,9 @@ impl UntouchedConnection {
     /// Opens the database with `immutable=1`: no locking, no shared-memory file.
     ///
     /// A zero-byte file means the agent created the database but has not written its schema
-    /// yet; SQLite cannot open that as a database, so it is reported as an unsupported layout
-    /// and the caller shows no sessions instead of an error.
+    /// yet, and a file that is not a SQLite database at all is a layout this crate does not
+    /// know; both are reported as an unsupported layout so the caller shows the reason
+    /// instead of an empty list or a read failure (root ADR D3).
     fn open_immutable(path: &Path, file_len: u64) -> Result<Connection, SessionStoreError> {
         if file_len == 0 {
             return Err(SessionStoreError::UnsupportedLayout {
@@ -66,9 +67,12 @@ impl UntouchedConnection {
             .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| {
                 row.get::<_, i64>(0)
             })
-            .map_err(|source| SessionStoreError::Sqlite {
-                path: path.to_path_buf(),
-                source,
+            .map_err(|source| match unsupported_layout_error(path, &source) {
+                Some(error) => error,
+                None => SessionStoreError::Sqlite {
+                    path: path.to_path_buf(),
+                    source,
+                },
             })?;
         Ok(connection)
     }
@@ -150,6 +154,20 @@ impl UntouchedConnection {
         operation: impl FnOnce(&Connection) -> Result<T, SessionStoreError>,
     ) -> Result<T, SessionStoreError> {
         operation(&self.connection)
+    }
+}
+
+/// Maps SQLite's `SQLITE_NOTADB` (the file is not a database) onto `unsupported_layout`.
+fn unsupported_layout_error(path: &Path, source: &rusqlite::Error) -> Option<SessionStoreError> {
+    match source {
+        rusqlite::Error::SqliteFailure(error, _)
+            if error.extended_code == rusqlite::ffi::SQLITE_NOTADB =>
+        {
+            Some(SessionStoreError::UnsupportedLayout {
+                path: path.to_path_buf(),
+            })
+        }
+        _ => None,
     }
 }
 

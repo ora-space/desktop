@@ -30,9 +30,6 @@ enum Generation {
     V1,
     /// OpenCode 2.x: `session_v2`, `session_message`.
     V2,
-    /// Neither session table exists: a foreign database, or an agent that has not written
-    /// its schema yet. Reads return nothing rather than failing.
-    Absent,
 }
 
 /// Resolves the OpenCode database path the same way the CLI does, reading variables through
@@ -57,16 +54,21 @@ pub(super) fn database_path(
     Some(data_home.join("opencode").join("opencode.db"))
 }
 
-/// Chooses the query set from the tables that exist rather than from a version label, so a
-/// database this crate does not recognise yields no sessions instead of a failed query.
-fn generation(connection: &Connection) -> Generation {
+/// Chooses the query set from the tables that exist rather than from a version label.
+///
+/// A database with neither session table is a layout this crate does not know (a foreign
+/// file, or an agent that has not written its schema yet) and is reported as
+/// `unsupported_layout` rather than listed as empty (root ADR D3).
+fn generation(connection: &Connection, database: &Path) -> Result<Generation, SessionStoreError> {
     if table_exists(connection, "session_v2") {
-        return Generation::V2;
+        return Ok(Generation::V2);
     }
     if table_exists(connection, "session") {
-        return Generation::V1;
+        return Ok(Generation::V1);
     }
-    Generation::Absent
+    Err(SessionStoreError::UnsupportedLayout {
+        path: database.to_path_buf(),
+    })
 }
 
 /// Opens the database once per call and runs the matching generation's reader.
@@ -74,7 +76,8 @@ fn with_generation<T>(
     database: &Path,
     read: impl FnOnce(Generation, &Connection) -> Result<T, SessionStoreError>,
 ) -> Result<T, SessionStoreError> {
-    UntouchedConnection::open(database)?.with(|connection| read(generation(connection), connection))
+    UntouchedConnection::open(database)?
+        .with(|connection| read(generation(connection, database)?, connection))
 }
 
 /// Lists sessions from whichever session table this database has.
@@ -84,7 +87,6 @@ pub(super) fn list_sessions(
     with_generation(database, |generation, connection| match generation {
         Generation::V1 => list_v1(connection, database),
         Generation::V2 => list_v2(connection, database),
-        Generation::Absent => Ok(Vec::new()),
     })
 }
 
@@ -112,7 +114,6 @@ pub(super) fn read_transcript(
             offset_entries,
             max_entries,
         ),
-        Generation::Absent => Ok((Vec::new(), false)),
     })?;
     // Both readers already return rows in the store's own sequence order (`seq` for 2.x,
     // `time_created, id` for 1.x). Nothing is re-sorted here: 2.x user rows carry no
@@ -960,8 +961,8 @@ mod tests {
         );
     }
 
-    /// A database whose schema has not been created yet is reported as unreadable rather than
-    /// as a hard failure, so a freshly installed agent shows no sessions and no error.
+    /// A database with neither session table is an unknown layout: it reports
+    /// `unsupported_layout` for listing and transcript reads, never an empty list (root ADR D3).
     #[test]
     fn database_without_a_schema_is_unsupported_not_empty() {
         let root = tempfile::tempdir().unwrap();
@@ -971,13 +972,28 @@ mod tests {
             list_sessions(&zero_byte),
             Err(SessionStoreError::UnsupportedLayout { .. })
         ));
-        // A real database with no session tables reads as empty.
         let no_tables = root.path().join("no-tables.db");
         Connection::open(&no_tables)
             .unwrap()
             .execute_batch("CREATE TABLE other (x)")
             .unwrap();
-        assert!(list_sessions(&no_tables).unwrap().is_empty());
+        for result in [
+            list_sessions(&no_tables).map(|_| ()),
+            read_transcript(&no_tables, "ses_1", 0, 10).map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(SessionStoreError::UnsupportedLayout { .. })),
+                "unknown schema must not read as empty"
+            );
+        }
+        // A file that is not a SQLite database at all is an unknown layout too, not a read
+        // failure.
+        let not_a_db = root.path().join("notes.db");
+        std::fs::write(&not_a_db, b"just some text, not a database").unwrap();
+        assert!(matches!(
+            list_sessions(&not_a_db),
+            Err(SessionStoreError::UnsupportedLayout { .. })
+        ));
     }
 
     /// The database path follows OPENCODE_DB, then XDG_DATA_HOME, then the user home.
