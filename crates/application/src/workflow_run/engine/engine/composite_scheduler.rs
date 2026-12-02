@@ -72,7 +72,11 @@ where
                 Err(error) => {
                     self.repository.fail_node(
                         &node_run.id,
-                        NodeFailure::from_runtime(node.node_type, error),
+                        NodeFailure::from_runtime(
+                            node.node_type,
+                            error,
+                            /*evaluation_pool*/ None,
+                        ),
                         FailurePropagation::Run,
                         now,
                     )?;

@@ -1,5 +1,6 @@
 use super::node_type::NodeType;
 use super::ports::FileChange;
+use super::variable_pool::WorkflowVariablePool;
 use serde::{Deserialize, Serialize};
 
 /// Mechanical classification of why a node run failed. Drives the "will resuming the same
@@ -170,6 +171,8 @@ pub struct NodeFailure {
     pub output: Option<String>,
     /// Worktree files this node touched before failing; empty when none could be recorded.
     pub file_changes: Vec<FileChange>,
+    /// The pool actually read by a failed Condition evaluation, when available.
+    pub condition_input: Option<WorkflowVariablePool>,
 }
 
 impl NodeFailure {
@@ -177,7 +180,11 @@ impl NodeFailure {
     ///
     /// Lives here rather than in the scheduling core so `engine.rs` can stay free of
     /// `NodeType::` literals (ADR "node runtime orchestration" D1).
-    pub(super) fn from_runtime(node_type: NodeType, message: String) -> Self {
+    pub(super) fn from_runtime(
+        node_type: NodeType,
+        message: String,
+        evaluation_pool: Option<&WorkflowVariablePool>,
+    ) -> Self {
         let kind = match node_type {
             NodeType::Condition => NodeFailureKind::ConditionEvaluation,
             NodeType::Aggregator => NodeFailureKind::AggregatorNoMatch,
@@ -193,10 +200,14 @@ impl NodeFailure {
             | NodeType::Loop
             | NodeType::LoopExit => NodeFailureKind::InvalidRunPayload,
         };
-        Self::new(kind, message)
+        let mut failure = Self::new(kind, message);
+        if kind == NodeFailureKind::ConditionEvaluation {
+            failure.condition_input = evaluation_pool.cloned();
+        }
+        failure
     }
 
-    /// Builds a failure with an empty source chain, no retained output, and no file changes.
+    /// Builds a failure without additional output, diagnostics, or input evidence.
     pub fn new(kind: NodeFailureKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -204,6 +215,7 @@ impl NodeFailure {
             source_chain: Vec::new(),
             output: None,
             file_changes: Vec::new(),
+            condition_input: None,
         }
     }
 
