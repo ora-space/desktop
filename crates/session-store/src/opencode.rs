@@ -114,9 +114,10 @@ pub(super) fn read_transcript(
         ),
         Generation::Absent => Ok((Vec::new(), false)),
     })?;
-    // Sequence order is authoritative; the timestamp sort only keeps subagent rows stable.
-    let mut page = page;
-    page.sort_by(|left, right| left.timestamp.cmp(&right.timestamp));
+    // Both readers already return rows in the store's own sequence order (`seq` for 2.x,
+    // `time_created, id` for 1.x). Nothing is re-sorted here: 2.x user rows carry no
+    // timestamp while assistant rows do, so a timestamp sort would move every question ahead
+    // of every answer.
     let next_offset = has_more.then_some(offset_entries + page.len());
     Ok(TranscriptRead {
         transcript: NativeTranscript {
@@ -592,18 +593,22 @@ mod tests {
 
     const T0: i64 = 1_767_225_600_000;
 
+    /// The 2.x schema, shared by every 2.x fixture.
+    const V2_SCHEMA: &str =
+        "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                    title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
+                    tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+                    tokens_cache_write INTEGER, cost REAL, model TEXT);
+                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                    seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);";
+
     /// Builds a 2.x database whose rows use the shapes observed in a real 2.x store.
     fn v2_database(path: &Path) {
         let message_2_time = T0 + 10_000;
         Connection::open(path)
             .unwrap()
             .execute_batch(&format!(
-                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
-                    title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
-                    tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
-                    tokens_cache_write INTEGER, cost REAL, model TEXT);
-                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
-                    seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+                "{V2_SCHEMA}
                  INSERT INTO session_v2 VALUES ('ses_1', NULL, '/home/u/proj', 'Fix login',
                     {T0}, {T0}, 120, 40, 8, 30, 12, 0.0125,
                     '{{\"id\":\"big-pickle\",\"providerID\":\"opencode\"}}');
@@ -742,6 +747,79 @@ mod tests {
         assert_eq!(first.next_offset, Some(1));
         let second = read_transcript(&path, "ses_1", 1, 1).unwrap();
         assert_eq!(second.transcript.entries.len(), 1);
+        assert_eq!(second.transcript.entries[0].role, "assistant");
+        assert!(!second.has_more);
+    }
+
+    /// Builds a 2.x database with one two-turn session: user rows carry no timestamp, assistant
+    /// rows carry one, exactly as a real 2.x store writes them.
+    fn v2_two_turn_database(path: &Path) {
+        let answer_time = T0 + 10_000;
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(&format!(
+                "{V2_SCHEMA}
+                 INSERT INTO session_v2 VALUES ('ses_alt', NULL, '/home/u/proj', NULL,
+                    {T0}, {answer_time}, 0, 0, 0, 0, 0, NULL, NULL);
+                 INSERT INTO session_message VALUES ('a1', 'ses_alt', 'user', 0, {T0}, {T0},
+                    '{{\"text\":\"first question\"}}');
+                 INSERT INTO session_message VALUES ('a2', 'ses_alt', 'assistant', 1, {answer_time}, {answer_time},
+                    '{{\"agent\":\"build\",\"model\":{{\"providerID\":\"opencode\",\"id\":\"big-pickle\"}},\"content\":[
+                      {{\"type\":\"text\",\"text\":\"first answer\",\"time\":{{\"created\":{answer_time}}}}}
+                    ]}}');
+                 INSERT INTO session_message VALUES ('a3', 'ses_alt', 'user', 2, {T0}, {T0},
+                    '{{\"text\":\"second question\"}}');
+                 INSERT INTO session_message VALUES ('a4', 'ses_alt', 'assistant', 3, {answer_time}, {answer_time},
+                    '{{\"agent\":\"build\",\"model\":{{\"providerID\":\"opencode\",\"id\":\"big-pickle\"}},\"content\":[
+                      {{\"type\":\"text\",\"text\":\"second answer\",\"time\":{{\"created\":{answer_time}}}}}
+                    ]}}');",
+            ))
+            .unwrap();
+    }
+
+    /// A two-turn 2.x session reads in `seq` order. User rows have no timestamp, so any
+    /// timestamp sort would show both questions before both answers.
+    #[test]
+    fn reads_v2_two_turn_transcript_in_sequence_order() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_two_turn_database(&path);
+        let read = read_transcript(&path, "ses_alt", 0, 50).unwrap();
+        let texts: Vec<&str> = read
+            .transcript
+            .entries
+            .iter()
+            .map(|entry| match entry.parts.as_slice() {
+                [NativePart::Text { text }] => text.as_str(),
+                other => panic!("expected one text part, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "first question",
+                "first answer",
+                "second question",
+                "second answer",
+            ]
+        );
+        assert_eq!(
+            read.transcript
+                .entries
+                .iter()
+                .map(|entry| entry.role.as_str())
+                .collect::<Vec<_>>(),
+            ["user", "assistant", "user", "assistant"]
+        );
+        assert_eq!(read.transcript.entries[0].timestamp, None);
+        assert!(read.transcript.entries[1].timestamp.is_some());
+        assert!(!read.has_more);
+
+        // SQL paging hands out the same order across page boundaries.
+        let first = read_transcript(&path, "ses_alt", 0, 3).unwrap();
+        assert!(first.has_more);
+        assert_eq!(first.next_offset, Some(3));
+        let second = read_transcript(&path, "ses_alt", 3, 3).unwrap();
         assert_eq!(second.transcript.entries[0].role, "assistant");
         assert!(!second.has_more);
     }
