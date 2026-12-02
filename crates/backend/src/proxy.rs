@@ -30,6 +30,7 @@ pub(crate) fn proxy_error(error: HostProxyError) -> BackendError {
 /// Recognizes Git's English HTTP and CONNECT proxy authentication diagnostics.
 pub(crate) fn git_proxy_auth_failure(message: &str) -> bool {
     message.contains("CONNECT tunnel failed, response 407")
+        || message.contains("Received HTTP code 407 from proxy after CONNECT")
         || message.contains("returned error: 407")
 }
 
@@ -397,6 +398,14 @@ mod tests {
                 .unwrap()
                 .starts_with("GET http://origin.example/")
         );
+    }
+
+    /// Older Git/cURL CONNECT diagnostics must work regardless of the local Git version.
+    #[test]
+    fn legacy_git_connect_407_is_recognized() {
+        assert!(git_proxy_auth_failure(
+            "fatal: unable to access 'https://origin.example/marketplace.git/': Received HTTP code 407 from proxy after CONNECT"
+        ));
     }
 
     /// Real Git diagnostics from both proxy handshakes are recognized by marketplace sync.

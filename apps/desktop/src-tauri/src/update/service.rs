@@ -659,15 +659,14 @@ mod proxy_tests {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = direct.local_addr().unwrap();
+        let _ = tokio::try_join!(tokio::net::TcpStream::connect(address), direct.accept()).unwrap();
         let host = "manifest.example.test";
         let authority = format!("{host}:{}", address.port());
+        let (userinfo, expected_auth_headers) = ProxyCredentials::Basic.fixture();
         let policy = HostProxy::manual(
-            format!(
-                "http://fixture-user:fixture-password@{}",
-                proxy.local_addr().unwrap()
-            )
-            .parse()
-            .unwrap(),
+            format!("http://{userinfo}{}", proxy.local_addr().unwrap())
+                .parse()
+                .unwrap(),
         );
         let redirects = UpdateRedirects::default();
         redirects.record(
@@ -682,19 +681,23 @@ mod proxy_tests {
                 .build()
                 .unwrap();
         let (request, result) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                async {
-                    let (socket, _) = proxy.accept().await.unwrap();
-                    reply_to_request(socket, PROXY_AUTH_CHALLENGE).await
-                },
-                client
+            let (check_finished, check_done) = tokio::sync::oneshot::channel();
+            tokio::join!(observe_proxy_407(&proxy, &direct, check_done), async {
+                let result = client
                     .get(format!("https://{authority}/latest.json?token=secret"))
-                    .send(),
-            )
+                    .send()
+                    .await;
+                check_finished.send(()).unwrap();
+                result
+            },)
         })
         .await
         .unwrap();
         assert!(request.starts_with(&format!("CONNECT {authority} ")));
+        assert_eq!(
+            proxy_auth_headers(&request).as_slice(),
+            expected_auth_headers
+        );
         assert_eq!(
             ora_utils::error::error_chain(
                 &redirects.request_error(result.unwrap_err().into(), None)
@@ -703,14 +706,54 @@ mod proxy_tests {
                 "update request failed at https://{authority}/latest.json: proxy authentication failed (HTTP 407)"
             ),
         );
-        let unexpected_request = tokio::time::timeout(Duration::from_millis(100), async {
-            tokio::select! {
-                _ = proxy.accept() => "the proxy received an authentication retry",
-                _ = direct.accept() => "the origin received a direct fallback",
-            }
-        })
-        .await;
-        assert!(unexpected_request.is_err(), "{unexpected_request:?}");
+    }
+
+    /// Checks the production manifest entry and its published failure in both credential modes.
+    #[tokio::test]
+    async fn manifest_407_publishes_an_authentication_failure() {
+        for credentials in [ProxyCredentials::Basic, ProxyCredentials::Absent] {
+            let origin = observable_non_loopback_origin().await;
+            let address = origin.local_addr().unwrap();
+            let manifest_url = format!("https://{address}/latest.json");
+            let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (userinfo, expected_auth_headers) = credentials.fixture();
+            let policy = HostProxy::manual(
+                format!("http://{userinfo}{}", proxy.local_addr().unwrap())
+                    .parse()
+                    .unwrap(),
+            );
+            let (request, published) = tokio::time::timeout(Duration::from_secs(5), async {
+                let (check_finished, check_done) = tokio::sync::oneshot::channel();
+                tokio::join!(observe_proxy_407(&proxy, &origin, check_done), async {
+                    let statuses = published_proxy_statuses(
+                        &format!("{manifest_url}?token=fixture-token"),
+                        policy,
+                    )
+                    .await;
+                    check_finished.send(()).unwrap();
+                    statuses
+                })
+            })
+            .await
+            .unwrap();
+            assert!(request.starts_with(&format!("CONNECT {address} ")));
+            assert_eq!(
+                proxy_auth_headers(&request).as_slice(),
+                expected_auth_headers
+            );
+            assert_eq!(
+                published,
+                vec![
+                    DesktopUpdateStatus::Checking,
+                    DesktopUpdateStatus::Failed {
+                        operation: FailedOperation::Check,
+                        message: format!(
+                            "update request failed at {manifest_url}: proxy authentication failed (HTTP 407)"
+                        ),
+                    },
+                ],
+            );
+        }
     }
 
     /// Reports the redirected package even when the body error carries no URL.
@@ -937,9 +980,66 @@ mod proxy_tests {
         Basic,
     }
 
-    /// Exercises the real updater and observes every connection after a multi-scheme 407.
-    async fn assert_package_stops_after_407(credentials: ProxyCredentials) {
-        // Use the host's local routed IP so the package is eligible for proxy selection.
+    impl ProxyCredentials {
+        /// Supplies the proxy URL userinfo and independently expected wire header.
+        fn fixture(self) -> (&'static str, &'static [&'static str]) {
+            match self {
+                Self::Absent => ("", &[]),
+                Self::Basic => (
+                    "fixture-user:fixture-password@",
+                    &["Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ="],
+                ),
+            }
+        }
+    }
+
+    /// Checks every possible retry or fallback path until the operation has settled.
+    async fn observe_proxy_407(
+        proxy: &TcpListener,
+        origin: &TcpListener,
+        operation_done: tokio::sync::oneshot::Receiver<()>,
+    ) -> String {
+        let (socket, _) = proxy.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let request = read_request(&mut reader).await;
+        // HTTP/1.1 keeps this connection open unless the client closes it.
+        let challenge = PROXY_AUTH_CHALLENGE.replace("Connection: close\r\n", "");
+        reader
+            .get_mut()
+            .write_all(challenge.as_bytes())
+            .await
+            .unwrap();
+        tokio::select! {
+            // Check for traffic before accepting an elapsed observation window.
+            biased;
+            _ = async {
+                if reader.fill_buf().await.unwrap().is_empty() {
+                    std::future::pending::<()>().await;
+                }
+            } => panic!("the proxy received more bytes on the original connection after 407"),
+            _ = proxy.accept() => panic!("the proxy received another connection after 407"),
+            _ = origin.accept() => panic!("the origin was contacted directly after 407"),
+            _ = async {
+                operation_done.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            } => {},
+        }
+        request
+    }
+
+    /// Collects all proxy authorization values to catch repeated headers.
+    fn proxy_auth_headers(request: &str) -> Vec<&str> {
+        request
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
+            .map(|(_, value)| value.trim())
+            .collect()
+    }
+
+    /// Binds a reachable local origin eligible for proxy selection.
+    async fn observable_non_loopback_origin() -> TcpListener {
         let route = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
         route.connect("192.0.2.1:9").unwrap();
         let ip = route.local_addr().unwrap().ip();
@@ -947,18 +1047,18 @@ mod proxy_tests {
         let origin = TcpListener::bind((ip, 0)).await.unwrap();
         let address = origin.local_addr().unwrap();
         let _ = tokio::try_join!(tokio::net::TcpStream::connect(address), origin.accept()).unwrap();
+        origin
+    }
 
+    /// Exercises the real updater and observes every connection after a multi-scheme 407.
+    async fn assert_package_stops_after_407(credentials: ProxyCredentials) {
+        let origin = observable_non_loopback_origin().await;
+        let address = origin.local_addr().unwrap();
         let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
         let package_url = format!("https://{address}/update.zip");
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (userinfo, expected_auth_headers): (&str, &[&str]) = match credentials {
-            ProxyCredentials::Absent => ("", &[]),
-            ProxyCredentials::Basic => (
-                "fixture-user:fixture-password@",
-                &["Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ="],
-            ),
-        };
+        let (userinfo, expected_auth_headers) = credentials.fixture();
         let policy = HostProxy::manual(
             format!("http://{userinfo}{}", proxy.local_addr().unwrap())
                 .parse()
@@ -972,30 +1072,7 @@ mod proxy_tests {
                         manifest,
                         updater_manifest_response(&format!("{package_url}?token=fixture-token")),
                     ),
-                    async {
-                        let (socket, _) = proxy.accept().await.unwrap();
-                        let mut reader = BufReader::new(socket);
-                        let request = read_request(&mut reader).await;
-                        // HTTP/1.1 keeps this connection open unless the client closes it.
-                        let challenge = PROXY_AUTH_CHALLENGE.replace("Connection: close\r\n", "");
-                        reader.get_mut().write_all(challenge.as_bytes()).await.unwrap();
-                        tokio::select! {
-                            // Check for traffic before accepting an elapsed observation window.
-                            biased;
-                            _ = async {
-                                if reader.fill_buf().await.unwrap().is_empty() {
-                                    std::future::pending::<()>().await;
-                                }
-                            } => panic!("the proxy received more bytes on the original connection after 407"),
-                            _ = proxy.accept() => panic!("the proxy received another connection after 407"),
-                            _ = origin.accept() => panic!("the package origin was contacted directly after 407"),
-                            _ = async {
-                                download_done.await.unwrap();
-                                tokio::time::sleep(Duration::from_millis(150)).await;
-                            } => {},
-                        }
-                        request
-                    },
+                    observe_proxy_407(&proxy, &origin, download_done),
                     async {
                         let statuses = published_proxy_statuses(&manifest_url, policy).await;
                         download_finished.send(()).unwrap();
@@ -1007,14 +1084,10 @@ mod proxy_tests {
             .unwrap();
         assert!(manifest_request.starts_with("GET /update.json "));
         assert!(proxy_request.starts_with(&format!("CONNECT {address} ")));
-        let auth_headers: Vec<_> = proxy_request
-            .lines()
-            .skip(1)
-            .filter_map(|line| line.split_once(':'))
-            .filter(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
-            .map(|(_, value)| value.trim())
-            .collect();
-        assert_eq!(auth_headers.as_slice(), expected_auth_headers);
+        assert_eq!(
+            proxy_auth_headers(&proxy_request).as_slice(),
+            expected_auth_headers
+        );
         assert_eq!(
             published,
             vec![
