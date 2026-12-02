@@ -246,9 +246,9 @@ fn scan_window(
     byte_budget: u64,
     identity: bool,
 ) -> Result<(), SessionStoreError> {
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     let mut bytes = 0u64;
-    while let Some(read) = file.read_complete_line(path, &mut line)? {
+    while let Some((read, line)) = file.read_complete_line(path, &mut buffer)? {
         bytes += read as u64;
         // Fast path: skip JSON deserialization entirely for rows that never affect title, prompt,
         // model, or usage (`toolResult`, `system`, `thinking_level_change`, `custom`, `context_edit`,
@@ -289,7 +289,7 @@ fn scan_window(
         }
         // Only the very first user message needs `content` parsed to extract `first_prompt`.
         if identity && summary.first_prompt.is_none() && line.contains("\"role\":\"user\"") {
-            if let Some(Value::Object(record)) = parse_line(&line) {
+            if let Some(Value::Object(record)) = parse_line(line) {
                 if let Some(ts) = record.get("timestamp").and_then(Value::as_str) {
                     if summary.created_at.is_none() {
                         summary.created_at = Some(ts.to_owned());
@@ -481,11 +481,11 @@ fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, Se
         return Ok(matched.clone());
     }
     // Fallback for sessions whose filename does not end with their header id.
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     for path in files {
         let mut file = JsonlFile::open(&path)?;
-        if file.read_complete_line(&path, &mut line)?.is_some()
-            && let Some(Value::Object(header)) = parse_line(&line)
+        if let Some((_, line)) = file.read_complete_line(&path, &mut buffer)?
+            && let Some(Value::Object(header)) = parse_line(line)
             && header.get("type").and_then(Value::as_str) == Some("session")
             && header.get("id").and_then(Value::as_str) == Some(native_session_id)
         {
@@ -508,13 +508,13 @@ pub(super) fn read_transcript(
     // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
     // fall outside the window become roots of their own branch (root ADR D6).
     let (mut file, truncated) = JsonlFile::open_capped(&path)?;
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     let mut nodes: Vec<TreeNode> = Vec::new();
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
     let mut has_children: HashSet<String> = HashSet::new();
 
-    while file.read_complete_line(&path, &mut line)?.is_some() {
-        let Some(Value::Object(record)) = parse_line(&line) else {
+    while let Some((_, line)) = file.read_complete_line(&path, &mut buffer)? {
+        let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
         if record.get("type").and_then(Value::as_str) == Some("session") {

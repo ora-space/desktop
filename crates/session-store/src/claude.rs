@@ -163,13 +163,13 @@ fn scan_window(
     byte_budget: u64,
     identity: bool,
 ) -> Result<(), SessionStoreError> {
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     let mut scanned = 0usize;
     let mut bytes = 0u64;
-    while let Some(read) = file.read_complete_line(path, &mut line)? {
+    while let Some((read, line)) = file.read_complete_line(path, &mut buffer)? {
         scanned += 1;
         bytes += read as u64;
-        let Some(Value::Object(record)) = parse_line(&line) else {
+        let Some(Value::Object(record)) = parse_line(line) else {
             if bytes >= byte_budget {
                 break;
             }
@@ -412,12 +412,12 @@ fn read_file(
     skipped: &mut usize,
 ) -> Result<bool, SessionStoreError> {
     let (mut file, truncated) = JsonlFile::open_capped(path)?;
-    let mut line = String::new();
+    let mut buffer = Vec::new();
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.
     let mut counted_message_ids: HashSet<String> = HashSet::new();
-    while file.read_complete_line(path, &mut line)?.is_some() {
-        let Some(Value::Object(record)) = parse_line(&line) else {
+    while let Some((_, line)) = file.read_complete_line(path, &mut buffer)? {
+        let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
         let record_type = record

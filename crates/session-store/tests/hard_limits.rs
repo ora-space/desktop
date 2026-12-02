@@ -8,8 +8,8 @@ use std::fs;
 use std::path::Path;
 
 use ora_session_store::{
-    MAX_LIST_SESSIONS, MAX_SNAPSHOT_BYTES, MAX_TRANSCRIPT_FILE_BYTES, NativeSessionStore,
-    NativeStore, SessionStoreError,
+    MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_WINDOW_BYTES, MAX_LIST_SESSIONS, MAX_SNAPSHOT_BYTES,
+    MAX_TRANSCRIPT_FILE_BYTES, NativeSessionStore, NativeStore, SessionStoreError,
 };
 use pretty_assertions::assert_eq;
 
@@ -115,6 +115,107 @@ fn oversized_claude_transcript_reads_the_tail_window() {
             text: "recent question".to_owned()
         }]
     );
+}
+
+/// A >8 MiB transcript written mostly in CJK has its 4 MiB tail window start inside a
+/// multi-byte character. The list scan must skip that fragment by bytes and still summarize
+/// the session instead of failing the whole harness as `read_failed`.
+#[test]
+fn cjk_tail_window_starting_mid_character_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let head = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "cjk",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "head question"}
+    });
+    // Pad the head line by one ASCII byte when needed so the window cut lands mid-character.
+    let build = |pad: usize| {
+        let huge = serde_json::json!({
+            "type": "assistant", "sessionId": "cjk",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"id": "m_huge", "model": "m",
+                "content": [{"type": "text", "text": format!("{}{}", " ".repeat(pad), "中".repeat(3 * 1024 * 1024))}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+        });
+        let tail = serde_json::json!({
+            "type": "assistant", "sessionId": "cjk",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+        });
+        format!("{head}\n{huge}\n{tail}\n")
+    };
+    let mut body = build(0);
+    let run_start = |body: &str| body.find("中中中").unwrap();
+    let cut = |body: &str| body.len() - MAX_LIST_SCAN_WINDOW_BYTES as usize;
+    assert!(
+        cut(&body) > run_start(&body),
+        "window must start inside the CJK run"
+    );
+    // A cut at `run_start + 3k` falls on a character boundary; anything else splits one.
+    let on_boundary = |body: &str| (cut(&body) - run_start(&body)) % 3 == 0;
+    if on_boundary(&body) {
+        body = build(1);
+    }
+    assert!(!on_boundary(&body), "window must start inside a character");
+    assert!(body.len() > MAX_LIST_SCAN_FILE_BYTES as usize);
+    fs::write(project.join("cjk.jsonl"), &body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(
+        read.sessions[0].first_prompt.as_deref(),
+        Some("head question")
+    );
+    assert_eq!(
+        read.sessions[0].updated_at.as_deref(),
+        Some("2026-01-01T00:00:02.000Z")
+    );
+    assert!(read.sessions[0].stats_truncated);
+}
+
+/// A single corrupted (non-UTF-8) line inside a session file is skipped like a malformed
+/// record: the harness list still loads and the session is still summarized.
+#[test]
+fn corrupted_line_in_one_session_does_not_fail_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let first = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "corrupt",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"role": "user", "content": "first question"}
+    });
+    let last = serde_json::json!({
+        "type": "assistant", "sessionId": "corrupt",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "message": {"id": "m1", "model": "m", "content": [{"type": "text", "text": "last answer"}]}
+    });
+    let mut body = format!("{first}\n").into_bytes();
+    body.extend_from_slice(&[0xFF, 0xFE, 0xFD, b'\n']);
+    body.extend_from_slice(format!("{last}\n").as_bytes());
+    fs::write(project.join("corrupt.jsonl"), &body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(
+        read.sessions[0].first_prompt.as_deref(),
+        Some("first question")
+    );
+    assert_eq!(
+        read.sessions[0].updated_at.as_deref(),
+        Some("2026-01-01T00:00:02.000Z")
+    );
+    assert_eq!(read.sessions[0].message_count, 2);
+    let transcript = store.read_transcript("corrupt", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 2);
 }
 
 /// An oversized Pi tree transcript rebuilds from the tail window: nodes whose parents fall
