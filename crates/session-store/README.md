@@ -19,9 +19,12 @@ proves it from Ora's binding history.
   static metadata via `known_harnesses()`, and CLI resume fragments via `resume_cli_command()`.
 - Read Claude Code's append-only JSONL (skipping in-flight trailing lines, deduplicating usage
   by `message.id`, parsing inline images, and merging subagent transcripts).
-- Read OpenCode's SQLite database in either its 1.x or 2.x layout without taking locks.
+- Read OpenCode's SQLite database in either its 1.x or 2.x layout without taking locks; a
+  database with neither session table is reported as `UnsupportedLayout`, never listed as empty.
 - Read Pi Agent's tree-structured v3 JSONL (projecting the latest active leaf back to root,
   counting branches, skipping oversized toolResult blobs during list scans, and parsing images).
+- Keep JSONL reading byte-oriented: a tail window may start inside a multi-byte character and a
+  corrupted line is skipped like a malformed one, so neither fails the whole harness list.
 - Enforce the declared hard limits: at most `MAX_LIST_SESSIONS` (2000) newest rows per harness,
   a `MAX_TRANSCRIPT_FILE_BYTES` (64 MiB) tail window per JSONL transcript read, a
   `MAX_SNAPSHOT_BYTES` (256 MiB) cap on the main-database + WAL snapshot copy, and bounded list
@@ -42,20 +45,26 @@ proves it from Ora's binding history.
 ## Public boundary
 
 `resolve_stores(&lookup)` discovers every installed store and returns `Vec<NativeStore>`.
-`NativeStore` implements `NativeSessionStore` (`harness_id`, `list_sessions`,
+`NativeStore` implements `NativeSessionStore` (`harness_id`, `list_sessions`, `session_summary`,
 `read_transcript`); `list_sessions` returns a `SessionListRead` carrying the `truncated` flag,
-and transcripts carry their own `truncated` flag when a byte window was applied.
+`session_summary` reads one session's own record without scanning the store, and transcripts carry
+their own `truncated` flag when a byte window was applied. Transcript paging cursors count source
+records (entries for JSONL, conversation rows for OpenCode), so rows that render nothing still
+advance them and no page skips what it never showed.
 `known_harnesses()` lists every supported harness so higher layers stay data-driven as more
 agents (such as CodeAgentCLI or Codex) are added.
 
 ## File layout
 
 - `claude.rs`: Claude Code discovery, summary scan, transcript, image, and subagent reading.
-- `opencode.rs`: OpenCode 1.x/2.x readers, schema detection, and SQL paging for 2.x.
+- `opencode.rs`: OpenCode 1.x/2.x readers, schema detection, and SQL paging for 2.x. A finished
+  tool call is emitted as `ToolUse` plus its `ToolResult`, so the reader keeps the call's name
+  and input next to its output.
 - `pi.rs`: Pi Agent v3 discovery, summary scan, active-branch projection, and image parsing.
-- `sqlite.rs`: lock-free `immutable=1` connection and size-capped WAL snapshot copy.
-- `json.rs`: line-oriented JSONL reader tolerating in-flight trailing writes, with a capped
-  tail-window open for transcript reads.
+- `sqlite.rs`: lock-free `immutable=1` connection and size-capped WAL snapshot copy. The WAL is
+  located by SQLite's own rule (`<database file name>-wal`, whatever the database is called).
+- `json.rs`: byte-oriented JSONL reader tolerating in-flight trailing writes and undecodable
+  lines, with a capped tail-window open for transcript and list reads.
 - `tests/golden_fixtures.rs`: redacted real-world fixtures for Claude Code, OpenCode, and Pi Agent.
 - `tests/hard_limits.rs`: boundary tests for the list, transcript-byte, and snapshot caps.
 
