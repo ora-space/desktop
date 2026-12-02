@@ -26,7 +26,7 @@ struct Entry {
     values: Vec<String>,
     bytes: usize,
     /// The launch attempt this entry belongs to, so an end of an earlier attempt cannot delete a
-    /// newer generation's entry (ADR D2/D6).
+    /// newer generation's entry (ADR D2).
     attempt: u64,
     /// Whether a bound or build failure already stopped this generation from accepting more.
     stopped: bool,
@@ -61,7 +61,7 @@ impl RedactionRegistry {
     }
 
     /// Ends only `attempt`'s generation, dropping its plaintext values. A newer generation's entry
-    /// is left untouched, so a late observer of an older attempt cannot clear it (ADR D2/D6).
+    /// is left untouched, so a late observer of an older attempt cannot clear it (ADR D2).
     pub fn end_generation(&self, plugin_id: &PluginId, attempt: u64) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner
@@ -224,7 +224,7 @@ mod tests {
     }
 
     /// Ending one attempt's generation drops only that attempt's values, so a newer generation
-    /// keeps registering even when an older observer ends late (ADR D2/D6).
+    /// keeps registering even when an older observer ends late (ADR D2).
     #[test]
     fn end_generation_drops_only_its_own_generation() {
         let registry = RedactionRegistry::default();

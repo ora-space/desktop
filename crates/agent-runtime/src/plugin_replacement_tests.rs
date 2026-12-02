@@ -949,8 +949,8 @@ fn session_new_registers_mcp_values_before_delivery() {
                     .unwrap();
                 // The fake agent checked the matcher before replying to `session/new`.
                 assert_eq!(
-                    report_rx.recv().await,
-                    Some(true),
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
                     "the MCP String value is redacted before the agent replies to session/new",
                 );
                 scheduler.shutdown().await;
@@ -1042,8 +1042,8 @@ fn session_load_registers_mcp_values_before_delivery() {
                 }
                 // The fake agent checked the matcher before replying to `session/load`.
                 assert_eq!(
-                    report_rx.recv().await,
-                    Some(true),
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
                     "the MCP String value is redacted before the agent replies to session/load",
                 );
                 scheduler.shutdown().await;
@@ -1129,8 +1129,8 @@ fn session_refresh_registers_mcp_values_before_delivery() {
                 }
                 // The fake agent checked the matcher before replying to the refresh `session/load`.
                 assert_eq!(
-                    report_rx.recv().await,
-                    Some(true),
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
                     "the MCP String value is redacted before the agent replies to the refresh",
                 );
                 scheduler.shutdown().await;
@@ -1213,8 +1213,8 @@ fn agent_start_registers_the_model_token_before_delivery() {
                 manager.wait_for_agent(&agent).await.unwrap();
                 // The fake agent checked the matcher before replying to `agent/start`.
                 assert_eq!(
-                    report_rx.recv().await,
-                    Some(true),
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
                     "the model token is redacted before the agent replies to agent/start",
                 );
                 scheduler.shutdown().await;
