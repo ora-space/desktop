@@ -809,6 +809,41 @@ describe("native sessions formatting and layout", () => {
     await waitFor(() => expect(resumeBtn).toBeDisabled());
   });
 
+  it("shows no ownership guidance for an external session", async () => {
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Plain external history" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Plain external history")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText("Plain external history"));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /copy resume command/i }),
+      ).not.toBeDisabled();
+    });
+    expect(
+      screen.queryByText(/continue it in its Ora session instead of the original CLI/i),
+    ).toBeNull();
+    expect(
+      screen.queryByText(/ownership is unverified and no resume command is offered/i),
+    ).toBeNull();
+    expect(screen.queryByText("Ora session")).toBeNull();
+    expect(screen.queryByText("Ownership unverified")).toBeNull();
+  });
+
   it("never requests external markdown images when opening a transcript", async () => {
     const { container } = renderWithClient({
       list: {
