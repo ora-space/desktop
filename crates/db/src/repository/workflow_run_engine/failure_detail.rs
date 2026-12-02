@@ -35,20 +35,7 @@ pub(super) fn deleted_attempt_count(
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
-/// Merges `error_detail` into an existing payload JSON object (empty map if NULL/invalid).
-fn merge_error_detail(
-    payload: Option<&str>,
-    detail: &NodeFailureDetail,
-    file_changes: &[ora_application::FileChange],
-) -> Result<String, crate::DatabaseError> {
-    let mut keys = vec![("error_detail", serde_json::to_value(detail)?)];
-    if !file_changes.is_empty() {
-        keys.push(("file_changes", file_changes_json(file_changes)));
-    }
-    merge_payload_keys(payload, keys)
-}
-
-/// Marks one node-run `Failed` and writes `payload.error_detail` in the same UPDATE.
+/// Marks one node-run `Failed` and writes its diagnostics and evidence in the same transaction.
 ///
 /// Attempt numbering is scoped by `(run_id, node_id, iteration)` (R2), and to the round inside a
 /// Loop (see [`deleted_attempt_count`]). The round is read from the live row so this helper stays
@@ -88,7 +75,22 @@ pub(super) fn persist_failed_node_run(
         auto_retryable: Some(failure.kind.auto_retry()),
         recorded_at: now,
     };
-    let payload = merge_error_detail(current_payload, &detail, &failure.file_changes)?;
+    let mut keys = vec![("error_detail", serde_json::to_value(detail)?)];
+    if !failure.file_changes.is_empty() {
+        keys.push(("file_changes", file_changes_json(&failure.file_changes)));
+    }
+    if let Some(pool) = &failure.condition_input {
+        crate::workflow_debug::record_condition_pool(
+            transaction,
+            run_id,
+            node_run_id,
+            serde_json::to_value(pool)?,
+        )?;
+        // History uses the payload marker for evidence availability. The failed evaluation
+        // produced no branch, and the pool lives in the deduplicated evidence document.
+        keys.push(("debugCondition", serde_json::json!({})));
+    }
+    let payload = merge_payload_keys(current_payload, keys)?;
     // A waiting attempt failed by the boot sweep is no longer waiting.
     transaction.execute(
         "UPDATE workflow_node_runs SET status = ?2, error = ?3, output = ?4, payload = json_remove(?5, ?7), finished_at = ?6, updated_at = ?6

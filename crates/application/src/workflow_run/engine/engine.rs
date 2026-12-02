@@ -462,7 +462,11 @@ where
                         let propagation = region_failure_propagation(&graph, &node_run.node_id);
                         let advanced = self.repository.fail_node(
                             &node_run.id,
-                            NodeFailure::from_runtime(node.node_type, message),
+                            NodeFailure::from_runtime(
+                                node.node_type,
+                                message,
+                                Some(completion.pool),
+                            ),
                             propagation,
                             now,
                         )?;
