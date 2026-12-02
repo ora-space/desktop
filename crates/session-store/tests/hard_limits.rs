@@ -218,6 +218,79 @@ fn corrupted_line_in_one_session_does_not_fail_the_list() {
     assert_eq!(transcript.transcript.entries.len(), 2);
 }
 
+/// Skipped bad lines spend the list-scan budget (root ADR D6). A >8 MiB transcript whose
+/// head window is mostly non-UTF-8 lines stops scanning at the 4 MiB budget instead of reading
+/// on to the first decodable user line, which sits outside both windows and would otherwise
+/// surface as the session's first prompt.
+#[test]
+fn skipped_bad_lines_spend_the_head_window_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let mut body = Vec::new();
+    // Identity columns come from the first line, which is not a user prompt.
+    body.extend_from_slice(
+        serde_json::json!({
+            "type": "assistant", "cwd": "/tmp/proj", "sessionId": "badlines",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {"id": "m0", "model": "m", "content": []}
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    body.push(b'\n');
+    // Six MiB of bad lines: more than the head window, so the budget is spent before any
+    // decodable line follows.
+    for _ in 0..6 * 1024 {
+        body.extend_from_slice(&[0xFF; 1023]);
+        body.push(b'\n');
+    }
+    let user_line_at = body.len();
+    body.extend_from_slice(
+        serde_json::json!({
+            "type": "user", "cwd": "/tmp/proj", "sessionId": "badlines",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"role": "user", "content": "question outside both windows"}
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    body.push(b'\n');
+    // Valid padding past the user line so it falls outside the tail window as well.
+    for index in 0..96 {
+        body.extend_from_slice(
+            serde_json::json!({
+                "type": "assistant", "sessionId": "badlines",
+                "timestamp": "2026-01-01T00:00:02.000Z",
+                "message": {"id": format!("m{index}"), "model": "m",
+                    "content": [{"type": "text", "text": "p".repeat(64 * 1024)}]}
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        body.push(b'\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    assert!(
+        user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize,
+        "the user line must lie outside the head window"
+    );
+    assert!(
+        body.len() - user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize,
+        "the user line must lie outside the tail window"
+    );
+    fs::write(project.join("badlines.jsonl"), &body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(read.sessions[0].cwd, "/tmp/proj");
+    assert_eq!(read.sessions[0].first_prompt, None);
+    assert!(read.sessions[0].stats_truncated);
+}
+
 /// An oversized Pi tree transcript rebuilds from the tail window: nodes whose parents fall
 /// outside the window become roots, and the truncation is reported.
 #[test]

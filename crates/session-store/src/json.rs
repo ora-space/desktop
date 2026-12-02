@@ -81,16 +81,20 @@ impl JsonlFile {
         Ok((Self { reader }, true))
     }
 
-    /// Reads the next complete line into `buffer` and returns it with its byte length, or
-    /// `None` at end of file. A final line without a newline is not returned: the agent may
-    /// still be writing it. A line that is not valid UTF-8 is skipped the way a malformed
-    /// record is, so one corrupted line never fails the scan.
+    /// Reads the next complete line into `buffer` and returns it with the number of bytes
+    /// read to reach it, lines skipped on the way included, or `None` at end of file. A final
+    /// line without a newline is not returned: the agent may still be writing it. A line that
+    /// is not valid UTF-8 is skipped the way a malformed record is, so one corrupted line never
+    /// fails the scan; skipping stops once it has consumed `max_bytes`, so a file of nothing
+    /// but bad lines costs one budget, not a read to the end (root ADR D6). `u64::MAX` lifts
+    /// the limit for transcript reads, which run inside their own byte cap.
     pub(super) fn read_complete_line<'a>(
         &mut self,
         path: &Path,
         buffer: &'a mut Vec<u8>,
+        max_bytes: u64,
     ) -> Result<Option<(usize, &'a str)>, SessionStoreError> {
-        let Some(read) = self.read_decodable_line(path, buffer)? else {
+        let Some(read) = self.read_decodable_line(path, buffer, max_bytes)? else {
             return Ok(None);
         };
         // The buffer was only returned once it held valid UTF-8; a second failure is unreachable
@@ -98,13 +102,16 @@ impl JsonlFile {
         Ok(std::str::from_utf8(buffer).ok().map(|line| (read, line)))
     }
 
-    /// Reads raw lines into `buffer` until one is complete and decodable, returning its byte
-    /// length; `None` at end of file or on an in-flight trailing fragment.
+    /// Reads raw lines into `buffer` until one is complete and decodable, returning how many
+    /// bytes that took with every skipped line counted; `None` at end of file, on an in-flight
+    /// trailing fragment, or once `max_bytes` has gone to skipped lines.
     fn read_decodable_line(
         &mut self,
         path: &Path,
         buffer: &mut Vec<u8>,
+        max_bytes: u64,
     ) -> Result<Option<usize>, SessionStoreError> {
+        let mut skipped = 0usize;
         loop {
             buffer.clear();
             let read =
@@ -120,7 +127,11 @@ impl JsonlFile {
                 return Ok(None);
             }
             if std::str::from_utf8(buffer).is_ok() {
-                return Ok(Some(read));
+                return Ok(Some(skipped.saturating_add(read)));
+            }
+            skipped = skipped.saturating_add(read);
+            if skipped as u64 >= max_bytes {
+                return Ok(None);
             }
         }
     }
@@ -146,7 +157,7 @@ mod tests {
         let (mut file, _) = JsonlFile::open_tail(path, window_bytes)?;
         let mut buffer = Vec::new();
         let mut lines = Vec::new();
-        while let Some((_, line)) = file.read_complete_line(path, &mut buffer)? {
+        while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
             lines.push(line.trim_end().to_owned());
         }
         Ok(lines)
@@ -176,7 +187,8 @@ mod tests {
     }
 
     /// A line that is not valid UTF-8 is skipped like a malformed one; the lines around it
-    /// still read and the scan never fails.
+    /// still read and the scan never fails. The bytes spent on the skipped line are reported
+    /// with the line that follows, so a caller's byte budget sees them (root ADR D6).
     #[test]
     fn undecodable_line_is_skipped_not_fatal() {
         let root = tempfile::tempdir().unwrap();
@@ -190,16 +202,50 @@ mod tests {
         let mut file = JsonlFile::open(&path).unwrap();
         let mut buffer = Vec::new();
         let mut read = Vec::new();
-        while let Some((len, line)) = file.read_complete_line(&path, &mut buffer).unwrap() {
+        while let Some((len, line)) = file
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+        {
             read.push((len, line.trim_end().to_owned()));
         }
         assert_eq!(
             read,
             vec![
                 (8usize, "{\"a\":1}".to_owned()),
-                (8, "{\"a\":2}".to_owned())
+                (12, "{\"a\":2}".to_owned())
             ]
         );
+    }
+
+    /// Skipping bad lines spends the caller's budget: once `max_bytes` has gone to skipped
+    /// lines the read stops as if at end of file, so a file made only of bad lines never runs
+    /// to its end on every list (root ADR D6).
+    #[test]
+    fn skipped_lines_spend_the_byte_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("bad.jsonl");
+        let mut body = Vec::new();
+        for _ in 0..8 {
+            body.extend_from_slice(&[0xFF; 999]);
+            body.push(b'\n');
+        }
+        body.extend_from_slice(b"{\"a\":1}\n");
+        std::fs::write(&path, &body).unwrap();
+
+        // Four bad lines exhaust a 3500-byte budget before the good line is reached.
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut buffer = Vec::new();
+        assert_eq!(
+            file.read_complete_line(&path, &mut buffer, 3_500).unwrap(),
+            None
+        );
+        // Without a limit the good line arrives with every skipped byte counted.
+        let mut file = JsonlFile::open(&path).unwrap();
+        let (read, line) = file
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+            .expect("good line");
+        assert_eq!((read, line.trim_end()), (8 * 1000 + 8, "{\"a\":1}"));
     }
 
     /// A final line without its newline is an in-flight write and is not handed out.

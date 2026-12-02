@@ -234,9 +234,9 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     Ok(Some(summary))
 }
 
-/// Scans complete lines into the summary until `byte_budget` is consumed; identity columns
-/// are only read while `identity` is set. Entry/parent links accumulate across windows so a
-/// tail pass continues the head pass without double-counting ids.
+/// Scans complete lines into the summary until `byte_budget` is consumed, skipped malformed
+/// lines included; identity columns are only read while `identity` is set. Entry/parent links
+/// accumulate across windows so a tail pass continues the head pass without double-counting ids.
 fn scan_window(
     file: &mut JsonlFile,
     path: &Path,
@@ -248,7 +248,9 @@ fn scan_window(
 ) -> Result<(), SessionStoreError> {
     let mut buffer = Vec::new();
     let mut bytes = 0u64;
-    while let Some((read, line)) = file.read_complete_line(path, &mut buffer)? {
+    while let Some((read, line)) =
+        file.read_complete_line(path, &mut buffer, byte_budget.saturating_sub(bytes))?
+    {
         bytes += read as u64;
         // Fast path: skip JSON deserialization entirely for rows that never affect title, prompt,
         // model, or usage (`toolResult`, `system`, `thinking_level_change`, `custom`, `context_edit`,
@@ -484,7 +486,7 @@ fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, Se
     let mut buffer = Vec::new();
     for path in files {
         let mut file = JsonlFile::open(&path)?;
-        if let Some((_, line)) = file.read_complete_line(&path, &mut buffer)?
+        if let Some((_, line)) = file.read_complete_line(&path, &mut buffer, u64::MAX)?
             && let Some(Value::Object(header)) = parse_line(line)
             && header.get("type").and_then(Value::as_str) == Some("session")
             && header.get("id").and_then(Value::as_str) == Some(native_session_id)
@@ -527,7 +529,7 @@ pub(super) fn read_transcript(
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
     let mut has_children: HashSet<String> = HashSet::new();
 
-    while let Some((_, line)) = file.read_complete_line(&path, &mut buffer)? {
+    while let Some((_, line)) = file.read_complete_line(&path, &mut buffer, u64::MAX)? {
         let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };

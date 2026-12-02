@@ -150,7 +150,8 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     Ok(Some(summary))
 }
 
-/// Scans complete lines into the summary until `byte_budget` is consumed.
+/// Scans complete lines into the summary until `byte_budget` is consumed, skipped malformed
+/// lines included, so a file of bad lines cannot extend the scan past the budget.
 ///
 /// Identity columns are only read while `identity` is set and within the leading line window;
 /// last activity, message counts and deduplicated usage accumulate on every pass, so a tail
@@ -166,7 +167,9 @@ fn scan_window(
     let mut buffer = Vec::new();
     let mut scanned = 0usize;
     let mut bytes = 0u64;
-    while let Some((read, line)) = file.read_complete_line(path, &mut buffer)? {
+    while let Some((read, line)) =
+        file.read_complete_line(path, &mut buffer, byte_budget.saturating_sub(bytes))?
+    {
         scanned += 1;
         bytes += read as u64;
         let Some(Value::Object(record)) = parse_line(line) else {
@@ -431,7 +434,7 @@ fn read_file(
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.
     let mut counted_message_ids: HashSet<String> = HashSet::new();
-    while let Some((_, line)) = file.read_complete_line(path, &mut buffer)? {
+    while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
         let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
