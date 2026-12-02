@@ -349,13 +349,18 @@ impl PluginRuntime for DenoPluginRuntime {
 
 #[cfg(test)]
 mod tests {
-    use super::{NoChildProcessEnvironment, PluginHostRequests};
-    use crate::childprocess::CHILDPROCESS_SPAWN_METHOD;
+    use super::{
+        DenoPluginRuntimeLauncher, NoChildProcessEnvironment, PluginHostRequests,
+        PluginRuntimeTimeouts,
+    };
+    use crate::childprocess::{CHILDPROCESS_SPAWN_METHOD, ChildProcessEnvironmentProvider};
+    use crate::ports::PluginRuntimeLauncher;
     use crate::storage::PluginStorage;
     use ora_plugin_runtime::{HostRequestError, HostRequestHandler};
     use pretty_assertions::assert_eq;
     use serde_json::json;
-    use std::path::PathBuf;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
     /// A non-agent plugin's dispatcher has no `processes` handler mounted, so a spawn request
     /// must fail the same way an entirely unknown method would rather than reach a spawner.
@@ -374,6 +379,40 @@ mod tests {
         assert_eq!(
             error,
             HostRequestError::method_not_found(CHILDPROCESS_SPAWN_METHOD)
+        );
+    }
+
+    /// A fixed provider reporting one secret, standing in for Desktop's Skill secrets or Node's
+    /// legacy model token.
+    #[derive(Clone)]
+    struct FixedProvider;
+
+    impl ChildProcessEnvironmentProvider for FixedProvider {
+        fn environment(
+            &self,
+            _plugin_id: &str,
+            _workspace_root: &Path,
+        ) -> Result<BTreeMap<String, String>, String> {
+            Ok(BTreeMap::new())
+        }
+
+        /// The one secret the host would inject.
+        fn secret_values(&self, _plugin_id: &str) -> Vec<String> {
+            vec!["legacy-secret-token".to_string()]
+        }
+    }
+
+    /// The launcher forwards the provider's secrets, so Desktop's Skill secrets and Node's legacy
+    /// token are both registered before launch (ADR D4).
+    #[test]
+    fn launcher_forwards_environment_secrets() {
+        let launcher = DenoPluginRuntimeLauncher::with_environment_provider(
+            PluginRuntimeTimeouts::default(),
+            FixedProvider,
+        );
+        assert_eq!(
+            launcher.environment_secrets("official/example"),
+            vec!["legacy-secret-token".to_string()],
         );
     }
 }

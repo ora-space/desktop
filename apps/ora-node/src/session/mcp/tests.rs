@@ -138,6 +138,16 @@ fn resolves_exact_packages_and_secret_free_revision() {
                 .revision()
         );
         assert!(!format!("{snapshot:?}").contains("m938-test-secret"));
+        // The rebuilt snapshot carries the resolved redactable values, so Node registers them
+        // before the agent receives the MCP set (ADR D4).
+        assert_eq!(
+            snapshot.redactable_values(),
+            &[
+                "default-arg".to_string(),
+                "m938-test-secret".to_string(),
+                "m938-test-secret".to_string(),
+            ],
+        );
         let (empty, _) =
             NodeSessionMcp::prepare(&Catalog(BTreeMap::new()), Vec::new(), root.path()).unwrap();
         assert_eq!(
