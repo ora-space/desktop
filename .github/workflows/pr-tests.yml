@@ -261,7 +261,7 @@ jobs:
           key: windows-proxy-407
           workspaces: . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Test connection checks and marketplace after proxy 407
+      - name: Test connection checks, marketplace, and update downloads after proxy 407
         shell: bash
         run: |
           run_one_proxy_test() {
@@ -273,6 +273,8 @@ jobs:
           }
           run_one_proxy_test -p ora-desktop --lib network_proxy::tests::check_reports_proxy_authentication_failures
           run_one_proxy_test -p ora-desktop-tests --test plugin-marketplace source_proxy::marketplace_407_never_falls_back_to_direct
+          run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::package_407_publishes_an_authentication_failure
+          run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::updater_package_407_never_contacts_direct_origin
 
   # Aggregate gate: the single check to mark as "required" in branch
   # protection. Skipped blocks count as success; failures and cancellations

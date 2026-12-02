@@ -497,61 +497,10 @@ mod proxy_tests {
         assert!(request.starts_with("GET /update.json "));
     }
 
-    /// The real package download publishes a redacted authentication failure from CONNECT.
+    /// The real package download sends Basic once and publishes a redacted failure.
     #[tokio::test]
     async fn package_407_publishes_an_authentication_failure() {
-        let manifest = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
-        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let policy = HostProxy::manual(
-            format!(
-                "http://fixture-user:fixture-password@{}",
-                proxy.local_addr().unwrap()
-            )
-            .parse()
-            .unwrap(),
-        );
-        let (manifest_request, connect, published) =
-            tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(
-                    proxy_exchange(
-                        manifest,
-                        updater_manifest_response(
-                            "https://package.example.test/update.zip?token=fixture-token",
-                        ),
-                    ),
-                    async {
-                        let (socket, _) = proxy.accept().await.unwrap();
-                        reply_to_request(socket, PROXY_AUTH_CHALLENGE).await
-                    },
-                    published_proxy_statuses(&manifest_url, policy),
-                )
-            })
-            .await
-            .unwrap();
-        assert!(manifest_request.starts_with("GET /update.json "));
-        assert!(connect.starts_with("CONNECT package.example.test:443 "));
-        assert_eq!(
-            published,
-            vec![
-                DesktopUpdateStatus::Checking,
-                DesktopUpdateStatus::Downloading {
-                    version: "9.9.9".to_owned(),
-                    downloaded: 0,
-                    total: None,
-                },
-                DesktopUpdateStatus::Failed {
-                    operation: FailedOperation::Check,
-                    message: "update request failed at https://package.example.test/update.zip: proxy authentication failed (HTTP 407)".to_owned(),
-                },
-            ],
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), proxy.accept())
-                .await
-                .is_err(),
-            "package download retried at the proxy after the 407"
-        );
+        assert_package_stops_after_407(ProxyCredentials::Basic).await;
     }
 
     /// The actual updater check publishes the redirected manifest target without URL secrets.
@@ -979,6 +928,17 @@ mod proxy_tests {
     /// The package download stops at a multi-scheme 407 without authenticating or going direct.
     #[tokio::test]
     async fn updater_package_407_never_contacts_direct_origin() {
+        assert_package_stops_after_407(ProxyCredentials::Absent).await;
+    }
+
+    /// Selects what the first package CONNECT should send to the proxy.
+    enum ProxyCredentials {
+        Absent,
+        Basic,
+    }
+
+    /// Exercises the real updater and observes every connection after a multi-scheme 407.
+    async fn assert_package_stops_after_407(credentials: ProxyCredentials) {
         // Use the host's local routed IP so the package is eligible for proxy selection.
         let route = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
         route.connect("192.0.2.1:9").unwrap();
@@ -992,8 +952,15 @@ mod proxy_tests {
         let manifest_url = format!("http://{}/update.json", manifest.local_addr().unwrap());
         let package_url = format!("https://{address}/update.zip");
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (userinfo, expected_auth_headers): (&str, &[&str]) = match credentials {
+            ProxyCredentials::Absent => ("", &[]),
+            ProxyCredentials::Basic => (
+                "fixture-user:fixture-password@",
+                &["Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtcGFzc3dvcmQ="],
+            ),
+        };
         let policy = HostProxy::manual(
-            format!("http://{}", proxy.local_addr().unwrap())
+            format!("http://{userinfo}{}", proxy.local_addr().unwrap())
                 .parse()
                 .unwrap(),
         );
@@ -1001,7 +968,10 @@ mod proxy_tests {
             tokio::time::timeout(Duration::from_secs(5), async {
                 let (download_finished, download_done) = tokio::sync::oneshot::channel();
                 tokio::join!(
-                    proxy_exchange(manifest, updater_manifest_response(&package_url)),
+                    proxy_exchange(
+                        manifest,
+                        updater_manifest_response(&format!("{package_url}?token=fixture-token")),
+                    ),
                     async {
                         let (socket, _) = proxy.accept().await.unwrap();
                         let mut reader = BufReader::new(socket);
@@ -1010,10 +980,8 @@ mod proxy_tests {
                         let challenge = PROXY_AUTH_CHALLENGE.replace("Connection: close\r\n", "");
                         reader.get_mut().write_all(challenge.as_bytes()).await.unwrap();
                         tokio::select! {
-                            _ = async {
-                                download_done.await.unwrap();
-                                tokio::time::sleep(Duration::from_millis(150)).await;
-                            } => {},
+                            // Check for traffic before accepting an elapsed observation window.
+                            biased;
                             _ = async {
                                 if reader.fill_buf().await.unwrap().is_empty() {
                                     std::future::pending::<()>().await;
@@ -1021,6 +989,10 @@ mod proxy_tests {
                             } => panic!("the proxy received more bytes on the original connection after 407"),
                             _ = proxy.accept() => panic!("the proxy received another connection after 407"),
                             _ = origin.accept() => panic!("the package origin was contacted directly after 407"),
+                            _ = async {
+                                download_done.await.unwrap();
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                            } => {},
                         }
                         request
                     },
@@ -1035,21 +1007,30 @@ mod proxy_tests {
             .unwrap();
         assert!(manifest_request.starts_with("GET /update.json "));
         assert!(proxy_request.starts_with(&format!("CONNECT {address} ")));
-        assert!(
-            !proxy_request.lines().skip(1).any(|line| {
-                line.split_once(':')
-                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
-            }),
-            "the unconfigured client must send the first CONNECT without proxy authorization"
-        );
+        let auth_headers: Vec<_> = proxy_request
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
+            .map(|(_, value)| value.trim())
+            .collect();
+        assert_eq!(auth_headers.as_slice(), expected_auth_headers);
         assert_eq!(
-            published.last(),
-            Some(&DesktopUpdateStatus::Failed {
-                operation: FailedOperation::Check,
-                message: format!(
-                    "update request failed at {package_url}: proxy authentication failed (HTTP 407)"
-                ),
-            }),
+            published,
+            vec![
+                DesktopUpdateStatus::Checking,
+                DesktopUpdateStatus::Downloading {
+                    version: "9.9.9".to_owned(),
+                    downloaded: 0,
+                    total: None,
+                },
+                DesktopUpdateStatus::Failed {
+                    operation: FailedOperation::Check,
+                    message: format!(
+                        "update request failed at {package_url}: proxy authentication failed (HTTP 407)"
+                    ),
+                },
+            ],
         );
     }
 }
