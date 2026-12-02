@@ -275,7 +275,7 @@ jobs:
           run_one_proxy_test -p ora-desktop-tests --test plugin-marketplace source_proxy::marketplace_407_never_falls_back_to_direct
           run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::package_407_publishes_an_authentication_failure
           run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::updater_package_407_never_contacts_direct_origin
-          run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::updater_reports_the_initial_target_for_a_first_hop_failure
+          run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::manifest_407_publishes_an_authentication_failure
 
   # Aggregate gate: the single check to mark as "required" in branch
   # protection. Skipped blocks count as success; failures and cancellations
