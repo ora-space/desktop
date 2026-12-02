@@ -253,7 +253,9 @@ pub struct TranscriptRead {
     pub transcript: NativeTranscript,
     /// True when more entries exist past this page.
     pub has_more: bool,
-    /// Index of the first entry that was not returned, used as the next `offset_entries`.
+    /// Pass-back offset for the next page: the number of source records already consumed,
+    /// which is entries for JSONL stores and conversation rows for OpenCode (a row that
+    /// renders nothing still advances it). `None` on the last page.
     pub next_offset: Option<usize>,
 }
 

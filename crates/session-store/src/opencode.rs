@@ -112,27 +112,27 @@ pub(super) fn read_transcript(
     offset_entries: usize,
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
-    let (page, has_more) = with_generation(database, |generation, connection| match generation {
-        Generation::V1 => read_v1(
-            connection,
-            native_session_id,
-            database,
-            offset_entries,
-            max_entries,
-        ),
-        Generation::V2 => read_v2(
-            connection,
-            native_session_id,
-            database,
-            offset_entries,
-            max_entries,
-        ),
-    })?;
+    let (page, has_more, next_offset) =
+        with_generation(database, |generation, connection| match generation {
+            Generation::V1 => read_v1(
+                connection,
+                native_session_id,
+                database,
+                offset_entries,
+                max_entries,
+            ),
+            Generation::V2 => read_v2(
+                connection,
+                native_session_id,
+                database,
+                offset_entries,
+                max_entries,
+            ),
+        })?;
     // Both readers already return rows in the store's own sequence order (`seq` for 2.x,
     // `time_created, id` for 1.x). Nothing is re-sorted here: 2.x user rows carry no
     // timestamp while assistant rows do, so a timestamp sort would move every question ahead
     // of every answer.
-    let next_offset = has_more.then_some(offset_entries + page.len());
     Ok(TranscriptRead {
         transcript: NativeTranscript {
             harness: HARNESS_OPENCODE.to_owned(),
@@ -311,14 +311,20 @@ const NON_CONVERSATION_TYPES: [&str; 4] = ["system", "idle", "model-switched", "
 
 /// Reads one page of 2.x messages, paging in SQL over conversation rows only.
 ///
-/// Returns the page and whether more conversation rows follow it.
+/// Reads one page of 2.x messages, paging in SQL over conversation rows only.
+///
+/// Returns the page, whether more rows follow it, and the offset the next page must use.
+/// Both the offset and the page width count conversation rows in the store's `seq` order,
+/// not rendered entries: a row that carries no displayable content is still consumed, so an
+/// entry-based cursor would make the next page skip rows it never showed. A page therefore
+/// holds at most `max_entries` entries, and fewer when some of its rows render nothing.
 fn read_v2(
     connection: &Connection,
     native_session_id: &str,
     db_path: &Path,
     offset_entries: usize,
     max_entries: usize,
-) -> Result<(Vec<NativeTranscriptEntry>, bool), SessionStoreError> {
+) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>), SessionStoreError> {
     let sqlite = sqlite_error(db_path);
     // Ask for one extra row so `has_more` is known without a second count query. The type
     // filter keeps the offset stable: it counts conversation entries, matching what the
@@ -343,12 +349,15 @@ fn read_v2(
         .map_err(sqlite)?;
     let mut entries = Vec::new();
     let mut has_more = false;
+    let mut consumed = 0usize;
     for row in rows {
         let (kind, data) = row.map_err(sqlite)?;
-        if entries.len() == max_entries {
+        // The page is `max_entries` store rows wide; the row after them is the lookahead.
+        if consumed == max_entries {
             has_more = true;
             break;
         }
+        consumed += 1;
         if NON_CONVERSATION_TYPES.contains(&kind.as_str()) {
             continue;
         }
@@ -359,7 +368,8 @@ fn read_v2(
             entries.push(entry);
         }
     }
-    Ok((entries, has_more))
+    let next_offset = has_more.then_some(offset_entries + consumed);
+    Ok((entries, has_more, next_offset))
 }
 
 /// Converts one 2.x message into a transcript entry. The role is the row's `type`; user rows
@@ -384,9 +394,13 @@ fn v2_message_entry(
                 .map(millis_to_rfc3339);
             (parts, timestamp)
         }
-        // A user message is `{"text": "..."}`.
+        // 2.x user rows hold plain text; a blank one has nothing to show.
         _ => {
-            let text = message.get("text").and_then(Value::as_str).map(str::trim)?;
+            let text = message
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())?;
             (
                 vec![NativePart::Text {
                     text: text.to_owned(),
@@ -449,14 +463,16 @@ fn v2_tool_output(state: &Value) -> String {
         .to_owned()
 }
 
-/// Reads 1.x messages joined with their parts.
+/// Reads 1.x messages joined with their parts. Returns the page, whether more entries
+/// follow, and the offset of the first entry not returned (entry space: every message row
+/// that renders becomes exactly one entry).
 fn read_v1(
     connection: &Connection,
     native_session_id: &str,
     db_path: &Path,
     offset_entries: usize,
     max_entries: usize,
-) -> Result<(Vec<NativeTranscriptEntry>, bool), SessionStoreError> {
+) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>), SessionStoreError> {
     let sqlite = sqlite_error(db_path);
     let mut statement = connection
         .prepare(
@@ -506,13 +522,15 @@ fn read_v1(
     }
     // Messages whose parts were all non-renderable, or that have no parts, are dropped.
     entries.retain(|entry| !entry.parts.is_empty());
-    let has_more = entries.len() > offset_entries + max_entries;
+    let total = entries.len();
+    let has_more = total > offset_entries + max_entries;
     let page = entries
         .into_iter()
         .skip(offset_entries)
         .take(max_entries)
         .collect();
-    Ok((page, has_more))
+    let next_offset = has_more.then_some(offset_entries + max_entries);
+    Ok((page, has_more, next_offset))
 }
 
 /// Reads the message role, defaulting to empty since rows always carry one.
@@ -759,7 +777,9 @@ mod tests {
         );
     }
 
-    /// 2.x paging happens in SQL over conversation rows and reports whether more follow.
+    /// 2.x paging happens in SQL over conversation rows and reports whether more follow. The
+    /// cursor counts store rows, not rendered entries: a row with nothing displayable between
+    /// two pages is consumed, so the next page starts at the row after it and nothing is lost.
     #[test]
     fn pages_v2_transcript() {
         let root = tempfile::tempdir().unwrap();
@@ -773,6 +793,43 @@ mod tests {
         assert_eq!(second.transcript.entries.len(), 1);
         assert_eq!(second.transcript.entries[0].role, "assistant");
         assert!(!second.has_more);
+
+        // `b1` (a user row whose data has no text) renders nothing but still counts: the
+        // page that consumes it is empty yet reports progress, and the next page starts at
+        // `b2`. A whitespace-only user row is dropped the same way.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO session_v2 VALUES ('ses_blank', NULL, '/home/u/proj', NULL,
+                    {T0}, {T0}, 0, 0, 0, 0, 0, NULL, NULL);
+                 INSERT INTO session_message VALUES ('b0', 'ses_blank', 'user', 0, {T0}, {T0},
+                    '{{\"text\":\"   \"}}');
+                 INSERT INTO session_message VALUES ('b1', 'ses_blank', 'user', 1, {T0}, {T0},
+                    '{{\"foo\":1}}');
+                 INSERT INTO session_message VALUES ('b2', 'ses_blank', 'assistant', 2, {T0}, {T0},
+                    '{{\"agent\":\"build\",\"model\":{{\"providerID\":\"opencode\",\"id\":\"big-pickle\"}},\"content\":[
+                      {{\"type\":\"text\",\"text\":\"visible\",\"time\":{{\"created\":{T0}}}}}
+                    ]}}');
+                 INSERT INTO session_message VALUES ('b3', 'ses_blank', 'user', 3, {T0}, {T0},
+                    '{{\"text\":\"last\"}}');"
+            ))
+            .unwrap();
+        // The page is two rows wide: both blank rows are consumed and render nothing, yet the
+        // page reports progress and the next page starts exactly at `b2`.
+        let first = read_transcript(&path, "ses_blank", 0, 2).unwrap();
+        assert_eq!(first.transcript.entries.len(), 0);
+        assert!(first.has_more);
+        assert_eq!(first.next_offset, Some(2));
+        let second = read_transcript(&path, "ses_blank", 2, 2).unwrap();
+        assert_eq!(second.transcript.entries.len(), 2);
+        assert!(!second.has_more);
+        assert_eq!(second.next_offset, None);
+
+        // A one-row page ends early when its width is reached, even if it rendered nothing.
+        let narrow = read_transcript(&path, "ses_blank", 1, 1).unwrap();
+        assert_eq!(narrow.transcript.entries.len(), 0);
+        assert!(narrow.has_more);
+        assert_eq!(narrow.next_offset, Some(2));
     }
 
     /// Builds a 2.x database with one two-turn session: user rows carry no timestamp, assistant
