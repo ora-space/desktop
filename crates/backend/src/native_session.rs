@@ -1197,4 +1197,113 @@ mod tests {
             ErrorClassification::HostUnavailable
         );
     }
+
+    /// A rebound Ora session whose history file was truncated to zero bytes has lost the only
+    /// record of its old binding. An empty file is not a readable history (the runtime writes
+    /// Meta before persisting the session row, so no healthy session has one): the projection
+    /// fails closed, the rotated native session is `unknown` rather than `external`, and no
+    /// resume command is rendered while the current binding still marks its own session `ora`.
+    #[test]
+    fn empty_history_fails_the_projection_closed() {
+        use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+        let fixture = Fixture::new();
+        let old_id = "11111111-2222-3333-4444-555555555555";
+        let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+        let outsider_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_claude_session(old_id, "D:/plain/project");
+        fixture.write_claude_session(current_id, "D:/plain/project");
+        fixture.write_claude_session(outsider_id, "C:/Users/u/scratch");
+        fixture.seed_session("session-1", "official/ora-space.claude", current_id);
+
+        // The history once recorded the original binding and its rotation, then was truncated.
+        let root = fixture.temporary.path().join("sessions");
+        let path = ora_history::history_path(&root, "session-1").unwrap();
+        let agent = AgentRef::parse("official/ora-space.claude").unwrap();
+        let workspace_id = fixture
+            .backend
+            .workspaces()
+            .list(ora_contracts::ListWorkspacesRequest {})
+            .unwrap()
+            .workspaces
+            .remove(0)
+            .id;
+        let records = [
+            HistoryRecord::Meta(SessionMeta {
+                schema_version: SCHEMA_VERSION,
+                session_id: "session-1".into(),
+                workspace_id,
+                agent_ref: agent.clone(),
+                agent_session_id: old_id.into(),
+                cwd: fixture.temporary.path().into(),
+            }),
+            HistoryRecord::AgentSwitched(AgentSwitch {
+                from: agent.clone(),
+                to: agent,
+                agent_session_id: current_id.into(),
+            }),
+        ];
+        let mut bytes = Vec::new();
+        for (seq, record) in records.into_iter().enumerate() {
+            let line = HistoryLine::new("2026-11-20T10:00:00+08:00", seq as u32, record);
+            serde_json::to_writer(&mut bytes, &line).unwrap();
+            bytes.push(b'\n');
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let before = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .unwrap();
+        assert_eq!(
+            before
+                .sessions
+                .iter()
+                .find(|session| session.native_session_id == old_id)
+                .unwrap()
+                .origin,
+            "ora"
+        );
+        std::fs::write(&path, []).unwrap();
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list still renders");
+        let origin = |id: &str| {
+            response
+                .sessions
+                .iter()
+                .find(|session| session.native_session_id == id)
+                .unwrap_or_else(|| panic!("row for {id}"))
+                .origin
+                .as_str()
+        };
+        // The current binding still comes from the row; everything else is unknown.
+        assert_eq!(origin(current_id), "ora");
+        assert_eq!(origin(old_id), "unknown");
+        assert_eq!(origin(outsider_id), "unknown");
+
+        for id in [old_id, outsider_id] {
+            let refused = fixture
+                .resume(GetNativeResumeCommandRequest {
+                    harness: "claude_code".to_owned(),
+                    native_session_id: id.to_owned(),
+                    cwd: "D:/plain/project".to_owned(),
+                    shell: NativeResumeShell::Posix,
+                })
+                .expect_err("an empty binding history must fail closed");
+            assert_eq!(
+                refused.classification(),
+                ErrorClassification::HostUnavailable
+            );
+        }
+    }
 }

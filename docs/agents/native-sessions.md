@@ -56,8 +56,8 @@ session id for the same harness. Directory shape is never used as evidence.
   terminal would double-write it against Ora.
 - Ownership is keyed by the **full source-derived agent reference** (`official/ora-space.claude`,
   `official/ora-space.opencode`); same-identifier plugins from other sources are different
-  plugins and never match. When the binding history cannot be fully read (missing, corrupted,
-  or truncated at its 8 MiB cap), unmatched sessions are marked **ownership unverified**
+  plugins and never match. When the binding history cannot be fully read (missing, empty,
+  corrupted, or truncated at its 8 MiB cap), unmatched sessions are marked **ownership unverified**
   (`origin: "unknown"`, never "external") and every resume command is refused. A binding under
   an unregistered agent blocks only the sessions whose id equals that binding's session id;
   other sessions stay resumable.

@@ -154,6 +154,11 @@ fn read_history(
 }
 
 /// Validates identity and binding sequence before accepting any historical segment.
+///
+/// A file whose `Meta` was never verified proves nothing: it is reported `Incomplete` whether
+/// it is empty or starts mid-history. The runtime writes `Meta` before persisting the session
+/// row and creates nothing before that first append, so no healthy session has an empty file;
+/// an empty one means the first write never landed or the file was truncated since.
 fn project(
     session: &Session,
     bytes: &[u8],
@@ -250,7 +255,7 @@ fn project(
             current: false,
         });
     }
-    if !bytes.is_empty() && !identity_verified {
+    if !identity_verified {
         state = BindingHistoryState::Incomplete;
     }
     (state, segments)

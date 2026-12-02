@@ -202,11 +202,11 @@ fn diagnostic_queries_do_not_start_stopped_plugins_or_call_a_running_generation(
         let root = fixture._temporary.path().join("sessions");
         let path = ora_history::history_path(&root, "session-1").unwrap();
         let mut observations = Vec::new();
-        for mode in ["readable", "corrupt", "unavailable", "uncreated"] {
+        for mode in ["readable", "corrupt", "unavailable", "empty"] {
             match mode {
                 "corrupt" => std::fs::write(&path, b"broken\n").unwrap(),
                 "unavailable" => std::fs::remove_file(&path).unwrap(),
-                "uncreated" => {
+                "empty" => {
                     std::fs::write(&path, b"").unwrap();
                     fixture
                         .sessions
@@ -248,7 +248,8 @@ fn diagnostic_queries_do_not_start_stopped_plugins_or_call_a_running_generation(
             BindingHistoryState::Readable,
             BindingHistoryState::Incomplete,
             BindingHistoryState::Unavailable,
-            BindingHistoryState::Readable,
+            // An empty file carries no Meta, so it is incomplete rather than unbound.
+            BindingHistoryState::Incomplete,
         ]) {
             assert!(
                 matches!(&response.sessions[0], SessionBindings::NotFound { session_id } if session_id == "missing")

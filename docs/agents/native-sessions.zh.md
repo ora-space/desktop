@@ -31,7 +31,7 @@ Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，
 
 - Ora 创建的会话保留在列表中并显示 **Ora** 徽章，不隐藏。
 - 它们**没有恢复命令**：后端拒绝为其生成，阅读器改为提示到对应 Ora 会话中继续。在终端里恢复这类会话会与 Ora 双写同一会话。
-- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史无法完整读取（缺失、损坏或达到 8 MiB 上限截断）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
+- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史无法完整读取（缺失、为空、损坏或达到 8 MiB 上限截断）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
 
 ## 资源硬上限
 

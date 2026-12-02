@@ -344,7 +344,7 @@ fn truncated_history_never_marks_an_old_matching_binding_as_current() {
 }
 
 #[test]
-fn binding_reads_distinguish_uncreated_from_truncated_history() {
+fn binding_reads_fail_closed_on_history_without_a_verified_meta() {
     run_test(async {
         let fixture = Fixture::stopped();
         let repository = &fixture.sessions.repository;
@@ -356,42 +356,40 @@ fn binding_reads_distinguish_uncreated_from_truncated_history() {
                 2,
             )
             .unwrap();
+        let read = || {
+            fixture.sessions.bindings(GetSessionBindingsRequest {
+                session_ids: vec!["session-1".into()],
+            })
+        };
+        let expected = |history| GetSessionBindingsResponse {
+            sessions: vec![SessionBindings::Available {
+                session_id: "session-1".into(),
+                history,
+                segments: Vec::new(),
+            }],
+        };
+        // A Meta that records no provider session is a readable, unbound history.
+        history(&fixture, vec![HistoryRecord::Meta(meta(&fixture, ""))]);
+        assert_eq!(
+            read().await.unwrap(),
+            expected(BindingHistoryState::Readable)
+        );
+        // An empty file carries no Meta at all. The runtime writes Meta before persisting
+        // the session row, so this is a failed first write or a later truncation, never an
+        // uncreated session: it must not read as a complete history.
         history(&fixture, Vec::new());
         assert_eq!(
-            fixture
-                .sessions
-                .bindings(GetSessionBindingsRequest {
-                    session_ids: vec!["session-1".into()]
-                })
-                .await
-                .unwrap(),
-            GetSessionBindingsResponse {
-                sessions: vec![SessionBindings::Available {
-                    session_id: "session-1".into(),
-                    history: BindingHistoryState::Readable,
-                    segments: Vec::new()
-                }]
-            }
+            read().await.unwrap(),
+            expected(BindingHistoryState::Incomplete)
         );
+        // Neither may a file truncated at the read cap.
         let path =
             ora_history::history_path(&fixture._temporary.path().join("sessions"), "session-1")
                 .unwrap();
         std::fs::write(&path, vec![b' '; 8 * 1024 * 1024 + 1]).unwrap();
         assert_eq!(
-            fixture
-                .sessions
-                .bindings(GetSessionBindingsRequest {
-                    session_ids: vec!["session-1".into()]
-                })
-                .await
-                .unwrap(),
-            GetSessionBindingsResponse {
-                sessions: vec![SessionBindings::Available {
-                    session_id: "session-1".into(),
-                    history: BindingHistoryState::Incomplete,
-                    segments: Vec::new()
-                }]
-            }
+            read().await.unwrap(),
+            expected(BindingHistoryState::Incomplete)
         );
     });
 }
