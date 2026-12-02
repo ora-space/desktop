@@ -34,13 +34,14 @@ struct ProxyCredentials {
     basic_authorization: &'static str,
 }
 
-/// Selects why the marketplace fixture should reach both origins directly.
+/// Selects the expected route for both marketplace operations.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
-enum DirectRoute {
+enum FixtureRoute {
     SourceOptOut,
     SystemWithoutProxy,
     SystemBypass,
+    SystemProxyControl,
 }
 
 /// Drives Pack installation against a signed HTTPS source and an observable redirect target.
@@ -48,9 +49,10 @@ enum DirectRoute {
 #[tokio::test]
 async fn signed_pack_download_does_not_forward_to_redirect_target()
 -> Result<(), Box<dyn std::error::Error>> {
-    assert_pack_and_git_reach_direct_origins(
+    assert_pack_and_git_routes(
         "source_proxy::signed_pack_download_does_not_forward_to_redirect_target",
-        DirectRoute::SourceOptOut,
+        FixtureRoute::SourceOptOut,
+        &TcpListener::bind("127.0.0.1:0").await?,
     )
     .await
 }
@@ -60,30 +62,40 @@ async fn signed_pack_download_does_not_forward_to_redirect_target()
 #[tokio::test]
 async fn system_marketplace_without_proxy_reaches_direct_origins()
 -> Result<(), Box<dyn std::error::Error>> {
-    assert_pack_and_git_reach_direct_origins(
+    assert_pack_and_git_routes(
         "source_proxy::system_marketplace_without_proxy_reaches_direct_origins",
-        DirectRoute::SystemWithoutProxy,
+        FixtureRoute::SystemWithoutProxy,
+        &TcpListener::bind("127.0.0.1:0").await?,
     )
     .await
 }
 
-/// A proxy-enabled source honors a target bypass for both production operations.
+/// Both operations go direct for a matching bypass and use the same proxy for a non-match.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn system_marketplace_bypass_reaches_direct_origins() -> Result<(), Box<dyn std::error::Error>>
 {
-    assert_pack_and_git_reach_direct_origins(
-        "source_proxy::system_marketplace_bypass_reaches_direct_origins",
-        DirectRoute::SystemBypass,
-    )
-    .await
+    if let Ok(origin) = std::env::var(CHILD_ORIGIN) {
+        return install_pack_from_s3(&origin, FixtureRoute::SystemBypass).await;
+    }
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    for route in [FixtureRoute::SystemBypass, FixtureRoute::SystemProxyControl] {
+        assert_pack_and_git_routes(
+            "source_proxy::system_marketplace_bypass_reaches_direct_origins",
+            route,
+            &proxy,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Isolates the host resolver and observes the real Git and signed package requests.
 #[cfg(target_os = "linux")]
-async fn assert_pack_and_git_reach_direct_origins(
+async fn assert_pack_and_git_routes(
     test_name: &str,
-    route: DirectRoute,
+    route: FixtureRoute,
+    ambient_proxy: &TcpListener,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(origin) = std::env::var(CHILD_ORIGIN) {
         return install_pack_from_s3(&origin, route).await;
@@ -95,7 +107,8 @@ async fn assert_pack_and_git_reach_direct_origins(
     let tls = tls_acceptor(&ca_path, ip)?;
     let signed_origin = TcpListener::bind((ip, 0)).await?;
     let git_origin = TcpListener::bind((ip, 0)).await?;
-    let ambient_proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let git_address = git_origin.local_addr()?;
+    let signed_address = signed_origin.local_addr()?;
     let git_proxy = TcpListener::bind("127.0.0.1:0").await?;
     let redirected_origin = TcpListener::bind("127.0.0.1:0").await?;
     let redirected_port = redirected_origin.local_addr()?.port();
@@ -133,19 +146,27 @@ async fn assert_pack_and_git_reach_direct_origins(
         .env("GIT_SSL_CAINFO", &ca_path)
         .env_remove("SSL_CERT_DIR")
         .kill_on_drop(true);
-    if matches!(route, DirectRoute::SourceOptOut | DirectRoute::SystemBypass) {
+    if !matches!(route, FixtureRoute::SystemWithoutProxy) {
         command
             .env("http_proxy", &ambient)
             .env("https_proxy", &ambient);
     }
-    if matches!(route, DirectRoute::SystemBypass) {
-        command.env("no_proxy", ip.to_string());
+    match route {
+        FixtureRoute::SystemBypass => {
+            command.env("no_proxy", ip.to_string());
+        }
+        FixtureRoute::SystemProxyControl => {
+            command.env("no_proxy", "unrelated.example.test");
+        }
+        FixtureRoute::SourceOptOut | FixtureRoute::SystemWithoutProxy => {}
     }
 
     let response = format!(
         "HTTP/1.1 302 Found\r\nLocation: https://localhost:{redirected_port}/other.orax\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let git_requested = Arc::new(AtomicUsize::new(0));
+    let tunneled_origins = AtomicUsize::new(0);
+    let expect_tunnels = matches!(route, FixtureRoute::SystemProxyControl);
     let git_server = tokio::spawn(serve_git_refs(
         git_origin,
         tls.clone(),
@@ -155,10 +176,14 @@ async fn assert_pack_and_git_reach_direct_origins(
     let (output, request) = tokio::time::timeout(Duration::from_secs(15), async {
         tokio::select! {
             biased;
-            connection = ambient_proxy.accept() => {
-                connection?;
-                Err(io::Error::other("the direct route contacted the environment proxy"))
-            }
+            result = async {
+                if expect_tunnels {
+                    serve_fixture_proxy(ambient_proxy, [git_address, signed_address], &tunneled_origins).await
+                } else {
+                    ambient_proxy.accept().await?;
+                    Err(io::Error::other("the direct route contacted the environment proxy"))
+                }
+            } => result,
             connection = git_proxy.accept() => {
                 connection?;
                 Err(io::Error::other("the direct route contacted the Git-configured proxy"))
@@ -195,16 +220,61 @@ async fn assert_pack_and_git_reach_direct_origins(
     );
     assert!(
         git_requested.load(Ordering::Relaxed) > 0,
-        "Git must reach its direct origin"
+        "Git must reach its origin"
     );
+    if expect_tunnels {
+        assert_eq!(
+            tunneled_origins.load(Ordering::Relaxed),
+            0b11,
+            "Git and the signed download must both CONNECT to the environment proxy"
+        );
+    }
     Ok(())
+}
+
+/// Tunnels only the two fixture origins and records which targets use the proxy.
+#[cfg(target_os = "linux")]
+async fn serve_fixture_proxy<T>(
+    listener: &TcpListener,
+    origins: [std::net::SocketAddr; 2],
+    tunneled_origins: &AtomicUsize,
+) -> io::Result<T> {
+    let mut tunnels = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            connection = listener.accept() => {
+                let (socket, _) = connection?;
+                let mut client = BufReader::new(socket);
+                let request = read_http_headers(&mut client).await?;
+                let mut parts = request.split_whitespace();
+                if parts.next() != Some("CONNECT") {
+                    return Err(io::Error::other("the fixture proxy expected a CONNECT request"));
+                }
+                let target = parts.next().and_then(|target| target.parse().ok());
+                let index = origins
+                    .iter()
+                    .position(|origin| Some(*origin) == target)
+                    .ok_or_else(|| io::Error::other("the proxy CONNECT did not target a fixture origin"))?;
+                tunneled_origins.fetch_or(1 << index, Ordering::Relaxed);
+                let mut origin = tokio::net::TcpStream::connect(origins[index]).await?;
+                client.get_mut().write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+                tunnels.spawn(async move {
+                    tokio::io::copy_bidirectional(&mut client, &mut origin).await?;
+                    Ok::<(), io::Error>(())
+                });
+            }
+            Some(done) = tunnels.join_next(), if !tunnels.is_empty() => {
+                done??;
+            }
+        }
+    }
 }
 
 /// Uses the real source editor and Pack API with a temporary Git registry and settings database.
 #[cfg(target_os = "linux")]
 async fn install_pack_from_s3(
     s3_origin: &str,
-    route: DirectRoute,
+    route: FixtureRoute,
 ) -> Result<(), Box<dyn std::error::Error>> {
     initialize_process_logging()?;
     let root =
@@ -253,7 +323,7 @@ async fn install_pack_from_s3(
         url: SOURCE_URL.to_owned(),
         new_url: git_origin,
         branch: "main".to_owned(),
-        use_proxy: !matches!(route, DirectRoute::SourceOptOut),
+        use_proxy: !matches!(route, FixtureRoute::SourceOptOut),
         enabled: true,
         artifact_retrieval: MarketplaceArtifactRetrievalUpdate::S3SigV4 {
             endpoint: s3_origin.to_owned(),
