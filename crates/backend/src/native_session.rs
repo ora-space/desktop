@@ -293,7 +293,6 @@ fn owned_projection(
             Some(RegisteredHarness::Maps(harness)) => {
                 set.insert((harness.to_owned(), native_session_id));
             }
-            Some(RegisteredHarness::NoHarness) => {}
             None => {
                 blocked_ids.insert(native_session_id);
             }
@@ -320,16 +319,18 @@ struct OwnershipProjection {
 enum RegisteredHarness {
     /// The agent's ACP session ids are its native store's session ids in this harness.
     Maps(&'static str),
-    /// Verified to write a store unrelated to every first-batch harness.
-    NoHarness,
 }
 
 /// Registry of verified agent references, keyed by the FULL source-derived canonical id
 /// (`<namespace>/<identifier>`): same-identifier plugins from different sources are different
-/// plugins and must never be attributed by bare name (root ADR D5). Each `Maps` entry carries
-/// the per-harness premise that the ACP `agent_session_id` equals the native store id — true
-/// by construction for the bundled official adapters, re-verified with real plugins on
-/// adapter upgrades (see the core case). Unregistered references fail the projection closed.
+/// plugins and must never be attributed by bare name (root ADR D5). Each entry carries the
+/// per-harness premise that the ACP `agent_session_id` equals the native store id — true by
+/// construction for the bundled official adapters, re-verified with real plugins on adapter
+/// upgrades (see the core case). Unregistered references fail the projection closed.
+///
+/// The ADR also allows registering a reference as verified to write no first-batch harness.
+/// No reference has that evidence yet, so none is registered; such an entry is added together
+/// with its verification, and until then the reference is unregistered like any other.
 fn registered_harness(agent_ref: &str) -> Option<RegisteredHarness> {
     match agent_ref {
         "official/ora-space.claude" => Some(RegisteredHarness::Maps(
@@ -338,8 +339,6 @@ fn registered_harness(agent_ref: &str) -> Option<RegisteredHarness> {
         "official/ora-space.opencode" => {
             Some(RegisteredHarness::Maps(ora_session_store::HARNESS_OPENCODE))
         }
-        // Codex keeps its own ~/.codex store, unrelated to the first-batch harnesses.
-        "official/ora-space.codex" => Some(RegisteredHarness::NoHarness),
         _ => None,
     }
 }
@@ -846,8 +845,8 @@ mod tests {
     }
 
     /// The registry keys on the full source-derived agent_ref: a same-identifier plugin from
-    /// another source is unregistered, and codex is explicitly verified as writing no
-    /// first-batch store.
+    /// another source is unregistered, and so is codex, which has no verification evidence
+    /// that it writes none of the first-batch stores.
     #[test]
     fn registry_keys_on_full_agent_refs() {
         assert!(matches!(
@@ -858,11 +857,8 @@ mod tests {
             registered_harness("official/ora-space.opencode"),
             Some(RegisteredHarness::Maps("opencode"))
         ));
-        assert!(matches!(
-            registered_harness("official/ora-space.codex"),
-            Some(RegisteredHarness::NoHarness)
-        ));
-        // Bare names and other sources never match by identifier alone.
+        // Bare names, other sources and unverified agents never match by identifier alone.
+        assert!(registered_harness("official/ora-space.codex").is_none());
         assert!(registered_harness("ora-space.claude").is_none());
         assert!(registered_harness("other/ora-space.claude").is_none());
         assert!(registered_harness("official/ora-space.pi").is_none());
