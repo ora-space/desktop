@@ -176,13 +176,16 @@ pub struct GetNativeTranscriptResponse {
 }
 
 /// Requests the shell command that resumes a native session in its own agent.
+///
+/// The request names only the session and the target shell. The working directory the
+/// command changes to is read from the agent's own record for that session in the backend,
+/// so a caller cannot point the command at a directory the session never ran in.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "native-session.ts")]
 pub struct GetNativeResumeCommandRequest {
     pub harness: String,
     pub native_session_id: String,
-    pub cwd: String,
     /// Shell the command will run in, so quoting matches the user's terminal.
     pub shell: NativeResumeShell,
 }

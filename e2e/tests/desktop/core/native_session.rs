@@ -265,10 +265,10 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
             .resume_command(GetNativeResumeCommandRequest {
                 harness: "pi".to_owned(),
                 native_session_id: PI_SESSION_ID.to_owned(),
-                cwd: "D:\\circus".to_owned(),
                 shell: NativeResumeShell::PowerShell,
             })
             .await?;
+        // The directory comes from the Pi store's own header record, not from the request.
         assert_eq!(
             resume.command,
             format!("Set-Location -LiteralPath 'D:/circus'; pi --session {PI_SESSION_ID}")
@@ -375,7 +375,6 @@ fn backend_marks_ora_owned_sessions_and_refuses_their_resume() -> TestResult {
             .resume_command(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: CLAUDE_SESSION_ID.to_owned(),
-                cwd: row.cwd.clone(),
                 shell: NativeResumeShell::PowerShell,
             })
             .await

@@ -67,10 +67,13 @@ export function useDefaultResumeShell(): NativeResumeShell {
   return os === "windows" ? "power_shell" : "posix";
 }
 
-/** What callers know about a session; shell defaults to the host OS unless overridden. */
-export type NativeResumeTarget = Omit<GetNativeResumeCommandRequest, "shell">;
+/** What callers know about a session: the request carries no path, the backend reads it from the store. */
+export type NativeResumeTarget = Pick<
+  GetNativeResumeCommandRequest,
+  "harness" | "nativeSessionId"
+>;
 
-/** Renders the resume command for the requested shell; the backend owns all path quoting. */
+/** Renders the resume command for the requested shell; the backend owns the directory and all quoting. */
 export function useNativeResumeCommand(
   request: NativeResumeTarget | null,
   shellOverride?: NativeResumeShell,
@@ -91,7 +94,6 @@ export function useNativeResumeCommand(
       client.nativeSession.getResumeCommand({
         harness: request?.harness ?? "",
         nativeSessionId: request?.nativeSessionId ?? "",
-        cwd: request?.cwd ?? "",
         shell,
       }),
     staleTime: Infinity,

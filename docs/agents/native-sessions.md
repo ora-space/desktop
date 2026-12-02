@@ -101,6 +101,19 @@ shell-specific quoting: `claude --resume <id>`, `opencode --session <id>`, or
 copies the host OS shell command in one click, with a dropdown to inspect the full command or
 switch between PowerShell and POSIX shells.
 
+The request names only the session and the shell. The working directory is read from the
+agent's own record for that session, never taken from the caller, and is refused when it is
+empty or contains control characters. Session ids that are not plain tokens (anything a shell
+or the agent's CLI could read as syntax, including a leading `-`) are refused too. The POSIX
+form is `cd -- '<dir>' && …` (the `--` keeps a directory that starts with `-` a path;
+backslashes are kept as the filename characters they are on POSIX); the PowerShell form is
+`Set-Location -LiteralPath '<dir>'; …` with every single quote PowerShell recognizes — `'` and
+the typographic `‘ ’ ‚ ‛` — doubled, so a directory such as `Bob’s project` reproduces exactly
+and nothing in a name can end the quoted string.
+
+The sidebar refresh re-reads the list, the open transcript and its resume command together,
+because agent files change outside Ora's event stream.
+
 ## Scope
 
 Read-only. Ora does not delete, rename, or modify native sessions, does not continue one

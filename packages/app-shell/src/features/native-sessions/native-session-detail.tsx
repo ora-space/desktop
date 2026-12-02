@@ -198,7 +198,6 @@ function ResumeControl({ session }: { session: NativeSessionSummary }) {
     {
       harness: session.harness,
       nativeSessionId: session.nativeSessionId,
-      cwd: session.cwd,
     },
     shell,
   );

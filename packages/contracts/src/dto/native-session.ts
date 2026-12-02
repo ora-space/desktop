@@ -2,11 +2,14 @@
 
 /**
  * Requests the shell command that resumes a native session in its own agent.
+ *
+ * The request names only the session and the target shell. The working directory the
+ * command changes to is read from the agent's own record for that session in the backend,
+ * so a caller cannot point the command at a directory the session never ran in.
  */
 export type GetNativeResumeCommandRequest = {
   harness: string;
   nativeSessionId: string;
-  cwd: string;
   /**
    * Shell the command will run in, so quoting matches the user's terminal.
    */

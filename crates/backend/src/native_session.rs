@@ -220,19 +220,39 @@ impl NativeSessions {
 
     /// Renders the command that resumes a native session in its own agent's CLI.
     ///
-    /// String assembly never runs the command and never touches the store, but ownership is
-    /// verified first against Ora's binding facts: a session Ora created must be continued in
-    /// its Ora session, never double-written from a terminal. When ownership cannot be verified
-    /// the command is refused (fail closed) rather than risking a double write.
+    /// String assembly never runs the command and never writes to the store. Two things are
+    /// verified before anything is rendered, both from the host's own facts rather than the
+    /// request: the working directory comes from the agent's record for that session (the
+    /// caller cannot redirect the command elsewhere), and ownership is checked against Ora's
+    /// binding facts, because a session Ora created must be continued in its Ora session, never
+    /// double-written from a terminal. When ownership cannot be verified the command is
+    /// refused (fail closed) rather than risking a double write.
     pub async fn resume_command(
         &self,
         request: GetNativeResumeCommandRequest,
     ) -> Result<GetNativeResumeCommandResponse, BackendError> {
-        let response = resume_command(&request)?;
+        let (harness, native_session_id) = validate_resume_target(&request)?;
+        let shell = request.shell;
+        let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
-        let harness = request.harness;
-        let native_session_id = request.native_session_id;
         tokio::task::spawn_blocking(move || {
+            let stores = resolve_stores(&*lookup);
+            let store = stores
+                .iter()
+                .find(|store| store.harness_id() == harness)
+                .ok_or_else(|| missing_store(&harness))?;
+            let summary = store
+                .session_summary(&native_session_id)
+                .map_err(|error| {
+                    BackendError::with_source(
+                        error_classification(&error),
+                        PublicError::InternalError(EmptyErrorParams {}),
+                        "failed to read the native session's record",
+                        error,
+                    )
+                })?
+                .ok_or_else(|| missing_session(&harness, &native_session_id))?;
+            let cwd = resume_directory(&summary.cwd)?;
             let projection = owned_projection(&bindings).map_err(|error| {
                 BackendError::with_source(
                     ErrorClassification::HostUnavailable,
@@ -257,7 +277,7 @@ impl NativeSessions {
                         .to_owned(),
                 ));
             }
-            if projection.owned.contains(&(harness, native_session_id)) {
+            if projection.owned.contains(&(harness.clone(), native_session_id.clone())) {
                 return Err(BackendError::new(
                     ErrorClassification::InvalidRequest,
                     PublicError::InvalidRequest(EmptyErrorParams {}),
@@ -265,7 +285,9 @@ impl NativeSessions {
                         .to_owned(),
                 ));
             }
-            Ok(response)
+            Ok(GetNativeResumeCommandResponse {
+                command: render_resume_command(&harness, &native_session_id, &cwd, shell)?,
+            })
         })
         .await
         .map_err(|error| BackendError::internal("native resume ownership worker failed", error))?
@@ -343,39 +365,71 @@ fn registered_harness(agent_ref: &str) -> Option<RegisteredHarness> {
     }
 }
 
-/// Renders the resume command; see [`NativeSessions::resume_command`].
-fn resume_command(
+/// Checks the resume target the request names and returns it in owned form: the id must be a
+/// non-empty shell-safe token and the harness a known one. A leading `-` is refused because
+/// the CLI would read it as an option rather than a session id.
+fn validate_resume_target(
     request: &GetNativeResumeCommandRequest,
-) -> Result<GetNativeResumeCommandResponse, BackendError> {
-    if request.native_session_id.trim().is_empty() {
+) -> Result<(String, String), BackendError> {
+    let id = request.native_session_id.trim();
+    if id.is_empty() {
         return Err(invalid_request("a native session id is required to resume"));
-    }
-    if request.cwd.trim().is_empty() {
-        return Err(invalid_request("a working directory is required to resume"));
     }
     // Session ids are opaque agent strings. Reject anything that could break out of the
     // quoting below rather than trusting the store to have produced a safe identifier.
-    if !is_safe_token(&request.native_session_id) {
+    if !is_safe_token(id) {
         return Err(invalid_request(
             "the native session id contains characters that cannot be placed in a shell command",
         ));
     }
-    let Some(resume) = resume_cli_command(&request.harness, &request.native_session_id) else {
+    if resume_cli_command(&request.harness, id).is_none() {
         return Err(invalid_request(&format!(
             "unsupported native session harness: {}",
             request.harness
         )));
-    };
-    // Both shells accept forward slashes on Windows, so one display form serves every platform.
-    let cwd = request.cwd.replace('\\', "/");
-    let command = match request.shell {
-        NativeResumeShell::Posix => format!("cd {} && {resume}", posix_quote(&cwd)),
+    }
+    Ok((request.harness.clone(), id.to_owned()))
+}
+
+/// Validates the working directory recorded for a session before it is placed in a command.
+fn resume_directory(cwd: &str) -> Result<String, BackendError> {
+    let cwd = cwd.trim();
+    if cwd.is_empty() {
+        return Err(invalid_request(
+            "the native session records no working directory to resume in",
+        ));
+    }
+    if cwd.chars().any(char::is_control) {
+        return Err(invalid_request(
+            "the native session's working directory contains control characters",
+        ));
+    }
+    Ok(cwd.to_owned())
+}
+
+/// Renders the one-line resume command for `shell`. The id is already a safe token; the
+/// directory is quoted per shell.
+fn render_resume_command(
+    harness: &str,
+    native_session_id: &str,
+    cwd: &str,
+    shell: NativeResumeShell,
+) -> Result<String, BackendError> {
+    let resume = resume_cli_command(harness, native_session_id).ok_or_else(|| {
+        invalid_request(&format!("unsupported native session harness: {harness}"))
+    })?;
+    let command = match shell {
+        // `--` ends option parsing so a directory that happens to start with `-` is still a
+        // path. Backslashes are kept: on POSIX they are ordinary filename characters.
+        NativeResumeShell::Posix => format!("cd -- {} && {resume}", posix_quote(cwd)),
+        // PowerShell accepts forward slashes everywhere, so the command shows one form on
+        // every platform; `-LiteralPath` takes the value verbatim without wildcard expansion.
         NativeResumeShell::PowerShell => format!(
             "Set-Location -LiteralPath {}; {resume}",
-            powershell_quote(&cwd)
+            powershell_quote(&cwd.replace('\\', "/"))
         ),
     };
-    Ok(GetNativeResumeCommandResponse { command })
+    Ok(command)
 }
 
 /// Builds an invalid-request failure with the public contract's generic code.
@@ -502,9 +556,20 @@ fn missing_store(harness: &str) -> BackendError {
     )
 }
 
-/// Accepts only identifiers that are safe inside any of the shells we render for.
+/// Builds the error for a session the harness's store does not hold.
+fn missing_session(harness: &str, native_session_id: &str) -> BackendError {
+    BackendError::new(
+        ErrorClassification::NotFound,
+        PublicError::InternalError(EmptyErrorParams {}),
+        format!("no native session {native_session_id} in the {harness} store"),
+    )
+}
+
+/// Accepts only identifiers that are safe inside any of the shells we render for. A leading
+/// dash would be parsed as an option by the resuming CLI, so it is refused too.
 fn is_safe_token(token: &str) -> bool {
     !token.is_empty()
+        && !token.starts_with('-')
         && token.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
         })
@@ -516,10 +581,23 @@ fn posix_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Quotes a path for PowerShell using single quotes, where only the single quote itself is
-/// special and is escaped by doubling it.
+/// Every character PowerShell's parser accepts as a single quote: ASCII `'` plus the four
+/// typographic single quotes. Each one ends a single-quoted string, so each must be doubled.
+const POWERSHELL_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+
+/// Quotes a path for PowerShell using single quotes, where the only special character is the
+/// single quote itself (in any of its accepted spellings), escaped by doubling it.
 fn powershell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for character in value.chars() {
+        if POWERSHELL_SINGLE_QUOTES.contains(&character) {
+            quoted.push(character);
+        }
+        quoted.push(character);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 #[cfg(test)]
@@ -677,55 +755,127 @@ mod tests {
             )
             .unwrap();
         }
+
+        /// Writes one OpenCode 2.x session row whose directory is fixed for assertions.
+        fn write_opencode_session(&self, native_session_id: &str, cwd: &str) {
+            let directory = self.temporary.path().join("data").join("opencode");
+            std::fs::create_dir_all(&directory).unwrap();
+            let connection = rusqlite::Connection::open(directory.join("opencode.db")).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                        title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
+                        tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+                        tokens_cache_write INTEGER, cost REAL, model TEXT);
+                     CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                        seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO session_v2 VALUES (?1, NULL, ?2, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)",
+                    rusqlite::params![native_session_id, cwd],
+                )
+                .unwrap();
+        }
+
+        /// Writes one Pi session file (header plus one message) whose cwd is fixed for assertions.
+        fn write_pi_session(&self, native_session_id: &str, cwd: &str) {
+            let directory = self.temporary.path().join("pi-sessions").join("--p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "version": 3, "id": native_session_id,
+                "timestamp": "2026-11-20T08:00:00.000Z", "cwd": cwd
+            });
+            let message = serde_json::json!({
+                "type": "message", "id": "m1", "parentId": null,
+                "timestamp": "2026-11-20T08:00:01.000Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+            });
+            std::fs::write(
+                directory.join(format!(
+                    "2026-11-20T08-00-00-000Z_{native_session_id}.jsonl"
+                )),
+                format!("{header}\n{message}\n"),
+            )
+            .unwrap();
+        }
     }
 
-    /// Renders the resume command through a composed handle with an empty session store.
-    fn resume_command(
-        request: GetNativeResumeCommandRequest,
-    ) -> Result<ora_contracts::GetNativeResumeCommandResponse, crate::error::BackendError> {
-        Fixture::new().resume(request)
+    /// A resume request names only the session and shell; the directory comes from the store.
+    fn resume_request(
+        harness: &str,
+        native_session_id: &str,
+        shell: NativeResumeShell,
+    ) -> GetNativeResumeCommandRequest {
+        GetNativeResumeCommandRequest {
+            harness: harness.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            shell,
+        }
     }
 
-    /// Claude Code resumes with `--resume`; the POSIX form changes directory first.
+    /// Claude Code resumes with `--resume`; the POSIX form changes directory first with `--`
+    /// so a directory starting with a dash is still a path, and keeps backslashes as the
+    /// ordinary filename characters they are on POSIX.
     #[test]
     fn renders_posix_resume_for_claude() {
-        let response = resume_command(GetNativeResumeCommandRequest {
-            harness: "claude_code".to_owned(),
-            native_session_id: "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f".to_owned(),
-            cwd: "/home/user/my repo".to_owned(),
-            shell: NativeResumeShell::Posix,
-        })
-        .expect("command");
+        let fixture = Fixture::new();
+        fixture.write_claude_session("3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f", "/home/user/my repo");
+        let response = fixture
+            .resume(resume_request(
+                "claude_code",
+                "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
         assert_eq!(
             response.command,
-            "cd '/home/user/my repo' && claude --resume 3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f"
+            "cd -- '/home/user/my repo' && claude --resume 3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f"
+        );
+
+        fixture.write_claude_session("dash-dir", "-weird/dir\\name");
+        let dashed = fixture
+            .resume(resume_request(
+                "claude_code",
+                "dash-dir",
+                NativeResumeShell::Posix,
+            ))
+            .expect("dashed directory");
+        assert_eq!(
+            dashed.command,
+            "cd -- '-weird/dir\\name' && claude --resume dash-dir"
         );
     }
 
-    /// OpenCode and Pi resume with `--session`; PowerShell uses `Set-Location -LiteralPath`.
+    /// OpenCode and Pi resume with `--session`; PowerShell uses `Set-Location -LiteralPath`
+    /// and shows forward slashes. Each harness reads the directory from its own store.
     #[test]
     fn renders_powershell_resume_for_opencode_and_pi() {
         let fixture = Fixture::new();
+        fixture.write_opencode_session("ses_abc123", "C:\\Users\\me\\proj");
         let opencode = fixture
-            .resume(GetNativeResumeCommandRequest {
-                harness: "opencode".to_owned(),
-                native_session_id: "ses_abc123".to_owned(),
-                cwd: "C:\\Users\\me\\proj".to_owned(),
-                shell: NativeResumeShell::PowerShell,
-            })
+            .resume(resume_request(
+                "opencode",
+                "ses_abc123",
+                NativeResumeShell::PowerShell,
+            ))
             .expect("command");
         assert_eq!(
             opencode.command,
             "Set-Location -LiteralPath 'C:/Users/me/proj'; opencode --session ses_abc123"
         );
 
+        fixture.write_pi_session(
+            "01a2270e-d805-77e5-9ab7-daa76c9cab00",
+            "D:\\project\\circus",
+        );
         let pi = fixture
-            .resume(GetNativeResumeCommandRequest {
-                harness: "pi".to_owned(),
-                native_session_id: "01a2270e-d805-77e5-9ab7-daa76c9cab00".to_owned(),
-                cwd: "D:\\project\\circus".to_owned(),
-                shell: NativeResumeShell::PowerShell,
-            })
+            .resume(resume_request(
+                "pi",
+                "01a2270e-d805-77e5-9ab7-daa76c9cab00",
+                NativeResumeShell::PowerShell,
+            ))
             .expect("pi command");
         assert_eq!(
             pi.command,
@@ -737,22 +887,24 @@ mod tests {
     #[test]
     fn escapes_single_quotes_in_paths() {
         let fixture = Fixture::new();
+        fixture.write_claude_session("id-1", "/tmp/it's");
         let posix = fixture
-            .resume(GetNativeResumeCommandRequest {
-                harness: "claude_code".to_owned(),
-                native_session_id: "id-1".to_owned(),
-                cwd: "/tmp/it's".to_owned(),
-                shell: NativeResumeShell::Posix,
-            })
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::Posix,
+            ))
             .expect("command");
-        assert_eq!(posix.command, "cd '/tmp/it'\\''s' && claude --resume id-1");
+        assert_eq!(
+            posix.command,
+            "cd -- '/tmp/it'\\''s' && claude --resume id-1"
+        );
         let powershell = fixture
-            .resume(GetNativeResumeCommandRequest {
-                harness: "claude_code".to_owned(),
-                native_session_id: "id-1".to_owned(),
-                cwd: "/tmp/it's".to_owned(),
-                shell: NativeResumeShell::PowerShell,
-            })
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::PowerShell,
+            ))
             .expect("command");
         assert_eq!(
             powershell.command,
@@ -760,28 +912,88 @@ mod tests {
         );
     }
 
-    /// A session id carrying shell metacharacters or an unknown harness is rejected cleanly.
+    /// PowerShell ends a single-quoted string at any of its four typographic single quotes as
+    /// well as at `'`. Each must be doubled, or a directory recorded by the agent could close
+    /// the string and run the rest of its name as a command; a plain `Bob’s project` must
+    /// survive too. Spellings verified against powershell.exe.
+    #[test]
+    fn doubles_every_powershell_single_quote() {
+        let fixture = Fixture::new();
+        let injected = "C:/work/x’; Write-Output INJECTED; ’";
+        fixture.write_claude_session("id-1", injected);
+        let powershell = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("command");
+        assert_eq!(
+            powershell.command,
+            "Set-Location -LiteralPath 'C:/work/x’’; Write-Output INJECTED; ’’'; claude --resume id-1"
+        );
+        // POSIX shells know only the ASCII quote: the path is one literal single-quoted word.
+        let posix = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-1",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
+        assert_eq!(
+            posix.command,
+            "cd -- 'C:/work/x’; Write-Output INJECTED; ’' && claude --resume id-1"
+        );
+
+        fixture.write_claude_session("id-2", "C:/work/Bob’s project");
+        let benign = fixture
+            .resume(resume_request(
+                "claude_code",
+                "id-2",
+                NativeResumeShell::PowerShell,
+            ))
+            .expect("command");
+        assert_eq!(
+            benign.command,
+            "Set-Location -LiteralPath 'C:/work/Bob’’s project'; claude --resume id-2"
+        );
+
+        for quote in ['\u{2018}', '\u{201A}', '\u{201B}'] {
+            assert_eq!(
+                super::powershell_quote(&format!("a{quote}b")),
+                format!("'a{quote}{quote}b'")
+            );
+        }
+    }
+
+    /// A session id carrying shell metacharacters, a leading dash, or an unknown harness is
+    /// rejected before any store is read.
     #[test]
     fn rejects_unsafe_session_ids_and_unknown_harnesses() {
         let fixture = Fixture::new();
-        let error = fixture
-            .resume(GetNativeResumeCommandRequest {
-                harness: "claude_code".to_owned(),
-                native_session_id: "abc; rm -rf /".to_owned(),
-                cwd: "/tmp".to_owned(),
-                shell: NativeResumeShell::Posix,
-            })
-            .expect_err("must reject");
-        assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+        for id in [
+            "abc; rm -rf /",
+            "--dangerously-skip-permissions",
+            "-",
+            "it's",
+        ] {
+            let error = fixture
+                .resume(resume_request("claude_code", id, NativeResumeShell::Posix))
+                .expect_err("must reject");
+            assert_eq!(
+                error.classification(),
+                ErrorClassification::InvalidRequest,
+                "{id}"
+            );
+        }
         assert!(!is_safe_token("a b") && !is_safe_token("$(x)") && is_safe_token("a.b_c-1"));
 
         let unknown = fixture
-            .resume(GetNativeResumeCommandRequest {
-                harness: "unknown_agent".to_owned(),
-                native_session_id: "id-1".to_owned(),
-                cwd: "/tmp".to_owned(),
-                shell: NativeResumeShell::Posix,
-            })
+            .resume(resume_request(
+                "unknown_agent",
+                "id-1",
+                NativeResumeShell::Posix,
+            ))
             .expect_err("must reject unknown harness");
         assert_eq!(
             unknown.classification(),
@@ -789,21 +1001,72 @@ mod tests {
         );
     }
 
-    /// An empty working directory or id is an invalid request, not a crash.
+    /// An empty id is an invalid request; a session whose record carries no usable directory
+    /// (empty, or containing control characters) is refused rather than rendered into a
+    /// command that a newline or bell could break.
     #[test]
-    fn rejects_empty_inputs() {
+    fn rejects_empty_ids_and_unusable_directories() {
         let fixture = Fixture::new();
-        for (id, cwd) in [("id", "   "), ("  ", "/tmp")] {
-            let error = fixture
-                .resume(GetNativeResumeCommandRequest {
-                    harness: "opencode".to_owned(),
-                    native_session_id: id.to_owned(),
-                    cwd: cwd.to_owned(),
-                    shell: NativeResumeShell::Posix,
-                })
-                .expect_err("must reject");
-            assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+        let error = fixture
+            .resume(resume_request("opencode", "  ", NativeResumeShell::Posix))
+            .expect_err("must reject");
+        assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+
+        fixture.write_claude_session("no-cwd", "");
+        fixture.write_claude_session("bell-cwd", "D:/work\u{7}");
+        fixture.write_claude_session("newline-cwd", "D:/work\nrm -rf /");
+        for id in ["no-cwd", "bell-cwd", "newline-cwd"] {
+            for shell in [NativeResumeShell::Posix, NativeResumeShell::PowerShell] {
+                let error = fixture
+                    .resume(resume_request("claude_code", id, shell))
+                    .expect_err("must refuse the directory");
+                assert_eq!(
+                    error.classification(),
+                    ErrorClassification::InvalidRequest,
+                    "{id}"
+                );
+            }
         }
+    }
+
+    /// A session the harness's store does not hold, or a harness whose store is not
+    /// installed, is reported as not found instead of rendering a command from request data.
+    #[test]
+    fn rejects_sessions_missing_from_the_store() {
+        let fixture = Fixture::new();
+        let missing = fixture
+            .resume(resume_request(
+                "claude_code",
+                "absent",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("no Claude store yet");
+        assert_eq!(missing.classification(), ErrorClassification::NotFound);
+
+        fixture.write_claude_session("present", "/tmp");
+        let present = fixture
+            .resume(resume_request(
+                "claude_code",
+                "present",
+                NativeResumeShell::Posix,
+            ))
+            .expect("command");
+        assert_eq!(present.command, "cd -- '/tmp' && claude --resume present");
+        let other_id = fixture
+            .resume(resume_request(
+                "claude_code",
+                "absent",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("store holds no such session");
+        assert_eq!(other_id.classification(), ErrorClassification::NotFound);
+        let other_harness = fixture
+            .resume(resume_request("pi", "present", NativeResumeShell::Posix))
+            .expect_err("no Pi store");
+        assert_eq!(
+            other_harness.classification(),
+            ErrorClassification::NotFound
+        );
     }
 
     /// Every store error maps onto a reason the contract can express.
@@ -863,7 +1126,6 @@ mod tests {
         assert!(registered_harness("other/ora-space.claude").is_none());
         assert!(registered_harness("official/ora-space.pi").is_none());
     }
-
     /// A native session proven by the current binding is marked Ora and never resumable, while
     /// an external session in the same store stays resumable. Directory shape is irrelevant:
     /// the external session sits inside an Ora-looking worktree path and must stay external.
@@ -901,7 +1163,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: owned_id.to_owned(),
-                cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("Ora-owned session must not be resumable");
@@ -914,7 +1175,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: external_id.to_owned(),
-                cwd: "C:/Users/u/.ora/worktrees/dadb0e76".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect("external session stays resumable");
@@ -986,7 +1246,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: old_id.to_owned(),
-                cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("rotated Ora session must not be resumable");
@@ -1026,7 +1285,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: id.to_owned(),
-                cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("must fail closed");
@@ -1073,7 +1331,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: blocked_id.to_owned(),
-                cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("id matching an unregistered binding must fail closed");
@@ -1086,7 +1343,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: free_id.to_owned(),
-                cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect("unmatched sessions stay resumable");
@@ -1184,7 +1440,6 @@ mod tests {
             .resume(GetNativeResumeCommandRequest {
                 harness: "claude_code".to_owned(),
                 native_session_id: old_id.to_owned(),
-                cwd: "D:/plain/project".to_owned(),
                 shell: NativeResumeShell::Posix,
             })
             .expect_err("truncated history must fail closed");
@@ -1292,7 +1547,6 @@ mod tests {
                 .resume(GetNativeResumeCommandRequest {
                     harness: "claude_code".to_owned(),
                     native_session_id: id.to_owned(),
-                    cwd: "D:/plain/project".to_owned(),
                     shell: NativeResumeShell::Posix,
                 })
                 .expect_err("an empty binding history must fail closed");
