@@ -1049,7 +1049,8 @@ mod tests {
 
     /// A database with neither session table is an unknown layout: it reports
     /// `unsupported_layout` for listing, lookup and transcript reads, never an empty list
-    /// (root ADR D3).
+    /// (root ADR D3). A file that is not a SQLite database at all reports the same, because
+    /// SQLite's `SQLITE_NOTADB` is mapped onto it rather than surfaced as a read failure.
     #[test]
     fn database_without_a_schema_is_unsupported_not_empty() {
         let root = tempfile::tempdir().unwrap();
@@ -1064,15 +1065,20 @@ mod tests {
             .unwrap()
             .execute_batch("CREATE TABLE other (x)")
             .unwrap();
-        for result in [
-            list_sessions(&no_tables).map(|_| ()),
-            super::session_summary(&no_tables, "ses_1").map(|_| ()),
-            read_transcript(&no_tables, "ses_1", 0, 10).map(|_| ()),
-        ] {
-            assert!(
-                matches!(result, Err(SessionStoreError::UnsupportedLayout { .. })),
-                "unknown schema must not read as empty"
-            );
+        let not_a_database = root.path().join("garbage.db");
+        std::fs::write(&not_a_database, b"not a sqlite database ".repeat(64)).unwrap();
+        for path in [&no_tables, &not_a_database] {
+            for result in [
+                list_sessions(path).map(|_| ()),
+                super::session_summary(path, "ses_1").map(|_| ()),
+                read_transcript(path, "ses_1", 0, 10).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(result, Err(SessionStoreError::UnsupportedLayout { .. })),
+                    "{} must not read as empty",
+                    path.display()
+                );
+            }
         }
     }
 
@@ -1116,16 +1122,40 @@ mod tests {
         );
     }
 
-    /// A WAL sidecar is found by SQLite's own `<name>-wal` rule whatever the database is called.
+    /// A WAL sidecar is found by SQLite's own `<name>-wal` rule whatever the database is
+    /// called. The sidecar holds a real uncheckpointed row: a zero-filled file would be ignored
+    /// by SQLite and could not tell this rule from a missed sidecar, whereas here a missed WAL
+    /// would list only the checkpointed sessions.
     #[test]
     fn finds_the_wal_beside_a_differently_named_database() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("opencode.sqlite");
         v2_database(&path);
-        std::fs::write(root.path().join("opencode.sqlite-wal"), [0u8; 32]).unwrap();
-        // Snapshotting (instead of the immutable open) proves the WAL was seen.
+        // The writer stays open: closing the last WAL-mode connection checkpoints and removes
+        // the sidecar, which is exactly what the fixture needs to keep.
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .pragma_update(/*schema_name*/ None, "journal_mode", "WAL")
+            .unwrap();
+        writer
+            .execute_batch(&format!(
+                "PRAGMA wal_checkpoint(TRUNCATE);
+                 INSERT INTO session_v2 VALUES ('ses_wal', NULL, '/home/u/proj', 'Only in WAL',
+                    {T0}, {T0}, 0, 0, 0, 0, 0, NULL, NULL);"
+            ))
+            .unwrap();
+        let wal = root.path().join("opencode.sqlite-wal");
+        assert!(
+            wal.metadata().is_ok_and(|meta| meta.len() > 0),
+            "fixture must leave a live WAL"
+        );
         let sessions = list_sessions(&path).unwrap();
-        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions.len(), 3);
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session.native_session_id == "ses_wal")
+        );
     }
 
     /// The database path follows OPENCODE_DB, then XDG_DATA_HOME, then the user home.
