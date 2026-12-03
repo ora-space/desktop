@@ -9,6 +9,7 @@ use crate::surface::spec::SurfaceWebviewSpec;
 use crate::surface::web_data::ResolvedWebData;
 use ora_logging::{ora_info, ora_warn};
 use ora_surface::{NavigationPolicy, WebviewLabel};
+use ora_utils::http::redacted_for_log;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::webview::{DownloadEvent, NewWindowFeatures, NewWindowResponse};
@@ -58,10 +59,10 @@ pub fn handle_popup<R: Runtime, P: PopupOpener>(
     };
     if allowed {
         if let Err(error) = opener.open(url) {
-            ora_warn!(message = "surface popup could not open in the browser", label = %label, url = %url, error = %error);
+            ora_warn!(message = "surface popup could not open in the browser", label = %label, url = %redacted_for_log(url), error = %error);
         }
     } else {
-        ora_info!(message = "surface popup denied", label = %label, url = %url);
+        ora_info!(message = "surface popup denied", label = %label, url = %redacted_for_log(url));
     }
     NewWindowResponse::Deny
 }
@@ -194,7 +195,7 @@ impl<D, P> SurfaceHooks<D, P> {
                 // Denials are the only navigation outcome worth recording: a remote site that
                 // silently stops working is otherwise impossible to diagnose from the logs.
                 if !allowed {
-                    ora_info!(message = "surface navigation denied", label = %navigation_label, url = %url);
+                    ora_info!(message = "surface navigation denied", label = %navigation_label, url = %redacted_for_log(url));
                 }
                 allowed
             })
@@ -224,13 +225,19 @@ pub fn apply_spec<R: Runtime, B: SurfaceBuilder<R>>(builder: B, spec: &SurfaceWe
 
 #[cfg(test)]
 mod tests {
-    use super::{NewWindowResponse, PopupOpenError, PopupOpener, handle_popup};
+    use super::{
+        DownloadSink, NewWindowFeatures, NewWindowResponse, PopupOpenError, PopupOpener,
+        SurfaceBuilder, SurfaceHooks, handle_popup,
+    };
+    use ora_logging::capture_trace_logging;
     use ora_plugin_manifest::Origin;
     use ora_surface::{NavigationPolicy, SurfaceInstanceId, WebviewLabel};
     use pretty_assertions::assert_eq;
-    use std::sync::Mutex;
-    use tauri::Url;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
     use tauri::test::MockRuntime;
+    use tauri::webview::DownloadEvent;
+    use tauri::{Url, Webview};
 
     /// Records every URL handed to the browser instead of launching one.
     #[derive(Default)]
@@ -297,5 +304,139 @@ mod tests {
             (denied, opener.0.into_inner().expect("opener lock")),
             (true, Vec::new())
         );
+    }
+
+    /// Fails to open every URL, so the warning path that formats the URL runs too.
+    struct FailingOpener;
+
+    impl PopupOpener for FailingOpener {
+        fn open(&self, _url: &Url) -> Result<(), PopupOpenError> {
+            Err(PopupOpenError("no browser".to_owned()))
+        }
+    }
+
+    /// A popup URL's userinfo, query and fragment can carry one-time codes or signatures, and the
+    /// denied and open-failed log lines are exported as-is, so neither may contain them. The
+    /// allowed URL has no userinfo because the policy rejects one, which is what lets the
+    /// open-failed line run at all.
+    #[test]
+    fn popup_log_lines_never_contain_userinfo_query_or_fragment() {
+        let allowed = Url::parse("https://site.example/cb?code=ONE-TIME#sig-secret").expect("url");
+        let denied = Url::parse("https://bob:pw-secret@evil.example/cb?code=ONE-TIME#sig-secret")
+            .expect("url");
+
+        let (_, logged) = capture_trace_logging(|| {
+            handle_popup::<MockRuntime, _>(&policy(), &FailingOpener, &label(), &allowed);
+            handle_popup::<MockRuntime, _>(
+                &policy(),
+                &RecordingOpener::default(),
+                &label(),
+                &denied,
+            );
+        });
+
+        assert_eq!(
+            ["bob", "pw-secret", "ONE-TIME", "sig-secret"]
+                .into_iter()
+                .filter(|secret| logged.contains(secret))
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new(),
+            "{logged}"
+        );
+        assert!(
+            logged.contains("surface popup could not open in the browser"),
+            "{logged}"
+        );
+        assert!(logged.contains("surface popup denied"), "{logged}");
+        assert!(logged.contains("https://site.example/cb"), "{logged}");
+        assert!(logged.contains("https://evil.example/cb"), "{logged}");
+    }
+
+    /// A builder with no webview behind it that keeps the navigation hook `attach` installs, so
+    /// the closure can be called the way the runtime would.
+    #[derive(Default)]
+    struct HookCapture {
+        navigation: Option<Box<dyn Fn(&Url) -> bool + Send>>,
+    }
+
+    impl SurfaceBuilder<MockRuntime> for HookCapture {
+        fn on_navigation<F: Fn(&Url) -> bool + Send + 'static>(mut self, handler: F) -> Self {
+            self.navigation = Some(Box::new(handler));
+            self
+        }
+
+        fn on_new_window<
+            F: Fn(Url, NewWindowFeatures) -> NewWindowResponse<MockRuntime> + Send + 'static,
+        >(
+            self,
+            _handler: F,
+        ) -> Self {
+            self
+        }
+
+        fn on_download<
+            F: Fn(Webview<MockRuntime>, DownloadEvent<'_>) -> bool + Send + Sync + 'static,
+        >(
+            self,
+            _handler: F,
+        ) -> Self {
+            self
+        }
+
+        fn data_directory(self, _directory: PathBuf) -> Self {
+            self
+        }
+
+        fn initialization_script(self, _script: &str) -> Self {
+            self
+        }
+    }
+
+    /// Refuses every download; the navigation hook never reaches it.
+    struct RefusingSink;
+
+    impl DownloadSink<MockRuntime> for RefusingSink {
+        fn handle(
+            &self,
+            _label: &super::WebviewLabel,
+            _page_url: Option<Url>,
+            _event: DownloadEvent<'_>,
+        ) -> bool {
+            false
+        }
+    }
+
+    /// A denied navigation is logged without the URL's userinfo, query or fragment, an allowed one
+    /// is not logged at all, and the hook installed by `attach` returns the policy's answer.
+    #[test]
+    fn navigation_log_lines_never_contain_userinfo_query_or_fragment() {
+        let hooks = SurfaceHooks::new(
+            label(),
+            policy(),
+            Arc::new(RefusingSink),
+            Arc::new(RecordingOpener::default()),
+        );
+        let navigation = hooks
+            .attach::<MockRuntime, _>(HookCapture::default())
+            .navigation
+            .expect("attach installs the navigation hook");
+        let allowed = Url::parse("https://site.example/next?code=ALLOWED-CODE").expect("url");
+        let denied = Url::parse("https://bob:pw-secret@evil.example/cb?code=ONE-TIME#sig-secret")
+            .expect("url");
+
+        let (answers, logged) =
+            capture_trace_logging(|| (navigation(&allowed), navigation(&denied)));
+
+        assert_eq!(answers, (true, false));
+        assert_eq!(
+            ["bob", "pw-secret", "ONE-TIME", "sig-secret", "ALLOWED-CODE"]
+                .into_iter()
+                .filter(|secret| logged.contains(secret))
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new(),
+            "{logged}"
+        );
+        assert!(logged.contains("surface navigation denied"), "{logged}");
+        assert!(logged.contains("https://evil.example/cb"), "{logged}");
     }
 }

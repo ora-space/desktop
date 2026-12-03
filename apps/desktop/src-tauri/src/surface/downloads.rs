@@ -18,6 +18,7 @@ use ora_surface::{
     SurfaceRegistry, SurfaceSource, WebviewLabel, select_disposition,
 };
 use ora_utils::fs::{next_available_file_name, sanitize_file_name};
+use ora_utils::http::redacted_for_log;
 use semver::Version;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -118,12 +119,12 @@ impl<G: SurfacePluginGateway, R: Runtime> DownloadDispatcher<G, R> {
             return false;
         };
         let Some(page_url) = page_url else {
-            ora_warn!(message = "download without an initiating page url is refused", url = %url);
+            ora_warn!(message = "download without an initiating page url is refused", url = %redacted_for_log(url));
             return false;
         };
         let decision = select_disposition(&site.download_policy, &page_url);
         if matches!(decision, DownloadDecision::Reject) {
-            ora_info!(message = "webview download rejected by policy", plugin_id = %record.definition.plugin_id, url = %url);
+            ora_info!(message = "webview download rejected by policy", plugin_id = %record.definition.plugin_id, url = %redacted_for_log(url));
             return false;
         }
         // A `blob:` URL carries bytes the page built in memory rather than a network resource.
@@ -218,7 +219,7 @@ impl<G: SurfacePluginGateway, R: Runtime> DownloadDispatcher<G, R> {
             message = "webview download accepted",
             plugin_id = %record.definition.plugin_id,
             download_id = download_id.value(),
-            url = %url,
+            url = %redacted_for_log(url),
             file_name = %file_name,
         );
         emit_event(

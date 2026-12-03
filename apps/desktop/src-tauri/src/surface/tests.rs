@@ -599,6 +599,57 @@ fn same_url_downloads_settle_in_start_order() {
     );
 }
 
+/// A download URL's userinfo, query and fragment can carry signatures, and every log line about
+/// the download is exported as-is, so the accepted, policy-rejected and no-page paths may record
+/// only the scheme, host and path.
+#[test]
+fn download_log_lines_never_contain_userinfo_query_or_fragment() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (_app, service, _events) = harness(FakeGateway::new(temp.path().to_path_buf()));
+    let record = service
+        .open(&webview_plugin(), MountTarget::Windowed)
+        .expect("open webview");
+    let accepted_page = Url::parse("https://www.example.com/files/list").expect("url");
+    let rejected_page = Url::parse("https://www.example.com/elsewhere").expect("url");
+    let url =
+        Url::parse("https://carol:pw-secret@cdn.example.com/pack.zip?X-Sig=abc123#frag-secret")
+            .expect("url");
+
+    let (outcomes, logged) = ora_logging::capture_trace_logging(|| {
+        [Some(accepted_page), Some(rejected_page), None].map(|page| {
+            service
+                .downloads
+                .requested(&record, page, &url, &mut PathBuf::new())
+        })
+    });
+
+    assert_eq!(outcomes, [true, false, false]);
+
+    assert_eq!(
+        ["carol", "pw-secret", "X-Sig", "abc123", "frag-secret"]
+            .into_iter()
+            .filter(|secret| logged.contains(secret))
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "{logged}"
+    );
+    // Each path has its own line, so reverting any one of them to the raw URL fails here.
+    for message in [
+        "webview download accepted",
+        "webview download rejected by policy",
+        "download without an initiating page url is refused",
+    ] {
+        let line = logged
+            .lines()
+            .find(|line| line.contains(message))
+            .unwrap_or_else(|| panic!("no `{message}` line in {logged}"));
+        assert!(
+            line.contains("https://cdn.example.com/pack.zip"),
+            "{message}: {line}"
+        );
+    }
+}
+
 /// A `blob:` download is engine-landed: the destination keeps the engine's own path instead of a
 /// `.part` redirect (which aborts blob transfers on WebView2), and the choice flow still runs
 /// against the landed file.

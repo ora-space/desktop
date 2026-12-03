@@ -37,3 +37,43 @@ where
 
     tracing::subscriber::with_default(subscriber, action)
 }
+
+/// Runs one test body under a TRACE-enabled subscriber and returns everything it logged as text.
+///
+/// For asserting that a value never reaches the log: the text holds every event's message and
+/// fields exactly as a log line would render them.
+pub fn capture_trace_logging<R>(action: impl FnOnce() -> R) -> (R, String) {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    /// Appends every write to a shared buffer so the test can read it back afterwards.
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&buffer);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || SharedBuffer(Arc::clone(&writer)))
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, action);
+    let logged = buffer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    (result, String::from_utf8_lossy(&logged).into_owned())
+}
