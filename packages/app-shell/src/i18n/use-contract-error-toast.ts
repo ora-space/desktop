@@ -1,7 +1,7 @@
 import { toast } from "@ora/ui";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { useDiagnosticLogDownload } from "../state/hooks/use-diagnostic-log-download";
+import { useDiagnosticExport } from "../state/hooks/use-diagnostic-export";
 import {
   hasDiagnosticRequestId,
   localizeContractError,
@@ -13,16 +13,16 @@ export function useContractErrorToast(): (
   title?: string,
 ) => void {
   const { t } = useTranslation();
-  const logDownload = useDiagnosticLogDownload();
+  const diagnosticExport = useDiagnosticExport();
 
   return useCallback(
     (error: unknown, title?: string) => {
       const message = localizeContractError(error, t);
       const action =
-        logDownload !== undefined && hasDiagnosticRequestId(error)
+        diagnosticExport !== undefined && hasDiagnosticRequestId(error)
           ? {
-              label: t("errors.downloadLogs"),
-              onClick: () => void logDownload.download(),
+              label: t("errors.exportLogs"),
+              onClick: () => void diagnosticExport.exportLogs(),
             }
           : undefined;
 
@@ -31,6 +31,6 @@ export function useContractErrorToast(): (
         action,
       });
     },
-    [logDownload, t],
+    [diagnosticExport, t],
   );
 }

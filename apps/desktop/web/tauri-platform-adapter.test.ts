@@ -332,20 +332,44 @@ describe("TauriPlatformAdapter", () => {
     vi.unstubAllGlobals();
   });
 
-  it("downloads today's diagnostic log to the native save destination", async () => {
+  it("exports all logs as a ZIP to the native save destination", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 8, 3, 12));
-    saveMock.mockResolvedValue("/home/ora/ora-logs-2026-09-03.log");
+    vi.setSystemTime(new Date(2026, 8, 3, 12, 5, 9));
+    saveMock.mockResolvedValue("/home/ora/ora-logs.zip");
     const adapter = createTauriPlatformAdapter();
 
-    await expect(adapter.diagnosticLogs.downloadToday()).resolves.toBe(true);
+    await expect(adapter.diagnosticLogs.exportLogs()).resolves.toBe(true);
 
     expect(saveMock).toHaveBeenCalledWith({
-      defaultPath: "ora-logs-2026-09-03.log",
-      filters: [{ name: "Log", extensions: ["log"] }],
+      defaultPath: "ora-logs-20260903-120509.zip",
+      filters: [{ name: "ZIP", extensions: ["zip"] }],
     });
-    expect(invokeMock).toHaveBeenCalledWith("download_today_log", {
-      request: { destination: "/home/ora/ora-logs-2026-09-03.log" },
+    expect(invokeMock).toHaveBeenCalledWith("export_logs", {
+      request: { destination: "/home/ora/ora-logs.zip" },
+    });
+  });
+
+  it("exports a session diagnostic package naming only the session to the host", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 8, 3, 12, 5, 9));
+    saveMock.mockResolvedValue("/home/ora/diagnostics.zip");
+    const adapter = createTauriPlatformAdapter();
+
+    await expect(
+      adapter.diagnosticLogs.exportSessionDiagnostics(
+        "0f3a9c1e-1111-4222-8333-444455556666",
+      ),
+    ).resolves.toBe(true);
+
+    expect(saveMock).toHaveBeenCalledWith({
+      defaultPath: "ora-diagnostics-0f3a9c1e-20260903-120509.zip",
+      filters: [{ name: "ZIP", extensions: ["zip"] }],
+    });
+    expect(invokeMock).toHaveBeenCalledWith("export_session_diagnostics", {
+      request: {
+        sessionId: "0f3a9c1e-1111-4222-8333-444455556666",
+        destination: "/home/ora/diagnostics.zip",
+      },
     });
   });
 
@@ -378,7 +402,7 @@ describe("TauriPlatformAdapter", () => {
     saveMock.mockResolvedValue(null);
     const adapter = createTauriPlatformAdapter();
 
-    await expect(adapter.diagnosticLogs.downloadToday()).resolves.toBe(false);
+    await expect(adapter.diagnosticLogs.exportLogs()).resolves.toBe(false);
 
     expect(invokeMock).not.toHaveBeenCalled();
   });

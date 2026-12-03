@@ -22,13 +22,13 @@ describe("DiagnosticLogsSettings", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("downloads today's log through the shared host capability and confirms", async () => {
+  it("exports all logs through the shared host capability and confirms", async () => {
     const user = userEvent.setup();
     const successToast = vi
       .spyOn(toast, "success")
       .mockImplementation(() => "id");
     let finishDownload: ((downloaded: boolean) => void) | undefined;
-    const downloadToday = vi.fn(
+    const exportLogs = vi.fn(
       () =>
         new Promise<boolean>((resolve) => {
           finishDownload = resolve;
@@ -36,19 +36,36 @@ describe("DiagnosticLogsSettings", () => {
     );
     renderSettings({
       ...createStubPlatform(),
-      diagnosticLogs: { downloadToday, downloadPluginLog: async () => false },
+      diagnosticLogs: {
+        exportLogs,
+        exportSessionDiagnostics: async () => false,
+        downloadPluginLog: async () => false,
+      },
     });
 
-    await user.click(screen.getByRole("button", { name: "Download logs" }));
+    await user.click(screen.getByRole("button", { name: "Export logs" }));
 
-    expect(downloadToday).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: "Downloading…" })).toBeDisabled();
+    expect(exportLogs).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Exporting…" })).toBeDisabled();
     // Resolve inside act so the hook's pending-state reset stays within the test boundary.
     await act(async () => {
       finishDownload?.(true);
     });
-    expect(successToast).toHaveBeenCalledWith("Today's logs were downloaded.");
-    expect(screen.getByRole("button", { name: "Download logs" })).toBeEnabled();
+    expect(successToast).toHaveBeenCalledWith("Diagnostic package exported.");
+    expect(screen.getByRole("button", { name: "Export logs" })).toBeEnabled();
+  });
+
+  it("tells the user what the package may contain before they export", () => {
+    renderSettings({
+      ...createStubPlatform(),
+      diagnosticLogs: {
+        exportLogs: async () => true,
+        exportSessionDiagnostics: async () => true,
+        downloadPluginLog: async () => false,
+      },
+    });
+
+    expect(screen.getByText(/may contain local paths/)).toBeInTheDocument();
   });
 
   it("stays quiet when the save dialog is dismissed", async () => {
@@ -60,17 +77,16 @@ describe("DiagnosticLogsSettings", () => {
     renderSettings({
       ...createStubPlatform(),
       diagnosticLogs: {
-        downloadToday: async () => false,
+        exportLogs: async () => false,
+        exportSessionDiagnostics: async () => false,
         downloadPluginLog: async () => false,
       },
     });
 
-    await user.click(screen.getByRole("button", { name: "Download logs" }));
+    await user.click(screen.getByRole("button", { name: "Export logs" }));
 
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Download logs" }),
-      ).toBeEnabled(),
+      expect(screen.getByRole("button", { name: "Export logs" })).toBeEnabled(),
     );
     expect(successToast).not.toHaveBeenCalled();
     expect(errorToast).not.toHaveBeenCalled();
@@ -83,20 +99,21 @@ describe("DiagnosticLogsSettings", () => {
       ...createStubPlatform(),
       diagnosticLogs: {
         downloadPluginLog: async () => false,
-        downloadToday: async () => {
+        exportSessionDiagnostics: async () => false,
+        exportLogs: async () => {
           throw new Error("copy failed");
         },
       },
     });
 
-    await user.click(screen.getByRole("button", { name: "Download logs" }));
+    await user.click(screen.getByRole("button", { name: "Export logs" }));
 
     await waitFor(() =>
       expect(errorToast).toHaveBeenCalledWith(
-        "Could not download logs. Try again later.",
+        "Could not export. Try again later.",
       ),
     );
-    expect(screen.getByRole("button", { name: "Download logs" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Export logs" })).toBeEnabled();
   });
 });
 

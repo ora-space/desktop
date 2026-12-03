@@ -160,47 +160,42 @@ describe("SettingsDialog developer options", () => {
     ).toBeInTheDocument();
   });
 
-  it("reveals the log download only while developer mode is enabled on a host that exports logs", async () => {
-    const state = createFixtureState();
-    state.developerMode = { enabled: true };
-    const downloadToday = vi.fn(async () => true);
-    renderDialog(createTestClient(createFixtureHandlers(state)), {
-      ...createStubPlatform(),
-      diagnosticLogs: { downloadToday, downloadPluginLog: async () => false },
-    });
+  it("offers the log export under data & privacy without developer mode", async () => {
+    const exportLogs = vi.fn(async () => true);
+    renderDialog(
+      createTestClient(createFixtureHandlers(createFixtureState())),
+      {
+        ...createStubPlatform(),
+        diagnosticLogs: {
+          exportLogs,
+          exportSessionDiagnostics: async () => false,
+          downloadPluginLog: async () => false,
+        },
+      },
+    );
 
     await userEvent.click(
-      await screen.findByRole("button", { name: "Developer options" }),
+      await screen.findByRole("button", { name: "Data & privacy" }),
     );
     await userEvent.click(
-      await screen.findByRole("button", { name: "Download logs" }),
+      await screen.findByRole("button", { name: "Export logs" }),
     );
-    await waitFor(() => expect(downloadToday).toHaveBeenCalledOnce());
 
-    await userEvent.click(
-      screen.getByRole("switch", { name: "Developer mode" }),
-    );
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Download logs" }),
-      ).not.toBeInTheDocument();
-    });
+    await waitFor(() => expect(exportLogs).toHaveBeenCalledOnce());
   });
 
-  it("hides the log download when the host cannot export logs", async () => {
-    const state = createFixtureState();
-    state.developerMode = { enabled: true };
-    renderDialog(createTestClient(createFixtureHandlers(state)));
+  it("hides the log export when the host cannot export logs", async () => {
+    renderDialog(createTestClient(createFixtureHandlers(createFixtureState())));
 
     await userEvent.click(
-      await screen.findByRole("button", { name: "Developer options" }),
+      await screen.findByRole("button", { name: "Data & privacy" }),
     );
 
     expect(
-      await screen.findByRole("combobox", { name: "Log level" }),
+      await screen.findByText("Worktree storage location"),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Download logs" }),
+      screen.queryByRole("button", { name: "Export logs" }),
     ).not.toBeInTheDocument();
   });
 

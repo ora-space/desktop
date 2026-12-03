@@ -264,10 +264,18 @@ export interface SurfaceCapability {
   onEvent(listener: (event: SurfaceEvent) => void): Promise<() => void>;
 }
 
-/** Lets the shell export the host's current diagnostic log without learning its private path. */
+/** Lets the shell export diagnostics without learning any private path of the host. */
 export interface DiagnosticLogsCapability {
-  /** Opens a host save flow and reports whether the user completed the download. */
-  downloadToday(): Promise<boolean>;
+  /**
+   * Opens a host save flow for a ZIP of every retained Ora log and every installed plugin's logs,
+   * and reports whether the user completed it. A dismissed dialog resolves to `false`.
+   */
+  exportLogs(): Promise<boolean>;
+  /**
+   * Opens a host save flow for a ZIP of those logs plus the raw history of one session. The shell
+   * names only the session; the host resolves where its history lives.
+   */
+  exportSessionDiagnostics(sessionId: string): Promise<boolean>;
   /**
    * Opens a host save flow for one installed plugin's own log and reports whether the user
    * completed the download. `fileStem` only seeds the suggested file name.

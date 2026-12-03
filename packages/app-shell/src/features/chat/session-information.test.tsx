@@ -14,6 +14,8 @@ import {
   createTestClient,
   type TestHandlers,
 } from "../../test/contracts-transport";
+import { PlatformProvider, type PlatformAdapter } from "../../platform";
+import { createStubPlatform } from "../../test/stub-platform";
 import { SessionInformation, BindingTimeline } from "./session-information";
 
 beforeEach(async () => {
@@ -45,14 +47,14 @@ const binding = (
   ],
 });
 
-function fixture(handlers: TestHandlers) {
+function fixture(handlers: TestHandlers, platform?: PlatformAdapter) {
   const client = createTestClient(handlers);
   const store = createChatStore(client.session);
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return function Surface({ id }: { id?: string }) {
-    return (
+    const panel = (
       <QueryClientProvider client={cache}>
         <ContractsClientContext value={client}>
           <ChatStoreContext value={store}>
@@ -60,6 +62,11 @@ function fixture(handlers: TestHandlers) {
           </ChatStoreContext>
         </ContractsClientContext>
       </QueryClientProvider>
+    );
+    return platform === undefined ? (
+      panel
+    ) : (
+      <PlatformProvider adapter={platform}>{panel}</PlatformProvider>
     );
   };
 }
@@ -184,6 +191,59 @@ describe("session information", () => {
     );
     expect(write).toHaveBeenCalledWith("opaque/full-session-id");
     expect(screen.getAllByTestId("run-diagnostics")).toHaveLength(1);
+  });
+
+  it("exports a diagnostic package for exactly the open session and warns about its contents", async () => {
+    const user = userEvent.setup();
+    const exportSessionDiagnostics = vi.fn(async () => false);
+    const Surface = fixture(
+      {
+        getSessionBindings: ({ sessionIds }: { sessionIds: string[] }) => ({
+          sessions: sessionIds.map((id) => binding(id)),
+        }),
+      },
+      {
+        ...createStubPlatform(),
+        diagnosticLogs: {
+          exportLogs: async () => false,
+          exportSessionDiagnostics,
+          downloadPluginLog: async () => false,
+        },
+      },
+    );
+    render(<Surface id="ora-1" />);
+    await user.click(
+      screen.getByRole("button", {
+        name: appI18n.t("chat.sessionInformation"),
+      }),
+    );
+
+    expect(screen.getByText(/full conversation/)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Export diagnostic package" }),
+    );
+
+    expect(exportSessionDiagnostics).toHaveBeenCalledExactlyOnceWith("ora-1");
+  });
+
+  it("offers no export when the host cannot export diagnostics", async () => {
+    const user = userEvent.setup();
+    const Surface = fixture({
+      getSessionBindings: ({ sessionIds }: { sessionIds: string[] }) => ({
+        sessions: sessionIds.map((id) => binding(id)),
+      }),
+    });
+    render(<Surface id="ora-1" />);
+    await user.click(
+      screen.getByRole("button", {
+        name: appI18n.t("chat.sessionInformation"),
+      }),
+    );
+    await screen.findAllByText("opaque/full-session-id");
+
+    expect(
+      screen.queryByRole("button", { name: "Export diagnostic package" }),
+    ).not.toBeInTheDocument();
   });
 
   it("reserves one box for every copy feedback state so the row cannot reflow", async () => {

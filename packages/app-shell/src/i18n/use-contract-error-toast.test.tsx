@@ -17,8 +17,8 @@ function ErrorTrigger({ error }: { error: unknown }) {
   return <button onClick={() => showContractError(error)}>Trigger</button>;
 }
 
-it("downloads logs from an internal-error toast action", async () => {
-  const downloadToday = vi.fn(async () => true);
+it("exports logs from an internal-error toast action", async () => {
+  const exportLogs = vi.fn(async () => true);
   const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
   const successToast = vi
     .spyOn(toast, "success")
@@ -33,7 +33,11 @@ it("downloads logs from an internal-error toast action", async () => {
   );
   const platform = {
     ...createStubPlatform(),
-    diagnosticLogs: { downloadToday, downloadPluginLog: async () => false },
+    diagnosticLogs: {
+      exportLogs,
+      exportSessionDiagnostics: async () => false,
+      downloadPluginLog: async () => false,
+    },
   };
   render(
     <AppI18nProvider>
@@ -48,7 +52,7 @@ it("downloads logs from an internal-error toast action", async () => {
   expect(errorToast).toHaveBeenCalledWith(
     expect.stringContaining("00000000-0000-4000-8000-000000000001"),
     expect.objectContaining({
-      action: expect.objectContaining({ label: "下载日志" }),
+      action: expect.objectContaining({ label: "导出日志" }),
     }),
   );
   const options = errorToast.mock.calls[0]?.[1];
@@ -61,6 +65,6 @@ it("downloads logs from an internal-error toast action", async () => {
     action.onClick({} as Parameters<typeof action.onClick>[0]);
   });
 
-  expect(downloadToday).toHaveBeenCalledOnce();
-  expect(successToast).toHaveBeenCalledWith("今日日志已下载。");
+  expect(exportLogs).toHaveBeenCalledOnce();
+  expect(successToast).toHaveBeenCalledWith("诊断包已导出。");
 });
