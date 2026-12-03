@@ -39,8 +39,12 @@ impl NavigationPolicy {
                 // Sites start in-page downloads by navigating to `blob:<origin>/<id>` URLs created
                 // from a fetched response. The blob's origin is the page that minted it, so the
                 // same origin rules apply to the inner URL; `blob:` alone never grants anything.
+                // Only one level is unwrapped: the URL standard gives `blob:blob:…` an opaque
+                // origin, so no page mints one, and refusing it bounds the check on hostile input
+                // that nests thousands of levels to overflow the UI thread's stack.
                 if url.scheme() == "blob" {
-                    return Url::parse(url.path()).is_ok_and(|origin| self.allows(&origin));
+                    return Url::parse(url.path())
+                        .is_ok_and(|origin| origin.scheme() != "blob" && self.allows(&origin));
                 }
                 if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
                 {
@@ -110,10 +114,29 @@ mod tests {
             "https://sso.example.com/",
             "blob:https://evil.example/uuid",
             "blob:not-a-url",
+            "blob:blob:https://www.example.com/ea83c2ef-e61d-47fe-b0b5-10b5ccb2246d",
             "file:///etc/passwd",
         ]
         .map(|value| policy.allows(&parse_url(value)));
-        assert_eq!((allowed, denied), ([true; 4], [false; 9]));
+        assert_eq!((allowed, denied), ([true; 4], [false; 10]));
+    }
+
+    /// A page-supplied URL nesting `blob:` thousands of times is refused after one level, so the
+    /// check finishes on a small stack instead of recursing once per level (the Windows UI thread
+    /// that runs WebView2 navigation callbacks has 1 MiB).
+    #[test]
+    fn deeply_nested_blob_is_refused_without_recursing() {
+        let url = parse_url(&format!(
+            "{}https://www.example.com/ea83c2ef-e61d-47fe-b0b5-10b5ccb2246d",
+            "blob:".repeat(5_000)
+        ));
+        let allowed = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || example_policy().allows(&url))
+            .expect("spawn small-stack thread")
+            .join()
+            .expect("policy check on a small stack");
+        assert_eq!(allowed, false);
     }
 
     /// An empty origin set allows nothing.
