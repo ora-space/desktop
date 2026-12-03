@@ -435,7 +435,9 @@ pub(super) fn proxy_reqwest(proxy: Proxy) -> Result<reqwest::Proxy, DownloadErro
 fn network_error(url: &Url, error: reqwest::Error) -> DownloadError {
     DownloadError::Network {
         url: url.clone(),
-        source: std::io::Error::other(flatten_reqwest_error(&error)),
+        // reqwest embeds the request URL in its message; the redirect hop is often a signed CDN
+        // link, so drop it and let the typed `url` field carry the (redacted-on-display) locator.
+        source: std::io::Error::other(flatten_reqwest_error(&error.without_url())),
     }
 }
 

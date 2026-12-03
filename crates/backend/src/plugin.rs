@@ -2,6 +2,8 @@ mod hook_lifecycle;
 mod listing;
 mod logo_roots;
 mod marketplace;
+#[cfg(test)]
+mod marketplace_failure_log_tests;
 mod operations;
 mod pack;
 mod pack_reconcile;
