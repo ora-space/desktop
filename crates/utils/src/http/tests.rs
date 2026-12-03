@@ -557,7 +557,9 @@ mod reqwest_integration {
         let url = Url::parse("http://127.0.0.1:1/pkg.orax?X-Sig=abc123#frag-secret").unwrap();
         let temp_dir = tempfile::TempDir::new().unwrap();
 
-        let error = ReqwestDownloader::new(Default::default())
+        // Direct on purpose: with `new`, an `HTTP_PROXY` that does not exclude loopback would
+        // answer with its own 403 before the redaction is ever checked.
+        let error = ReqwestDownloader::for_host_proxy(crate::http::HostProxy::direct())
             .download(DownloadRequest {
                 source: DownloadSource::Url(url),
                 destination: temp_dir.path().join("pkg.orax"),

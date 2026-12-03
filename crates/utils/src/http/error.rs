@@ -22,7 +22,7 @@ pub enum TimeoutPhase {
 ///
 /// Every variant carries enough context (url, path, status) for an orchestrator to log without
 /// post-processing. The full `url` field stays available to callers, but `Display` renders it
-/// through [`redacted_for_log`]: these messages end up in exported logs, and a marketplace URL is
+/// through [`redacted_for_log`]: these messages end up in exported logs, and a download URL is
 /// often a signed CDN link whose userinfo, query or fragment is the secret. Network-only variants are produced by the
 /// `ReqwestDownloader` backend, not by [`LocalFileDownloader`](crate::http::local::LocalFileDownloader).
 #[derive(Debug, Error)]
