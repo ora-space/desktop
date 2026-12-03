@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -24,7 +26,7 @@ pub struct ProxyCheckUrlResponse {
 }
 
 /// Describes a manual endpoint for the Desktop updater and opted-in marketplace traffic.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "proxy.ts")]
 pub struct ProxySettings {
@@ -36,6 +38,20 @@ pub struct ProxySettings {
     pub username: Option<String>,
     /// Optional HTTP Basic password for the proxy.
     pub password: Option<String>,
+}
+
+impl fmt::Debug for ProxySettings {
+    /// Keeps the password out of any diagnostic that formats the settings: a derived `Debug`
+    /// would print it, and Ora logs are exported as-is. Whether a password is set stays visible.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProxySettings")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 /// Selects how Desktop chooses a network proxy.
@@ -272,6 +288,38 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CheckProxySettingsResponse::HttpError { status: 404 }).unwrap(),
             json!({ "outcome": "http_error", "status": 404 })
+        );
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_password() {
+        let settings = ProxySettings {
+            host: "proxy.example.com".to_owned(),
+            port: 8080,
+            username: Some("alice".to_owned()),
+            password: Some("s3cret-pass".to_owned()),
+        };
+
+        assert_eq!(
+            format!("{settings:?}"),
+            "ProxySettings { host: \"proxy.example.com\", port: 8080, \
+             username: Some(\"alice\"), password: Some(\"[redacted]\") }"
+        );
+        assert!(!format!("{settings:#?}").contains("s3cret-pass"));
+    }
+
+    #[test]
+    fn debug_output_shows_that_no_password_is_set() {
+        let settings = ProxySettings {
+            host: "proxy.example.com".to_owned(),
+            port: 8080,
+            username: None,
+            password: None,
+        };
+
+        assert_eq!(
+            format!("{settings:?}"),
+            "ProxySettings { host: \"proxy.example.com\", port: 8080, username: None, password: None }"
         );
     }
 }
