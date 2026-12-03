@@ -218,7 +218,14 @@ describe("session information", () => {
       }),
     );
 
-    expect(screen.getByText(/full conversation/)).toBeInTheDocument();
+    const notice = screen.getByText(/full conversation, code and tool output/);
+    expect(notice).toHaveTextContent(
+      /unredacted credentials, access tokens or signatures/,
+    );
+    expect(notice).toHaveTextContent(/proxy addresses, internal IP addresses/);
+    const chinese = appI18n.t("chat.diagnosticExportNotice", { lng: "zh-CN" });
+    expect(chinese).toContain("完整对话、代码和工具输出");
+    expect(chinese).toContain("未脱敏的凭据、访问令牌或签名");
     await user.click(
       screen.getByRole("button", { name: "Export diagnostic package" }),
     );

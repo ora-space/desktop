@@ -65,7 +65,14 @@ describe("DiagnosticLogsSettings", () => {
       },
     });
 
-    expect(screen.getByText(/may contain local paths/)).toBeInTheDocument();
+    const notice = screen.getByText(/may contain local paths/);
+    expect(notice).toHaveTextContent(
+      /unredacted credentials, access tokens or signatures/,
+    );
+    // The credential warning is required in both languages, so it must not exist in one only.
+    expect(
+      appI18n.t("settings.privacy.exportLogsNotice", { lng: "zh-CN" }),
+    ).toContain("未脱敏的凭据、访问令牌或签名");
   });
 
   it("stays quiet when the save dialog is dismissed", async () => {

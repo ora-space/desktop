@@ -184,7 +184,7 @@ export const settingsTranslations = {
     "settings.privacy.exportLogsDescription":
       "将 Ora 和插件已保留的全部日志打包为一个 ZIP，保存到你选择的位置，便于提交问题时附上。",
     "settings.privacy.exportLogsNotice":
-      "日志可能包含本机路径、项目名称等信息，只有你保存的 ZIP 才会离开 Ora；发给他人前请先自行检查。",
+      "日志可能包含本机路径、代理地址、内网 IP、访问过的网址和插件内容；升级前写入的历史日志仍可能含有未脱敏的凭据、访问令牌或签名。只有你保存的 ZIP 才会离开 Ora，发给他人前请先自行检查。",
     "settings.privacy.exportLogsButton": "导出日志",
     "settings.privacy.exportLogsInProgress": "正在导出…",
     "settings.privacy.clearHistory": "清除会话历史",
@@ -389,7 +389,7 @@ export const settingsTranslations = {
     "settings.privacy.exportLogsDescription":
       "Bundle every retained Ora and plugin log into one ZIP saved where you choose, ready to attach to a report.",
     "settings.privacy.exportLogsNotice":
-      "Logs may contain local paths and project names. Only the ZIP you save leaves Ora; review it before sharing.",
+      "Logs may contain local paths, proxy addresses, internal IP addresses, visited URLs and plugin content, and logs written before the upgrade may still contain unredacted credentials, access tokens or signatures. Only the ZIP you save leaves Ora; review it before sharing.",
     "settings.privacy.exportLogsButton": "Export logs",
     "settings.privacy.exportLogsInProgress": "Exporting…",
     "settings.privacy.clearHistory": "Clear conversation history",

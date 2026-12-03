@@ -41,9 +41,11 @@ compensation even if the requesting Tauri future is cancelled. See [Settings](..
 | Stdout | Debug builds only |
 | Timezone | The OS IANA timezone read at startup and fixed for the process; UTC with a warning if it cannot be read |
 
-Error toasts that show a request id offer **Download logs**, and the same export is available under
-Settings → Developer options while developer mode is on. Desktop copies the current daily log to a
-destination chosen in the native save dialog without exposing the application-data path.
+Error toasts that show a request id offer **Export logs**, and the same export is available under
+Settings → Data & privacy. Desktop writes every retained Ora log and every installed plugin's log
+into one ZIP at a destination chosen in the native save dialog, without exposing the
+application-data path. The session information panel can add that session's raw history as a
+diagnostic package; its `manifest.json` lists what was included, truncated or skipped.
 
 ## JSON event contract
 
