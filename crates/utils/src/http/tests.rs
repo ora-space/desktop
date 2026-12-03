@@ -270,6 +270,41 @@ fn default_options_have_no_byte_limit() {
     assert_eq!(DownloadOptions::default().max_bytes, None);
 }
 
+/// A download URL can carry userinfo, a signature or a fragment, and error messages are logged and
+/// exported as-is, so `Display` may show only scheme, host and path.
+#[test]
+fn error_messages_show_urls_without_userinfo_query_or_fragment() {
+    let url =
+        Url::parse("https://alice:pw-secret@cdn.example.com/a.orax?X-Sig=abc123#frag").unwrap();
+    let errors = [
+        DownloadError::HttpStatus {
+            url: url.clone(),
+            status: 403,
+        },
+        DownloadError::Network {
+            url: url.clone(),
+            source: std::io::Error::other("reset"),
+        },
+        DownloadError::TooLarge {
+            url: url.clone(),
+            limit: 5,
+        },
+        DownloadError::ChecksumMismatch {
+            url,
+            expected: vec![1],
+            actual: vec![2],
+        },
+    ];
+
+    for error in errors {
+        let shown = error.to_string();
+        assert!(shown.contains("https://cdn.example.com/a.orax"), "{shown}");
+        for secret in ["alice", "pw-secret", "X-Sig", "abc123", "frag"] {
+            assert!(!shown.contains(secret), "{secret} leaked: {shown}");
+        }
+    }
+}
+
 /// Integration coverage for the network backend, exercised against a loopback server.
 #[cfg(feature = "http-reqwest")]
 mod reqwest_integration {
@@ -513,6 +548,40 @@ mod reqwest_integration {
             .unwrap();
 
         assert_eq!(result, (200, url));
+    }
+
+    /// reqwest writes the request URL into its own message; a failed transfer to a signed link must
+    /// not carry that query or fragment into the flattened cause, which is logged as-is.
+    #[tokio::test]
+    async fn a_refused_connection_does_not_repeat_the_request_url_secrets() {
+        let url = Url::parse("http://127.0.0.1:1/pkg.orax?X-Sig=abc123#frag-secret").unwrap();
+        let temp_dir = tempfile::TempDir::new().unwrap();
+
+        // Direct on purpose: with `new`, an `HTTP_PROXY` that does not exclude loopback would
+        // answer with its own 403 before the redaction is ever checked.
+        let error = ReqwestDownloader::for_host_proxy(crate::http::HostProxy::direct())
+            .download(DownloadRequest {
+                source: DownloadSource::Url(url),
+                destination: temp_dir.path().join("pkg.orax"),
+                checksum: None,
+                options: DownloadOptions {
+                    max_retries: 0,
+                    ..DownloadOptions::default()
+                },
+                progress: None,
+                cancel: None,
+            })
+            .await
+            .unwrap_err();
+
+        let shown = format!("{error} / {error:?}");
+        let source = match &error {
+            DownloadError::Network { source, .. } => source.to_string(),
+            other => panic!("expected a network error, got {other:?}"),
+        };
+        assert!(!source.contains("abc123"), "{source}");
+        assert!(!source.contains("frag-secret"), "{source}");
+        assert!(!error.to_string().contains("abc123"), "{shown}");
     }
 
     /// A refused loopback port is reported as a network error rather than a successful status.

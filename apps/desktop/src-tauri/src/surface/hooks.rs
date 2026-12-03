@@ -424,12 +424,14 @@ mod tests {
         let denied = Url::parse("https://bob:pw-secret@evil.example/cb?code=ONE-TIME#sig-secret")
             .expect("url");
 
-        let (answers, logged) =
-            capture_trace_logging(|| (navigation(&allowed), navigation(&denied)));
+        let (allowed_answer, allowed_logged) = capture_trace_logging(|| navigation(&allowed));
+        let (denied_answer, logged) = capture_trace_logging(|| navigation(&denied));
 
-        assert_eq!(answers, (true, false));
+        assert_eq!((allowed_answer, denied_answer), (true, false));
+        // An allowed navigation is not recorded at all, so its query string cannot reach the log.
+        assert_eq!(allowed_logged, "");
         assert_eq!(
-            ["bob", "pw-secret", "ONE-TIME", "sig-secret", "ALLOWED-CODE"]
+            ["bob", "pw-secret", "ONE-TIME", "sig-secret"]
                 .into_iter()
                 .filter(|secret| logged.contains(secret))
                 .collect::<Vec<_>>(),

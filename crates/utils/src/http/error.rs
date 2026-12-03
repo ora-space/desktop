@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use thiserror::Error;
 use url::Url;
 
+use super::log_url::redacted_for_log;
+
 /// Which phase of a transfer exceeded its budget. Only produced by network backends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeoutPhase {
@@ -19,31 +21,33 @@ pub enum TimeoutPhase {
 /// Reports why a download did not complete.
 ///
 /// Every variant carries enough context (url, path, status) for an orchestrator to log without
-/// post-processing, and no message leaks credentials. Network-only variants are produced by the
+/// post-processing. The full `url` field stays available to callers, but `Display` renders it
+/// through [`redacted_for_log`]: these messages end up in exported logs, and a download URL is
+/// often a signed CDN link whose userinfo, query or fragment is the secret. Network-only variants are produced by the
 /// `ReqwestDownloader` backend, not by [`LocalFileDownloader`](crate::http::local::LocalFileDownloader).
 #[derive(Debug, Error)]
 pub enum DownloadError {
     /// A connection-level failure while talking to `url`.
-    #[error("network error downloading {url}: {source}")]
+    #[error("network error downloading {}: {source}", redacted_for_log(.url))]
     Network { url: Url, source: io::Error },
     /// A proxy rejected the connection or its configuration could not be resolved.
     #[error(transparent)]
     Proxy(#[from] super::HostProxyError),
     /// The remote `url` answered with an unexpected HTTP status.
-    #[error("download of {url} returned HTTP status {status}")]
+    #[error("download of {} returned HTTP status {status}", redacted_for_log(.url))]
     HttpStatus { url: Url, status: u16 },
     /// A local file could not be read or written at `path`.
     #[error("failed to read or write {path}: {source}")]
     Io { path: PathBuf, source: io::Error },
     /// The computed digest did not match the expected value.
-    #[error("checksum mismatch for {url} (expected {expected:02x?}, got {actual:02x?})")]
+    #[error("checksum mismatch for {} (expected {expected:02x?}, got {actual:02x?})", redacted_for_log(.url))]
     ChecksumMismatch {
         url: Url,
         expected: Vec<u8>,
         actual: Vec<u8>,
     },
     /// The transfer would exceed `limit` bytes.
-    #[error("download of {url} exceeds the {limit} byte limit")]
+    #[error("download of {} exceeds the {limit} byte limit", redacted_for_log(.url))]
     TooLarge { url: Url, limit: u64 },
     /// A transfer phase exceeded its time budget.
     #[error("download timed out during {phase:?}")]
