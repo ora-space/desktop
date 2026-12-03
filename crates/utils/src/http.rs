@@ -12,6 +12,7 @@ mod cancel;
 mod error;
 mod host_proxy;
 mod local;
+mod log_url;
 mod progress;
 mod proxy;
 mod s3;
@@ -38,6 +39,7 @@ pub use error::{DownloadError, TimeoutPhase};
 pub use fetch::{FetchError, FetchOptions, FetchOutcome, FileFetch, ReqwestFetcher};
 pub use host_proxy::{HostProxy, HostProxyError, HostRoute, ProxyOrigin, is_proxy_auth_failure};
 pub use local::LocalFileDownloader;
+pub use log_url::redacted_for_log;
 pub use progress::Progress;
 pub use proxy::{Proxy, ProxyAuth, ProxyBypass, ProxyConfig, resolve_proxy};
 #[cfg(feature = "http-reqwest")]
