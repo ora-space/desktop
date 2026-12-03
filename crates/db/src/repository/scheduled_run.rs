@@ -610,6 +610,7 @@ mod tests {
         ProjectRepository, ScheduledOccurrenceCandidate, ScheduledOccurrenceRepository,
         ScheduledOccurrenceResolution, ScheduledRunLifecycleRepository,
         ScheduledRunTransitionResolution, ScheduledTaskHistoryRepository, ScheduledTaskRepository,
+        ScheduledTaskUpdateResolution,
     };
     use ora_domain::{
         AgentRef, AuditFields, Project, ProjectId, ScheduledMissReason, ScheduledMissedOccurrence,
@@ -1279,8 +1280,9 @@ mod tests {
         assert_eq!(runs_left, 0);
     }
 
+    /// A disabled or deleted definition must still have its ordered history after SQLite reopens.
     #[test]
-    fn history_reads_newest_first_after_definition_delete_and_repository_restart() {
+    fn history_survives_disable_and_delete_across_database_reopens() {
         let (temp_dir, pool) = bootstrapped_pool();
         seed_definition(&pool, temp_dir.path());
         let repository = SqliteScheduledRunRepository::new(pool.clone());
@@ -1301,32 +1303,85 @@ mod tests {
         repository
             .resolve_scheduled_occurrence(ScheduledOccurrenceCandidate::Missed(missed.clone()))
             .expect("persist missed fact");
-        SqliteScheduledTaskRepository::new(pool.clone())
-            .soft_delete_scheduled_task(&ScheduledTaskId::new("scheduled-task-1"), 30)
-            .expect("soft-delete definition");
 
-        let restarted_repository = SqliteScheduledRunRepository::new(pool);
+        let task_id = run.occurrence.task_id.clone();
+        let expected_history = vec![
+            ScheduledTaskHistoryEntry::Missed(missed),
+            ScheduledTaskHistoryEntry::Run(Box::new(run)),
+        ];
+        let mut disabled = scheduled_task();
+        let previous_updated_at = disabled.audit_fields.updated_at;
+        disabled.enabled = false;
+        disabled.audit_fields.updated_at = 30;
         assert_eq!(
-            restarted_repository
-                .list_scheduled_task_history(&ScheduledTaskId::new("scheduled-task-1"))
-                .expect("list retained history"),
-            vec![
-                ScheduledTaskHistoryEntry::Missed(missed),
-                ScheduledTaskHistoryEntry::Run(Box::new(run)),
-            ]
+            SqliteScheduledTaskRepository::new(pool.clone())
+                .update_scheduled_task(disabled.clone(), previous_updated_at)
+                .expect("disable definition"),
+            ScheduledTaskUpdateResolution::Updated(Box::new(disabled.clone()))
+        );
+        drop(repository);
+        drop(pool);
+
+        let pool = open_scheduled_run_test_pool(temp_dir.path());
+        let tasks = SqliteScheduledTaskRepository::new(pool.clone());
+        assert_eq!(
+            tasks
+                .find_scheduled_task(&task_id)
+                .expect("read disabled definition"),
+            Some(disabled)
+        );
+        assert_eq!(
+            SqliteScheduledRunRepository::new(pool.clone())
+                .list_scheduled_task_history(&task_id)
+                .expect("read history after reopening with a disabled definition"),
+            expected_history
+        );
+        let mut reenabled = scheduled_task();
+        reenabled.audit_fields.updated_at = 40;
+        assert_eq!(
+            tasks
+                .update_scheduled_task(reenabled.clone(), /*expected_updated_at*/ 30)
+                .expect("re-enable definition before testing deletion"),
+            ScheduledTaskUpdateResolution::Updated(Box::new(reenabled))
+        );
+        assert!(
+            tasks
+                .soft_delete_scheduled_task(&task_id, /*deleted_at*/ 50)
+                .expect("soft-delete enabled definition")
+        );
+        drop(tasks);
+        drop(pool);
+
+        let pool = open_scheduled_run_test_pool(temp_dir.path());
+        assert_eq!(
+            SqliteScheduledTaskRepository::new(pool.clone())
+                .find_scheduled_task(&task_id)
+                .expect("look up deleted definition"),
+            None
+        );
+        assert_eq!(
+            SqliteScheduledRunRepository::new(pool)
+                .list_scheduled_task_history(&task_id)
+                .expect("read history after reopening with a deleted definition"),
+            expected_history
         );
     }
 
     fn bootstrapped_pool() -> (TempDir, RepositoryPool) {
         let temp_dir = TempDir::new().expect("create temp directory");
-        let database_path = temp_dir.path().join("scheduled-run.sqlite3");
-        let pool = DatabaseBootstrapper::new(TestClock::new(1))
+        let pool = open_scheduled_run_test_pool(temp_dir.path());
+        (temp_dir, pool)
+    }
+
+    /// Allows a test to drop and reopen every connection to the same on-disk SQLite database.
+    fn open_scheduled_run_test_pool(temp_root: &std::path::Path) -> RepositoryPool {
+        let database_path = temp_root.join("scheduled-run.sqlite3");
+        DatabaseBootstrapper::new(TestClock::new(1))
             .bootstrap_repository_pool(
                 &DatabaseLocation::path(database_path),
                 &default_migration_catalog().expect("build migration catalog"),
             )
-            .expect("bootstrap database");
-        (temp_dir, pool)
+            .expect("bootstrap database")
     }
 
     fn seed_definition(pool: &RepositoryPool, temp_root: &std::path::Path) {
