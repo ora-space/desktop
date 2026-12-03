@@ -24,6 +24,10 @@ impl ChildProcessEnvironmentProvider for Snapshot {
     fn plugin_environment(&self, _id: &str) -> BTreeMap<String, String> {
         BTreeMap::from([("ORA_SKILL_FIXTURE".into(), "test-only-value".into())])
     }
+    /// No secrets in the fixture snapshot.
+    fn secret_values(&self, _id: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Agent launcher inheritance reaches directly spawned children; non-Agent launchers receive none.
@@ -72,6 +76,10 @@ setInterval(() => {{}}, 1000);
                     host_session_id: "test".into(),
                     generation: if agent { 1 } else { 2 },
                     level: tokio::sync::watch::channel(ora_logging::LogLevel::Info).1,
+                    redactions: tokio::sync::watch::channel(
+                        ora_plugin_runtime::Redactions::default(),
+                    )
+                    .1,
                 },
             )
             .await

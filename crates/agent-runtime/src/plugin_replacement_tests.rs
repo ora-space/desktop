@@ -1,7 +1,10 @@
 //! Replaces a plugin at the host boundary while keeping the real supervisor and session actor.
 
 use super::{PipeProcess, PipeSpawner, prompt};
-use crate::host::{AgentAttach, AgentPluginAttachment, AgentRuntimeHost, WorkspaceDirectory};
+use crate::host::{
+    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, SessionSetup, WorkspaceDirectory,
+};
+use crate::session_setup::{AgentSessionMcpCapabilities, SessionMcpRevision, SessionMcpSnapshot};
 use crate::test_host::{NeverFails, RecordedEvents};
 use crate::{
     AgentRuntimeManager, AgentRuntimeSetup, MemorySessionStore, NoSessionMcp, NoSkillCatalog,
@@ -11,15 +14,24 @@ use agent_client_protocol_schema::v1::{ContentBlock, SessionUpdate, StopReason};
 use ora_contracts::{
     EmptyErrorParams, PromptSessionEvent, PublicError, StartSessionRequest, StopSessionRequest,
 };
-use ora_domain::{AgentRef, PluginId, WorkspaceId};
-use ora_plugin_lifecycle::{ConnectionError, InboundNotification, PluginGenerationKey};
-use ora_plugin_protocol::{read_message, write_message};
-use ora_plugin_runtime::{NoHostRequests, PluginLogSetup, PluginRuntime, PluginRuntimeConfig};
+use ora_domain::{AgentRef, PluginId, SessionId, SessionMcpSelection, WorkspaceId};
+use ora_plugin_lifecycle::{
+    ConnectionError, InboundNotification, PluginGenerationKey, RedactionRegistry,
+};
+use ora_plugin_protocol::{
+    AgentBoundModel, AgentModelConfiguration, AgentModelContext, AgentModelProtocol, read_message,
+    write_message,
+};
+use ora_plugin_runtime::{
+    NoHostRequests, PluginLogSetup, PluginRuntime, PluginRuntimeConfig, REDACTION_PLACEHOLDER,
+    Redactions,
+};
 use ora_scheduler::Scheduler;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -55,6 +67,11 @@ struct InstalledPlugin {
     installed: Mutex<bool>,
     attachment: Mutex<Option<AgentPluginAttachment>>,
     runtime: Mutex<Option<PluginRuntime>>,
+    /// The frozen startup context handed to the next incarnation, exercising the token delivery
+    /// path when set.
+    model_context: Mutex<Option<AgentModelContext>>,
+    /// The delivery probe the next incarnation reports into, if a test set one.
+    probe: Mutex<Option<RedactionProbe>>,
 }
 
 impl InstalledPlugin {
@@ -76,8 +93,10 @@ impl InstalledPlugin {
             exited,
             generation,
             load_supported,
+            self.probe.lock().unwrap().clone(),
         ));
         let (_level, level) = watch::channel(ora_logging::LogLevel::Info);
+        let (_redactions, redactions) = watch::channel(Redactions::default());
         let (runtime, mut notifications) = PluginRuntime::launch(
             &spawner,
             PluginRuntimeConfig {
@@ -98,6 +117,7 @@ impl InstalledPlugin {
                 host_session_id: "replacement-test".to_string(),
                 generation,
                 level,
+                redactions,
             },
         )
         .await
@@ -133,6 +153,11 @@ impl AgentAttach for InstalledPlugin {
     /// Only an exclusive host waits for a fresh turn or target before retrying a failed process.
     fn automatic_restarts(&self) -> bool {
         !self.exclusive.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Supplies the frozen startup context a test set, so the token delivery path is exercised.
+    fn model_context(&self) -> Option<AgentModelContext> {
+        self.model_context.lock().unwrap().clone()
     }
 
     /// Reports whether this generation's package is still installed.
@@ -171,6 +196,30 @@ impl AgentAttach for InstalledPlugin {
     }
 }
 
+/// Verifies, inside the fake agent and before it replies to `method`, that the generation's
+/// matcher can already redact `sentinel`; the verdict is reported to the test. Registration moved
+/// after delivery would leave the matcher empty at this point, so the probe fails (ADR D2).
+#[derive(Clone)]
+struct RedactionProbe {
+    method: &'static str,
+    sentinel: String,
+    /// The matcher of the generation under test; filled once `begin_generation` has run, which may
+    /// be after the fake agent was spawned (e.g. a replacement or refresh generation).
+    matcher: Arc<Mutex<Option<watch::Receiver<Redactions>>>>,
+    report: mpsc::UnboundedSender<bool>,
+}
+
+impl RedactionProbe {
+    /// Checks the sentinel against the current matcher and reports whether it is redacted.
+    fn check(&self) {
+        let mut text = self.sentinel.clone();
+        if let Some(matcher) = self.matcher.lock().unwrap().as_ref() {
+            matcher.borrow().redact_text(&mut text);
+        }
+        let _ = self.report.send(text == REDACTION_PLACEHOLDER);
+    }
+}
+
 /// Speaks real plugin envelopes and ACP, with both restoring and rebuilding providers.
 async fn serve_plugin(
     mut reader: DuplexStream,
@@ -178,6 +227,7 @@ async fn serve_plugin(
     exited: watch::Sender<bool>,
     generation: u64,
     load_supported: bool,
+    probe: Option<RedactionProbe>,
 ) {
     write_message(
         &mut writer,
@@ -192,7 +242,22 @@ async fn serve_plugin(
         let response = match envelope["method"].as_str() {
             Some("ora/shutdown") => break,
             Some("agent/start") => {
-                json!({"jsonrpc":"2.0","id":envelope["id"],"result":{"protocol":"acp","acpVersion":1}})
+                if let Some(probe) = &probe {
+                    if probe.method == "agent/start" {
+                        probe.check();
+                    }
+                }
+                // Echo the model-applied proof when the start context carries a model context, so
+                // the host's `agent_model_adapter_not_applied` check passes for the token path.
+                let mut result = json!({"protocol":"acp","acpVersion":1});
+                if let Some(context) = envelope["params"]["modelContext"].as_object() {
+                    result["modelApplied"] = json!({
+                        "adapterVersion": context["configuration"]["adapterVersion"],
+                        "declarationFingerprint": context["configuration"]["declarationFingerprint"],
+                        "configurationRevision": context["configuration"]["configurationRevision"],
+                    });
+                }
+                json!({"jsonrpc":"2.0","id":envelope["id"],"result":result})
             }
             Some("agent/stop") => json!({"jsonrpc":"2.0","id":envelope["id"],"result":{}}),
             Some("agent/acp") => {
@@ -202,10 +267,22 @@ async fn serve_plugin(
                         json!({"protocolVersion":1,"agentCapabilities":{"loadSession":load_supported}})
                     }
                     Some("session/new") => {
+                        if let Some(probe) = &probe {
+                            if probe.method == "session/new" {
+                                probe.check();
+                            }
+                        }
                         sessions += 1;
                         json!({"sessionId":format!("provider-{generation}-{sessions}")})
                     }
-                    Some("session/load") => json!({}),
+                    Some("session/load") => {
+                        if let Some(probe) = &probe {
+                            if probe.method == "session/load" {
+                                probe.check();
+                            }
+                        }
+                        json!({})
+                    }
                     Some("session/prompt") => {
                         write_message(&mut writer, &json!({"jsonrpc":"2.0","method":"agent/acp","params":{
                             "jsonrpc":"2.0","method":"session/update","params":{
@@ -274,6 +351,7 @@ async fn replacement_case(load_supported: bool) {
         .await;
     let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
     let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<ReplacementHost> {
+        redactions: RedactionRegistry::default(),
         attach: host.clone(),
         store: MemorySessionStore::default(),
         directory: Directory(directory.path().to_path_buf()),
@@ -472,6 +550,7 @@ mod default_mcp {
             Ok(SessionMcpSnapshot::new(
                 vec![],
                 self.desired_mcp_revision()?,
+                Vec::new(),
             ))
         }
         fn observe_mcp_health(&self, _: &SessionId, _: &Path) {}
@@ -509,6 +588,7 @@ mod default_mcp {
                         let setup = Setup::default();
                         let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
                         let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<Host> {
+                            redactions: RedactionRegistry::default(),
                             attach: host.clone(),
                             store: MemorySessionStore::default(),
                             directory: Directory(directory.path().to_path_buf()),
@@ -597,6 +677,7 @@ mod default_mcp {
                         let setup = Setup::default();
                         let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
                         let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<Host> {
+                            redactions: RedactionRegistry::default(),
                             attach: host.clone(),
                             store: MemorySessionStore::default(),
                             directory: Directory(directory.path().to_path_buf()),
@@ -695,6 +776,7 @@ mod default_mcp {
                     let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
                     let store = MemorySessionStore::default();
                     let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<Host> {
+                        redactions: RedactionRegistry::default(),
                         attach: host.clone(),
                         store: store.clone(),
                         directory: Directory(directory.path().to_path_buf()),
@@ -744,4 +826,398 @@ mod default_mcp {
                 })
         });
     }
+}
+
+/// Resolves an MCP snapshot carrying one sentinel String value, for redaction delivery tests.
+#[derive(Clone, Default)]
+struct SentinelMcp {
+    selection: SessionMcpSelection,
+    desired: Arc<AtomicU64>,
+    loaded: Arc<AtomicU64>,
+}
+
+impl SessionSetup for SentinelMcp {
+    fn with_selection(&self, selection: SessionMcpSelection) -> Self {
+        Self {
+            selection,
+            desired: Arc::clone(&self.desired),
+            loaded: Arc::clone(&self.loaded),
+        }
+    }
+
+    fn selection(&self) -> &SessionMcpSelection {
+        &self.selection
+    }
+
+    fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
+        Ok(SessionMcpRevision::for_generation(
+            self.desired.load(Ordering::Acquire),
+            vec![],
+        ))
+    }
+
+    fn resolve_mcp(
+        &self,
+        _cwd: &Path,
+        _capabilities: AgentSessionMcpCapabilities,
+    ) -> Result<SessionMcpSnapshot, RuntimeError> {
+        Ok(SessionMcpSnapshot::new(
+            Vec::new(),
+            self.desired_mcp_revision()?,
+            vec!["mcp-sentinel".to_string()],
+        ))
+    }
+
+    fn observe_mcp_health(&self, _session_id: &SessionId, _cwd: &Path) {}
+
+    fn plugin_id_for_agent(&self, agent_ref: &AgentRef) -> Option<PluginId> {
+        PluginId::parse(agent_ref.as_str()).ok()
+    }
+
+    fn mcp_loaded(&self, revision: &SessionMcpRevision) {
+        self.loaded.store(revision.generation(), Ordering::Release);
+    }
+}
+
+/// A host whose MCP setup resolves one sentinel value, for delivery redaction assertions.
+struct SentinelHost;
+
+impl AgentRuntimeHost for SentinelHost {
+    type Store = MemorySessionStore;
+    type Attach = InstalledPlugin;
+    type Setup = SentinelMcp;
+    type Skills = NoSkillCatalog;
+    type Events = RecordedEvents;
+    type Directory = Directory;
+}
+
+/// `session/new` registers the resolved MCP String values before the agent receives the setup.
+#[test]
+fn session_new_registers_mcp_values_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                let redactions = RedactionRegistry::default();
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                // The test attach launches the plugin runtime directly, so it does not run the
+                // lifecycle's `begin_generation`; simulate the launch's fresh generation before the
+                // fake agent is spawned, and hand its matcher to the delivery probe.
+                let matcher = Arc::new(Mutex::new(None));
+                let (report_tx, mut report_rx) = mpsc::unbounded_channel();
+                *matcher.lock().unwrap() = Some(redactions.begin_generation(&plugin_id, 1));
+                *host.probe.lock().unwrap() = Some(RedactionProbe {
+                    method: "session/new",
+                    sentinel: "mcp-sentinel".to_string(),
+                    matcher: matcher.clone(),
+                    report: report_tx,
+                });
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ false,
+                )
+                .await;
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: SentinelMcp::default(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                manager
+                    .start_session(StartSessionRequest {
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: PLUGIN.to_string(),
+                        model: None,
+                    })
+                    .await
+                    .unwrap();
+                // The fake agent checked the matcher before replying to `session/new`.
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
+                    "the MCP String value is redacted before the agent replies to session/new",
+                );
+                scheduler.shutdown().await;
+            });
+    });
+}
+
+/// `session/load` registers the resolved MCP String values before the agent restores the session.
+#[test]
+fn session_load_registers_mcp_values_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ true,
+                )
+                .await;
+                let redactions = RedactionRegistry::default();
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: SentinelMcp::default(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                // The test attach launches the plugin runtime directly, so it does not run the
+                // lifecycle's `begin_generation`; simulate the launch's fresh generation.
+                let _receiver = redactions.begin_generation(&plugin_id, 1);
+                let session = manager
+                    .start_session(StartSessionRequest {
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: PLUGIN.to_string(),
+                        model: None,
+                    })
+                    .await
+                    .unwrap()
+                    .session
+                    .id;
+                // Replace the process so the existing session's channel is gone and the next prompt
+                // must restore it via `session/load`. The new generation's entry starts empty, so
+                // only the load delivery can re-register the sentinel. Wait for the retired
+                // supervisor before installing the replacement, mirroring `replacement_case`.
+                let old = manager.inner.connections.for_agent(&agent).unwrap();
+                let mut retired = old.state.clone();
+                manager.suspend_plugin_agent(PLUGIN);
+                host.stop_plugin(&plugin_id).await.unwrap();
+                while retired.changed().await.is_ok() {}
+                let matcher = Arc::new(Mutex::new(None));
+                let (report_tx, mut report_rx) = mpsc::unbounded_channel();
+                *matcher.lock().unwrap() = Some(redactions.begin_generation(&plugin_id, 2));
+                *host.probe.lock().unwrap() = Some(RedactionProbe {
+                    method: "session/load",
+                    sentinel: "mcp-sentinel".to_string(),
+                    matcher: matcher.clone(),
+                    report: report_tx,
+                });
+                host.install(
+                    directory.path(),
+                    /*generation*/ 2,
+                    /*load_supported*/ true,
+                )
+                .await;
+                manager.resume_plugin_agent(PLUGIN);
+                manager.sync_plugin_agents();
+                manager.wait_for_agent(&agent).await.unwrap();
+                let mut stream = manager.prompt_session(prompt(&session)).await.unwrap();
+                while let Some(event) = stream.recv().await {
+                    if matches!(event.unwrap(), PromptSessionEvent::Completed { .. }) {
+                        break;
+                    }
+                }
+                // The fake agent checked the matcher before replying to `session/load`.
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
+                    "the MCP String value is redacted before the agent replies to session/load",
+                );
+                scheduler.shutdown().await;
+            });
+    });
+}
+
+/// A live `session/load` refresh registers the resolved MCP String values before delivery.
+#[test]
+fn session_refresh_registers_mcp_values_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                let redactions = RedactionRegistry::default();
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                // The probe reports from the refresh generation, whose `begin_generation` runs after
+                // the fake agent is already spawned; fill the shared matcher slot then.
+                let matcher = Arc::new(Mutex::new(None));
+                let (report_tx, mut report_rx) = mpsc::unbounded_channel();
+                *host.probe.lock().unwrap() = Some(RedactionProbe {
+                    method: "session/load",
+                    sentinel: "mcp-sentinel".to_string(),
+                    matcher: matcher.clone(),
+                    report: report_tx,
+                });
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ true,
+                )
+                .await;
+                let desired = Arc::new(AtomicU64::new(0));
+                let session_setup = SentinelMcp {
+                    selection: SessionMcpSelection::Automatic,
+                    desired: desired.clone(),
+                    loaded: Arc::new(AtomicU64::new(0)),
+                };
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: session_setup.clone(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                // The test attach launches the plugin runtime directly, so it does not run the
+                // lifecycle's `begin_generation`; simulate the launch's fresh generation.
+                let _receiver = redactions.begin_generation(&plugin_id, 1);
+                let session = manager
+                    .start_session(StartSessionRequest {
+                        workspace_id: "workspace".to_string(),
+                        agent_ref: PLUGIN.to_string(),
+                        model: None,
+                    })
+                    .await
+                    .unwrap()
+                    .session
+                    .id;
+                // A fresh generation clears the `session/new` registration so only the refresh
+                // delivery can re-register the sentinel before the agent reconnects its MCP set.
+                *matcher.lock().unwrap() = Some(redactions.begin_generation(&plugin_id, 2));
+                desired.store(1, Ordering::Release);
+                // The next prompt observes the moved Desired revision and refreshes MCP first.
+                let mut stream = manager.prompt_session(prompt(&session)).await.unwrap();
+                while let Some(event) = stream.recv().await {
+                    if matches!(event.unwrap(), PromptSessionEvent::Completed { .. }) {
+                        break;
+                    }
+                }
+                // The fake agent checked the matcher before replying to the refresh `session/load`.
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
+                    "the MCP String value is redacted before the agent replies to the refresh",
+                );
+                scheduler.shutdown().await;
+            });
+    });
+}
+
+/// Builds a minimal frozen startup context whose token is the only field under test.
+fn model_context(token: &str) -> AgentModelContext {
+    AgentModelContext {
+        configuration: AgentModelConfiguration {
+            plugin_id: "official/example".to_string(),
+            plugin_version: "1.0.0".to_string(),
+            target: "adapter".to_string(),
+            package_sha256: "sha".to_string(),
+            schema_version: 1,
+            declaration_fingerprint: "fp".to_string(),
+            adapter_version: 1,
+            configuration_revision: 1,
+            settings_json: "{}".to_string(),
+            protocol: AgentModelProtocol::OpenaiCompletions,
+            model: AgentBoundModel {
+                id: "m1".to_string(),
+                name: "Model".to_string(),
+                context_window: 1000,
+                max_tokens: 100,
+            },
+        },
+        proxy_base_url: "https://example.test".to_string(),
+        token: token.to_string(),
+    }
+}
+
+/// `agent/start` registers the frozen startup token before the agent receives the start context, so
+/// a plugin echo never persists it. Removing the call in the spawn path fails this test (R2-1).
+#[test]
+fn agent_start_registers_the_model_token_before_delivery() {
+    ora_logging::initialize_test_clock();
+    ora_logging::with_trace_logging(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let directory = TempDir::new().unwrap();
+                let host = Arc::new(InstalledPlugin::default());
+                *host.model_context.lock().unwrap() = Some(model_context("sentinel-token"));
+                let redactions = RedactionRegistry::default();
+                let plugin_id = PluginId::parse(PLUGIN).unwrap();
+                let matcher = Arc::new(Mutex::new(None));
+                let (report_tx, mut report_rx) = mpsc::unbounded_channel();
+                *matcher.lock().unwrap() = Some(redactions.begin_generation(&plugin_id, 1));
+                *host.probe.lock().unwrap() = Some(RedactionProbe {
+                    method: "agent/start",
+                    sentinel: "sentinel-token".to_string(),
+                    matcher: matcher.clone(),
+                    report: report_tx,
+                });
+                host.install(
+                    directory.path(),
+                    /*generation*/ 1,
+                    /*load_supported*/ false,
+                )
+                .await;
+                let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
+                let manager = AgentRuntimeManager::new(AgentRuntimeSetup::<SentinelHost> {
+                    redactions: redactions.clone(),
+                    attach: host.clone(),
+                    store: MemorySessionStore::default(),
+                    directory: Directory(directory.path().to_path_buf()),
+                    session_setup: SentinelMcp::default(),
+                    skill_catalog: NoSkillCatalog,
+                    events: RecordedEvents::default(),
+                    home_directory: directory.path().to_path_buf(),
+                    sessions_root: directory.path().join("sessions"),
+                    scheduler: scheduler.clone(),
+                })
+                .unwrap();
+                let agent = AgentRef::parse(PLUGIN).unwrap();
+                manager.wait_for_agent(&agent).await.unwrap();
+                // The fake agent checked the matcher before replying to `agent/start`.
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(3), report_rx.recv()).await,
+                    Ok(Some(true)),
+                    "the model token is redacted before the agent replies to agent/start",
+                );
+                scheduler.shutdown().await;
+            });
+    });
 }

@@ -3708,6 +3708,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
@@ -4263,6 +4264,7 @@ dependencies = [
 name = "ora-plugin-runtime"
 version = "0.0.0"
 dependencies = [
+ "aho-corasick",
  "libc",
  "ora-logging",
  "ora-plugin-protocol",

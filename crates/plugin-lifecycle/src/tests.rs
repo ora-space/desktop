@@ -53,6 +53,11 @@ pub(super) struct UnusedRuntimeLauncher;
 impl PluginRuntimeLauncher for UnusedRuntimeLauncher {
     type Runtime = FakeRuntime;
 
+    /// No environment secrets in this non-runtime launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Fails visibly if a non-runtime test unexpectedly crosses the process seam.
     fn launch(
         &self,
@@ -640,6 +645,62 @@ async fn stops_running_plugin() {
     );
 }
 
+/// Stopping a plugin ends its redaction generation, so a later delivery cannot register values
+/// (the stopped transition calls `end_generation`).
+#[tokio::test]
+async fn stop_ends_the_redaction_generation() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (runtime, mut stop_started, release_stop) = ControllableStopRuntime::new();
+    let launcher = ImmediateRuntimeLauncher { runtime };
+    let (publisher, mut events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example".to_string(),
+        })
+        .await
+        .expect("activate plugin");
+    let plugin_id = PluginId::new("official", "ora.example").expect("plugin id");
+    assert_eq!(events.recv().await, Some(plugin_id.clone()));
+    assert_eq!(events.recv().await, Some(plugin_id.clone()));
+
+    let stop_lifecycle = lifecycle.clone();
+    let stop_task = tokio::spawn(async move {
+        stop_lifecycle
+            .stop_plugin(StopPluginRequest {
+                plugin_id: "official/ora.example".to_string(),
+            })
+            .await
+    });
+    assert_eq!(stop_started.recv().await, Some(()));
+    release_stop.send(()).expect("release runtime stop");
+    let _response = stop_task
+        .await
+        .expect("join stop task")
+        .expect("stop plugin");
+
+    // The stopped transition ended the generation, so a fresh distinct value is not accepted.
+    assert_eq!(
+        lifecycle
+            .redaction_registry()
+            .register(&plugin_id, ["secret_value_three".to_string()]),
+        0,
+        "a stopped generation accepts nothing",
+    );
+}
+
 /// Activate and stop of a derived-namespace plugin carry its marketplace origin, not just official.
 #[tokio::test]
 async fn activate_and_stop_carry_the_derived_namespace_origin() {
@@ -1061,6 +1122,11 @@ impl ControllableRuntimeLauncher {
 impl PluginRuntimeLauncher for ControllableRuntimeLauncher {
     type Runtime = FakeRuntime;
 
+    /// No environment secrets in this controllable launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Records the launch request and waits for the test-controlled ready signal.
     fn launch(
         &self,
@@ -1125,6 +1191,11 @@ struct FailureRuntimeLauncher {
 
 impl PluginRuntimeLauncher for FailureRuntimeLauncher {
     type Runtime = ControllableFailureRuntime;
+
+    /// No environment secrets in this failure launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Completes launch immediately so the test can drive the later process exit.
     fn launch(
@@ -1197,6 +1268,11 @@ struct ImmediateRuntimeLauncher {
 
 impl PluginRuntimeLauncher for ImmediateRuntimeLauncher {
     type Runtime = ControllableStopRuntime;
+
+    /// No environment secrets in this immediate launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Completes launch immediately so the test can focus on explicit stop behavior.
     fn launch(
@@ -1296,6 +1372,11 @@ impl QueuedRuntimeLauncher {
 
 impl PluginRuntimeLauncher for QueuedRuntimeLauncher {
     type Runtime = ControllableStopRuntime;
+
+    /// No environment secrets in this queued launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Waits for the test-controlled ready signal before returning the runtime handle.
     fn launch(
@@ -1433,6 +1514,73 @@ target = "x86_64-pc-windows-msvc"
     .expect("write Hook plugin manifest");
 }
 
+/// Returns one ready runtime while reporting whether its launch-time log redactions were populated.
+#[derive(Clone)]
+struct RedactionObservingLauncher {
+    observed: mpsc::UnboundedSender<bool>,
+    secrets: Vec<String>,
+}
+
+impl PluginRuntimeLauncher for RedactionObservingLauncher {
+    type Runtime = FakeRuntime;
+
+    /// Host environment secrets are reported before launch so the lifecycle can register them.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        self.secrets.clone()
+    }
+
+    /// Captures whether the just-registered secret reached this launch's redactions receiver.
+    fn launch(
+        &self,
+        _request: PluginLaunchRequest,
+        log: PluginLogSetup,
+    ) -> impl Future<Output = Result<LaunchedRuntime<Self::Runtime>, PluginRuntimeFailure>> + Send
+    {
+        let observed = self.observed.clone();
+        async move {
+            let _ = observed.send(!log.redactions.borrow().is_empty());
+            Ok(launched_runtime(FakeRuntime))
+        }
+    }
+}
+
+/// Verifies an Agent launch registers its environment provider's secrets before the runtime is
+/// handed them, so the plugin cannot leak them back through its own logs (ADR D4).
+#[tokio::test]
+async fn agent_launch_registers_environment_secrets_in_log_redactions() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let launcher = RedactionObservingLauncher {
+        observed: observed_tx,
+        secrets: vec!["skill-secret-token".to_string()],
+    };
+    let (publisher, _events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example".to_string(),
+        })
+        .await
+        .expect("activate plugin");
+    assert_eq!(
+        observed_rx.recv().await,
+        Some(true),
+        "the agent's launch-time redactions include the host-injected environment secret",
+    );
+}
+
 /// Writes one complete agent package into the versioned installed layout.
 pub(super) fn write_plugin_package(data_dir: &std::path::Path, name: &str) {
     let package_root = package_version_root(data_dir, name);
@@ -1452,4 +1600,70 @@ description = "Example plugin"
         ),
     )
     .expect("write plugin manifest");
+}
+
+/// Writes one complete workbench package into the versioned installed layout.
+fn write_workbench_plugin_package(data_dir: &std::path::Path, name: &str) {
+    let package_root = package_version_root(data_dir, name);
+    fs::create_dir_all(package_root.join("assets")).expect("create workbench assets");
+    fs::write(package_root.join("logo.svg"), PACKAGE_LOGO).expect("write plugin logo");
+    fs::write(package_root.join("main.js"), "export {};\n").expect("write plugin entrypoint");
+    fs::write(
+        package_root.join("assets").join("index.html"),
+        "<html></html>",
+    )
+    .expect("write workbench page");
+    fs::write(
+        package_root.join("orax.toml"),
+        format!(
+            r#"resolver = 1
+identifier = "{name}"
+namespace = "official"
+kind = "workbench"
+version = "1.0.0"
+description = "Example Workbench plugin"
+
+[workbench]
+methods = ["page/example"]
+"#
+        ),
+    )
+    .expect("write workbench plugin manifest");
+}
+
+/// Verifies a non-Agent process launch does not register host environment secrets: only an Agent
+/// plugin receives a process environment, so only it can leak them back through its logs (ADR D4).
+#[tokio::test]
+async fn workbench_launch_does_not_register_environment_secrets() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_workbench_plugin_package(temp_dir.path(), "ora.example-workbench");
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let launcher = RedactionObservingLauncher {
+        observed: observed_tx,
+        secrets: vec!["skill-secret-token".to_string()],
+    };
+    let (publisher, _events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example-workbench".to_string(),
+        })
+        .await
+        .expect("activate workbench plugin");
+    assert_eq!(
+        observed_rx.recv().await,
+        Some(false),
+        "a non-Agent launch must not register the host-injected environment secret",
+    );
 }

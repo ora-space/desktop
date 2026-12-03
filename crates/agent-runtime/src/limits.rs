@@ -66,13 +66,14 @@ mod tests {
                 configuration_revision: 1,
                 transport: SessionMcpTransportKind::Stdio,
             }]),
+            Vec::new(),
         )
     }
 
     /// A setup with no servers keeps the plain window: nothing obliges the agent to connect.
     #[test]
     fn setup_without_servers_keeps_the_plain_window() {
-        let empty = SessionMcpSnapshot::new(Vec::new(), SessionMcpRevision::default());
+        let empty = SessionMcpSnapshot::new(Vec::new(), SessionMcpRevision::default(), Vec::new());
         assert_eq!(session_setup_window(&empty), SESSION_SETUP_TIMEOUT);
     }
 

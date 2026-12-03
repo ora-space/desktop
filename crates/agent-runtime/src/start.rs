@@ -27,7 +27,7 @@ use agent_client_protocol_schema::v1::{
 };
 use ora_acp::{AcpClient, AcpTransport, ReadOrder};
 use ora_contracts::{EmptyErrorParams, PublicError, StartSessionRequest, StartSessionResponse};
-use ora_domain::{AgentRef, SessionId};
+use ora_domain::{AgentRef, PluginId, SessionId};
 use ora_domain::{AuditFields, Session, SessionStatus, WorkspaceId};
 use ora_domain::{SessionHostCapabilities, SessionMcpSelection};
 use ora_logging::{ora_debug, ora_info, ora_warn};
@@ -353,8 +353,16 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     // request asks the agent to connect any MCP servers.
     let setup_window = session_setup_window(&mcp);
     let setup_registration = supervisor.begin_session_setup();
+    let host_servers = session_mcp.host_mcp_servers();
+    // Register the sensitive runtime values before they reach the Agent (ADR D2/D4). The plugin id
+    // is the supervised identity itself, not a re-lookup, so a value is never delivered without a
+    // registration (ADR D2).
+    let redactable = crate::mcp_resolver::redactable_mcp_values(&mcp, &host_servers);
+    let plugin_id =
+        PluginId::parse(agent_ref.as_str()).map_err(|_| crate::support::runtime_unavailable())?;
+    connections.redactions().register(&plugin_id, redactable);
     let mut servers = mcp.into_servers();
-    servers.extend(session_mcp.host_mcp_servers());
+    servers.extend(host_servers);
     let skill_entries = match skill_catalog.skill_catalog(workspace_id) {
         Ok(snapshot) => snapshot.entries,
         Err(error) => {
@@ -971,6 +979,7 @@ mod tests {
                 configuration_revision: 7,
                 transport: SessionMcpTransportKind::Http,
             }]),
+            Vec::new(),
         );
         let selection = SessionMcpSelection::Explicit(BTreeSet::from([plugin_id]));
         let recorder = EventTextRecorder::default();

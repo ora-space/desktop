@@ -26,6 +26,7 @@ use agent_client_protocol_schema::v1::{
     RequestPermissionResponse,
 };
 use ora_contracts::StopSessionResponse;
+use ora_domain::PluginId;
 use ora_logging::{ora_debug, ora_warn};
 use std::collections::HashMap;
 use tokio::time::Instant;
@@ -288,8 +289,17 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // The refresh reconnects the delivered MCP servers before responding, so its inactivity
         // window widens with the snapshot just like `session/new` does.
         let window = session_setup_window(&snapshot);
+        let host_servers = self.session_mcp.host_mcp_servers();
+        let redactable = crate::mcp_resolver::redactable_mcp_values(&snapshot, &host_servers);
+        // The plugin id is the supervised identity, not a re-lookup, so a value is never delivered
+        // without a registration (ADR D2).
+        let plugin_id =
+            PluginId::parse(self.session.agent_ref.as_str()).map_err(|_| runtime_unavailable())?;
+        self.connections
+            .redactions()
+            .register(&plugin_id, redactable);
         let mut servers = snapshot.servers().to_vec();
-        servers.extend(self.session_mcp.host_mcp_servers());
+        servers.extend(host_servers);
         let skill_entries = match self.skill_catalog.skill_catalog(&self.session.workspace_id) {
             Ok(snapshot) => snapshot.entries,
             Err(error) => {

@@ -19,7 +19,7 @@ use agent_client_protocol_schema::v1::{
 };
 use ora_acp::{AcpMessages, AcpPeer, ReadEvent};
 use ora_domain::PluginId;
-use ora_plugin_lifecycle::ConnectionError;
+use ora_plugin_lifecycle::{ConnectionError, RedactionRegistry};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -69,13 +69,14 @@ pub(super) struct SharedProcess<A: AgentAttach> {
 pub(super) async fn spawn_initialized_process<A: AgentAttach>(
     plugin_id: &PluginId,
     plugin_host: &Arc<A>,
+    redactions: &RedactionRegistry,
     home_directory: &Path,
 ) -> Result<SharedProcess<A>, StartFailure> {
     let StartedAgent {
         process,
         transport,
         messages,
-    } = spawn_plugin_connection(plugin_id, plugin_host, home_directory).await?;
+    } = spawn_plugin_connection(plugin_id, plugin_host, redactions, home_directory).await?;
     let peer = AcpPeer::spawn(messages, transport);
     // Config options are only sent by agents that see the client advertise them,
     // so the model selector depends on this declaration. Boolean options stay
@@ -142,18 +143,23 @@ pub(super) async fn spawn_initialized_process<A: AgentAttach>(
 async fn spawn_plugin_connection<A: AgentAttach>(
     plugin_id: &PluginId,
     plugin_host: &Arc<A>,
+    redactions: &RedactionRegistry,
     home_directory: &Path,
 ) -> Result<StartedAgent<A>, StartFailure> {
     let attachment = plugin_host
         .attach_agent(plugin_id)
         .await
         .map_err(plugin_attach_error)?;
+    let model_context = plugin_host.model_context();
+    // The adapter token is delivered to the plugin in the start context; register it first so a
+    // plugin that echoes it never persists it (ADR D2/D4).
+    register_model_token(plugin_id, model_context.as_ref(), redactions);
     let LaunchedPluginAgent { runtime, messages } = match plugin_agent::attach(
         attachment,
         &plugin_id.canonical(),
         home_directory,
         env!("CARGO_PKG_VERSION"),
-        plugin_host.model_context(),
+        model_context,
     )
     .await
     {
@@ -173,6 +179,80 @@ async fn spawn_plugin_connection<A: AgentAttach>(
         transport,
         messages,
     })
+}
+
+/// Registers the adapter token before it is delivered in the start context, so a plugin that echoes
+/// it never persists it (ADR D2/D4).
+fn register_model_token(
+    plugin_id: &PluginId,
+    model_context: Option<&ora_plugin_protocol::AgentModelContext>,
+    redactions: &RedactionRegistry,
+) {
+    if let Some(context) = model_context {
+        redactions.register(plugin_id, std::iter::once(context.token.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ora_plugin_protocol::{
+        AgentBoundModel, AgentModelConfiguration, AgentModelContext, AgentModelProtocol,
+    };
+    use ora_plugin_runtime::REDACTION_PLACEHOLDER;
+    use pretty_assertions::assert_eq;
+
+    /// Builds a minimal model context whose token is the only field under test.
+    fn model_context(token: &str) -> AgentModelContext {
+        AgentModelContext {
+            configuration: AgentModelConfiguration {
+                plugin_id: "official/example".to_string(),
+                plugin_version: "1.0.0".to_string(),
+                target: "adapter".to_string(),
+                package_sha256: "sha".to_string(),
+                schema_version: 1,
+                declaration_fingerprint: "fp".to_string(),
+                adapter_version: 1,
+                configuration_revision: 1,
+                settings_json: "{}".to_string(),
+                protocol: AgentModelProtocol::OpenaiCompletions,
+                model: AgentBoundModel {
+                    id: "m1".to_string(),
+                    name: "Model".to_string(),
+                    context_window: 1000,
+                    max_tokens: 100,
+                },
+            },
+            proxy_base_url: "https://example.test".to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// The adapter token is registered before delivery so a plugin echo never persists it.
+    #[test]
+    fn register_model_token_registers_the_token_before_delivery() {
+        let registry = RedactionRegistry::default();
+        let plugin_id = PluginId::parse("official/example").expect("plugin id");
+        let receiver = registry.begin_generation(&plugin_id, 1);
+        register_model_token(
+            &plugin_id,
+            Some(&model_context("sentinel-token")),
+            &registry,
+        );
+        let mut text = "sentinel-token".to_string();
+        receiver.borrow().redact_text(&mut text);
+        assert_eq!(text, REDACTION_PLACEHOLDER);
+    }
+
+    /// Without a model context (the legacy route) nothing is registered.
+    #[test]
+    fn register_model_token_registers_nothing_without_a_context() {
+        let registry = RedactionRegistry::default();
+        let plugin_id = PluginId::parse("official/example").expect("plugin id");
+        let receiver = registry.begin_generation(&plugin_id, 1);
+        register_model_token(&plugin_id, None, &registry);
+        assert!(receiver.borrow().is_empty());
+    }
 }
 
 /// Maps a lifecycle refusal to start a plugin onto the supervisor's retry classification.

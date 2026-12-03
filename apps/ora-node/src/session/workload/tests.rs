@@ -7,7 +7,7 @@ use ora_domain::PluginId;
 use ora_node_protocol::{ExecutionId, GitIdentity};
 use ora_plugin_lifecycle::{
     ChildProcessEnvironmentProvider, DenoPermission, DenoPluginRuntime, LaunchedRuntime,
-    PluginLaunchRequest, PluginLogSetup, PluginRuntimeFailure, PluginRuntimeLauncher,
+    PluginLaunchRequest, PluginLogSetup, PluginRuntimeFailure, PluginRuntimeLauncher, Redactions,
 };
 use ora_process::ProcessIdentity;
 use pretty_assertions::assert_eq;
@@ -334,6 +334,11 @@ struct CapturingLauncher(Arc<Mutex<Vec<PluginLaunchRequest>>>);
 impl PluginRuntimeLauncher for CapturingLauncher {
     type Runtime = DenoPluginRuntime;
 
+    /// No environment secrets in this capturing launcher.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     fn launch(
         &self,
         request: PluginLaunchRequest,
@@ -381,6 +386,7 @@ async fn launch_through(
                 host_session_id: "session".to_string(),
                 generation: 1,
                 level: tokio::sync::watch::channel(ora_logging::LogLevel::Info).1,
+                redactions: tokio::sync::watch::channel(Redactions::default()).1,
             },
         )
         .await
@@ -456,5 +462,41 @@ fn purging_removes_every_leftover_without_following_links() {
             fs::read_to_string(&outside).expect("outside survives"),
         ),
         (3, 0, "keep".to_string())
+    );
+}
+
+/// Reports one fixed secret through `environment_secrets`, standing in for Deno.
+#[derive(Clone)]
+struct SecretForwardingLauncher;
+
+impl PluginRuntimeLauncher for SecretForwardingLauncher {
+    type Runtime = DenoPluginRuntime;
+
+    /// The one secret the Node session environment would carry.
+    fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+        vec!["legacy-secret-token".to_string()]
+    }
+
+    fn launch(
+        &self,
+        _request: PluginLaunchRequest,
+        _log: PluginLogSetup,
+    ) -> impl Future<Output = Result<LaunchedRuntime<Self::Runtime>, PluginRuntimeFailure>> + Send
+    {
+        async { Err(PluginRuntimeFailure::new("unused")) }
+    }
+}
+
+/// The view launcher forwards the inner launcher's environment secrets so the legacy model token is
+/// registered before launch, regardless of where the package is actually placed.
+#[test]
+fn the_view_launcher_forwards_environment_secrets() {
+    let launcher = PackageViewLauncher {
+        inner: SecretForwardingLauncher,
+        location: PackageLocation::Installed,
+    };
+    assert_eq!(
+        launcher.environment_secrets("plugin"),
+        vec!["legacy-secret-token".to_string()],
     );
 }
