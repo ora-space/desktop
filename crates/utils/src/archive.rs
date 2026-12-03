@@ -14,6 +14,7 @@ mod limits;
 mod tar_entries;
 mod tree_writer;
 mod zip_entries;
+mod zip_export;
 
 #[cfg(test)]
 mod tests;
@@ -24,3 +25,4 @@ pub use extract::extract_archive;
 pub use extracted::{ExtractedFile, ExtractedTree, FileExecutability};
 pub use format::ArchiveFormat;
 pub use limits::ExtractLimits;
+pub use zip_export::{AddEntryError, AddedEntry, EntryTail, ZipExport, ZipExportError};

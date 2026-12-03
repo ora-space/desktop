@@ -1,6 +1,7 @@
 # ora-utils::archive
 
-Safe materialization of untrusted archives and folder trees. Enabled with the `archive` Cargo
+Safe materialization of untrusted archives and folder trees, and streaming ZIP creation for
+exporting files that other writers may still be appending to. Enabled with the `archive` Cargo
 feature.
 
 ## Responsibilities
@@ -14,6 +15,14 @@ feature.
   lets a package ship a runnable binary rather than only data.
 - `ExtractLimits` bounds the raw archive size, cumulative extracted bytes, entry count, and entry
   path shape (`RelativePathLimits`).
+
+- `ZipExport` builds a ZIP in a same-directory temporary file and renames it over the destination
+  only in `finish`, so the destination holds the previous file or a complete archive. `add_file`
+  copies a regular file below a caller-named root through a fixed buffer, up to the length it had
+  when the copy began (`EntryTail::WholeLines` also drops a half-written final line), refusing
+  links and reparse points on the way. A source unusable before its entry starts is
+  `AddEntryError::Unavailable` and may be skipped; a failure after the entry started is
+  `AddEntryError::Failed`, poisons the writer and must fail the export. Entries use ZIP64 headers.
 
 ## Key invariants
 
