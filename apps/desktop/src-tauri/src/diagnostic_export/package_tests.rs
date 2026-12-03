@@ -288,6 +288,16 @@ fn a_linked_log_directory_is_never_packaged() {
             .values()
             .all(|bytes| !String::from_utf8_lossy(bytes).contains("EXTERNAL-SECRET"))
     );
+    // Neither linked directory is listed, so nothing from outside the tree reaches the manifest,
+    // and both are recorded as skipped instead of being left out silently.
+    let manifest = manifest(&entries);
+    let skipped: Vec<&str> = manifest["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(skipped, vec!["ora", "plugins/ora/claude/plugin.log"]);
 }
 
 /// The Ora data directory itself may be a link (a relocated data directory), so its logs are

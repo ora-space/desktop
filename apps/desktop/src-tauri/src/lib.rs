@@ -310,7 +310,6 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
     ))))
 }
 
-/// Resolves the configured Desktop data root or falls back to Tauri's application data directory.
 /// Resolves the Ora home (`~/.ora`) that holds plugins, the marketplace cache and worktrees.
 fn desktop_home_directory(
     app: &tauri::AppHandle,
@@ -322,6 +321,7 @@ fn desktop_home_directory(
     Ok(user_home_directory.join(ORA_HOME_DIRECTORY_NAME))
 }
 
+/// Resolves the configured Desktop data root or falls back to Tauri's application data directory.
 fn desktop_data_directory(
     app: &tauri::AppHandle,
 ) -> Result<std::path::PathBuf, DesktopBootstrapError> {
