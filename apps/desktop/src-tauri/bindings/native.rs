@@ -44,7 +44,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
-        handler: "diagnostic_logs::download_today_log",
+        handler: "diagnostic_export::export_logs",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
+        handler: "diagnostic_export::export_session_diagnostics",
         permission: Permission::MainWebview,
     },
     Binding::Native {

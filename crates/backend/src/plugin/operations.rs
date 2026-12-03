@@ -324,6 +324,11 @@ impl Plugins {
         Ok(self.host.lifecycle.plugin_log_file(plugin_id)?)
     }
 
+    /// Returns the root every plugin log file lives below, the boundary an export enforces.
+    pub fn log_root(&self) -> PathBuf {
+        self.host.lifecycle.plugin_log_root()
+    }
+
     /// Reads the effective host-owned log level of one plugin identity.
     pub fn get_log_level(
         &self,

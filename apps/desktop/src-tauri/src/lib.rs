@@ -1,6 +1,7 @@
 mod cli;
 mod cloud_connection;
 mod commands;
+mod diagnostic_export;
 mod diagnostic_logs;
 mod error;
 mod instance;
