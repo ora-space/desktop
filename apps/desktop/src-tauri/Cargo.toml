@@ -54,7 +54,7 @@ ora-runtime-settings = { path = "../../../crates/runtime-settings" }
 ora-scheduler = { path = "../../../crates/scheduler" }
 ora-surface = { path = "../../../crates/surface" }
 semver = { workspace = true }
-ora-utils = { path = "../../../crates/utils", features = ["desktop-proxy", "http-reqwest"] }
+ora-utils = { path = "../../../crates/utils", features = ["archive", "desktop-proxy", "http-reqwest"] }
 reqwest = { workspace = true, features = ["json"] }
 rustls = { workspace = true }
 sha2 = { workspace = true }
@@ -84,6 +84,7 @@ pretty_assertions = "1"
 rusqlite = { workspace = true, features = ["bundled"] }
 rcgen = { workspace = true }
 tokio-rustls = { workspace = true }
+zip = { workspace = true }
 tauri = { version = "2.11.5", features = ["test"] }
 tokio = { version = "1", features = ["rt", "test-util"] }
 tracing-subscriber = "0.3"

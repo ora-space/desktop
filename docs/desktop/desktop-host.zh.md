@@ -41,18 +41,19 @@
 
 除了生成的契约命令，Desktop 还注册了一些没有 SDK 操作的原生命令：
 
-| 命令                                                                          | 用途                                                                                                       |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `stream_contract`、`cancel_contract_stream`                                   | 共享的流传输                                                                                               |
-| `get_worktree_root`、`set_worktree_root`                                      | 新任务 worktree 的创建位置                                                                                 |
-| `resolve_task_cwd`、`resolve_workspace_cwd`                                   | 任务或 Workspace 当前的工作目录                                                                            |
-| `open_location`                                                               | 在系统文件管理器中定位路径（`explorer /select,`、`open -R`），而不是用默认编辑器打开；目录以文件夹窗口打开 |
-| `open_external_url`                                                           | 在系统浏览器中打开 `http(s)`/`mailto` URL；其他 scheme 返回 `InvalidRequest`                               |
-| `write_workflow_export`、`read_workflow_import`                               | 工作流文件的导出和导入                                                                                     |
-| `download_today_log`、`download_plugin_log`                                   | 把诊断日志复制到保存对话框选定的位置                                                                       |
-| `surface_*`、`plugin_webview_invoke`                                          | 插件 surface，见 [Surface](../plugins/surfaces.zh.md)                                                      |
-| `is_new_installation`                                                         | 数据库是否由本次启动新建，见[更新日志](../development/release-notes.zh.md#展示)                            |
-| `get_desktop_update_status`、`check_desktop_update`、`install_desktop_update` | 见 [Desktop 更新](#desktop-更新)                                                                           |
+| 命令                                                                          | 用途                                                                                                                                              |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stream_contract`、`cancel_contract_stream`                                   | 共享的流传输                                                                                                                                      |
+| `get_worktree_root`、`set_worktree_root`                                      | 新任务 worktree 的创建位置                                                                                                                        |
+| `resolve_task_cwd`、`resolve_workspace_cwd`                                   | 任务或 Workspace 当前的工作目录                                                                                                                   |
+| `open_location`                                                               | 在系统文件管理器中定位路径（`explorer /select,`、`open -R`），而不是用默认编辑器打开；目录以文件夹窗口打开                                        |
+| `open_external_url`                                                           | 在系统浏览器中打开 `http(s)`/`mailto` URL；其他 scheme 返回 `InvalidRequest`                                                                      |
+| `write_workflow_export`、`read_workflow_import`                               | 工作流文件的导出和导入                                                                                                                            |
+| `export_logs`、`export_session_diagnostics`                                   | 把 Ora 与插件已保留的全部日志（以及一个会话的原始历史）打成 ZIP，写到保存对话框选定的位置；同一时间只允许一次导出，原子发布，只读取白名单内的来源 |
+| `download_plugin_log`                                                         | 把单个插件的日志复制到保存对话框选定的位置                                                                                                        |
+| `surface_*`、`plugin_webview_invoke`                                          | 插件 surface，见 [Surface](../plugins/surfaces.zh.md)                                                                                             |
+| `is_new_installation`                                                         | 数据库是否由本次启动新建，见[更新日志](../development/release-notes.zh.md#展示)                                                                   |
+| `get_desktop_update_status`、`check_desktop_update`、`install_desktop_update` | 见 [Desktop 更新](#desktop-更新)                                                                                                                  |
 
 ## 持久化路径
 

@@ -11,6 +11,8 @@ use ora_db::{RepositoryPool, SqliteSessionRepository};
 use std::sync::Arc;
 
 pub(crate) mod bindings;
+mod export_context;
+pub use export_context::{SessionExportContext, SessionPromptInactivity};
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +21,7 @@ mod tests;
 /// Lists exclude unpublished workflow sessions, title edits commit before actor adoption and
 /// notification, and prompt streams retain the workflow-owned cleanup hook when dropped.
 pub struct Sessions {
+    pool: RepositoryPool,
     repository: SqliteSessionRepository,
     sessions_root: std::path::PathBuf,
     get: GetSessionHandler<SqliteSessionRepository>,
@@ -38,8 +41,9 @@ impl Sessions {
         workflow_turns: WorkflowSessionTurns,
         app_events: AppEventPublisher,
     ) -> Self {
-        let repository = SqliteSessionRepository::new(pool);
+        let repository = SqliteSessionRepository::new(pool.clone());
         Self {
+            pool,
             repository: repository.clone(),
             sessions_root,
             get: GetSessionHandler::new(repository.clone()),

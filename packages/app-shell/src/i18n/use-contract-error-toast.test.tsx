@@ -3,6 +3,7 @@ import { RemoteContractError } from "@ora/contracts";
 import { toast } from "@ora/ui";
 import { expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform";
+import { useUiStore } from "../state/stores/ui-store";
 import { createStubPlatform } from "../test/stub-platform";
 import { AppI18nProvider } from "./i18n";
 import { appI18n } from "./i18n-instance";
@@ -17,8 +18,8 @@ function ErrorTrigger({ error }: { error: unknown }) {
   return <button onClick={() => showContractError(error)}>Trigger</button>;
 }
 
-it("downloads logs from an internal-error toast action", async () => {
-  const downloadToday = vi.fn(async () => true);
+it("points an internal-error toast action at the log export settings", async () => {
+  const exportLogs = vi.fn(async () => true);
   const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
   const successToast = vi
     .spyOn(toast, "success")
@@ -33,7 +34,11 @@ it("downloads logs from an internal-error toast action", async () => {
   );
   const platform = {
     ...createStubPlatform(),
-    diagnosticLogs: { downloadToday, downloadPluginLog: async () => false },
+    diagnosticLogs: {
+      exportLogs,
+      exportSessionDiagnostics: async () => false,
+      downloadPluginLog: async () => false,
+    },
   };
   render(
     <AppI18nProvider>
@@ -48,7 +53,7 @@ it("downloads logs from an internal-error toast action", async () => {
   expect(errorToast).toHaveBeenCalledWith(
     expect.stringContaining("00000000-0000-4000-8000-000000000001"),
     expect.objectContaining({
-      action: expect.objectContaining({ label: "下载日志" }),
+      action: expect.objectContaining({ label: "前往导出日志" }),
     }),
   );
   const options = errorToast.mock.calls[0]?.[1];
@@ -56,11 +61,13 @@ it("downloads logs from an internal-error toast action", async () => {
   if (action === null || typeof action !== "object" || !("onClick" in action)) {
     throw new Error("diagnostic toast action is missing");
   }
-  // The action toggles the shared hook's download state, so React must own the update.
   await act(async () => {
     action.onClick({} as Parameters<typeof action.onClick>[0]);
   });
 
-  expect(downloadToday).toHaveBeenCalledOnce();
-  expect(successToast).toHaveBeenCalledWith("今日日志已下载。");
+  // The export is not started from the toast: the notice beside its button must be seen first.
+  expect(exportLogs).not.toHaveBeenCalled();
+  expect(successToast).not.toHaveBeenCalled();
+  expect(useUiStore.getState().settingsOpen).toBe(true);
+  expect(useUiStore.getState().settingsCategory).toBe("privacy");
 });

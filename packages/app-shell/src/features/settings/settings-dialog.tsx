@@ -494,6 +494,7 @@ function PrivacySettings() {
           )}
         </div>
       </SettingsRow>
+      <DiagnosticLogsSettings />
     </div>
   );
 }
@@ -517,7 +518,6 @@ function DeveloperSettings({
       {developerModeEnabled && (
         <>
           <RuntimeLogLevelSettings />
-          <DiagnosticLogsSettings />
         </>
       )}
     </div>

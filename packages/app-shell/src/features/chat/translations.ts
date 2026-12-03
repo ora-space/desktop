@@ -4,6 +4,13 @@ export const chatTranslations = {
     "chat.sessionInformation": "会话信息 / 诊断",
     "chat.sessionInformationDescription":
       "查看 Ora 会话 ID、插件绑定时间线与运行诊断信息。",
+    "chat.diagnosticExport": "诊断包",
+    "chat.diagnosticExportDescription":
+      "导出该会话的原始历史以及 Ora 和插件的全部日志，便于定位问题。",
+    "chat.diagnosticExportNotice":
+      "诊断包会包含这个会话的完整对话、代码和工具输出。其中的日志可能含有本机路径、代理地址、内网 IP、访问过的网址和插件内容；升级前写入的历史日志仍可能含有未脱敏的凭据、访问令牌或签名。只有你保存的 ZIP 才会离开 Ora，发给他人前请先自行检查。",
+    "chat.diagnosticExportButton": "导出诊断包",
+    "chat.diagnosticExportInProgress": "正在导出…",
     "chat.bindingNotCreated": "插件会话尚未创建",
     "chat.bindingTimeline": "插件绑定时间线",
     "chat.bindingLoading": "正在读取会话信息…",
@@ -402,6 +409,13 @@ export const chatTranslations = {
     "chat.sessionInformation": "Session information / diagnostics",
     "chat.sessionInformationDescription":
       "Review the Ora session ID, plugin binding timeline and run diagnostics.",
+    "chat.diagnosticExport": "Diagnostic package",
+    "chat.diagnosticExportDescription":
+      "Export this session's raw history together with every Ora and plugin log to help locate problems.",
+    "chat.diagnosticExportNotice":
+      "The package contains this session's full conversation, code and tool output. Its logs may contain local paths, proxy addresses, internal IP addresses, visited URLs and plugin content, and logs written before the upgrade may still contain unredacted credentials, access tokens or signatures. Only the ZIP you save leaves Ora; review it before sharing.",
+    "chat.diagnosticExportButton": "Export diagnostic package",
+    "chat.diagnosticExportInProgress": "Exporting…",
     "chat.bindingNotCreated": "Provider session not created yet",
     "chat.bindingTimeline": "Provider binding timeline",
     "chat.bindingLoading": "Reading session information…",

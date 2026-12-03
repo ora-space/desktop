@@ -9,6 +9,7 @@ import {
   IconCheck,
   IconClock,
   IconCopy,
+  IconFileZip,
   IconRefresh,
 } from "@tabler/icons-react";
 import {
@@ -24,6 +25,7 @@ import {
 import { useChatStore } from "../../chat-store-context";
 import { useSessionBindings } from "../../state/data/session-bindings";
 import type { SessionBindings } from "@ora/contracts";
+import { useDiagnosticExport } from "../../state/hooks/use-diagnostic-export";
 import { RunDiagnosticsPanel } from "./run-diagnostics";
 
 /** One panel shared by ordinary conversations and every workflow execution reference. */
@@ -129,6 +131,7 @@ function SessionInformationBody({
     (state) => state.conversations[sessionId],
   );
   const [locationMissing, setLocationMissing] = useState(false);
+  const diagnosticExport = useDiagnosticExport();
   const childButtons = conversation?.turns.flatMap((turn) =>
     groupSubagentItems(turn.items).flatMap((item) =>
       item.kind === "subagentGroup"
@@ -192,6 +195,27 @@ function SessionInformationBody({
         isResponding={conversation?.isResponding ?? false}
         pendingPermissions={conversation?.pendingPermissions ?? []}
       />
+      {diagnosticExport !== undefined && (
+        <Section title={t("chat.diagnosticExport")}>
+          <p className="text-muted-foreground">
+            {t("chat.diagnosticExportDescription")}
+          </p>
+          <p className="text-muted-foreground">
+            {t("chat.diagnosticExportNotice")}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={diagnosticExport.isExporting}
+            onClick={() => void diagnosticExport.exportSession(sessionId)}
+          >
+            <IconFileZip size={14} aria-hidden />
+            {diagnosticExport.isExporting
+              ? t("chat.diagnosticExportInProgress")
+              : t("chat.diagnosticExportButton")}
+          </Button>
+        </Section>
+      )}
       <Separator />
       <p className="text-muted-foreground">{t("chat.bindingChildLocation")}</p>
       {childButtons !== undefined && childButtons.length > 0 && (

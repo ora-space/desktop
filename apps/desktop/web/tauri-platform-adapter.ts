@@ -224,7 +224,9 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     createTauriDesktopNotifications();
 
   readonly diagnosticLogs: DiagnosticLogsCapability = {
-    downloadToday: () => this.downloadTodayLog(),
+    exportLogs: () => this.exportLogs(),
+    exportSessionDiagnostics: (sessionId) =>
+      this.exportSessionDiagnostics(sessionId),
     downloadPluginLog: (pluginId, fileStem) =>
       this.downloadPluginLog(pluginId, fileStem),
   };
@@ -310,12 +312,24 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     }
   }
 
-  /** Saves the active daily diagnostic log while sharing the adapter's native-dialog lock. */
-  private downloadTodayLog(): Promise<boolean> {
-    return this.saveLogThroughDialog(
-      `ora-logs-${localDateStamp()}.log`,
+  /** Exports every retained Ora and plugin log as one ZIP through the native save dialog. */
+  private exportLogs(): Promise<boolean> {
+    return this.saveThroughDialog(
+      `ora-logs-${localTimestamp()}.zip`,
+      { name: "ZIP", extensions: ["zip"] },
+      (destination) => invoke("export_logs", { request: { destination } }),
+    );
+  }
+
+  /** Exports the logs plus one session's raw history; the host resolves every source path. */
+  private exportSessionDiagnostics(sessionId: string): Promise<boolean> {
+    return this.saveThroughDialog(
+      `ora-diagnostics-${sessionId.slice(0, 8)}-${localTimestamp()}.zip`,
+      { name: "ZIP", extensions: ["zip"] },
       (destination) =>
-        invoke("download_today_log", { request: { destination } }),
+        invoke("export_session_diagnostics", {
+          request: { sessionId, destination },
+        }),
     );
   }
 
@@ -325,16 +339,18 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     fileStem: string,
   ): Promise<boolean> {
     const stem = fileStem.replace(/[^A-Za-z0-9._-]+/g, "-") || "plugin";
-    return this.saveLogThroughDialog(
+    return this.saveThroughDialog(
       `ora-plugin-${stem}-${localDateStamp()}.log`,
+      { name: "Log", extensions: ["log"] },
       (destination) =>
         invoke("download_plugin_log", { request: { pluginId, destination } }),
     );
   }
 
-  /** Runs one native save dialog and hands the chosen destination to the host copy command. */
-  private async saveLogThroughDialog(
+  /** Runs one native save dialog and hands the chosen destination to the host command. */
+  private async saveThroughDialog(
     defaultPath: string,
+    filter: { name: string; extensions: string[] },
     copy: (destination: string) => Promise<unknown>,
   ): Promise<boolean> {
     if (this.selectionInProgress) {
@@ -345,7 +361,7 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     try {
       const destination = await save({
         defaultPath,
-        filters: [{ name: "Log", extensions: ["log"] }],
+        filters: [filter],
       });
       if (destination === null) return false;
       await copy(destination);
@@ -397,6 +413,13 @@ function localDateStamp(): string {
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+/** Formats the local time as `YYYYMMDD-HHmmss`, which is legal in a file name on Windows. */
+function localTimestamp(): string {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
 /** Creates the Desktop host adapter without runtime platform auto-detection. */

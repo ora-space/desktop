@@ -1,28 +1,33 @@
 import { toast } from "@ora/ui";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { useDiagnosticLogDownload } from "../state/hooks/use-diagnostic-log-download";
+import { useDiagnosticExport } from "../state/hooks/use-diagnostic-export";
+import { useUiStore } from "../state/stores/ui-store";
 import {
   hasDiagnosticRequestId,
   localizeContractError,
 } from "./contract-error";
 
-/** Shows contract failures consistently and offers logs when the message asks for a request ID. */
+/**
+ * Shows contract failures consistently and, when the message asks for a request ID, points to the
+ * log export in Settings → Data & privacy. The export itself is not started from the toast: it
+ * writes multi-day and plugin logs, and the notice next to the button must be seen first.
+ */
 export function useContractErrorToast(): (
   error: unknown,
   title?: string,
 ) => void {
   const { t } = useTranslation();
-  const logDownload = useDiagnosticLogDownload();
+  const diagnosticExport = useDiagnosticExport();
 
   return useCallback(
     (error: unknown, title?: string) => {
       const message = localizeContractError(error, t);
       const action =
-        logDownload !== undefined && hasDiagnosticRequestId(error)
+        diagnosticExport !== undefined && hasDiagnosticRequestId(error)
           ? {
-              label: t("errors.downloadLogs"),
-              onClick: () => void logDownload.download(),
+              label: t("errors.exportLogs"),
+              onClick: () => useUiStore.getState().openSettingsAt("privacy"),
             }
           : undefined;
 
@@ -31,6 +36,6 @@ export function useContractErrorToast(): (
         action,
       });
     },
-    [logDownload, t],
+    [diagnosticExport, t],
   );
 }

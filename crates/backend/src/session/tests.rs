@@ -175,3 +175,42 @@ fn failed_rename_preserves_the_session_and_does_not_publish_success() {
         );
     });
 }
+
+/// An ordinary chat exports with its id, history location and the default policy; a malformed id
+/// and an id with no session fail as invalid requests instead of yielding a package without it.
+#[test]
+fn export_context_resolves_a_chat_and_refuses_bad_or_unknown_ids() {
+    run_test(async {
+        let fixture = Fixture::stopped();
+
+        let context = fixture
+            .sessions
+            .export_context("session-1")
+            .await
+            .expect("an existing chat");
+        let refused = [
+            fixture.sessions.export_context("../escape").await,
+            fixture.sessions.export_context("a/b").await,
+            fixture.sessions.export_context("").await,
+            fixture.sessions.export_context("missing-session").await,
+        ]
+        .map(|result| result.map_err(|error| error.classification()));
+
+        assert_eq!(
+            (
+                context.session_id.as_str(),
+                context.prompt_inactivity,
+                context.history_path.ends_with("session-1.jsonl")
+            ),
+            (
+                "session-1",
+                super::SessionPromptInactivity::Known(ora_domain::PromptInactivityPolicy::Timeout),
+                true
+            )
+        );
+        assert_eq!(
+            refused.map(|result| result.err()),
+            [Some(crate::error::ErrorClassification::InvalidRequest); 4]
+        );
+    });
+}

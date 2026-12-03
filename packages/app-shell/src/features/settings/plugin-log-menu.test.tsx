@@ -188,7 +188,11 @@ it("downloads the plugin log through the platform save flow when the host offers
   const downloadPluginLog = vi.fn(async () => true);
   const platform: PlatformAdapter = {
     ...createStubPlatform(),
-    diagnosticLogs: { downloadToday: async () => true, downloadPluginLog },
+    diagnosticLogs: {
+      exportLogs: async () => true,
+      exportSessionDiagnostics: async () => true,
+      downloadPluginLog,
+    },
   };
   renderManager(client, state.installedPlugins, platform);
 

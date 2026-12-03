@@ -180,11 +180,13 @@ export const settingsTranslations = {
       "日志级别更新失败，已恢复为上次生效的设置。",
     "settings.developer.logLevelVolumeWarning":
       "Trace 和 Debug 会显著增加日志量，建议仅在诊断问题时临时使用。",
-    "settings.developer.diagnosticLogs": "诊断日志",
-    "settings.developer.diagnosticLogsDescription":
-      "将当前 Ora 进程今日的诊断日志保存到你选择的位置，便于排查问题。",
-    "settings.developer.downloadLogs": "下载日志",
-    "settings.developer.downloadLogsInProgress": "正在下载…",
+    "settings.privacy.exportLogs": "导出全部日志",
+    "settings.privacy.exportLogsDescription":
+      "将 Ora 和插件已保留的全部日志打包为一个 ZIP，保存到你选择的位置，便于提交问题时附上。",
+    "settings.privacy.exportLogsNotice":
+      "日志可能包含本机路径、代理地址、内网 IP、访问过的网址和插件内容；升级前写入的历史日志仍可能含有未脱敏的凭据、访问令牌或签名。只有你保存的 ZIP 才会离开 Ora，发给他人前请先自行检查。",
+    "settings.privacy.exportLogsButton": "导出日志",
+    "settings.privacy.exportLogsInProgress": "正在导出…",
     "settings.privacy.clearHistory": "清除会话历史",
     "settings.privacy.clearHistoryDescription":
       "清除当前运行期内存中的所有 Agent 对话，不会删除项目和工作树。",
@@ -383,11 +385,13 @@ export const settingsTranslations = {
       "The log level update failed. The last effective setting has been restored.",
     "settings.developer.logLevelVolumeWarning":
       "Trace and Debug can produce substantially more logs. Use them temporarily while diagnosing a problem.",
-    "settings.developer.diagnosticLogs": "Diagnostic logs",
-    "settings.developer.diagnosticLogsDescription":
-      "Save today's diagnostic log from the current Ora process to a location you choose for troubleshooting.",
-    "settings.developer.downloadLogs": "Download logs",
-    "settings.developer.downloadLogsInProgress": "Downloading…",
+    "settings.privacy.exportLogs": "Export all logs",
+    "settings.privacy.exportLogsDescription":
+      "Bundle every retained Ora and plugin log into one ZIP saved where you choose, ready to attach to a report.",
+    "settings.privacy.exportLogsNotice":
+      "Logs may contain local paths, proxy addresses, internal IP addresses, visited URLs and plugin content, and logs written before the upgrade may still contain unredacted credentials, access tokens or signatures. Only the ZIP you save leaves Ora; review it before sharing.",
+    "settings.privacy.exportLogsButton": "Export logs",
+    "settings.privacy.exportLogsInProgress": "Exporting…",
     "settings.privacy.clearHistory": "Clear conversation history",
     "settings.privacy.clearHistoryDescription":
       "Clear all Agent conversations held in memory for this runtime without removing projects or worktrees.",
