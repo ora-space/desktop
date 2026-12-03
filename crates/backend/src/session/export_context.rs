@@ -28,8 +28,6 @@ pub struct SessionExportContext {
     pub session_id: String,
     /// Where the session's raw JSONL history belongs; the file may not exist yet.
     pub history_path: PathBuf,
-    /// The root the history path must stay inside.
-    pub history_root: PathBuf,
     /// The provider session the session is bound to now, if any.
     pub current_binding: Option<SessionBindingSegment>,
     /// The policy governing the session's prompt turns.
@@ -83,7 +81,6 @@ impl Sessions {
         Ok(SessionExportContext {
             session_id: session_id.to_owned(),
             history_path,
-            history_root: self.sessions_root.clone(),
             current_binding,
             prompt_inactivity,
         })
@@ -113,3 +110,7 @@ fn prompt_inactivity(pool: &RepositoryPool, session_id: &str) -> SessionPromptIn
         SessionPromptInactivity::Known,
     )
 }
+
+#[cfg(test)]
+#[path = "export_context_tests.rs"]
+mod tests;

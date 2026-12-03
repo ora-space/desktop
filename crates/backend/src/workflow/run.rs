@@ -58,7 +58,7 @@ mod snapshot_switch;
 #[cfg(test)]
 mod snapshot_switch_tests;
 #[cfg(test)]
-mod test_fixture;
+pub(crate) mod test_fixture;
 mod transitions;
 #[cfg(test)]
 mod unused_tests;
