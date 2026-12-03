@@ -10,10 +10,13 @@ use url::Url;
 /// scheme, host and path are enough to tell which resource a log line is about. URLs without an
 /// authority (`data:`, `mailto:`) keep only their scheme, because everything after it is opaque
 /// and may be the secret itself. A `blob:` URL wraps the origin that built it, so that inner URL
-/// is redacted the same way and the origin stays visible.
+/// is redacted the same way and the origin stays visible. Only one level is unwrapped: a nested
+/// `blob:` is page-supplied and would otherwise make the recursion as deep as the input, so it is
+/// treated as opaque.
 pub fn redacted_for_log(url: &Url) -> String {
     if url.scheme() == "blob"
         && let Ok(inner) = Url::parse(url.path())
+        && inner.scheme() != "blob"
     {
         return format!("blob:{}", redacted_for_log(&inner));
     }
@@ -71,5 +74,17 @@ mod tests {
             redacted("blob:https://user:pw@example.com/0b8f?sig=abc"),
             "blob:https://example.com/0b8f"
         );
+    }
+
+    #[test]
+    fn a_nested_blob_url_is_opaque_and_costs_one_parse() {
+        assert_eq!(
+            redacted("blob:blob:https://user:pw@example.com/0b8f?sig=abc"),
+            "blob:[redacted]"
+        );
+        // A page can hand over thousands of levels; this must neither overflow the stack nor
+        // re-parse the remainder at every level.
+        let nested = format!("{}https://example.com/x?sig=abc", "blob:".repeat(4000));
+        assert_eq!(redacted(&nested), "blob:[redacted]");
     }
 }
