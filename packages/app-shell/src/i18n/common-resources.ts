@@ -16,7 +16,7 @@ export const commonTranslations = {
     "errors.desktop_update_no_pending_update":
       "确认的版本已不能安装，请查看当前的更新状态。",
     "errors.unknown": "发生未知错误。请提供请求编号 {{requestId}} 以便排查。",
-    "errors.exportLogs": "导出日志",
+    "errors.exportLogs": "前往导出日志",
     "errors.diagnosticsExported": "诊断包已导出。",
     "errors.diagnosticsExportFailed": "导出失败，请稍后重试。",
     "errors.transport.tauri_invoke_failure": "桌面命令调用失败。",
@@ -64,7 +64,7 @@ export const commonTranslations = {
       "The release you confirmed can no longer be installed. Check the current update status.",
     "errors.unknown":
       "An unknown error occurred. Provide request ID {{requestId}} for support.",
-    "errors.exportLogs": "Export logs",
+    "errors.exportLogs": "Go to log export",
     "errors.diagnosticsExported": "Diagnostic package exported.",
     "errors.diagnosticsExportFailed": "Could not export. Try again later.",
     "errors.transport.tauri_invoke_failure": "The Desktop command failed.",
