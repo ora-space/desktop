@@ -1336,10 +1336,18 @@ mod tests {
                 .expect("read history after reopening with a disabled definition"),
             expected_history
         );
+        let mut reenabled = scheduled_task();
+        reenabled.audit_fields.updated_at = 40;
+        assert_eq!(
+            tasks
+                .update_scheduled_task(reenabled.clone(), /*expected_updated_at*/ 30)
+                .expect("re-enable definition before testing deletion"),
+            ScheduledTaskUpdateResolution::Updated(Box::new(reenabled))
+        );
         assert!(
             tasks
-                .soft_delete_scheduled_task(&task_id, 40)
-                .expect("soft-delete definition")
+                .soft_delete_scheduled_task(&task_id, /*deleted_at*/ 50)
+                .expect("soft-delete enabled definition")
         );
         drop(tasks);
         drop(pool);
