@@ -8,11 +8,10 @@
 
 mod package;
 
-use ora_backend::{Plugins, SessionExportContext, SessionPromptInactivity};
+use ora_backend::{Plugins, SessionExportContext};
 use ora_contracts::{
     GetPluginLogLevelRequest, InstalledPlugin, ListInstalledPluginsRequest, RuntimeLogLevel,
 };
-use ora_domain::PromptInactivityPolicy;
 use package::{
     OraInfo, PackageKind, PackagePlan, PluginPlan, SessionPlan, UnreadablePlugin, write_package,
 };
@@ -70,10 +69,9 @@ pub async fn export_logs(
     request: ExportLogsRequest,
 ) -> Result<(), String> {
     let _slot = ExportSlot::acquire()?;
-    let data_directory = super::desktop_data_directory(&app)
-        .map_err(|error| format!("failed to resolve the Ora data directory: {error}"))?;
-    let plan = base_plan(&app, &state, PackageKind::Logs, &data_directory, None).await?;
-    publish(plan, data_directory, request.destination).await
+    let directories = Directories::resolve(&app)?;
+    let plan = base_plan(&app, &state, PackageKind::Logs, &directories, None).await?;
+    publish(plan, directories, request.destination).await
 }
 
 /// Exports the logs plus one session's raw history as one ZIP.
@@ -84,8 +82,7 @@ pub async fn export_session_diagnostics(
     request: ExportSessionDiagnosticsRequest,
 ) -> Result<(), String> {
     let _slot = ExportSlot::acquire()?;
-    let data_directory = super::desktop_data_directory(&app)
-        .map_err(|error| format!("failed to resolve the Ora data directory: {error}"))?;
+    let directories = Directories::resolve(&app)?;
     let context = state
         .backend
         .sessions()
@@ -96,23 +93,60 @@ pub async fn export_session_diagnostics(
         &app,
         &state,
         PackageKind::Session,
-        &data_directory,
+        &directories,
         Some(session_plan(&context)),
     )
     .await?;
-    publish(plan, data_directory, request.destination).await
+    publish(plan, directories, request.destination).await
+}
+
+/// The two roots an export reads from, and the places it must never write into.
+struct Directories {
+    /// The app data directory: SQLite, session histories and the Ora log.
+    data: PathBuf,
+    /// The Ora home (`~/.ora`): installed plugins, their logs, the marketplace cache and the
+    /// user's worktrees.
+    home: PathBuf,
+}
+
+impl Directories {
+    fn resolve(app: &AppHandle) -> Result<Self, String> {
+        Ok(Self {
+            data: super::desktop_data_directory(app)
+                .map_err(|error| format!("failed to resolve the Ora data directory: {error}"))?,
+            home: super::desktop_home_directory(app)
+                .map_err(|error| format!("failed to resolve the Ora home directory: {error}"))?,
+        })
+    }
+
+    /// Ora-managed locations a ZIP must not be written into: replacing a file there would destroy
+    /// data Ora owns. `~/.ora/worktrees` is deliberately absent, because it holds the user's own
+    /// workspaces and saving next to them is ordinary.
+    fn protected(&self) -> [PathBuf; 3] {
+        [
+            self.data.clone(),
+            self.home.join("plugins"),
+            self.home.join("cache"),
+        ]
+    }
 }
 
 /// Checks the destination and writes the package on a blocking thread.
 async fn publish(
     plan: PackagePlan,
-    data_directory: PathBuf,
+    directories: Directories,
     destination: PathBuf,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        validate_destination(&destination, &data_directory)?;
-        write_package(&plan, &destination)
-            .map_err(|error| format!("diagnostic export failed: {error}"))
+        let protected = directories.protected();
+        validate_destination(&destination, &protected)?;
+        // The package takes long enough to write for the save directory to be re-pointed, so the
+        // destination is checked again right before it replaces anything.
+        write_package(&plan, &destination, || {
+            validate_destination(&destination, &protected)
+                .map_err(|reason| std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason))
+        })
+        .map_err(|error| format!("diagnostic export failed: {error}"))
     })
     .await
     .map_err(|error| format!("diagnostic export task failed: {error}"))?
@@ -123,7 +157,7 @@ async fn base_plan(
     app: &AppHandle,
     state: &State<'_, DesktopState>,
     kind: PackageKind,
-    data_directory: &Path,
+    directories: &Directories,
     session: Option<SessionPlan>,
 ) -> Result<PackagePlan, String> {
     let plugins_api = state.backend.plugins();
@@ -166,8 +200,9 @@ async fn base_plan(
             arch: std::env::consts::ARCH,
             runtime_log_level: runtime_level.as_str().to_owned(),
         },
-        data_directory: data_directory.to_path_buf(),
-        ora_log_directory: data_directory.join("logs"),
+        data_directory: directories.data.clone(),
+        plugin_home: directories.home.clone(),
+        ora_log_directory: directories.data.join("logs"),
         plugins,
         unreadable_plugins,
         session,
@@ -210,12 +245,7 @@ fn session_plan(context: &SessionExportContext) -> SessionPlan {
             .current_binding
             .as_ref()
             .map(|binding| binding.agent_session_id.clone()),
-        prompt_inactivity: match context.prompt_inactivity {
-            SessionPromptInactivity::Known(PromptInactivityPolicy::Timeout) => "timeout",
-            SessionPromptInactivity::Known(PromptInactivityPolicy::Wait) => "wait",
-            SessionPromptInactivity::Known(PromptInactivityPolicy::Unbounded) => "unbounded",
-            SessionPromptInactivity::Unknown => "unknown",
-        },
+        prompt_inactivity: context.prompt_inactivity.as_str(),
         history_path: context.history_path.clone(),
     }
 }
@@ -231,12 +261,13 @@ fn level_name(level: RuntimeLogLevel) -> &'static str {
     }
 }
 
-/// Refuses a destination whose resolved location is inside Ora's own data directory.
+/// Refuses a destination whose resolved location is inside one of Ora's own directories.
 ///
 /// The save dialog's overwrite confirmation only says the user accepts replacing the chosen file;
-/// if that file is Ora-managed data (a session history, a database), the replacement would destroy
-/// it. The check resolves symbolic links and directory aliases on both sides before comparing.
-fn validate_destination(destination: &Path, data_directory: &Path) -> Result<(), String> {
+/// if that file is Ora-managed data (a session history, a database, an installed plugin), the
+/// replacement would destroy it. The check resolves symbolic links and directory aliases on both
+/// sides before comparing.
+fn validate_destination(destination: &Path, protected: &[PathBuf]) -> Result<(), String> {
     let file_name = destination
         .file_name()
         .ok_or_else(|| "the export destination has no file name".to_owned())?;
@@ -248,23 +279,25 @@ fn validate_destination(destination: &Path, data_directory: &Path) -> Result<(),
         .canonicalize()
         .map_err(|error| format!("the export destination directory is unavailable: {error}"))?;
     let resolved = resolved_parent.join(file_name);
-    // An existing destination may itself be a link into the data directory.
+    // An existing destination may itself be a link into a protected directory.
     let resolved = resolved.canonicalize().unwrap_or(resolved);
-    let protected = data_directory
-        .canonicalize()
-        .unwrap_or_else(|_| data_directory.to_path_buf());
-    // Both checks matter: `persist` replaces the directory entry, not a link's target, so a link
-    // inside the data directory that points elsewhere would still put the ZIP in the data
-    // directory even though `resolved` points outside it.
-    if resolved_parent.starts_with(&protected) || resolved.starts_with(&protected) {
-        return Err("the export destination is inside Ora's data directory".to_owned());
+    for directory in protected {
+        let directory = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.clone());
+        // Both checks matter: `persist` replaces the directory entry, not a link's target, so a
+        // link inside a protected directory that points elsewhere would still put the ZIP there
+        // even though `resolved` points outside it.
+        if resolved_parent.starts_with(&directory) || resolved.starts_with(&directory) {
+            return Err("the export destination is inside Ora's own directories".to_owned());
+        }
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ExportSlot, validate_destination};
+    use super::{Directories, ExportSlot, validate_destination};
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -279,8 +312,9 @@ mod tests {
         assert_eq!((second.is_err(), third.is_ok()), (true, true),);
     }
 
-    /// A destination outside the data directory is accepted; one inside it, directly or through
-    /// a directory alias, is refused, and so is an existing file that links into it.
+    /// A destination outside Ora's directories is accepted; one inside the data directory,
+    /// directly or through a directory alias, is refused, and so is an existing file that links
+    /// into it.
     #[test]
     fn destinations_inside_the_data_directory_are_refused() {
         let temp = TempDir::new().unwrap();
@@ -289,24 +323,52 @@ mod tests {
         std::fs::create_dir_all(data.join("sessions")).unwrap();
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(data.join("sessions/s.jsonl"), "history").unwrap();
+        let protected = [data.clone()];
 
-        assert!(validate_destination(&elsewhere.join("out.zip"), &data).is_ok());
-        assert!(validate_destination(&data.join("out.zip"), &data).is_err());
-        assert!(validate_destination(&data.join("sessions/s.jsonl"), &data).is_err());
-        assert!(validate_destination(&elsewhere.join("missing/out.zip"), &data).is_err());
+        assert!(validate_destination(&elsewhere.join("out.zip"), &protected).is_ok());
+        assert!(validate_destination(&data.join("out.zip"), &protected).is_err());
+        assert!(validate_destination(&data.join("sessions/s.jsonl"), &protected).is_err());
+        assert!(validate_destination(&elsewhere.join("missing/out.zip"), &protected).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&data, elsewhere.join("alias")).unwrap();
             std::os::unix::fs::symlink(data.join("sessions/s.jsonl"), elsewhere.join("link.zip"))
                 .unwrap();
-            assert!(validate_destination(&elsewhere.join("alias/out.zip"), &data).is_err());
-            assert!(validate_destination(&elsewhere.join("link.zip"), &data).is_err());
+            assert!(validate_destination(&elsewhere.join("alias/out.zip"), &protected).is_err());
+            assert!(validate_destination(&elsewhere.join("link.zip"), &protected).is_err());
             // A link inside the data directory that points out of it: the target is outside, but
             // the ZIP would replace the link itself.
             std::fs::write(elsewhere.join("target.zip"), "existing").unwrap();
             std::os::unix::fs::symlink(elsewhere.join("target.zip"), data.join("link.zip"))
                 .unwrap();
-            assert!(validate_destination(&data.join("link.zip"), &data).is_err());
+            assert!(validate_destination(&data.join("link.zip"), &protected).is_err());
         }
+    }
+
+    /// The Ora home is protected where Ora owns the files (installed plugins, the marketplace
+    /// cache) and open where it holds the user's own workspaces.
+    #[test]
+    fn the_ora_home_protects_plugins_and_cache_but_not_worktrees() {
+        let temp = TempDir::new().unwrap();
+        let directories = Directories {
+            data: temp.path().join("data"),
+            home: temp.path().join("home"),
+        };
+        for directory in ["data", "home/plugins/logs", "home/cache", "home/worktrees"] {
+            std::fs::create_dir_all(temp.path().join(directory)).unwrap();
+        }
+        let protected = directories.protected();
+        let check = |relative: &str| validate_destination(&temp.path().join(relative), &protected);
+
+        assert_eq!(
+            [
+                check("home/plugins/out.zip").is_err(),
+                check("home/plugins/logs/out.zip").is_err(),
+                check("home/cache/out.zip").is_err(),
+                check("home/worktrees/out.zip").is_err(),
+                check("home/out.zip").is_err(),
+            ],
+            [true, true, true, false, false]
+        );
     }
 }

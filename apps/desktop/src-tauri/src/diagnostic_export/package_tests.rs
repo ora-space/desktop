@@ -43,8 +43,9 @@ impl Fixture {
                 arch: "aarch64",
                 runtime_log_level: "info".to_owned(),
             },
-            data_directory: self.temp.path().to_path_buf(),
-            ora_log_directory: self.path("logs"),
+            data_directory: self.path("data"),
+            plugin_home: self.path("home"),
+            ora_log_directory: self.path("data/logs"),
             plugins: vec![
                 plugin(self, "ora", "claude", "Debug"),
                 plugin(self, "ora", "fresh", "Info"),
@@ -60,7 +61,7 @@ impl Fixture {
             agent_ref: Some("ora.claude".to_owned()),
             agent_session_id: Some("provider-1".to_owned()),
             prompt_inactivity: "wait",
-            history_path: self.path(&format!("sessions/ab/cd/{id}.jsonl")),
+            history_path: self.path(&format!("data/sessions/ab/cd/{id}.jsonl")),
         }
     }
 }
@@ -72,7 +73,7 @@ fn plugin(fixture: &Fixture, namespace: &str, name: &str, level: &str) -> Plugin
         name: name.to_owned(),
         version: "0.1.0".to_owned(),
         log_level: level.to_owned(),
-        log_directory: fixture.path(&format!("plugins/logs/{namespace}/{name}")),
+        log_directory: fixture.path(&format!("home/plugins/logs/{namespace}/{name}")),
     }
 }
 
@@ -97,18 +98,21 @@ fn manifest(entries: &BTreeMap<String, Vec<u8>>) -> Value {
 #[test]
 fn the_logs_package_holds_only_allowlisted_files_and_lists_what_was_skipped() {
     let fixture = Fixture::new();
-    fixture.write("logs/ora.log.2026-12-02", "yesterday\n");
-    fixture.write("logs/ora.log.2026-12-03", "today\n");
-    fixture.write("logs/ora.log.tomorrow", "bad name");
-    fixture.write("logs/other.txt", "unrelated");
-    fixture.write("plugins/logs/ora/claude/plugin.log", "plugin\n");
-    fixture.write("plugins/logs/ora/claude/plugin.recovered-1.log", "torn");
-    fixture.write("plugins/logs/ora/claude/plugin.lock", "lock");
-    fixture.write("plugins/logs/ora/claude/notes.txt", "notes");
-    fs::create_dir_all(fixture.path("plugins/logs/ora/fresh")).unwrap();
+    fixture.write("data/logs/ora.log.2026-12-02", "yesterday\n");
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
+    fixture.write("data/logs/ora.log.tomorrow", "bad name");
+    fixture.write("data/logs/other.txt", "unrelated");
+    fixture.write("home/plugins/logs/ora/claude/plugin.log", "plugin\n");
+    fixture.write(
+        "home/plugins/logs/ora/claude/plugin.recovered-1.log",
+        "torn",
+    );
+    fixture.write("home/plugins/logs/ora/claude/plugin.lock", "lock");
+    fixture.write("home/plugins/logs/ora/claude/notes.txt", "notes");
+    fs::create_dir_all(fixture.path("home/plugins/logs/ora/fresh")).unwrap();
     let out = fixture.path("out.zip");
 
-    write_package(&fixture.plan(PackageKind::Logs, None), &out).unwrap();
+    write_package(&fixture.plan(PackageKind::Logs, None), &out, || Ok(())).unwrap();
 
     let entries = read_archive(&out);
     assert_eq!(
@@ -153,15 +157,15 @@ fn the_logs_package_holds_only_allowlisted_files_and_lists_what_was_skipped() {
 #[test]
 fn the_session_package_adds_whole_history_lines_and_session_facts() {
     let fixture = Fixture::new();
-    fixture.write("logs/ora.log.2026-12-03", "today\n");
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
     fixture.write(
-        "sessions/ab/cd/abcd-1.jsonl",
+        "data/sessions/ab/cd/abcd-1.jsonl",
         "{\"seq\":0}\n{ broken\n{\"seq\":1}\n{\"seq\":",
     );
     let out = fixture.path("out.zip");
     let plan = fixture.plan(PackageKind::Session, Some(fixture.session_plan("abcd-1")));
 
-    write_package(&plan, &out).unwrap();
+    write_package(&plan, &out, || Ok(())).unwrap();
 
     let entries = read_archive(&out);
     let document = manifest(&entries);
@@ -192,11 +196,11 @@ fn the_session_package_adds_whole_history_lines_and_session_facts() {
 #[test]
 fn a_session_without_history_is_skipped_and_the_package_still_publishes() {
     let fixture = Fixture::new();
-    fixture.write("logs/ora.log.2026-12-03", "today\n");
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
     let out = fixture.path("out.zip");
     let plan = fixture.plan(PackageKind::Session, Some(fixture.session_plan("abcd-2")));
 
-    write_package(&plan, &out).unwrap();
+    write_package(&plan, &out, || Ok(())).unwrap();
 
     let skipped = manifest(&read_archive(&out))["skipped"].clone();
     assert!(
@@ -215,7 +219,7 @@ fn a_missing_log_directory_is_skipped() {
     let fixture = Fixture::new();
     let out = fixture.path("out.zip");
 
-    write_package(&fixture.plan(PackageKind::Logs, None), &out).unwrap();
+    write_package(&fixture.plan(PackageKind::Logs, None), &out, || Ok(())).unwrap();
 
     let skipped = manifest(&read_archive(&out))["skipped"].clone();
     assert!(
@@ -232,17 +236,17 @@ fn a_missing_log_directory_is_skipped() {
 #[test]
 fn a_linked_plugin_log_is_skipped_and_its_target_is_never_packaged() {
     let fixture = Fixture::new();
-    fixture.write("logs/ora.log.2026-12-03", "today\n");
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
     fixture.write("secret/target.log", "TOP-SECRET");
-    fs::create_dir_all(fixture.path("plugins/logs/ora/claude")).unwrap();
+    fs::create_dir_all(fixture.path("home/plugins/logs/ora/claude")).unwrap();
     std::os::unix::fs::symlink(
         fixture.path("secret/target.log"),
-        fixture.path("plugins/logs/ora/claude/plugin.log"),
+        fixture.path("home/plugins/logs/ora/claude/plugin.log"),
     )
     .unwrap();
     let out = fixture.path("out.zip");
 
-    write_package(&fixture.plan(PackageKind::Logs, None), &out).unwrap();
+    write_package(&fixture.plan(PackageKind::Logs, None), &out, || Ok(())).unwrap();
 
     let entries = read_archive(&out);
     assert!(
@@ -261,17 +265,18 @@ fn a_linked_log_directory_is_never_packaged() {
     let fixture = Fixture::new();
     fixture.write("elsewhere/ora.log.2026-12-01", "EXTERNAL-SECRET");
     fixture.write("elsewhere-plugin/plugin.log", "EXTERNAL-SECRET");
-    fixture.write("plugins/logs/ora/fresh/plugin.log", "fresh\n");
-    std::os::unix::fs::symlink(fixture.path("elsewhere"), fixture.path("logs")).unwrap();
-    fs::create_dir_all(fixture.path("plugins/logs/ora")).unwrap();
+    fixture.write("home/plugins/logs/ora/fresh/plugin.log", "fresh\n");
+    fs::create_dir_all(fixture.path("data")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("elsewhere"), fixture.path("data/logs")).unwrap();
+    fs::create_dir_all(fixture.path("home/plugins/logs/ora")).unwrap();
     std::os::unix::fs::symlink(
         fixture.path("elsewhere-plugin"),
-        fixture.path("plugins/logs/ora/claude"),
+        fixture.path("home/plugins/logs/ora/claude"),
     )
     .unwrap();
     let out = fixture.path("out.zip");
 
-    write_package(&fixture.plan(PackageKind::Logs, None), &out).unwrap();
+    write_package(&fixture.plan(PackageKind::Logs, None), &out, || Ok(())).unwrap();
 
     let entries = read_archive(&out);
     assert_eq!(
@@ -299,16 +304,60 @@ fn a_linked_data_directory_is_still_exported() {
     plan.ora_log_directory = fixture.path("linked/logs");
     let out = fixture.path("out.zip");
 
-    write_package(&plan, &out).unwrap();
+    write_package(&plan, &out, || Ok(())).unwrap();
 
     assert!(read_archive(&out).contains_key("ora/ora.log.2026-12-03"));
+}
+
+/// The plugin home may be a link too, and plugin logs still go in: they live under it, not under
+/// the data directory.
+#[cfg(unix)]
+#[test]
+fn a_linked_plugin_home_still_exports_plugin_logs() {
+    let fixture = Fixture::new();
+    fixture.write("real-home/plugins/logs/ora/claude/plugin.log", "plugin\n");
+    let mut plan = fixture.plan(PackageKind::Logs, None);
+    plan.plugins = vec![plugin(&fixture, "ora", "claude", "Debug")];
+    std::os::unix::fs::symlink(fixture.path("real-home"), fixture.path("home")).unwrap();
+    let out = fixture.path("out.zip");
+
+    write_package(&plan, &out, || Ok(())).unwrap();
+
+    assert!(read_archive(&out).contains_key("plugins/ora/claude/plugin.log"));
+}
+
+/// A directory holding only a recovered log, because the active one was renamed away and not yet
+/// recreated, still exports the recovered file and records the missing active log.
+#[test]
+fn a_plugin_with_only_a_recovered_log_records_the_missing_active_log() {
+    let fixture = Fixture::new();
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
+    fixture.write(
+        "home/plugins/logs/ora/claude/plugin.recovered-1.log",
+        "torn",
+    );
+    let mut plan = fixture.plan(PackageKind::Logs, None);
+    plan.plugins = vec![plugin(&fixture, "ora", "claude", "Debug")];
+    let out = fixture.path("out.zip");
+
+    write_package(&plan, &out, || Ok(())).unwrap();
+
+    let entries = read_archive(&out);
+    assert!(entries.contains_key("plugins/ora/claude/plugin.recovered-1.log"));
+    assert_eq!(
+        manifest(&entries)["skipped"],
+        json!([{
+            "source": "plugins/ora/claude/plugin.log",
+            "reason": "the active plugin log is missing"
+        }])
+    );
 }
 
 /// A plugin whose metadata could not be read is listed as skipped and the export still succeeds.
 #[test]
 fn an_unreadable_plugin_is_skipped_and_the_export_continues() {
     let fixture = Fixture::new();
-    fixture.write("logs/ora.log.2026-12-03", "today\n");
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
     let mut plan = fixture.plan(PackageKind::Logs, None);
     plan.plugins.clear();
     plan.unreadable_plugins = vec![UnreadablePlugin {
@@ -317,7 +366,7 @@ fn an_unreadable_plugin_is_skipped_and_the_export_continues() {
     }];
     let out = fixture.path("out.zip");
 
-    write_package(&plan, &out).unwrap();
+    write_package(&plan, &out, || Ok(())).unwrap();
 
     let entries = read_archive(&out);
     assert!(entries.contains_key("ora/ora.log.2026-12-03"));
@@ -330,21 +379,46 @@ fn an_unreadable_plugin_is_skipped_and_the_export_continues() {
     );
 }
 
-/// When the destination already exists it survives a failed export untouched.
+/// A failure after the first entry was written (here a duplicate entry) keeps the existing
+/// destination and leaves no temporary file behind.
 #[test]
 fn a_failed_export_leaves_the_existing_destination_alone() {
     let fixture = Fixture::new();
-    fixture.write("logs/ora.log.2026-12-03", "today\n");
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
+    fixture.write("home/plugins/logs/ora/claude/plugin.log", "plugin\n");
     fixture.write("out.zip", "previous");
-    // The destination's directory is read-only for this call: creation of the temporary file fails.
-    let plan = fixture.plan(PackageKind::Logs, None);
-    let missing_parent = fixture.path("no-such-directory/out.zip");
+    let out = fixture.path("out.zip");
+    let mut plan = fixture.plan(PackageKind::Logs, None);
+    // A duplicate archive entry fails after the first copy has been written.
+    let duplicate = plan.plugins[0].clone();
+    plan.plugins.push(duplicate);
+    let entries_before = fs::read_dir(fixture.temp.path()).unwrap().count();
 
-    let error = write_package(&plan, &missing_parent).unwrap_err();
+    let error = write_package(&plan, &out, || Ok(())).unwrap_err();
+
+    assert!(matches!(error, PackageError::Entry(_)));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "previous");
+    assert_eq!(
+        fs::read_dir(fixture.temp.path()).unwrap().count(),
+        entries_before
+    );
+}
+
+/// A destination that stops being acceptable while the package is written is not replaced.
+#[test]
+fn a_rejected_pre_publish_check_leaves_the_existing_destination_alone() {
+    let fixture = Fixture::new();
+    fixture.write("data/logs/ora.log.2026-12-03", "today\n");
+    fixture.write("out.zip", "previous");
+    let out = fixture.path("out.zip");
+    let mut plan = fixture.plan(PackageKind::Logs, None);
+    plan.plugins.clear();
+
+    let error = write_package(&plan, &out, || {
+        Err(std::io::Error::other("the destination moved"))
+    })
+    .unwrap_err();
 
     assert!(matches!(error, PackageError::Archive(_)));
-    assert_eq!(
-        fs::read_to_string(fixture.path("out.zip")).unwrap(),
-        "previous"
-    );
+    assert_eq!(fs::read_to_string(&out).unwrap(), "previous");
 }

@@ -206,11 +206,7 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
         }
         Err(error) => return Err(DesktopBootstrapError::InstanceLock(error)),
     };
-    let user_home_directory = app
-        .path()
-        .home_dir()
-        .map_err(DesktopBootstrapError::OraHomeDirectory)?;
-    let home_directory = user_home_directory.join(ORA_HOME_DIRECTORY_NAME);
+    let home_directory = desktop_home_directory(app)?;
     let resolved_timezone = read_system_timezone();
     let logging = initialize_desktop_logging(&app_data_directory, resolved_timezone.timezone)?;
     let (logging_guard, level_control) = logging.into_parts();
@@ -315,6 +311,17 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
 }
 
 /// Resolves the configured Desktop data root or falls back to Tauri's application data directory.
+/// Resolves the Ora home (`~/.ora`) that holds plugins, the marketplace cache and worktrees.
+fn desktop_home_directory(
+    app: &tauri::AppHandle,
+) -> Result<std::path::PathBuf, DesktopBootstrapError> {
+    let user_home_directory = app
+        .path()
+        .home_dir()
+        .map_err(DesktopBootstrapError::OraHomeDirectory)?;
+    Ok(user_home_directory.join(ORA_HOME_DIRECTORY_NAME))
+}
+
 fn desktop_data_directory(
     app: &tauri::AppHandle,
 ) -> Result<std::path::PathBuf, DesktopBootstrapError> {

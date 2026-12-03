@@ -4,7 +4,7 @@
 //! which files go in (an allowlist), streams them through [`ZipExport`], and writes the manifest
 //! that says exactly what went in and what was skipped.
 
-use ora_utils::archive::{AddEntryError, EntryTail, ZipExport, ZipExportError};
+use ora_utils::archive::{AddEntryError, EntryTail, ZipExport, ZipExportError, refuse_links_below};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,9 +71,13 @@ pub(super) struct PackagePlan {
     pub kind: PackageKind,
     pub exported_at: String,
     pub ora: OraInfo,
-    /// The Ora data directory: the trusted base every source is resolved against. It may itself
-    /// be a link, but nothing below it may.
+    /// The app data directory, the trusted base of the Ora logs and session histories.
     pub data_directory: PathBuf,
+    /// The Ora home (`~/.ora`), the trusted base of the plugin logs, which live under
+    /// `plugins/logs` there and not below the app data directory.
+    ///
+    /// Each base may itself be a link, but nothing below it may.
+    pub plugin_home: PathBuf,
     pub ora_log_directory: PathBuf,
     pub plugins: Vec<PluginPlan>,
     /// Plugins whose metadata could not be read; each is listed as skipped.
@@ -155,6 +159,8 @@ pub(super) enum PackageError {
 struct Candidate {
     entry: String,
     category: SourceCategory,
+    /// The trusted base `source` must stay below without crossing a link.
+    root: PathBuf,
     source: PathBuf,
     tail: EntryTail,
 }
@@ -164,7 +170,13 @@ struct Candidate {
 /// A source that cannot be used before its entry starts is skipped and listed in the manifest. A
 /// failure after an entry started fails the whole export, because the archive would otherwise
 /// carry a file that looks complete but is not.
-pub(super) fn write_package(plan: &PackagePlan, destination: &Path) -> Result<(), PackageError> {
+///
+/// `before_publish` runs once the archive is complete, right before it replaces `destination`.
+pub(super) fn write_package(
+    plan: &PackagePlan,
+    destination: &Path,
+    before_publish: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), PackageError> {
     let mut skipped: Vec<ManifestSkipped> = plan
         .unreadable_plugins
         .iter()
@@ -179,7 +191,7 @@ pub(super) fn write_package(plan: &PackagePlan, destination: &Path) -> Result<()
     for candidate in candidates {
         match export.add_file(
             &candidate.entry,
-            &plan.data_directory,
+            &candidate.root,
             &candidate.source,
             candidate.tail,
         ) {
@@ -220,17 +232,22 @@ pub(super) fn write_package(plan: &PackagePlan, destination: &Path) -> Result<()
         skipped: &skipped,
     };
     export.add_bytes("manifest.json", &serde_json::to_vec_pretty(&manifest)?)?;
-    export.finish()?;
+    export.finish_checked(before_publish)?;
     Ok(())
 }
 
 /// Lists the allowlisted files, recording a directory that cannot be read as skipped.
 fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) -> Vec<Candidate> {
     let mut candidates = Vec::new();
-    match list_directory(&plan.ora_log_directory, is_ora_log_name) {
+    match list_directory(
+        &plan.data_directory,
+        &plan.ora_log_directory,
+        is_ora_log_name,
+    ) {
         Ok(names) => candidates.extend(names.into_iter().map(|name| Candidate {
             entry: format!("ora/{name}"),
             category: SourceCategory::Ora,
+            root: plan.data_directory.clone(),
             source: plan.ora_log_directory.join(&name),
             tail: EntryTail::AsIs,
         })),
@@ -241,17 +258,28 @@ fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) ->
     }
     for plugin in &plan.plugins {
         let prefix = format!("plugins/{}/{}", plugin.namespace, plugin.name);
-        match list_directory(&plugin.log_directory, is_plugin_log_name) {
-            Ok(names) if names.is_empty() => skipped.push(ManifestSkipped {
-                source: format!("{prefix}/{PLUGIN_ACTIVE_LOG}"),
-                reason: "the plugin has not written a log yet".to_owned(),
-            }),
-            Ok(names) => candidates.extend(names.into_iter().map(|name| Candidate {
-                entry: format!("{prefix}/{name}"),
-                category: SourceCategory::Plugin,
-                source: plugin.log_directory.join(&name),
-                tail: EntryTail::AsIs,
-            })),
+        match list_directory(&plan.plugin_home, &plugin.log_directory, is_plugin_log_name) {
+            Ok(names) => {
+                // The active log is renamed away during crash recovery before a new one is
+                // created, so a directory can hold only recovered files; say what is missing.
+                if !names.iter().any(|name| name == PLUGIN_ACTIVE_LOG) {
+                    skipped.push(ManifestSkipped {
+                        source: format!("{prefix}/{PLUGIN_ACTIVE_LOG}"),
+                        reason: if names.is_empty() {
+                            "the plugin has not written a log yet".to_owned()
+                        } else {
+                            "the active plugin log is missing".to_owned()
+                        },
+                    });
+                }
+                candidates.extend(names.into_iter().map(|name| Candidate {
+                    entry: format!("{prefix}/{name}"),
+                    category: SourceCategory::Plugin,
+                    root: plan.plugin_home.clone(),
+                    source: plugin.log_directory.join(&name),
+                    tail: EntryTail::AsIs,
+                }));
+            }
             Err(error) => skipped.push(ManifestSkipped {
                 source: format!("{prefix}/{PLUGIN_ACTIVE_LOG}"),
                 reason: error.to_string(),
@@ -262,6 +290,7 @@ fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) ->
         candidates.push(Candidate {
             entry: format!("session/{}.jsonl", session.session_id),
             category: SourceCategory::Session,
+            root: plan.data_directory.clone(),
             source: session.history_path.clone(),
             tail: EntryTail::WholeLines,
         });
@@ -270,7 +299,15 @@ fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) ->
 }
 
 /// Returns the sorted names in `directory` that `keep` accepts.
-fn list_directory(directory: &Path, keep: fn(&str) -> bool) -> std::io::Result<Vec<String>> {
+///
+/// The chain from `root` down to `directory` is checked first, so a directory swapped for a link
+/// is not even listed and no name from outside the trusted tree reaches the manifest.
+fn list_directory(
+    root: &Path,
+    directory: &Path,
+    keep: fn(&str) -> bool,
+) -> std::io::Result<Vec<String>> {
+    refuse_links_below(root, directory)?;
     let mut names = Vec::new();
     for entry in fs::read_dir(directory)? {
         if let Some(name) = entry?.file_name().to_str().filter(|name| keep(name)) {
