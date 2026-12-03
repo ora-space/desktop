@@ -1,5 +1,6 @@
 use super::{
-    OraInfo, PackageError, PackageKind, PackagePlan, PluginPlan, SessionPlan, write_package,
+    OraInfo, PackageError, PackageKind, PackagePlan, PluginPlan, SessionPlan, UnreadablePlugin,
+    write_package,
 };
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -42,12 +43,13 @@ impl Fixture {
                 arch: "aarch64",
                 runtime_log_level: "info".to_owned(),
             },
+            data_directory: self.temp.path().to_path_buf(),
             ora_log_directory: self.path("logs"),
-            plugin_log_root: self.path("plugins/logs"),
             plugins: vec![
                 plugin(self, "ora", "claude", "Debug"),
                 plugin(self, "ora", "fresh", "Info"),
             ],
+            unreadable_plugins: Vec::new(),
             session,
         }
     }
@@ -59,7 +61,6 @@ impl Fixture {
             agent_session_id: Some("provider-1".to_owned()),
             prompt_inactivity: "wait",
             history_path: self.path(&format!("sessions/ab/cd/{id}.jsonl")),
-            history_root: self.path("sessions"),
         }
     }
 }
@@ -250,6 +251,83 @@ fn a_linked_plugin_log_is_skipped_and_its_target_is_never_packaged() {
             .all(|bytes| !String::from_utf8_lossy(bytes).contains("TOP-SECRET"))
     );
     assert!(!entries.contains_key("plugins/ora/claude/plugin.log"));
+}
+
+/// A log directory replaced by a link to another directory is the same attack one level up: its
+/// files must not be packaged under an Ora or plugin name, and the rest of the export goes on.
+#[cfg(unix)]
+#[test]
+fn a_linked_log_directory_is_never_packaged() {
+    let fixture = Fixture::new();
+    fixture.write("elsewhere/ora.log.2026-12-01", "EXTERNAL-SECRET");
+    fixture.write("elsewhere-plugin/plugin.log", "EXTERNAL-SECRET");
+    fixture.write("plugins/logs/ora/fresh/plugin.log", "fresh\n");
+    std::os::unix::fs::symlink(fixture.path("elsewhere"), fixture.path("logs")).unwrap();
+    fs::create_dir_all(fixture.path("plugins/logs/ora")).unwrap();
+    std::os::unix::fs::symlink(
+        fixture.path("elsewhere-plugin"),
+        fixture.path("plugins/logs/ora/claude"),
+    )
+    .unwrap();
+    let out = fixture.path("out.zip");
+
+    write_package(&fixture.plan(PackageKind::Logs, None), &out).unwrap();
+
+    let entries = read_archive(&out);
+    assert_eq!(
+        entries.keys().cloned().collect::<Vec<_>>(),
+        vec!["manifest.json", "plugins/ora/fresh/plugin.log"]
+    );
+    assert!(
+        entries
+            .values()
+            .all(|bytes| !String::from_utf8_lossy(bytes).contains("EXTERNAL-SECRET"))
+    );
+}
+
+/// The Ora data directory itself may be a link (a relocated data directory), so its logs are
+/// still exported.
+#[cfg(unix)]
+#[test]
+fn a_linked_data_directory_is_still_exported() {
+    let fixture = Fixture::new();
+    fixture.write("real/logs/ora.log.2026-12-03", "today\n");
+    let mut plan = fixture.plan(PackageKind::Logs, None);
+    plan.plugins.clear();
+    std::os::unix::fs::symlink(fixture.path("real"), fixture.path("linked")).unwrap();
+    plan.data_directory = fixture.path("linked");
+    plan.ora_log_directory = fixture.path("linked/logs");
+    let out = fixture.path("out.zip");
+
+    write_package(&plan, &out).unwrap();
+
+    assert!(read_archive(&out).contains_key("ora/ora.log.2026-12-03"));
+}
+
+/// A plugin whose metadata could not be read is listed as skipped and the export still succeeds.
+#[test]
+fn an_unreadable_plugin_is_skipped_and_the_export_continues() {
+    let fixture = Fixture::new();
+    fixture.write("logs/ora.log.2026-12-03", "today\n");
+    let mut plan = fixture.plan(PackageKind::Logs, None);
+    plan.plugins.clear();
+    plan.unreadable_plugins = vec![UnreadablePlugin {
+        id: "ora.broken".to_owned(),
+        reason: "the plugin log level could not be read: boom".to_owned(),
+    }];
+    let out = fixture.path("out.zip");
+
+    write_package(&plan, &out).unwrap();
+
+    let entries = read_archive(&out);
+    assert!(entries.contains_key("ora/ora.log.2026-12-03"));
+    assert_eq!(
+        manifest(&entries)["skipped"],
+        json!([{
+            "source": "plugins/ora.broken",
+            "reason": "the plugin log level could not be read: boom"
+        }])
+    );
 }
 
 /// When the destination already exists it survives a failed export untouched.

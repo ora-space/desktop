@@ -56,7 +56,13 @@ pub(super) struct SessionPlan {
     /// `timeout`, `wait`, `unbounded` or `unknown`.
     pub prompt_inactivity: &'static str,
     pub history_path: PathBuf,
-    pub history_root: PathBuf,
+}
+
+/// An installed plugin whose log could not be located, recorded instead of failing the export.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct UnreadablePlugin {
+    pub id: String,
+    pub reason: String,
 }
 
 /// Everything needed to build one package.
@@ -65,9 +71,13 @@ pub(super) struct PackagePlan {
     pub kind: PackageKind,
     pub exported_at: String,
     pub ora: OraInfo,
+    /// The Ora data directory: the trusted base every source is resolved against. It may itself
+    /// be a link, but nothing below it may.
+    pub data_directory: PathBuf,
     pub ora_log_directory: PathBuf,
-    pub plugin_log_root: PathBuf,
     pub plugins: Vec<PluginPlan>,
+    /// Plugins whose metadata could not be read; each is listed as skipped.
+    pub unreadable_plugins: Vec<UnreadablePlugin>,
     pub session: Option<SessionPlan>,
 }
 
@@ -145,7 +155,6 @@ pub(super) enum PackageError {
 struct Candidate {
     entry: String,
     category: SourceCategory,
-    root: PathBuf,
     source: PathBuf,
     tail: EntryTail,
 }
@@ -156,14 +165,21 @@ struct Candidate {
 /// failure after an entry started fails the whole export, because the archive would otherwise
 /// carry a file that looks complete but is not.
 pub(super) fn write_package(plan: &PackagePlan, destination: &Path) -> Result<(), PackageError> {
-    let mut skipped = Vec::new();
+    let mut skipped: Vec<ManifestSkipped> = plan
+        .unreadable_plugins
+        .iter()
+        .map(|plugin| ManifestSkipped {
+            source: format!("plugins/{}", plugin.id),
+            reason: plugin.reason.clone(),
+        })
+        .collect();
     let candidates = collect_candidates(plan, &mut skipped);
     let mut export = ZipExport::create(destination)?;
     let mut files = Vec::new();
     for candidate in candidates {
         match export.add_file(
             &candidate.entry,
-            &candidate.root,
+            &plan.data_directory,
             &candidate.source,
             candidate.tail,
         ) {
@@ -215,7 +231,6 @@ fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) ->
         Ok(names) => candidates.extend(names.into_iter().map(|name| Candidate {
             entry: format!("ora/{name}"),
             category: SourceCategory::Ora,
-            root: plan.ora_log_directory.clone(),
             source: plan.ora_log_directory.join(&name),
             tail: EntryTail::AsIs,
         })),
@@ -234,7 +249,6 @@ fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) ->
             Ok(names) => candidates.extend(names.into_iter().map(|name| Candidate {
                 entry: format!("{prefix}/{name}"),
                 category: SourceCategory::Plugin,
-                root: plan.plugin_log_root.clone(),
                 source: plugin.log_directory.join(&name),
                 tail: EntryTail::AsIs,
             })),
@@ -248,7 +262,6 @@ fn collect_candidates(plan: &PackagePlan, skipped: &mut Vec<ManifestSkipped>) ->
         candidates.push(Candidate {
             entry: format!("session/{}.jsonl", session.session_id),
             category: SourceCategory::Session,
-            root: session.history_root.clone(),
             source: session.history_path.clone(),
             tail: EntryTail::WholeLines,
         });

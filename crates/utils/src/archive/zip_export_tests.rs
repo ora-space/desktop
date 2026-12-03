@@ -328,3 +328,61 @@ fn entries_are_written_with_zip64_headers() {
     let local_extra = &raw[30 + 1..];
     assert_eq!(&local_extra[..2], &[0x01, 0x00]);
 }
+
+/// A directory between the base and the file that was swapped for a link is refused, while the
+/// base itself may be a link: only what lives below the trusted directory is untrusted.
+#[cfg(unix)]
+#[test]
+fn a_linked_source_directory_is_refused_but_a_linked_base_is_not() {
+    let temp = TempDir::new().unwrap();
+    let real_base = temp.path().join("real-base");
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir_all(real_base.join("plugins")).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(real_base.join("plugins/ok.log"), "ok").unwrap();
+    fs::write(elsewhere.join("secret.log"), "EXTERNAL-SECRET").unwrap();
+    // `logs` is the directory an attacker replaced; `linked-base` is a legitimate alias of the base.
+    std::os::unix::fs::symlink(&elsewhere, real_base.join("logs")).unwrap();
+    let linked_base = temp.path().join("linked-base");
+    std::os::unix::fs::symlink(&real_base, &linked_base).unwrap();
+    let destination = temp.path().join("out.zip");
+    let mut export = ZipExport::create(&destination).unwrap();
+
+    let swapped = export.add_file(
+        "ora/secret.log",
+        &linked_base,
+        &linked_base.join("logs/secret.log"),
+        EntryTail::AsIs,
+    );
+    let through_alias = export.add_file(
+        "plugins/ok.log",
+        &linked_base,
+        &linked_base.join("plugins/ok.log"),
+        EntryTail::AsIs,
+    );
+    export.finish().unwrap();
+
+    assert!(matches!(swapped, Err(AddEntryError::Unavailable(_))));
+    assert!(through_alias.is_ok());
+    assert_eq!(
+        read_archive(&destination),
+        BTreeMap::from([("plugins/ok.log".to_owned(), b"ok".to_vec())])
+    );
+}
+
+/// A FIFO with no writer would block a plain open forever and keep the export slot taken; it is
+/// reported as unavailable instead.
+#[cfg(unix)]
+#[test]
+fn a_fifo_source_is_skipped_instead_of_blocking() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let fifo = std::ffi::CString::new(root.join("pipe.log").to_str().unwrap()).unwrap();
+    // SAFETY: `fifo` is a valid NUL-terminated path that lives through the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut export = ZipExport::create(&root.join("out.zip")).unwrap();
+
+    let added = export.add_file("pipe", root, &root.join("pipe.log"), EntryTail::AsIs);
+
+    assert!(matches!(added, Err(AddEntryError::Unavailable(_))));
+}

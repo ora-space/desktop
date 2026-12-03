@@ -8,10 +8,14 @@
 
 mod package;
 
-use ora_backend::{SessionExportContext, SessionPromptInactivity};
-use ora_contracts::{GetPluginLogLevelRequest, ListInstalledPluginsRequest, RuntimeLogLevel};
+use ora_backend::{Plugins, SessionExportContext, SessionPromptInactivity};
+use ora_contracts::{
+    GetPluginLogLevelRequest, InstalledPlugin, ListInstalledPluginsRequest, RuntimeLogLevel,
+};
 use ora_domain::PromptInactivityPolicy;
-use package::{OraInfo, PackageKind, PackagePlan, PluginPlan, SessionPlan, write_package};
+use package::{
+    OraInfo, PackageKind, PackagePlan, PluginPlan, SessionPlan, UnreadablePlugin, write_package,
+};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,27 +131,17 @@ async fn base_plan(
         .list_installed(ListInstalledPluginsRequest {})
         .map_err(|error| format!("failed to list installed plugins: {error}"))?;
     let mut plugins = Vec::with_capacity(installed.plugins.len());
+    let mut unreadable_plugins = Vec::new();
     for plugin in installed.plugins {
-        let log_file = plugins_api
-            .log_file_path(&plugin.id)
-            .map_err(|error| format!("failed to resolve a plugin log: {error}"))?;
-        let level = plugins_api
-            .get_log_level(GetPluginLogLevelRequest {
-                plugin_id: plugin.id.clone(),
-            })
-            .map_err(|error| format!("failed to read a plugin log level: {error}"))?
-            .level;
-        plugins.push(PluginPlan {
-            log_directory: log_file
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| "a plugin log path has no directory".to_owned())?,
-            id: plugin.id,
-            namespace: plugin.namespace,
-            name: plugin.name,
-            version: plugin.version,
-            log_level: level_name(level).to_owned(),
-        });
+        match plugin_plan(&plugins_api, &plugin) {
+            Ok(plan) => plugins.push(plan),
+            // One plugin's metadata must not cost the user the whole export: its absence is
+            // recorded in the manifest, where support can see it.
+            Err(reason) => unreadable_plugins.push(UnreadablePlugin {
+                id: plugin.id,
+                reason,
+            }),
+        }
     }
     let runtime_level = state
         .runtime_log_level
@@ -172,10 +166,35 @@ async fn base_plan(
             arch: std::env::consts::ARCH,
             runtime_log_level: runtime_level.as_str().to_owned(),
         },
+        data_directory: data_directory.to_path_buf(),
         ora_log_directory: data_directory.join("logs"),
-        plugin_log_root: plugins_api.log_root(),
         plugins,
+        unreadable_plugins,
         session,
+    })
+}
+
+/// Resolves one installed plugin's log directory and level, or says what could not be read.
+fn plugin_plan(plugins_api: &Plugins, plugin: &InstalledPlugin) -> Result<PluginPlan, String> {
+    let log_file = plugins_api
+        .log_file_path(&plugin.id)
+        .map_err(|error| format!("the plugin log could not be located: {error}"))?;
+    let level = plugins_api
+        .get_log_level(GetPluginLogLevelRequest {
+            plugin_id: plugin.id.clone(),
+        })
+        .map_err(|error| format!("the plugin log level could not be read: {error}"))?
+        .level;
+    Ok(PluginPlan {
+        log_directory: log_file
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "the plugin log path has no directory".to_owned())?,
+        id: plugin.id.clone(),
+        namespace: plugin.namespace.clone(),
+        name: plugin.name.clone(),
+        version: plugin.version.clone(),
+        log_level: level_name(level).to_owned(),
     })
 }
 
@@ -198,7 +217,6 @@ fn session_plan(context: &SessionExportContext) -> SessionPlan {
             SessionPromptInactivity::Unknown => "unknown",
         },
         history_path: context.history_path.clone(),
-        history_root: context.history_root.clone(),
     }
 }
 
@@ -235,7 +253,10 @@ fn validate_destination(destination: &Path, data_directory: &Path) -> Result<(),
     let protected = data_directory
         .canonicalize()
         .unwrap_or_else(|_| data_directory.to_path_buf());
-    if resolved.starts_with(&protected) {
+    // Both checks matter: `persist` replaces the directory entry, not a link's target, so a link
+    // inside the data directory that points elsewhere would still put the ZIP in the data
+    // directory even though `resolved` points outside it.
+    if resolved_parent.starts_with(&protected) || resolved.starts_with(&protected) {
         return Err("the export destination is inside Ora's data directory".to_owned());
     }
     Ok(())
@@ -280,6 +301,12 @@ mod tests {
                 .unwrap();
             assert!(validate_destination(&elsewhere.join("alias/out.zip"), &data).is_err());
             assert!(validate_destination(&elsewhere.join("link.zip"), &data).is_err());
+            // A link inside the data directory that points out of it: the target is outside, but
+            // the ZIP would replace the link itself.
+            std::fs::write(elsewhere.join("target.zip"), "existing").unwrap();
+            std::os::unix::fs::symlink(elsewhere.join("target.zip"), data.join("link.zip"))
+                .unwrap();
+            assert!(validate_destination(&data.join("link.zip"), &data).is_err());
         }
     }
 }

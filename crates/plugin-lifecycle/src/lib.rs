@@ -265,13 +265,6 @@ where
             .join(ACTIVE_LOG_FILE_NAME))
     }
 
-    /// Returns the `plugins/logs` root that contains every plugin's log directory.
-    ///
-    /// Callers that copy log files use it as the boundary a file must stay inside.
-    pub fn plugin_log_root(&self) -> PathBuf {
-        self.inner.log_directories.root().to_path_buf()
-    }
-
     /// Persists a new plugin log level and applies it to the plugin's running generation.
     ///
     /// Persistence comes first: if it fails nothing changes and the error is returned, so a

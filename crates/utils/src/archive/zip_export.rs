@@ -99,7 +99,7 @@ impl ZipExport {
     /// Copies `source` into the archive as `entry`.
     ///
     /// `source` must be a regular file below `root`, reached without crossing a symbolic link,
-    /// junction or other reparse point; anything else is [`AddEntryError::Unavailable`] and
+    /// junction or other reparse point below `root` (`root` itself may be a link); anything else is [`AddEntryError::Unavailable`] and
     /// nothing is written. Once the entry has started, a read error or a file that ends before
     /// the length recorded at the start is [`AddEntryError::Failed`] and poisons the writer.
     pub fn add_file(
@@ -262,6 +262,10 @@ fn whole_line_length(file: &mut File, length: u64) -> io::Result<u64> {
 /// Opens `source` for reading only if it is a regular file below `root` and no component between
 /// them is a symbolic link, junction or other reparse point.
 ///
+/// `root` is the trusted base and may itself be a link; every directory below it, down to the
+/// file, must not be, so a log directory swapped for a link to somewhere else is refused rather
+/// than packaged under an Ora name.
+///
 /// The path is checked component by component, the final component is opened without following
 /// links, the opened handle must be a regular file, and the path must still resolve to the same
 /// place afterwards so a swap between the check and the open is noticed.
@@ -291,7 +295,15 @@ fn open_regular_file_within(root: &Path, source: &Path) -> io::Result<File> {
 
     let mut options = OpenOptions::new();
     options.read(true);
-    let file = refuse_final_link(&mut options).open(source)?;
+    refuse_final_link(&mut options);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Non-blocking so a FIFO without a writer fails the type check below instead of hanging
+        // the open (and with it the export); a regular file is unaffected.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(source)?;
     if !file.metadata()?.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
