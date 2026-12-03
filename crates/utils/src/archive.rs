@@ -25,4 +25,6 @@ pub use extract::extract_archive;
 pub use extracted::{ExtractedFile, ExtractedTree, FileExecutability};
 pub use format::ArchiveFormat;
 pub use limits::ExtractLimits;
-pub use zip_export::{AddEntryError, AddedEntry, EntryTail, ZipExport, ZipExportError};
+pub use zip_export::{
+    AddEntryError, AddedEntry, EntryTail, ZipExport, ZipExportError, refuse_links_below,
+};

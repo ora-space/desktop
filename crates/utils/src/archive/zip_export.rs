@@ -180,7 +180,20 @@ impl ZipExport {
     }
 
     /// Writes the central directory, syncs the file and renames it over the destination.
-    pub fn finish(mut self) -> Result<(), ZipExportError> {
+    pub fn finish(self) -> Result<(), ZipExportError> {
+        self.finish_checked(|| Ok(()))
+    }
+
+    /// Like [`finish`](Self::finish), but runs `before_publish` once the archive is complete and
+    /// right before it replaces the destination; an error leaves the destination untouched and
+    /// removes the temporary file.
+    ///
+    /// The caller validated the destination long before the archive was written, and a directory
+    /// can be re-pointed in between; checking again at the last moment narrows that window.
+    pub fn finish_checked(
+        mut self,
+        before_publish: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), ZipExportError> {
         if self.poisoned {
             return Err(ZipExportError::Poisoned);
         }
@@ -191,6 +204,7 @@ impl ZipExport {
         buffered.flush()?;
         drop(buffered);
         temporary.as_file().sync_all()?;
+        before_publish()?;
         temporary
             .persist(&self.destination)
             .map_err(|error| ZipExportError::Io(error.error))?;
@@ -270,29 +284,7 @@ fn whole_line_length(file: &mut File, length: u64) -> io::Result<u64> {
 /// links, the opened handle must be a regular file, and the path must still resolve to the same
 /// place afterwards so a swap between the check and the open is noticed.
 fn open_regular_file_within(root: &Path, source: &Path) -> io::Result<File> {
-    let relative = source.strip_prefix(root).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the source is outside its root",
-        )
-    })?;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        let Component::Normal(segment) = component else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the source path is not a plain relative path",
-            ));
-        };
-        current.push(segment);
-        if is_link_or_reparse_point(&fs::symlink_metadata(&current)?) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the source path crosses a link",
-            ));
-        }
-    }
-
+    let relative = refuse_links_below(root, source)?;
     let mut options = OpenOptions::new();
     options.read(true);
     refuse_final_link(&mut options);
@@ -317,6 +309,37 @@ fn open_regular_file_within(root: &Path, source: &Path) -> io::Result<File> {
         ));
     }
     Ok(file)
+}
+
+/// Checks that `path` lies below `root` and that no component between them is a symbolic link,
+/// junction or other reparse point, returning `path` relative to `root`.
+///
+/// `root` is the trusted base and may itself be a link. Directories are checked the same way as
+/// files, so a caller can vet a directory before listing it.
+pub fn refuse_links_below<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
+    let relative = path.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the source is outside its root",
+        )
+    })?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(segment) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the source path is not a plain relative path",
+            ));
+        };
+        current.push(segment);
+        if is_link_or_reparse_point(&fs::symlink_metadata(&current)?) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the source path crosses a link",
+            ));
+        }
+    }
+    Ok(relative)
 }
 
 /// Reports whether `metadata` describes a symbolic link or, on Windows, any reparse point.

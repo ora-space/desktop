@@ -1,5 +1,6 @@
 use super::{
-    AddEntryError, AddedEntry, EntryTail, ZipExport, ZipExportError, copy_exact, whole_line_length,
+    AddEntryError, AddedEntry, EntryTail, ZipExport, ZipExportError, copy_exact,
+    refuse_links_below, whole_line_length,
 };
 use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
@@ -385,4 +386,42 @@ fn a_fifo_source_is_skipped_instead_of_blocking() {
     let added = export.add_file("pipe", root, &root.join("pipe.log"), EntryTail::AsIs);
 
     assert!(matches!(added, Err(AddEntryError::Unavailable(_))));
+}
+
+/// A check that fails right before publishing keeps the previous destination and leaves no
+/// temporary file, so a destination re-pointed during the export is never written through.
+#[test]
+fn a_failed_pre_publish_check_leaves_the_destination_alone() {
+    let temp = TempDir::new().unwrap();
+    let destination = temp.path().join("export.zip");
+    fs::write(&destination, "previous").unwrap();
+    let mut export = ZipExport::create(&destination).unwrap();
+    export.add_bytes("x", b"x").unwrap();
+
+    let finished = export.finish_checked(|| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the destination moved",
+        ))
+    });
+
+    assert!(matches!(finished, Err(ZipExportError::Io(_))));
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "previous");
+    assert_eq!(file_names(temp.path()), vec!["export.zip".to_owned()]);
+}
+
+/// A directory is vetted the same way as a file, so it can be checked before it is listed.
+#[cfg(unix)]
+#[test]
+fn a_directory_chain_is_checked_before_listing() {
+    let temp = TempDir::new().unwrap();
+    let base = temp.path().join("base");
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir_all(base.join("plugins")).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, base.join("logs")).unwrap();
+
+    assert!(refuse_links_below(&base, &base.join("plugins")).is_ok());
+    assert!(refuse_links_below(&base, &base.join("logs")).is_err());
+    assert!(refuse_links_below(&base, &elsewhere).is_err());
 }
