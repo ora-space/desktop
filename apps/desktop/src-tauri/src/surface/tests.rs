@@ -599,6 +599,44 @@ fn same_url_downloads_settle_in_start_order() {
     );
 }
 
+/// A download URL's userinfo, query and fragment can carry signatures, and every log line about
+/// the download is exported as-is, so the accepted and refused paths may record only the
+/// scheme, host and path.
+#[test]
+fn download_log_lines_never_contain_userinfo_query_or_fragment() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (_app, service, _events) = harness(FakeGateway::new(temp.path().to_path_buf()));
+    let record = service
+        .open(&webview_plugin(), MountTarget::Windowed)
+        .expect("open webview");
+    let page = Url::parse("https://www.example.com/files/list").expect("url");
+    let url =
+        Url::parse("https://carol:pw-secret@cdn.example.com/pack.zip?X-Sig=abc123#frag-secret")
+            .expect("url");
+
+    let (_, logged) = ora_logging::capture_trace_logging(|| {
+        service
+            .downloads
+            .requested(&record, Some(page), &url, &mut PathBuf::new());
+        service
+            .downloads
+            .requested(&record, None, &url, &mut PathBuf::new());
+    });
+
+    assert_eq!(
+        ["carol", "pw-secret", "X-Sig", "abc123", "frag-secret"]
+            .into_iter()
+            .filter(|secret| logged.contains(secret))
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("https://cdn.example.com/pack.zip"),
+        "{logged}"
+    );
+}
+
 /// A `blob:` download is engine-landed: the destination keeps the engine's own path instead of a
 /// `.part` redirect (which aborts blob transfers on WebView2), and the choice flow still runs
 /// against the landed file.

@@ -19,10 +19,50 @@ use ora_plugin_manifest::{ManifestError, PluginKind, PluginManifest};
 use ora_plugin_registry::RegistryIndex;
 use ora_utils::http::{
     DownloadError, HostProxy, HttpDownload, ProgressCallback, ReqwestDownloader, S3AwareDownloader,
-    S3Config,
+    S3Config, redacted_for_log,
 };
 #[cfg(test)]
 use ora_utils::http::{DownloadSource, LocalFileDownloader};
+
+/// Names the operation a marketplace download belongs to, so the shared log line says which one.
+#[derive(Clone, Copy)]
+enum ReleaseAction {
+    Install,
+    Update,
+}
+
+impl ReleaseAction {
+    /// Returns the verb used in the log message.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Install => "installing",
+            Self::Update => "updating",
+        }
+    }
+}
+
+/// Records where a marketplace package is being fetched from.
+///
+/// A remote URL is logged without userinfo, query and fragment: the registry index is public, but
+/// a source can still embed credentials or signatures there, and Ora logs are exported as-is.
+fn log_release_download(
+    plugin_id: &str,
+    source: &ora_utils::http::DownloadSource,
+    action: ReleaseAction,
+) {
+    let verb = action.verb();
+    match source {
+        ora_utils::http::DownloadSource::Url(url) => {
+            ora_info!(plugin_id = %plugin_id, url = %redacted_for_log(url), "{verb} marketplace plugin");
+        }
+        ora_utils::http::DownloadSource::Local(path) => {
+            ora_info!(plugin_id = %plugin_id, path = %path.display(), "{verb} marketplace plugin from local source");
+        }
+        ora_utils::http::DownloadSource::S3 { key } => {
+            ora_info!(plugin_id = %plugin_id, key = %key, "{verb} marketplace plugin from object store");
+        }
+    }
+}
 
 impl PluginApi {
     /// Installs a marketplace plugin by resolving its release manifest from the synced sources and
@@ -110,17 +150,11 @@ impl PluginApi {
     where
         D: HttpDownload,
     {
-        match release_source.download() {
-            ora_utils::http::DownloadSource::Url(url) => {
-                ora_info!(plugin_id = %request.plugin_id, url = %url, "installing marketplace plugin");
-            }
-            ora_utils::http::DownloadSource::Local(path) => {
-                ora_info!(plugin_id = %request.plugin_id, path = %path.display(), "installing marketplace plugin from local source");
-            }
-            ora_utils::http::DownloadSource::S3 { key } => {
-                ora_info!(plugin_id = %request.plugin_id, key = %key, "installing marketplace plugin from object store");
-            }
-        }
+        log_release_download(
+            &request.plugin_id,
+            release_source.download(),
+            ReleaseAction::Install,
+        );
         match progress {
             Some(progress) => {
                 installer
@@ -236,17 +270,11 @@ impl PluginApi {
     where
         D: HttpDownload,
     {
-        match release_source.download() {
-            ora_utils::http::DownloadSource::Url(url) => {
-                ora_info!(plugin_id = %request.plugin_id, url = %url, "updating marketplace plugin");
-            }
-            ora_utils::http::DownloadSource::Local(path) => {
-                ora_info!(plugin_id = %request.plugin_id, path = %path.display(), "updating marketplace plugin from local source");
-            }
-            ora_utils::http::DownloadSource::S3 { key } => {
-                ora_info!(plugin_id = %request.plugin_id, key = %key, "updating marketplace plugin from object store");
-            }
-        }
+        log_release_download(
+            &request.plugin_id,
+            release_source.download(),
+            ReleaseAction::Update,
+        );
         // The package directory is replaced while the plugin may be running, so the process is
         // stopped first; stopping a webview/skill/MCP/hook package is a no-op.
         self.lifecycle
@@ -501,5 +529,43 @@ fn local_release_source(
             DownloadSource::Local(artifact),
             digest,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReleaseAction, log_release_download};
+    use ora_logging::capture_trace_logging;
+    use ora_utils::http::DownloadSource;
+    use pretty_assertions::assert_eq;
+    use url::Url;
+
+    /// A package URL that embeds credentials, a signature and a fragment must reach the log only
+    /// as scheme, host and path, for both operations that fetch a package.
+    #[test]
+    fn remote_package_urls_are_logged_without_userinfo_query_or_fragment() {
+        let source = DownloadSource::Url(
+            Url::parse(
+                "https://alice:s3cret@registry.example.com/pkg/a.orax?X-Sig=abc123#frag-secret",
+            )
+            .expect("url"),
+        );
+
+        for action in [ReleaseAction::Install, ReleaseAction::Update] {
+            let ((), logged) =
+                capture_trace_logging(|| log_release_download("ora.demo", &source, action));
+
+            assert_eq!(
+                (
+                    logged.contains("https://registry.example.com/pkg/a.orax"),
+                    ["alice", "s3cret", "X-Sig", "abc123", "frag-secret"]
+                        .into_iter()
+                        .filter(|secret| logged.contains(secret))
+                        .collect::<Vec<_>>(),
+                ),
+                (true, Vec::<&str>::new()),
+                "{logged}"
+            );
+        }
     }
 }
