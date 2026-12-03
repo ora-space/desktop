@@ -92,3 +92,19 @@ fn an_unreadable_run_snapshot_records_unknown() {
         SessionPromptInactivity::Unknown
     );
 }
+
+/// The manifest names each policy by its own value, so a `wait` can never be recorded as
+/// `unbounded`, and an unconfirmable policy is never written as a real one.
+#[test]
+fn the_manifest_names_each_policy_distinctly() {
+    assert_eq!(
+        [
+            known(PromptInactivityPolicy::Timeout),
+            known(PromptInactivityPolicy::Wait),
+            known(PromptInactivityPolicy::Unbounded),
+            SessionPromptInactivity::Unknown,
+        ]
+        .map(SessionPromptInactivity::as_str),
+        ["timeout", "wait", "unbounded", "unknown"]
+    );
+}

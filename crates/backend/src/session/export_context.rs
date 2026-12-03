@@ -21,6 +21,18 @@ pub enum SessionPromptInactivity {
     Unknown,
 }
 
+impl SessionPromptInactivity {
+    /// The name a diagnostic manifest records: the policy's wire value, or `unknown`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Known(PromptInactivityPolicy::Timeout) => "timeout",
+            Self::Known(PromptInactivityPolicy::Wait) => "wait",
+            Self::Known(PromptInactivityPolicy::Unbounded) => "unbounded",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Facts about one existing session that a diagnostic export records and reads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionExportContext {
