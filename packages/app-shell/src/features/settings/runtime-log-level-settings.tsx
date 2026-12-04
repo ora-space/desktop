@@ -23,8 +23,8 @@ export function RuntimeLogLevelSettings() {
         ? null
         : t("settings.developer.logLevelLoadError")
       : t("settings.developer.logLevelUpdateError");
-  const highVolume =
-    state?.effectiveLevel === "trace" || state?.effectiveLevel === "debug";
+  // Debug is the out-of-the-box level, so only Trace is flagged as unusually verbose.
+  const highVolume = state?.effectiveLevel === "trace";
 
   return (
     <section

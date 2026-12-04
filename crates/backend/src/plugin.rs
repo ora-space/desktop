@@ -45,7 +45,7 @@ use ora_db::{
     SqliteSkillRepository,
 };
 use ora_domain::PluginId;
-use ora_logging::{ora_debug, ora_info, ora_warn};
+use ora_logging::{ora_info, ora_trace, ora_warn};
 use ora_plugin_config::ConfigurationService;
 use ora_plugin_lifecycle::{
     ConnectionError, DenoPluginRuntime, DenoPluginRuntimeLauncher, GenerationTaps,
@@ -115,12 +115,13 @@ impl BroadcastNotificationSink {
 impl PluginNotificationSink for BroadcastNotificationSink {
     /// Publishes the notification to the broadcast subscribers and to the taps of its generation.
     ///
-    /// With no broadcast subscriber it is dropped there, which is logged at debug level so an
-    /// unexpectedly silent plugin stays diagnosable.
+    /// With no broadcast subscriber the notification still reaches the generation taps below, so
+    /// nothing is lost. Agent ACP traffic arrives once per frame and normally has no broadcast
+    /// subscriber, so the note is trace-level: at debug it would add a record per frame.
     fn on_notification(&self, notification: InboundNotification) {
         if self.sender.send(notification.clone()).is_err() {
-            ora_debug!(
-                message = "plugin notification dropped without subscriber",
+            ora_trace!(
+                message = "plugin notification had no broadcast subscriber; delivered to generation taps only",
                 plugin_id = %notification.plugin_id,
                 generation = notification.generation.0,
                 method = %notification.method,

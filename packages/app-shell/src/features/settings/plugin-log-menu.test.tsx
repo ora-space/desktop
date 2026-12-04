@@ -147,21 +147,22 @@ it("shows plain level names and persists a chosen level in developer mode", asyn
 
   await openRowMenu(user, plugin.displayName);
   const trigger = await findLogLevelTrigger();
-  expect(trigger).toHaveTextContent("Info");
+  // An unconfigured plugin reports the host default, which is debug.
+  expect(trigger).toHaveTextContent("Debug");
   expect(trigger).not.toHaveTextContent(/默认|default|推荐|recommended/i);
   await user.keyboard("{Escape}");
   await openRowMenu(user, plugin.displayName);
-  await chooseLevel(user, "debug", setSpy);
+  await chooseLevel(user, "info", setSpy);
 
   await waitFor(() =>
-    expect(state.pluginLogLevels.get(plugin.id)).toBe("debug"),
+    expect(state.pluginLogLevels.get(plugin.id)).toBe("info"),
   );
   expect(setSpy.mock.calls[0][0]).toEqual({
     pluginId: plugin.id,
-    level: "debug",
+    level: "info",
   });
   await openRowMenu(user, plugin.displayName);
-  expect(await findLogLevelTrigger()).toHaveTextContent("Debug");
+  expect(await findLogLevelTrigger()).toHaveTextContent("Info");
 });
 
 it("keeps the previous level when the host refuses to persist the change", async () => {

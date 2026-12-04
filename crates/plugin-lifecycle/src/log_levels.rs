@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 use tokio::sync::watch;
 
-/// Level used when this plugin has no readable explicit preference.
-pub const DEFAULT_PLUGIN_LOG_LEVEL: LogLevel = LogLevel::Info;
+/// Level used when this plugin has no readable explicit preference; debug keeps a first diagnostic
+/// export useful without the user changing anything.
+pub const DEFAULT_PLUGIN_LOG_LEVEL: LogLevel = LogLevel::Debug;
 type RawLevels = BTreeMap<String, Box<RawValue>>;
 
 /// The effective value plus the file that needs repair before ordinary edits are safe.

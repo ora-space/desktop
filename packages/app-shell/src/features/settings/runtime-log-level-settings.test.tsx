@@ -137,14 +137,14 @@ describe("RuntimeLogLevelSettings", () => {
 
     const selector = await screen.findByRole("combobox", { name: "Log level" });
     await waitFor(() => expect(selector).toBeEnabled());
-    expect(selector).toHaveTextContent("Info (recommended)");
+    expect(selector).toHaveTextContent("Info");
     await user.click(selector);
     await user.click(await screen.findByRole("option", { name: "Debug" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The log level update failed. The last effective setting has been restored.",
     );
-    expect(selector).toHaveTextContent("Info (recommended)");
+    expect(selector).toHaveTextContent("Info");
   });
 });
 

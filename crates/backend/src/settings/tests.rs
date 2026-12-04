@@ -70,7 +70,7 @@ fn preferences_round_trip_without_opening_the_application_runtime() {
                     .await
                     .expect("default proxy"),
             ),
-            (DeveloperMode::Disabled, LogLevel::Info, None)
+            (DeveloperMode::Disabled, LogLevel::Debug, None)
         );
         assert_eq!(
             settings
@@ -182,7 +182,7 @@ fn failed_preference_write_preserves_the_stored_value() {
                     .await
                     .expect("unchanged log level"),
             ),
-            (DeveloperMode::Enabled, LogLevel::Info)
+            (DeveloperMode::Enabled, LogLevel::Debug)
         );
     });
 }

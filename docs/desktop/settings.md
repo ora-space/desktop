@@ -40,8 +40,9 @@ authorization.
 ## Log level
 
 A change applies to the current process immediately and is persisted in `user_config.log_level`.
-The selector shows the authoritative effective level, and Trace and Debug carry a high-volume
-warning. Startup restores the persisted level and defaults to `info` only when unset; environment
+The selector shows the authoritative effective level, and Trace carries a high-volume warning.
+Startup restores the persisted level and defaults to `debug` only when unset (an explicitly saved
+`info` stays `info`); environment
 variables have no effect. Update ordering and rollback are described in
 [Logging](../core/logging.md#desktop-configuration).
 

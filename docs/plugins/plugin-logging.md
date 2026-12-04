@@ -99,8 +99,12 @@ claim. Structured records without a `target` use `plugin`.
 
 ## Per-plugin level
 
-Every plugin has its own persisted level, default `INFO`, independent of the runtime log level and of
-other plugins. It is a floor applied after decoding; raw text counts as `INFO`. `getPluginLogLevel` and
+Every plugin has its own persisted level. When there is no readable saved level (no entry, an
+unsupported level value, or a corrupt or unreadable `log-levels.json`) the default is `DEBUG`. With
+no entry the level can be set normally; only an unsupported level value or a corrupt or unreadable
+file leaves the settings control read-only. That fallback is never written to `log-levels.json`, and
+saved readable levels, including an explicit `INFO`, are never changed. The level is independent of
+the runtime log level and of other plugins. It is a floor applied after decoding; raw text counts as `INFO`. `getPluginLogLevel` and
 `setPluginLogLevel` read and change it; in the app the control is in Settings → Plugins → Manage → row
 menu → Log level, shown only with developer mode on, next to "Download log" (`download_plugin_log`,
 which copies the active file through the save dialog). A change is persisted first and then applied

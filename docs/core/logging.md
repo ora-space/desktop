@@ -24,8 +24,10 @@ Initialization is process-wide and the timezone can be set only once, so it happ
 
 ## Desktop configuration
 
-Desktop initializes provisional logging at `info` before opening storage, then restores
-`user_config.log_level`; an unset preference also means `info`. A storage read error or a malformed
+Desktop initializes provisional logging at `debug` before opening storage, then restores
+`user_config.log_level`; an unset preference also means `debug`, so a first diagnostic export
+already carries debug records. An explicitly saved level, including `info`, is restored as is and
+is never migrated. A storage read error or a malformed
 value aborts startup. `ORA_LOG_LEVEL` is not read, and there is no startup override. The in-app
 setting and its persisted preference are the only configuration entry points; the compile-time
 logging ceiling is unchanged.

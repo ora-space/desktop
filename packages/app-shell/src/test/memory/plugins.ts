@@ -24,7 +24,7 @@ import { seededAgentPackages } from "./agent-packages";
 export interface PluginMemoryState {
   installedPlugins: InstalledPlugin[];
   pluginConfigurations: Map<string, PluginConfigurationDetails>;
-  /** Host-owned per-plugin log levels; absence means the default `info` applies. */
+  /** Host-owned per-plugin log levels; absence means the default `debug` applies. */
   pluginLogLevels: Map<string, RuntimeLogLevel>;
   availablePlugins: AvailablePlugin[];
   /** README text served for one marketplace listing keyed by plugin id. */
@@ -566,7 +566,7 @@ export function pluginHandlers(state: PluginMemoryState) {
       const level = state.pluginLogLevels.get(req.pluginId);
       return {
         pluginId: req.pluginId,
-        level: level ?? "info",
+        level: level ?? "debug",
         configured: level !== undefined,
         readOnlyPath: null,
       };

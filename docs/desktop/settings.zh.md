@@ -25,7 +25,7 @@
 
 ## 日志级别
 
-修改立即作用于当前进程，并持久化到 `user_config.log_level`。选择器显示权威的生效级别，Trace 和 Debug 带有日志量大的警告。启动时恢复持久化的级别，只有未设置时才默认为 `info`；环境变量不起作用。更新顺序和回滚见[日志](../core/logging.zh.md#desktop-配置)。
+修改立即作用于当前进程，并持久化到 `user_config.log_level`。选择器显示权威的生效级别，Trace 带有日志量大的警告。启动时恢复持久化的级别，只有未设置时才默认为 `debug`（显式保存过的 `info` 仍是 `info`）；环境变量不起作用。更新顺序和回滚见[日志](../core/logging.zh.md#desktop-配置)。
 
 ## 网络代理
 
