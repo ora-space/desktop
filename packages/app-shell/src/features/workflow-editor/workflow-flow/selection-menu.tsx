@@ -8,11 +8,13 @@ interface WorkflowSelectionMenuProps {
   point: { x: number; y: number };
   selectedCount: number;
   canCopy: boolean;
+  canCut: boolean;
   canPaste: boolean;
   canDelete: boolean;
   canAlign: boolean;
   canDistribute: boolean;
   onCopy: () => void;
+  onCut: () => void;
   onPaste: () => void;
   onDuplicate: () => void;
   onAlign: (mode: SelectionAlignMode) => void;
@@ -25,11 +27,13 @@ export function WorkflowSelectionMenu({
   point,
   selectedCount,
   canCopy,
+  canCut,
   canPaste,
   canDelete,
   canAlign,
   canDistribute,
   onCopy,
+  onCut,
   onPaste,
   onDuplicate,
   onAlign,
@@ -68,7 +72,16 @@ export function WorkflowSelectionMenu({
       style={{ left: point.x, top: point.y }}
     >
       <SelectionMenuItem
-        label={t("settings.workflow.copyNodes")}
+        label={t("chat.cut")}
+        shortcut="Ctrl+X"
+        disabled={!canCut}
+        onSelect={() => {
+          onCut();
+          onClose();
+        }}
+      />
+      <SelectionMenuItem
+        label={t("chat.copy")}
         shortcut="Ctrl+C"
         disabled={!canCopy}
         onSelect={() => {
@@ -77,7 +90,7 @@ export function WorkflowSelectionMenu({
         }}
       />
       <SelectionMenuItem
-        label={t("settings.workflow.pasteNodes")}
+        label={t("chat.paste")}
         shortcut="Ctrl+V"
         disabled={!canPaste}
         onSelect={() => {
