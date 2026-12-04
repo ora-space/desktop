@@ -326,7 +326,9 @@ async fn real_disabled_agent_and_non_agent_do_not_receive_data_dir_or_write_acce
         let source = format!(
             r#"
 const targetFile = {target_file};
-const envAbsent = Deno.env.get("ORA_PLUGIN_DATA_DIR") === undefined;
+const envAbsent = !Object.keys(Deno.env.toObject()).some(
+  (key) => key.toUpperCase() === "ORA_PLUGIN_DATA_DIR",
+);
 let writeDenied = false;
 try {{
   Deno.writeTextFileSync(targetFile, "nope");

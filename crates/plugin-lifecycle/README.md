@@ -60,13 +60,20 @@ in `<data-dir>/plugins/installed/<namespace>/<name>/<version>` (read-only, disco
 directory.
 
 Before launching, the lifecycle creates `<data-dir>/plugins/data/<namespace>/<name>/` (with
-`downloads/`) through `PluginDataDirectories`, derives Deno permissions from the plugin kind
-(`permissions_for`: workbench plugins get no `--allow-*` flag at all; webview, skill, and MCP
-plugins are never launched; agent plugins keep the broad historical set, also exported as
-`agent_permissions` for the backend's agent supervisor, and narrowing it is out of scope here),
-and passes the package root as working directory. No
-environment variable is injected: a plugin learns nothing about host paths. A permission path
-containing a comma refuses to launch, because Deno reads commas as list separators.
+`downloads/`) through `PluginDataDirectories`, derives Deno permissions from the plugin kind and
+host policy (`permissions_for` + `AgentDataDirAccess`: workbench plugins get no `--allow-*` flag
+at all; webview, skill, and MCP plugins are never launched; agent plugins keep the broad
+historical set, also exported as `agent_permissions` for the backend's agent supervisor, and on
+Desktop with `AgentDataDirAccess::AllowWrite` additionally receive
+`--allow-write=<canonical-data-dir>` scoped solely to their own data directory), and passes the
+package root as working directory. Non-agent plugins and hosts that disable direct data-directory
+access (such as Node with `AgentDataDirAccess::Disabled`) receive neither `--allow-write` nor
+`ORA_PLUGIN_DATA_DIR`, and any inherited or provider-supplied `ORA_PLUGIN_DATA_DIR` is stripped
+before launch. On Desktop, agent plugins receive `ORA_PLUGIN_DATA_DIR` pointing to the same
+canonical data directory (without a Windows `\\?\` prefix), overriding any inherited or
+provider-supplied value. Commas in a scoped permission path are escaped by doubling (`,,`) for
+Desktop's bundled Deno version so existing directories containing commas launch as a single grant;
+a path that cannot be canonicalized refuses to launch.
 
 The Deno launcher binds a `PluginStorage` handler to the plugin's data directory and hands it to
 the runtime as the `HostRequestHandler` for that process, so plugin identity is fixed by the

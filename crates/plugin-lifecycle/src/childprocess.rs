@@ -13,8 +13,9 @@
 //! resolves the path. `command` is handed to the operating system unchanged, for a PATH lookup or
 //! a host-absolute path the plugin already knows. `packageCommand` is a package-relative path the
 //! host joins onto this plugin's own install root, which is how a plugin runs an executable it
-//! ships: the plugin is never told a host path (see `crate::runtime`, which injects no environment
-//! and only sets the package root as the working directory), and it cannot reliably compute one —
+//! ships: the plugin is never told its package install root (see `crate::runtime`, which only sets
+//! the package root as the working directory and only injects `ORA_PLUGIN_DATA_DIR` for its
+//! writable data directory on Desktop), and it cannot reliably compute one —
 //! a relative program combined with a `cwd` resolves against different directories per platform,
 //! and the child's `cwd` must be the workspace rather than the package anyway.
 //!

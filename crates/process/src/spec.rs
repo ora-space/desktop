@@ -267,4 +267,22 @@ mod tests {
             ReaperRegistration::Skip
         );
     }
+
+    /// Verifies exact inherited-environment removal matches case-insensitively without stripping
+    /// unrelated variables that merely share a prefix.
+    #[test]
+    fn excludes_inherited_env_matches_exact_keys_case_insensitively() {
+        use std::ffi::OsStr;
+
+        let spec = ProcessSpec::new("deno").remove_env("ORA_PLUGIN_DATA_DIR");
+        assert_eq!(
+            (
+                spec.excludes_inherited_env(OsStr::new("ORA_PLUGIN_DATA_DIR")),
+                spec.excludes_inherited_env(OsStr::new("ora_plugin_data_dir")),
+                spec.excludes_inherited_env(OsStr::new("Ora_Plugin_Data_Dir")),
+                spec.excludes_inherited_env(OsStr::new("ORA_PLUGIN_DATA_DIR_EXTRA")),
+            ),
+            (true, true, true, false),
+        );
+    }
 }

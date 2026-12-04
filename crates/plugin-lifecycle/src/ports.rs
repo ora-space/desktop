@@ -37,7 +37,8 @@ pub struct PluginLaunchRequest {
     /// `ORA_PLUGIN_DATA_DIR`.
     ///
     /// Honored only for agent plugins on hosts that enable direct data-directory writes
-    /// (Desktop). Non-agent plugins and hosts such as Node keep this disabled.
+    /// (Desktop). Non-agent plugins and hosts such as Node keep this disabled. Callers must keep
+    /// this consistent with the `AllowWrite` grant derived from `permissions::permissions_for`.
     pub agent_data_dir_access: AgentDataDirAccess,
 }
 

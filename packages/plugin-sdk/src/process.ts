@@ -23,7 +23,8 @@ interface HostChildProcessInvocation {
  * The program is named exactly one of two ways. `command` is resolved by the operating system: a
  * PATH lookup, or a path this plugin already knows. `packageCommand` is a package-relative path
  * the host joins onto this plugin's own install root, which is how a plugin runs an executable it
- * ships — a plugin is told no host path and cannot reliably compute one, and a relative `command`
+ * ships — a plugin is never told its package install root (only its writable data directory via
+ * `ORA_PLUGIN_DATA_DIR` on Desktop) and cannot reliably compute one, and a relative `command`
  * would be resolved against a different directory depending on the platform.
  */
 export type HostChildProcessOptions =
