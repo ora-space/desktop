@@ -157,24 +157,11 @@ pub trait AgentAttach: Send + Sync + 'static {
     /// the session's outcome.
     fn reclaim_session_processes(
         &self,
-        scope: SessionProcessScope,
+        processes: ora_plugin_lifecycle::SessionProcesses,
     ) -> impl Future<Output = ()> + Send {
-        drop(scope);
+        drop(processes);
         async {}
     }
-}
-
-/// What one provider session registration may reclaim when it ends.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionProcessScope {
-    pub plugin_id: PluginId,
-    /// The token the plugin generation's processes carry in `ORA_PLUGIN_PROCESS`.
-    pub generation_mark: String,
-    /// The variable the agent declared its commands carry their provider session id in.
-    pub session_mark_env: String,
-    pub provider_session_id: String,
-    /// The host's process clock, read just before the registration's attach request.
-    pub registration_started: u64,
 }
 
 /// Resolves the MCP servers every ACP `session/new` and `session/load` sends.

@@ -80,12 +80,13 @@ pub fn session_process_clock() -> Option<u64> {
 
 /// One provider session registration's processes: they carry the generation's token in
 /// `ORA_PLUGIN_PROCESS` and the provider session id in the agent's declared variable.
-#[derive(Debug, Clone, Copy)]
-pub struct SessionProcesses<'a> {
-    pub plugin_id: &'a str,
-    pub generation_mark: &'a str,
-    pub session_mark_env: &'a str,
-    pub provider_session_id: &'a str,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionProcesses {
+    /// The agent plugin's canonical id, for logs.
+    pub plugin_id: String,
+    pub generation_mark: String,
+    pub session_mark_env: String,
+    pub provider_session_id: String,
     /// [`session_process_clock`] read just before the registration's attach request.
     pub registration_started: u64,
 }
@@ -93,7 +94,7 @@ pub struct SessionProcesses<'a> {
 /// Ends what one provider session registration left running: processes of this host's user that
 /// carry both marks and started after the registration did, with what they started. Bounded by a
 /// five-second budget, time queued behind other reclaims included; every problem is only logged.
-pub async fn reclaim_session_processes(processes: SessionProcesses<'_>) {
+pub async fn reclaim_session_processes(processes: SessionProcesses) {
     #[cfg(target_os = "linux")]
     reclaim::session(processes).await;
     #[cfg(not(target_os = "linux"))]
@@ -175,7 +176,7 @@ pub(crate) mod reclaim {
     }
 
     /// Ends one session registration's processes (see [`super::reclaim_session_processes`]).
-    pub(super) async fn session(processes: super::SessionProcesses<'_>) {
+    pub(super) async fn session(processes: super::SessionProcesses) {
         let super::SessionProcesses {
             plugin_id,
             generation_mark,

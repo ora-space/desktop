@@ -58,7 +58,7 @@ pub(super) struct SessionChannel {
     pub(super) _trace_registration: SessionTraceRegistration,
     pub(super) _registration: RouteRegistration,
     /// Reclaims what this registration started once the channel is dropped, when armed.
-    pub(crate) registration_end: crate::process_reclaim::RegistrationEnd,
+    pub(crate) registration_end: crate::connection::process_reclaim::RegistrationEnd,
 }
 
 impl SessionChannel {

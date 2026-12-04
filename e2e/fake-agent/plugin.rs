@@ -59,6 +59,7 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let registration = PluginRegistrationParams {
         methods,
         emits: vec![AGENT_ACP_METHOD.to_string()],
+        session_mark_env: None,
     };
     let mut params = serde_json::to_value(&registration)?;
     if legacy_effects && let Some(object) = params.as_object_mut() {

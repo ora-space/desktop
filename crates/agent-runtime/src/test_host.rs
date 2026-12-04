@@ -6,8 +6,7 @@
 //! rather than the fake's.
 
 use crate::host::{
-    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, RuntimeEvents, SessionProcessScope,
-    WorkspaceDirectory,
+    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, RuntimeEvents, WorkspaceDirectory,
 };
 use crate::{
     AgentRuntimeManager, AgentRuntimeSetup, MemorySessionStore, NoSessionMcp, NoSkillCatalog,
@@ -44,7 +43,7 @@ pub(crate) struct InstalledAgents {
     /// Counts registration starts, so each one reads a distinct, predictable tick.
     clock: std::sync::atomic::AtomicU64,
     /// Every session-level reclaim asked of the host, in order.
-    reclaims: Mutex<Vec<SessionProcessScope>>,
+    reclaims: Mutex<Vec<ora_plugin_lifecycle::SessionProcesses>>,
 }
 
 impl InstalledAgents {
@@ -57,7 +56,7 @@ impl InstalledAgents {
     }
 
     /// The session-level reclaims asked of the host so far.
-    pub(crate) fn reclaims(&self) -> Vec<SessionProcessScope> {
+    pub(crate) fn reclaims(&self) -> Vec<ora_plugin_lifecycle::SessionProcesses> {
         self.reclaims
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -117,12 +116,12 @@ impl AgentAttach for InstalledAgents {
 
     fn reclaim_session_processes(
         &self,
-        scope: SessionProcessScope,
+        processes: ora_plugin_lifecycle::SessionProcesses,
     ) -> impl std::future::Future<Output = ()> + Send {
         self.reclaims
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(scope);
+            .push(processes);
         async {}
     }
 }

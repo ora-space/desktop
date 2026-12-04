@@ -1,3 +1,4 @@
+pub(crate) mod process_reclaim;
 mod startup;
 
 #[cfg(test)]
@@ -16,7 +17,6 @@ use crate::RuntimeError;
 use crate::clock::SystemClock;
 use crate::host::SessionStore;
 use crate::host::{AgentAttach, AgentRuntimeHost};
-use crate::process_reclaim::{PendingReclaims, RegistrationStart, arm_registration_end};
 use agent_client_protocol_schema::v1::{RequestPermissionOutcome, RequestPermissionResponse};
 use ora_acp::{AcpClient, AcpInboundEvent, ReadEvent, ReadOrder};
 use ora_contracts::PublicError;
@@ -24,6 +24,7 @@ use ora_domain::{AgentRef, PluginId, SessionId, SessionStatus};
 use ora_logging::{ora_error, ora_info, ora_warn};
 use ora_plugin_lifecycle::RedactionRegistry;
 use ora_plugin_runtime::{PluginProcessExit, PluginRuntime};
+use process_reclaim::{PendingReclaims, RegistrationStart, arm_registration_end};
 use startup::{SharedProcess, StartFailure, spawn_initialized_process};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

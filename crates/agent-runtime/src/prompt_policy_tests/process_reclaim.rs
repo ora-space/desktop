@@ -6,16 +6,16 @@
 //! "Every Registration End Reclaims And A Kept Registration Never Does".
 
 use super::*;
-use crate::SessionProcessScope;
+use ora_plugin_lifecycle::SessionProcesses;
 use pretty_assertions::assert_eq;
 
 const SESSION: &str = "reclaimed";
 const GENERATION: &str = "host-session-1";
 
 /// The scope a registration of `provider_session_id` that started at `tick` reclaims.
-fn scope(provider_session_id: &str, tick: u64) -> SessionProcessScope {
-    SessionProcessScope {
-        plugin_id: PluginId::parse("official/test.agent").unwrap(),
+fn scope(provider_session_id: &str, tick: u64) -> SessionProcesses {
+    SessionProcesses {
+        plugin_id: PluginId::parse("official/test.agent").unwrap().canonical(),
         generation_mark: GENERATION.to_string(),
         session_mark_env: "TEST_SESSION_ID".to_string(),
         provider_session_id: provider_session_id.to_string(),
@@ -34,7 +34,7 @@ impl Fixture {
     }
 
     /// The reclaims the host was asked for so far.
-    fn reclaims(&self) -> Vec<SessionProcessScope> {
+    fn reclaims(&self) -> Vec<SessionProcesses> {
         self.manager.inner.connections.plugin_host.reclaims()
     }
 

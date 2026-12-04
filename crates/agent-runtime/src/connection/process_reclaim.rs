@@ -14,7 +14,7 @@
 //! registration of another agent may start first (switching agents creates the new one before
 //! the old actor stops): the plugin generation token in the scope keeps the two apart.
 
-use crate::host::{AgentAttach, SessionProcessScope};
+use crate::host::AgentAttach;
 use crate::routing::SessionChannel;
 use ora_domain::{PluginId, SessionId};
 use ora_logging::ora_debug;
@@ -125,8 +125,8 @@ pub(crate) async fn arm_registration_end<A: AgentAttach>(
         );
         return;
     };
-    let scope = SessionProcessScope {
-        plugin_id: plugin_id.clone(),
+    let processes = ora_plugin_lifecycle::SessionProcesses {
+        plugin_id: plugin_id.canonical(),
         generation_mark: generation_mark.to_string(),
         session_mark_env: session_mark_env.as_str().to_string(),
         provider_session_id: provider_session_id.to_string(),
@@ -137,7 +137,7 @@ pub(crate) async fn arm_registration_end<A: AgentAttach>(
     let reclaim = tokio::spawn(async move {
         // Resolves with an error once the sender is dropped, which is the registration's end.
         let _ = wait.await;
-        host.reclaim_session_processes(scope).await;
+        host.reclaim_session_processes(processes).await;
     });
     channel.registration_end = RegistrationEnd(Some(Armed {
         ended,

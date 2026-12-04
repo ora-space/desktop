@@ -212,10 +212,10 @@ async fn a_session_reclaim_ends_only_its_own_session_on_its_own_generation() {
         spawn(&token, None),
     ];
     let processes = |provider_session_id| SessionProcesses {
-        plugin_id: "official/fixture",
-        generation_mark: &token,
-        session_mark_env: SESSION_ENV,
-        provider_session_id,
+        plugin_id: "official/fixture".to_string(),
+        generation_mark: token.clone(),
+        session_mark_env: SESSION_ENV.to_string(),
+        provider_session_id: str::to_string(provider_session_id),
         registration_started: started,
     };
     reclaim_session_processes(processes("ses:invalid")).await;
