@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, watch};
 /// Unset plugins report the default, a set level is reported back and survives reopening the
 /// lifecycle, other identities are unaffected, and an uninstalled identity cannot be configured.
 #[tokio::test]
-async fn levels_default_to_info_persist_and_stay_per_identity() {
+async fn levels_default_to_debug_persist_and_stay_per_identity() {
     let _logging = trace_logging_guard();
     let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
     write_plugin_package(temp_dir.path(), "ora.example");
@@ -33,7 +33,7 @@ async fn levels_default_to_info_persist_and_stay_per_identity() {
         .plugin_log_level("official/ora.example")
         .expect("read default");
     let set = lifecycle
-        .set_plugin_log_level("official/ora.example", LogLevel::Debug)
+        .set_plugin_log_level("official/ora.example", LogLevel::Warn)
         .await
         .expect("set level");
     let missing = lifecycle
@@ -57,23 +57,23 @@ async fn levels_default_to_info_persist_and_stay_per_identity() {
         ),
         (
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             },
             PluginLogLevelState {
-                level: LogLevel::Debug,
+                level: LogLevel::Warn,
                 configured: true,
                 read_only_path: None,
             },
             true,
             PluginLogLevelState {
-                level: LogLevel::Debug,
+                level: LogLevel::Warn,
                 configured: true,
                 read_only_path: None,
             },
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             },
@@ -287,7 +287,7 @@ async fn uninstall_disposition_decides_whether_the_level_survives() {
         (
             PluginDataDisposition::Delete,
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             },

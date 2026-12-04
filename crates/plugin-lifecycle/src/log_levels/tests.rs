@@ -1,4 +1,4 @@
-use super::{DEFAULT_PLUGIN_LOG_LEVEL, PluginLogLevelState, PluginLogLevels};
+use super::{PluginLogLevelState, PluginLogLevels};
 use ora_domain::PluginId;
 use ora_logging::LogLevel;
 use pretty_assertions::assert_eq;
@@ -14,7 +14,7 @@ fn unknown_level_preserves_valid_entries_and_blocks_overwrite() {
     ora_logging::with_trace_logging(|| {
         let temp = TempDir::new().unwrap();
         let levels = PluginLogLevels::open(temp.path());
-        levels.set(&id("a"), LogLevel::Debug).unwrap();
+        levels.set(&id("a"), LogLevel::Warn).unwrap();
         let path = temp.path().join("plugins").join("log-levels.json");
         let mut raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -24,7 +24,7 @@ fn unknown_level_preserves_valid_entries_and_blocks_overwrite() {
         assert_eq!(
             reopened.state(&id("a")),
             PluginLogLevelState {
-                level: LogLevel::Debug,
+                level: LogLevel::Warn,
                 configured: true,
                 read_only_path: Some(path.clone()),
             }
@@ -48,15 +48,15 @@ fn levels_are_per_plugin_persisted_and_published_live() {
         (levels.state(&id("a")), *a_live.borrow()),
         (
             PluginLogLevelState {
-                level: DEFAULT_PLUGIN_LOG_LEVEL,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             },
-            LogLevel::Info
+            LogLevel::Debug
         )
     );
 
-    levels.set(&id("a"), LogLevel::Debug).expect("set a");
+    levels.set(&id("a"), LogLevel::Warn).expect("set a");
 
     let reopened = PluginLogLevels::open(temp.path());
     assert_eq!(
@@ -68,20 +68,20 @@ fn levels_are_per_plugin_persisted_and_published_live() {
             reopened.state(&id("b")),
         ),
         (
+            LogLevel::Warn,
             LogLevel::Debug,
-            LogLevel::Info,
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             },
             PluginLogLevelState {
-                level: LogLevel::Debug,
+                level: LogLevel::Warn,
                 configured: true,
                 read_only_path: None,
             },
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             },
@@ -142,9 +142,9 @@ fn clear_restores_the_default_and_tolerates_unset_plugins() {
             PluginLogLevels::open(temp.path()).state(&id("a")),
         ),
         (
-            LogLevel::Info,
+            LogLevel::Debug,
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: None,
             }
@@ -191,12 +191,12 @@ fn malformed_and_invalid_identity_files_remain_untouched_until_repaired() {
                 ),
                 (bytes.to_vec(), before.clone(), before.level)
             );
-            std::fs::write(&path, br#"{"official/a":"debug"}"#).unwrap();
+            std::fs::write(&path, br#"{"official/a":"error"}"#).unwrap();
             let repaired = PluginLogLevels::open(temp.path());
             assert_eq!(
                 repaired.state(&id("a")),
                 PluginLogLevelState {
-                    level: LogLevel::Debug,
+                    level: LogLevel::Error,
                     configured: true,
                     read_only_path: None
                 }
@@ -227,7 +227,7 @@ fn unreadable_file_blocks_set_and_clear_without_changing_the_path() {
         assert_eq!(
             levels.state(&id("a")),
             PluginLogLevelState {
-                level: LogLevel::Info,
+                level: LogLevel::Debug,
                 configured: false,
                 read_only_path: Some(path.clone())
             }
@@ -255,7 +255,7 @@ fn clear_only_removes_its_identity_and_retains_unknown_json_verbatim() {
         let future = r#"{ "version": 184467440737095516161234, "nested": [true, "\\u0041"] }"#;
         std::fs::write(
             &path,
-            format!(r#"{{"official/a":"debug","official/future":{future},"bad id":"trace"}}"#),
+            format!(r#"{{"official/a":"warn","official/future":{future},"bad id":"trace"}}"#),
         )
         .unwrap();
         let levels = PluginLogLevels::open(temp.path());
@@ -267,7 +267,7 @@ fn clear_only_removes_its_identity_and_retains_unknown_json_verbatim() {
             vec!["bad id".to_owned(), "official/future".to_owned()]
         );
         assert_eq!(raw["official/future"].get(), future);
-        assert_eq!(*live.borrow(), LogLevel::Info);
+        assert_eq!(*live.borrow(), LogLevel::Debug);
         levels.clear(&id("future")).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
@@ -308,14 +308,14 @@ fn external_repairs_are_not_overwritten_by_stale_snapshots() {
                 let path = temp.path().join("plugins").join("log-levels.json");
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 let original = if initially_protected {
-                    br#"{"official/a":"debug","official/b":"future"}"#.as_slice()
+                    br#"{"official/a":"warn","official/b":"future"}"#.as_slice()
                 } else {
-                    br#"{"official/a":"debug","official/b":"info"}"#.as_slice()
+                    br#"{"official/a":"warn","official/b":"info"}"#.as_slice()
                 };
                 std::fs::write(&path, original).unwrap();
                 let levels = PluginLogLevels::open(temp.path());
                 let live = levels.subscribe(&id("a"));
-                let repaired = br#"{"official/a":"debug","official/b":"trace"}"#;
+                let repaired = br#"{"official/a":"warn","official/b":"trace"}"#;
                 std::fs::write(&path, repaired).unwrap();
                 let result = if clear {
                     levels.clear(&id("a"))
@@ -327,7 +327,7 @@ fn external_repairs_are_not_overwritten_by_stale_snapshots() {
                     Err(super::PluginLogLevelPersistError::ReadOnly { .. })
                 ));
                 assert_eq!(std::fs::read(&path).unwrap(), repaired);
-                assert_eq!(*live.borrow(), LogLevel::Debug);
+                assert_eq!(*live.borrow(), LogLevel::Warn);
                 assert_eq!(levels.state(&id("a")).read_only_path, Some(path));
                 let reopened = PluginLogLevels::open(temp.path());
                 reopened.clear(&id("a")).unwrap();
