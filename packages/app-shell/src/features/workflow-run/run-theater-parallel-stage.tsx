@@ -366,6 +366,9 @@ export function RunTheaterParallelStage({
                   key={act.nodeId}
                   className="w-full shrink-0 px-2"
                   aria-hidden={act.nodeId !== primaryId}
+                  // Peers stay mounted for the slide; inert keeps Tab and copy actions
+                  // on the act the reader can see.
+                  inert={act.nodeId !== primaryId}
                 >
                   <div
                     className="origin-center will-change-transform"

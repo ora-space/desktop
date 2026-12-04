@@ -76,3 +76,15 @@ it("still starts drag-to-switch from the rest of the card", () => {
     drag(screen.getByText("act a", { selector: "h4" })),
   ).toHaveBeenCalled();
 });
+
+it("keeps the hidden peer card out of the focus order", async () => {
+  renderStage(vi.fn());
+  const hidden = screen
+    .getByText("instruction b")
+    .closest("[aria-hidden='true']");
+  expect(hidden).toHaveAttribute("inert");
+  const visible = screen
+    .getByText("instruction a")
+    .closest("[aria-hidden='false']");
+  expect(visible).not.toHaveAttribute("inert");
+});
