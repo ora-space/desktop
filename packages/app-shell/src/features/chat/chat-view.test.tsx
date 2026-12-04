@@ -3432,6 +3432,35 @@ describe("MessageList", () => {
     expect(document.querySelector(".animate-retry-pulse")).toBeNull();
   });
 
+  it("ends a turn the agent kept working on with its own warning, not the retries-exhausted ending", () => {
+    renderWithI18n(
+      <MessageList
+        turns={[
+          {
+            ...turn("turn-1", "hello", 100, [], "failed"),
+            error: appI18n.t("errors.agent_not_stopped"),
+            retry: { retry: 1, maxRetries: 3 },
+          },
+        ]}
+        userName="Eric"
+        isResponding={false}
+      />,
+    );
+
+    const ending = screen
+      .getByText(appI18n.t("errors.agent_not_stopped"))
+      .closest("p");
+    expect(ending).toHaveClass("text-destructive");
+    expect(
+      screen.queryByRole("img", {
+        name: appI18n.t("chat.turnRetryUnreachable"),
+      }),
+    ).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(
+      appI18n.t("chat.turnRetriesExhausted", { maxRetries: 3 }),
+    );
+  });
+
   it("renders streamed assistant text as markdown while keeping the thread responsive", () => {
     renderWithI18n(
       <MessageList

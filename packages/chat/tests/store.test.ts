@@ -1115,6 +1115,46 @@ test("keeps a retried turn's failure generic when it was not the agent timing ou
   assert.equal(turn?.status, "failed");
 });
 
+test("keeps the retry unexhausted when the agent did not stop after a cancel", async () => {
+  // The watchdog gave up re-sending because the agent kept working, not because
+  // every retry stalled: the turn fails with that error, without the exhausted ending.
+  const store = createChatStore(
+    {
+      load: () => events<LoadSessionEvent>([{ type: "completed" }]),
+      prompt: async function* () {
+        yield { type: "retrying", retry: 1, maxRetries: 3 } as const;
+        throw new RemoteContractError(
+          {
+            code: "agent_not_stopped",
+            params: {},
+            requestId: "00000000-0000-4000-8000-000000000000",
+          },
+          null,
+        );
+      },
+      respondToPermission: async () => ({}),
+      getOptions: async () => ({ configOptions: null }),
+      setConfig: async () => ({ configOptions: [] }),
+    },
+    {
+      createId: () => "local",
+      now: () => 42,
+      describeError: () => "agent kept working",
+    },
+  );
+
+  await store.getState().loadSession("ora-1");
+  await assert.rejects(
+    store.getState().sendMessage({ oraSessionId: "ora-1", text: "hello" }),
+  );
+
+  const [turn] = store.getState().conversations["ora-1"]!.turns;
+  assert.deepEqual(
+    [turn?.status, turn?.error, turn?.retry],
+    ["failed", "agent kept working", { retry: 1, maxRetries: 3 }],
+  );
+});
+
 test("shows an unsettled tool call as interrupted when the turn was cut short", async () => {
   for (const stopReason of [
     "max_tokens",

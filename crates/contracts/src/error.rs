@@ -404,6 +404,7 @@ pub enum PublicError {
     AgentRuntimeUnavailable(EmptyErrorParams),
     AgentStartFailed(EmptyErrorParams),
     AgentTimedOut(EmptyErrorParams),
+    AgentNotStopped(EmptyErrorParams),
     AgentAuthenticationRequired(EmptyErrorParams),
     AgentModelDiscoveryFailed(EmptyErrorParams),
     SessionBusy(EmptyErrorParams),
@@ -563,6 +564,7 @@ impl PublicError {
             Self::AgentRuntimeUnavailable(_) => "agent_runtime_unavailable",
             Self::AgentStartFailed(_) => "agent_start_failed",
             Self::AgentTimedOut(_) => "agent_timed_out",
+            Self::AgentNotStopped(_) => "agent_not_stopped",
             Self::AgentAuthenticationRequired(_) => "agent_authentication_required",
             Self::AgentModelDiscoveryFailed(_) => "agent_model_discovery_failed",
             Self::SessionBusy(_) => "session_busy",
@@ -813,6 +815,7 @@ mod tests {
             PublicError::AgentRuntimeUnavailable(empty),
             PublicError::AgentStartFailed(empty),
             PublicError::AgentTimedOut(empty),
+            PublicError::AgentNotStopped(empty),
             PublicError::AgentAuthenticationRequired(empty),
             PublicError::AgentModelDiscoveryFailed(empty),
             PublicError::SessionBusy(empty),
@@ -1014,6 +1017,7 @@ mod tests {
                 | PublicError::AgentRuntimeUnavailable(_)
                 | PublicError::AgentStartFailed(_)
                 | PublicError::AgentTimedOut(_)
+                | PublicError::AgentNotStopped(_)
                 | PublicError::AgentAuthenticationRequired(_)
                 | PublicError::AgentModelDiscoveryFailed(_)
                 | PublicError::SessionBusy(_)
@@ -1113,7 +1117,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 135);
+        assert_eq!(samples.len(), 136);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

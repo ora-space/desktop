@@ -180,6 +180,7 @@ pub(crate) fn failure_code(c: &TurnFailureCode) -> &'static str {
         TurnFailureCode::AgentError => "agent_error",
         TurnFailureCode::NoProgress => "no_progress",
         TurnFailureCode::AgentUnavailable => "agent_unavailable",
+        TurnFailureCode::AgentNotStopped => "agent_not_stopped",
         TurnFailureCode::Internal => "internal",
     }
 }
