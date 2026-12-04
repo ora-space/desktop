@@ -19,7 +19,7 @@ use std::time::Duration;
 
 /// Environment variable that hands a Desktop Agent plugin the absolute path to its host-managed
 /// writable data directory.
-pub const PLUGIN_DATA_DIR_ENV: &str = "ORA_PLUGIN_DATA_DIR";
+pub(crate) const PLUGIN_DATA_DIR_ENV: &str = "ORA_PLUGIN_DATA_DIR";
 
 /// Dispatches one plugin process's host requests to whichever handler owns the method's
 /// namespace. `ora-plugin-runtime` launches with exactly one [`HostRequestHandler`] per process,

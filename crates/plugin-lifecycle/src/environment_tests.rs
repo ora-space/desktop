@@ -502,3 +502,124 @@ setInterval(() => {{}}, 1000);
     );
     launched.runtime.stop().await.unwrap();
 }
+
+/// When the data directory path contains a comma, `--allow-write` escapes the comma (`,,`) so
+/// Desktop Agent plugins can still start and write inside `ORA_PLUGIN_DATA_DIR`, while writes to
+/// the pre-comma prefix directory and any outside directory are still denied.
+#[tokio::test]
+async fn real_agent_writes_into_comma_data_dir_and_denies_split_prefix_and_outside() {
+    ora_logging::initialize_test_clock();
+    let root = tempfile::tempdir().unwrap();
+    let comma_data_dir = root.path().join("home,comma/plugins/data/official/fixture");
+    let split_prefix_dir = root.path().join("home");
+    let outside_dir = root.path().join("outside");
+    std::fs::create_dir_all(&comma_data_dir).unwrap();
+    std::fs::create_dir_all(&split_prefix_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let expected_data_dir = ora_utils::path::canonicalize(&comma_data_dir).unwrap();
+    let expected_data_dir_str = expected_data_dir.to_str().unwrap().to_string();
+    let split_prefix_file = ora_utils::path::canonicalize(&split_prefix_dir)
+        .unwrap()
+        .join("prefix-leak.txt");
+    let outside_file = ora_utils::path::canonicalize(&outside_dir)
+        .unwrap()
+        .join("outside-leak.txt");
+
+    let script = root.path().join("comma-agent.js");
+    let source = format!(
+        r#"
+const expectedDir = {expected_dir};
+const splitPrefixFile = {split_prefix_file};
+const outsideFile = {outside_file};
+const actualDir = Deno.env.get("ORA_PLUGIN_DATA_DIR");
+const envMatches = actualDir === expectedDir;
+let insideOk = false;
+try {{
+  Deno.writeTextFileSync(actualDir + "/comma-ok.txt", "ok");
+  insideOk = true;
+}} catch (_) {{}}
+let prefixDenied = false;
+try {{
+  Deno.writeTextFileSync(splitPrefixFile, "nope");
+}} catch (err) {{
+  prefixDenied = err instanceof Deno.errors.NotCapable || err?.name === "NotCapable" || err?.name === "PermissionDenied";
+}}
+let outsideDenied = false;
+try {{
+  Deno.writeTextFileSync(outsideFile, "nope");
+}} catch (err) {{
+  outsideDenied = err instanceof Deno.errors.NotCapable || err?.name === "NotCapable" || err?.name === "PermissionDenied";
+}}
+const methods = [
+  envMatches ? "env_matches" : "env_mismatch:" + String(actualDir),
+  insideOk ? "inside_ok" : "inside_failed",
+  prefixDenied ? "prefix_denied" : "prefix_allowed",
+  outsideDenied ? "outside_denied" : "outside_allowed",
+];
+const payload = new TextEncoder().encode(JSON.stringify({{jsonrpc:"2.0",method:"ora/register",params:{{methods,emits:[]}}}}));
+const frame = new Uint8Array(payload.length + 5);
+new DataView(frame.buffer).setUint32(0, payload.length + 1); frame[4] = 1; frame.set(payload,5);
+Deno.stdout.writeSync(frame);
+setInterval(() => {{}}, 1000);
+"#,
+        expected_dir = serde_json::to_string(&expected_data_dir_str).unwrap(),
+        split_prefix_file = serde_json::to_string(split_prefix_file.to_str().unwrap()).unwrap(),
+        outside_file = serde_json::to_string(outside_file.to_str().unwrap()).unwrap(),
+    );
+    std::fs::write(&script, source).unwrap();
+
+    let launcher = DenoPluginRuntimeLauncher::new(PluginRuntimeTimeouts::default());
+    let launched = launcher
+        .launch(
+            PluginLaunchRequest {
+                plugin_id: ora_domain::PluginId::parse("official/fixture").unwrap(),
+                deno_path: PathBuf::from("deno"),
+                entrypoint: script,
+                package_root: root.path().to_path_buf(),
+                data_dir: comma_data_dir.clone(),
+                permissions: vec![
+                    DenoPermission::AllowRun,
+                    DenoPermission::AllowRead(ReadScope::Everything),
+                    DenoPermission::AllowEnv,
+                    DenoPermission::AllowNet,
+                    DenoPermission::AllowWrite(comma_data_dir.clone()),
+                ],
+                allow_childprocess: true,
+                agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+            },
+            ora_plugin_runtime::PluginLogSetup {
+                root: root.path().join("logs"),
+                directory: root.path().join("logs/official/fixture"),
+                host_session_id: "test".into(),
+                generation: 1,
+                level: tokio::sync::watch::channel(ora_logging::LogLevel::Info).1,
+                redactions: tokio::sync::watch::channel(ora_plugin_runtime::Redactions::default())
+                    .1,
+            },
+        )
+        .await
+        .unwrap();
+
+    pretty_assertions::assert_eq!(
+        launched.runtime.registration().methods,
+        [
+            "env_matches",
+            "inside_ok",
+            "prefix_denied",
+            "outside_denied"
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<std::collections::HashSet<_>>(),
+    );
+    pretty_assertions::assert_eq!(
+        (
+            std::fs::read_to_string(comma_data_dir.join("comma-ok.txt")).unwrap(),
+            split_prefix_file.exists(),
+            outside_file.exists(),
+        ),
+        ("ok".to_string(), false, false),
+    );
+    launched.runtime.stop().await.unwrap();
+}

@@ -42,9 +42,9 @@ pub use ports::{
 };
 pub use redactions::RedactionRegistry;
 pub use registration::validate_registration;
-pub use runtime::{
-    DenoPluginRuntime, DenoPluginRuntimeLauncher, PLUGIN_DATA_DIR_ENV, PluginRuntimeTimeouts,
-};
+#[cfg(test)]
+pub(crate) use runtime::PLUGIN_DATA_DIR_ENV;
+pub use runtime::{DenoPluginRuntime, DenoPluginRuntimeLauncher, PluginRuntimeTimeouts};
 pub use storage::{
     MAX_STORAGE_FILE_BYTES, PluginStorage, STORAGE_LIST_METHOD, STORAGE_READ_METHOD,
     STORAGE_REMOVE_METHOD, STORAGE_WRITE_METHOD, StorageEntry, StorageEntryKind, StorageError,

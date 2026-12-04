@@ -10,7 +10,7 @@
 //! has no process and is never launched.
 
 use ora_plugin_manager::PluginContribution;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -54,17 +54,15 @@ pub enum DenoPermission {
 pub enum PermissionFlagError {
     #[error("permission path `{path}` could not be canonicalized: {reason}")]
     Canonicalize { path: PathBuf, reason: String },
-    #[error("permission path `{0}` contains a comma, which Deno reads as a list separator")]
-    CommaInPath(PathBuf),
 }
 
 impl DenoPermission {
     /// Renders the permission as the exact `--allow-*` flag Deno expects.
     ///
     /// Paths are canonicalized first so the grant matches what Deno resolves at runtime (Deno
-    /// compares canonical paths, and a symlinked data directory would otherwise be denied). A
-    /// comma inside a path is rejected rather than escaped because Deno has no escape syntax:
-    /// it would silently split the grant into two unintended ones.
+    /// compares canonical paths, and a symlinked data directory would otherwise be denied).
+    /// Commas inside a path are escaped by doubling (`,,`), which Deno parses as a literal comma
+    /// within one grant rather than splitting the list into two paths.
     pub fn to_flag(&self) -> Result<OsString, PermissionFlagError> {
         match self {
             Self::AllowRead(ReadScope::Everything) => Ok(OsString::from("--allow-read")),
@@ -77,20 +75,49 @@ impl DenoPermission {
     }
 }
 
-/// Builds `<flag>=<canonical path>` after validating the path is representable as one grant.
+/// Builds `<flag>=<canonical path>` with commas escaped so Deno keeps the path as one grant.
 fn scoped_flag(flag: &str, path: &Path) -> Result<OsString, PermissionFlagError> {
     let canonical =
         std::fs::canonicalize(path).map_err(|error| PermissionFlagError::Canonicalize {
             path: path.to_path_buf(),
             reason: error.to_string(),
         })?;
-    if canonical.as_os_str().as_encoded_bytes().contains(&b',') {
-        return Err(PermissionFlagError::CommaInPath(canonical));
-    }
     let mut rendered = OsString::from(flag);
     rendered.push("=");
-    rendered.push(canonical);
+    rendered.push(escape_deno_commas(canonical.as_os_str()));
     Ok(rendered)
+}
+
+/// Escapes literal commas in a path by doubling them (`,,`), matching Deno's CLI permission
+/// list parser without losing non-UTF-8 platform path encodings.
+fn escape_deno_commas(value: &OsStr) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let bytes = value.as_bytes();
+        let mut escaped = Vec::with_capacity(bytes.len());
+        for &byte in bytes {
+            escaped.push(byte);
+            if byte == b',' {
+                escaped.push(b',');
+            }
+        }
+        OsString::from_vec(escaped)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let mut escaped = Vec::new();
+        for unit in value.encode_wide() {
+            escaped.push(unit);
+            if unit == u16::from(b',') {
+                escaped.push(u16::from(b','));
+            }
+        }
+        OsString::from_wide(&escaped)
+    }
 }
 
 /// Returns the permission set granted to every plugin of the contribution's kind.
@@ -300,17 +327,22 @@ mod tests {
         );
     }
 
-    /// A comma in a granted path would be read as two grants, so it refuses to render.
+    /// Commas inside a granted path are doubled so Deno parses the directory as one grant rather
+    /// than splitting on the comma.
     #[test]
-    fn rejects_paths_containing_a_comma() {
+    fn escapes_commas_in_scoped_paths() {
         let temp_dir = TempDir::new().expect("create data directory");
         let data_dir = temp_dir.path().join("a,b");
         std::fs::create_dir_all(&data_dir).expect("create comma directory");
         let canonical = std::fs::canonicalize(&data_dir).expect("canonicalize comma directory");
+        let expected_path = canonical
+            .to_str()
+            .expect("utf-8 temp path")
+            .replace(',', ",,");
 
         assert_eq!(
             DenoPermission::AllowWrite(data_dir).to_flag(),
-            Err(PermissionFlagError::CommaInPath(canonical)),
+            Ok(OsString::from(format!("--allow-write={expected_path}"))),
         );
     }
 

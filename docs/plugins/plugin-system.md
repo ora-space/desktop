@@ -93,10 +93,17 @@ have no process and stay `stopped`. All plugins start stopped when the lifecycle
 ### Launch
 
 The lifecycle creates `data/<namespace>/<name>/` (with `downloads/`), derives Deno permissions from
-the kind, and starts `main.js` with the package root as cwd. No environment variable is injected; a
-plugin learns no host path. After the handshake the registration is validated against the kind:
-workbench plugins may expose methods but cannot declare emitted notifications, and agent contracts
-are verified by the agent runtime.
+the kind and host policy (`AgentDataDirAccess`), and starts `main.js` with the package root as cwd.
+Non-agent plugins (such as workbench) receive no Deno permissions, no injected environment
+variables, and no host paths, and any inherited `ORA_PLUGIN_DATA_DIR` is stripped before launch. On
+Desktop (`AgentDataDirAccess::AllowWrite`), agent plugins additionally receive
+`--allow-write=<canonical-data-dir>` (scoped solely to their own data directory) and
+`ORA_PLUGIN_DATA_DIR` pointing to that same canonical directory (without a Windows `\\?\` prefix),
+overriding any inherited or provider-supplied value. On hosts that disable direct data-directory
+access such as Node (`AgentDataDirAccess::Disabled`), agent plugins receive neither `--allow-write`
+nor `ORA_PLUGIN_DATA_DIR` (inherited and provider-supplied values are excluded). After the handshake
+the registration is validated against the kind: workbench plugins may expose methods but cannot
+declare emitted notifications, and agent contracts are verified by the agent runtime.
 
 ## Protocol and SDK
 
