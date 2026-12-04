@@ -23,6 +23,7 @@ fn notification(method: &str, params: serde_json::Value) -> InboundNotification 
 /// Builds a registration that satisfies the whole agent contract.
 fn complete_registration() -> PluginRegistration {
     PluginRegistration {
+        session_mark_env: Default::default(),
         methods: HashSet::from([
             "agent/start".to_string(),
             "agent/stop".to_string(),

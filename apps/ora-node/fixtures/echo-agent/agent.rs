@@ -82,6 +82,7 @@ pub(super) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = stdin();
     let mut output = stdout();
     let registration = PluginRegistrationParams {
+        session_mark_env: None,
         methods: vec![
             AGENT_START_METHOD.to_string(),
             AGENT_STOP_METHOD.to_string(),

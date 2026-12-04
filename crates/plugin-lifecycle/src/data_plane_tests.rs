@@ -502,6 +502,7 @@ async fn workbench_plugin_declaring_emits_fails_after_launch() {
     let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
     write_workbench_plugin_package(temp_dir.path(), "ora.example");
     let (launcher, log, _senders) = ScriptedLauncher::new(PluginRegistration {
+        session_mark_env: Default::default(),
         methods: HashSet::from(["counter/get".to_string()]),
         emits: HashSet::from(["counter/tick".to_string()]),
     });
@@ -536,6 +537,7 @@ async fn workbench_plugin_runs_and_lease_reports_registered_methods() {
     let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
     write_workbench_plugin_package(temp_dir.path(), "ora.example");
     let (launcher, _log, _senders) = ScriptedLauncher::new(PluginRegistration {
+        session_mark_env: Default::default(),
         methods: HashSet::from(["counter/get".to_string(), "internal/reset".to_string()]),
         emits: HashSet::new(),
     });

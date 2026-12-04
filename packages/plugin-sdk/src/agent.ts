@@ -100,6 +100,15 @@ export interface AgentDefinition {
   ): AgentDiscovery | Promise<AgentDiscovery>;
   /** Receives one ACP frame the host is forwarding to the agent. */
   onAcp(frame: JsonValue): void | Promise<void>;
+  /**
+   * The environment variable the agent CLI sets on every command it starts to that command's ACP
+   * `sessionId`, such as `OPENCODE_SESSION_ID`.
+   *
+   * When declared, Ora ends the background processes a session started (`cmd &`, `nohup`,
+   * `setsid`, dev servers and watchers alike) when that session ends; without it they are ended
+   * only when this plugin process stops.
+   */
+  sessionMarkEnv?: string;
 }
 
 /**
@@ -115,6 +124,9 @@ export function defineAgent(definition: AgentDefinition): Plugin {
   const send: AcpSender = (frame) => plugin.notify(AGENT_METHODS.acp, frame);
 
   plugin.declareEmit(AGENT_METHODS.acp);
+  if (definition.sessionMarkEnv !== undefined) {
+    plugin.declareSessionMarkEnv(definition.sessionMarkEnv);
+  }
   plugin.registerMethod(AGENT_METHODS.start, async (input) => {
     const context = parseStartContext(input);
     const applied = await definition.start(context, send);

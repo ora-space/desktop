@@ -90,6 +90,7 @@ async fn accepts_initial_registration() {
     assert_eq!(
         inner.registration.read().await.clone(),
         PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::from(["example.tick".to_string()]),
         }
@@ -116,6 +117,7 @@ async fn defaults_missing_emits_to_an_empty_whitelist() {
     assert_eq!(
         inner.registration.read().await.clone(),
         PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::new(),
         }
@@ -393,6 +395,7 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
     let inner = Arc::new(RuntimeInner {
         plugin_id: "example".to_string(),
         registration: RwLock::new(PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::new(),
         }),
@@ -437,6 +440,7 @@ fn callable_runtime(call_timeout: Duration) -> (PluginRuntime, mpsc::Receiver<se
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let inner = Arc::new(RuntimeInner {
         registration: RwLock::new(PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::new(),
         }),

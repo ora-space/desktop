@@ -6,4 +6,10 @@
 export type PluginRegistrationParams = {
   methods: Array<string>;
   emits: Array<string>;
+  /**
+   * The environment variable an agent sets on every command it starts to that command's
+   * provider session id (ACP `sessionId`), so the host can end a session's background processes
+   * when the session ends. Only agent plugins use it.
+   */
+  sessionMarkEnv?: string;
 };
