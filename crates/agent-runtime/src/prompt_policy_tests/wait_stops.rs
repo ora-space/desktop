@@ -408,6 +408,79 @@ fn a_stop_while_the_resend_is_prepared_leaves_no_retry_behind() {
     });
 }
 
+/// An overflow in the grace, before the Agent answers the cancel, also closes the route's events.
+/// It is still Ora's overflow, not a lost Agent: the turn fails as `internal`, never as
+/// `agent_unavailable`, and nothing is re-sent.
+#[test]
+fn an_event_queue_overflow_in_the_grace_fails_as_internal() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut stream = stalled_in(&mut fixture, WaitPhase::Grace).await;
+        let routes = fixture.supervisor.routes.clone();
+        for _ in 0..=crate::CONTRACT_QUEUE_CAPACITY {
+            let _ = routes.route_event(crate::routing::SessionEvent::update(
+                SessionNotification::new(
+                    SESSION,
+                    SessionUpdate::AgentMessageChunk(ContentChunk::new("late".into())),
+                ),
+            ));
+        }
+        let error = loop {
+            match stream.recv().await.expect("the prompt ends") {
+                Err(error) => break error,
+                Ok(PromptSessionEvent::Retrying { .. }) => panic!("an overflow is never retried"),
+                Ok(_) => {}
+            }
+        };
+        assert_eq!(
+            error.public_error(),
+            &PublicError::InternalError(EmptyErrorParams {})
+        );
+        assert_eq!(
+            recorded_turn_end(&fixture)
+                .and_then(|(_, failure)| failure)
+                .map(|f| f.code),
+            Some(TurnFailureCode::Internal)
+        );
+        assert!(
+            !frames_since_the_cancel(&mut fixture).contains(&json!("session/prompt")),
+            "nothing is re-sent"
+        );
+        fixture.shutdown().await;
+    });
+}
+
+/// A route lost in the grace, before the Agent answers the cancel, is the Agent's absence: the
+/// turn fails as `agent_unavailable` and the chat is told `agent_runtime_unavailable`, as for a
+/// loss while streaming, not `agent_timed_out`, which it reads as an exhausted retry schedule.
+#[test]
+fn a_route_lost_in_the_grace_reports_the_runtime_unavailable() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut stream = stalled_in(&mut fixture, WaitPhase::Grace).await;
+        fixture.supervisor.routes.fail_generation(
+            1,
+            super::runtime_unavailable_because("fake provider disconnected"),
+        );
+        let error = loop {
+            match stream.recv().await.expect("the prompt ends") {
+                Err(error) => break error,
+                Ok(PromptSessionEvent::Retrying { .. }) => panic!("a lost Agent is never retried"),
+                Ok(_) => {}
+            }
+        };
+        assert_eq!(
+            error.public_error(),
+            &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
+        );
+        assert_eq!(
+            error.turn_failure().map(|failure| failure.code.clone()),
+            Some(TurnFailureCode::AgentUnavailable)
+        );
+        fixture.shutdown().await;
+    });
+}
+
 /// The wait judges frames by what the cancelled attempt reported while its cancel drained: a
 /// delegation that returned during the grace is no longer open, so its later child frames are
 /// background output and the prompt is still re-sent.

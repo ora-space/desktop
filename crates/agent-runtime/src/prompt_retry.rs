@@ -3,7 +3,7 @@ use super::events::{drain_queued_prompt_events, settle_cancelled_prompt};
 use super::limits::{CANCELLATION_GRACE, RESEND_SETTLE_WAIT};
 use super::prompt_liveness::PromptLiveness;
 use super::resend_settle::{ResendSettle, await_resend_settle};
-use super::routing::SessionChannel;
+use super::routing::{SessionChannel, SessionControl};
 use super::support::map_prompt_error;
 use super::turn_cancel::CancelAnswer;
 use super::{agent_not_stopped, agent_timed_out};
@@ -249,6 +249,18 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         None
     };
     let Some(retry) = retry else {
+        // The route drops its event sender on an overflow as well as on a lost connection, so its
+        // terminal control decides which one closed the channel before anything is attributed to
+        // the Agent. An overflow fails as Ora's own, which also answers what is still queued.
+        let lost = if matches!(settled, Ok(None)) {
+            match channel.controls.try_recv() {
+                Ok(SessionControl::QueueOverflow) => return StalledPrompt::Overflowed,
+                Ok(SessionControl::ConnectionLost(error)) => Some(error),
+                Err(_) => Some(super::support::runtime_unavailable()),
+            }
+        } else {
+            None
+        };
         let answered = matches!(
             settled,
             Ok(Some(Ok(_))) | Ok(Some(Err(ora_acp::AcpError::RequestFailed(_))))
@@ -261,9 +273,8 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         // `agent_unavailable` on the record and the error alike, as when the route is lost while
         // streaming or in the resend wait. Otherwise the watchdog gave up on a stalled turn:
         // `no_progress`.
-        let failure = if matches!(settled, Ok(None)) {
-            super::support::runtime_unavailable()
-                .with_turn_failure(crate::turn_failure::agent_unavailable_failure())
+        let failure = if let Some(error) = lost {
+            error.with_turn_failure(crate::turn_failure::agent_unavailable_failure())
         } else {
             agent_timed_out("agent prompt made no progress")
                 .with_turn_failure(no_progress_from_settled(snapshot.attempt, &settled))
