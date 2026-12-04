@@ -117,9 +117,12 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             let merged = turn_cancel.deadline();
             let deadline = merged.unwrap_or(watchdog_deadline);
             let listening = merged.is_none() && stop.is_none();
+            // Biased so a turn cancel is seen before anything it queued: Node sets `turn_cancel`
+            // and then queues `CancelActivePrompt`, and the turn cancel must own the stop (its
+            // deadline and `cancel_applied`). A stop is read before the fence or the deadline,
+            // so the user's stop wins a tie with them.
             tokio::select! {
-                settled = &mut settle => break Ok(settled),
-                () = tokio::time::sleep_until(deadline) => break Err(()),
+                biased;
                 () = turn_cancel.requested(), if listening => {}
                 command = commands.recv_new(), if listening => {
                     stop = WaitStop::from_command(command, operation_id, &mut commands);
@@ -129,6 +132,8 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
                         break Err(());
                     }
                 }
+                settled = &mut settle => break Ok(settled),
+                () = tokio::time::sleep_until(deadline) => break Err(()),
             }
         }
     };
