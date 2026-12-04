@@ -345,7 +345,14 @@ kept working on that attempt, so nothing is re-sent: the turn fails with `agent_
 (`failure` carries the prompt writes so far and the answer `cancelled`) and the Session is isolated,
 so the next send re-attaches through `session/load` or a handoff instead of meeting late frames on
 the old channel. Frames of a delegation that already returned and session notifications do not
-count, and a turn cancel during the wait still wins. Otherwise the same user prompt is re-sent on
+count. A stop during the grace or the wait wins over the re-send and ends the turn as that stop:
+a turn cancel, the chat's stop, `cancelSessionPrompt`, a session stop or the host dropping its
+command handle; a session stop answers at once without waiting for the Agent's answer. Other
+commands read there are kept and served once the prompt loop reads its queue again. An event queue
+overflow during the wait fails the turn as `internal` (the attempt is cancelled and the Session
+isolated), since the overflow may have dropped a blocking frame, and a connection lost during the
+wait fails it as `agent_unavailable`; neither emits `retrying` or records `promptRetried`.
+Otherwise the same user prompt is re-sent on
 the same provider session, preceded by a `retrying { retry, maxRetries }` marker on the owning
 stream, and the next window starts when the re-send is written. That response fence is required
 because ACP updates carry no request id. A missing fence, another stop reason or an exhausted
