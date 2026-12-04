@@ -182,3 +182,65 @@ async fn a_host_child_of_a_marked_generation_carries_only_the_host_value() {
     pretty_assertions::assert_eq!(std::fs::read_to_string(receipt).unwrap(), expected);
     host.kill_all().await.expect("host children stopped");
 }
+
+/// A session reclaim ends the processes that carry both this generation's token and this provider
+/// session's id, and leaves another session's, another generation's and an unmarked one running;
+/// an id that cannot be a whole token reclaims nothing.
+///
+/// Evidence for specs/test-cases/node/agent-runtime/agent-background-process-reclaim.md
+/// "A Session Stop Reclaims Only Its Own Session's Background Processes".
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_session_reclaim_ends_only_its_own_session_on_its_own_generation() {
+    use crate::{SessionProcesses, reclaim_session_processes, session_process_clock};
+    const SESSION_ENV: &str = "ORA_LIFECYCLE_TEST_SESSION";
+    let token = format!("session-reclaim-{}", std::process::id());
+    let started = session_process_clock().unwrap();
+    let spawn = |generation: &str, session: Option<&str>| {
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("60").env(PLUGIN_PROCESS_ENV, generation);
+        if let Some(session) = session {
+            command.env(SESSION_ENV, session);
+        }
+        command.spawn().unwrap()
+    };
+    let mut children = [
+        spawn(&token, Some("ses_a")),
+        spawn(&format!("outer:{token}"), Some("ses_a")),
+        spawn(&token, Some("ses_b")),
+        spawn("another-generation", Some("ses_a")),
+        spawn(&token, None),
+    ];
+    let processes = |provider_session_id| SessionProcesses {
+        plugin_id: "official/fixture",
+        generation_mark: &token,
+        session_mark_env: SESSION_ENV,
+        provider_session_id,
+        registration_started: started,
+    };
+    reclaim_session_processes(processes("ses:invalid")).await;
+    let untouched = children
+        .iter_mut()
+        .all(|child| child.try_wait().unwrap().is_none());
+    reclaim_session_processes(processes("ses_a")).await;
+    let began = std::time::Instant::now();
+    while children[..2]
+        .iter_mut()
+        .any(|child| child.try_wait().unwrap().is_none())
+    {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "own session survived"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let survivors: Vec<bool> = children[2..]
+        .iter_mut()
+        .map(|child| child.try_wait().unwrap().is_none())
+        .collect();
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    pretty_assertions::assert_eq!((untouched, survivors), (true, vec![true, true, true]));
+}

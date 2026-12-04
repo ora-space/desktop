@@ -102,6 +102,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         &mut self,
         model: Option<&str>,
     ) -> Result<Vec<SessionUpdate>, RuntimeError> {
+        // Whatever path dropped the previous channel within this same command, its registration's
+        // reclaim finishes before this one starts.
+        self.settle_reclaims().await;
         let mut attempted = None;
         let result = self
             .attach_provider_session_for(model, &mut attempted)
@@ -206,6 +209,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             }
             false => {
                 self.load_restoration = LoadRestoration::NotRestored;
+                // The failed restore's registration ended with its channel; its processes are
+                // reclaimed before the replacement's `session/new` starts a new registration.
+                self.settle_reclaims().await;
                 self.rebuild_provider_session(model).await
             }
         }
@@ -232,6 +238,18 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         self.connections
             .redactions()
             .register(&plugin_id, redactable);
+        // The registration starts before its `session/load` is sent; from here on, dropping the
+        // channel on any failure below ends it and reclaims what it started.
+        let start = self.connections.registration_start();
+        self.connections
+            .arm_registration_end(
+                &mut channel,
+                start,
+                &plugin_id,
+                &self.session.id,
+                &agent_session_id,
+            )
+            .await;
         let mut servers = snapshot.servers().to_vec();
         servers.extend(host_servers);
         let skill_entries = match self.skill_catalog.skill_catalog(&self.session.workspace_id) {

@@ -56,6 +56,50 @@ pub(crate) fn inherited_value() -> Option<OsString> {
     std::env::var_os(PLUGIN_PROCESS_ENV)
 }
 
+/// Reads the clock process start times are measured in, where this host can reclaim processes
+/// by their marks (Linux); `None` elsewhere, which leaves session-level reclaim off.
+pub fn session_process_clock() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        match ora_utils::process::linux_boot_ticks() {
+            Ok(ticks) => Some(ticks),
+            Err(error) => {
+                ora_logging::ora_warn!(
+                    error = %error,
+                    "process clock unreadable; session processes will not be reclaimed"
+                );
+                None
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// One provider session registration's processes: they carry the generation's token in
+/// `ORA_PLUGIN_PROCESS` and the provider session id in the agent's declared variable.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionProcesses<'a> {
+    pub plugin_id: &'a str,
+    pub generation_mark: &'a str,
+    pub session_mark_env: &'a str,
+    pub provider_session_id: &'a str,
+    /// [`session_process_clock`] read just before the registration's attach request.
+    pub registration_started: u64,
+}
+
+/// Ends what one provider session registration left running: processes of this host's user that
+/// carry both marks and started after the registration did, with what they started. Bounded by a
+/// five-second budget, time queued behind other reclaims included; every problem is only logged.
+pub async fn reclaim_session_processes(processes: SessionProcesses<'_>) {
+    #[cfg(target_os = "linux")]
+    reclaim::session(processes).await;
+    #[cfg(not(target_os = "linux"))]
+    let _ = processes;
+}
+
 /// Ends, on Linux, the processes of one generation that outlived its process-tree termination.
 #[cfg(target_os = "linux")]
 pub(crate) mod reclaim {
@@ -126,6 +170,59 @@ pub(crate) mod reclaim {
                 None => {
                     ora_warn!(plugin_id = %plugin_id, "plugin generation reclaim could not run");
                 }
+            }
+        }
+    }
+
+    /// Ends one session registration's processes (see [`super::reclaim_session_processes`]).
+    pub(super) async fn session(processes: super::SessionProcesses<'_>) {
+        let super::SessionProcesses {
+            plugin_id,
+            generation_mark,
+            session_mark_env,
+            provider_session_id,
+            registration_started,
+        } = processes;
+        // A provider session id that is empty or holds `:` or NUL cannot be a whole token, so
+        // nothing could be matched safely by it.
+        let scope = EnvironmentMark::new(PLUGIN_PROCESS_ENV, generation_mark).and_then(|mark| {
+            Ok(MarkScope::new(mark, registration_started, current_user())
+                .requiring(EnvironmentMark::new(session_mark_env, provider_session_id)?)
+                .scope_user_only())
+        });
+        let scope = match scope {
+            Ok(scope) => scope,
+            Err(error) => {
+                ora_warn!(
+                    plugin_id = %plugin_id,
+                    error = %error,
+                    "session processes cannot be reclaimed by their marks"
+                );
+                return;
+            }
+        };
+        let began = std::time::Instant::now();
+        match ora_process::reclaim_marked(scope, BUDGET).await {
+            Some(report) if ora_process::reclaim_completed(&report) && report.resumed == 0 => {
+                ora_debug!(
+                    plugin_id = %plugin_id,
+                    claimed = report.claimed,
+                    elapsed_ms = began.elapsed().as_millis(),
+                    "session processes reclaimed"
+                );
+            }
+            Some(report) => {
+                ora_warn!(
+                    plugin_id = %plugin_id,
+                    claimed = report.claimed,
+                    resumed = report.resumed,
+                    end = ?report.end,
+                    elapsed_ms = began.elapsed().as_millis(),
+                    "session process reclaim did not finish cleanly"
+                );
+            }
+            None => {
+                ora_warn!(plugin_id = %plugin_id, "session process reclaim could not run");
             }
         }
     }

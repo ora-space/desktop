@@ -16,10 +16,11 @@ use crate::RuntimeError;
 use crate::clock::SystemClock;
 use crate::host::SessionStore;
 use crate::host::{AgentAttach, AgentRuntimeHost};
+use crate::process_reclaim::{PendingReclaims, RegistrationStart, arm_registration_end};
 use agent_client_protocol_schema::v1::{RequestPermissionOutcome, RequestPermissionResponse};
 use ora_acp::{AcpClient, AcpInboundEvent, ReadEvent, ReadOrder};
 use ora_contracts::PublicError;
-use ora_domain::{AgentRef, PluginId, SessionStatus};
+use ora_domain::{AgentRef, PluginId, SessionId, SessionStatus};
 use ora_logging::{ora_error, ora_info, ora_warn};
 use ora_plugin_lifecycle::RedactionRegistry;
 use ora_plugin_runtime::{PluginProcessExit, PluginRuntime};
@@ -137,6 +138,8 @@ pub(super) struct ConnectionSupervisors<H: AgentRuntimeHost> {
     store: H::Store,
     home_directory: PathBuf,
     clock: SystemClock,
+    /// Reclaims of ended registrations, waited for by their session's actor.
+    pending_reclaims: Arc<PendingReclaims>,
 }
 
 impl<H: AgentRuntimeHost> Clone for ConnectionSupervisors<H> {
@@ -149,6 +152,7 @@ impl<H: AgentRuntimeHost> Clone for ConnectionSupervisors<H> {
             store: self.store.clone(),
             home_directory: self.home_directory.clone(),
             clock: self.clock,
+            pending_reclaims: Arc::clone(&self.pending_reclaims),
         }
     }
 }
@@ -175,6 +179,7 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
             store,
             home_directory,
             clock,
+            pending_reclaims: Arc::default(),
         };
         supervisors.sync_plugin_agents();
         supervisors
@@ -314,6 +319,37 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
     }
 
     /// Shared redaction registry delivery sites register into before handing values to a plugin.
+    /// Reads where a registration attached from now on starts, for the session-level reclaim.
+    pub(super) fn registration_start(&self) -> RegistrationStart {
+        RegistrationStart::now(self.plugin_host.as_ref())
+    }
+
+    /// Arms `channel` so that dropping it reclaims what its registration started.
+    pub(super) async fn arm_registration_end(
+        &self,
+        channel: &mut SessionChannel,
+        start: RegistrationStart,
+        plugin_id: &PluginId,
+        session: &SessionId,
+        provider_session_id: &str,
+    ) {
+        arm_registration_end(
+            &self.plugin_host,
+            &self.pending_reclaims,
+            channel,
+            start,
+            plugin_id,
+            session,
+            provider_session_id,
+        )
+        .await;
+    }
+
+    /// Waits for the reclaims that ended registrations of `session` started.
+    pub(super) async fn settle_reclaims(&self, session: &SessionId) {
+        self.pending_reclaims.settle(session).await;
+    }
+
     pub(super) fn redactions(&self) -> RedactionRegistry {
         self.redactions.clone()
     }
@@ -493,6 +529,7 @@ impl ConnectionSupervisor {
             controls,
             _trace_registration: trace_registration,
             _registration: registration,
+            registration_end: Default::default(),
         })
     }
 }

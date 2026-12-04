@@ -6,7 +6,8 @@
 //! rather than the fake's.
 
 use crate::host::{
-    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, RuntimeEvents, WorkspaceDirectory,
+    AgentAttach, AgentPluginAttachment, AgentRuntimeHost, RuntimeEvents, SessionProcessScope,
+    WorkspaceDirectory,
 };
 use crate::{
     AgentRuntimeManager, AgentRuntimeSetup, MemorySessionStore, NoSessionMcp, NoSkillCatalog,
@@ -40,6 +41,10 @@ impl AgentRuntimeHost for TestHost {
 #[derive(Default)]
 pub(crate) struct InstalledAgents {
     plugins: Mutex<Vec<PluginId>>,
+    /// Counts registration starts, so each one reads a distinct, predictable tick.
+    clock: std::sync::atomic::AtomicU64,
+    /// Every session-level reclaim asked of the host, in order.
+    reclaims: Mutex<Vec<SessionProcessScope>>,
 }
 
 impl InstalledAgents {
@@ -47,7 +52,16 @@ impl InstalledAgents {
     pub(crate) fn new(plugins: Vec<PluginId>) -> Self {
         Self {
             plugins: Mutex::new(plugins),
+            ..Self::default()
         }
+    }
+
+    /// The session-level reclaims asked of the host so far.
+    pub(crate) fn reclaims(&self) -> Vec<SessionProcessScope> {
+        self.reclaims
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Adds one agent package, as an install while the host is running would.
@@ -90,6 +104,26 @@ impl AgentAttach for InstalledAgents {
 
     async fn stop_plugin(&self, _plugin_id: &PluginId) -> Result<(), NeverFails> {
         Ok(())
+    }
+
+    /// Reclaim stays off for a plugin runtime that carries no generation mark, so only the tests
+    /// that give theirs one see reclaims.
+    fn session_process_clock(&self) -> Option<u64> {
+        Some(
+            self.clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    fn reclaim_session_processes(
+        &self,
+        scope: SessionProcessScope,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        self.reclaims
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(scope);
+        async {}
     }
 }
 

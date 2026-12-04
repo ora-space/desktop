@@ -6,6 +6,8 @@ mod discovery_tests;
 mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
 mod plugin_replacement_tests;
+#[path = "prompt_policy_tests/process_reclaim.rs"]
+mod process_reclaim;
 #[path = "prompt_policy_tests/restore_replay.rs"]
 mod restore_replay;
 #[path = "skill_catalog_runtime_tests.rs"]
@@ -443,7 +445,7 @@ async fn fake_agent(
     frames: mpsc::UnboundedSender<Value>,
     exited: watch::Sender<bool>,
 ) {
-    let registration = json!({"jsonrpc":"2.0","method":"ora/register","params":{"methods":[],"emits":["agent/acp"]}});
+    let registration = json!({"jsonrpc":"2.0","method":"ora/register","params":{"methods":[],"emits":["agent/acp"],"sessionMarkEnv":"TEST_SESSION_ID"}});
     write_message(&mut writer, &registration).await.unwrap();
     let (requests, mut received) = mpsc::unbounded_channel();
     // Framing stays owned by this reader while the agent processes commands; a control input

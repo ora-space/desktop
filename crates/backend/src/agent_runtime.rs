@@ -23,8 +23,8 @@ use crate::skill_revision::SkillRevision;
 use crate::task::resolve_workspace_cwd;
 use ora_agent_runtime::{
     AgentAttach, AgentPluginAttachment, AgentRuntimeHost, AgentSessionMcpCapabilities,
-    RuntimeError, RuntimeEvents, SessionMcpRevision, SessionMcpSnapshot, SessionSetup,
-    SessionStore, WorkspaceDirectory,
+    RuntimeError, RuntimeEvents, SessionMcpRevision, SessionMcpSnapshot, SessionProcessScope,
+    SessionSetup, SessionStore, WorkspaceDirectory,
 };
 use ora_application::{RepositoryError, SessionRepository};
 use ora_contracts::{
@@ -275,6 +275,23 @@ impl AgentAttach for PluginApi {
         })
         .await
         .map(|_stopped| ())
+    }
+
+    /// Desktop reclaims a session's background processes where it can read them (Linux).
+    fn session_process_clock(&self) -> Option<u64> {
+        ora_plugin_lifecycle::session_process_clock()
+    }
+
+    async fn reclaim_session_processes(&self, scope: SessionProcessScope) {
+        let plugin_id = scope.plugin_id.canonical();
+        ora_plugin_lifecycle::reclaim_session_processes(ora_plugin_lifecycle::SessionProcesses {
+            plugin_id: &plugin_id,
+            generation_mark: &scope.generation_mark,
+            session_mark_env: &scope.session_mark_env,
+            provider_session_id: &scope.provider_session_id,
+            registration_started: scope.registration_started,
+        })
+        .await;
     }
 }
 

@@ -43,7 +43,10 @@ pub use ports::{
     PluginNotificationSink, PluginRuntime, PluginRuntimeExit, PluginRuntimeFailure,
     PluginRuntimeLauncher, PluginStatusPublisher,
 };
-pub use process_mark::{AgentProcessReclaim, PLUGIN_PROCESS_ENV};
+pub use process_mark::{
+    AgentProcessReclaim, PLUGIN_PROCESS_ENV, SessionProcesses, reclaim_session_processes,
+    session_process_clock,
+};
 pub use redactions::RedactionRegistry;
 pub use registration::validate_registration;
 #[cfg(test)]

@@ -380,6 +380,8 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
     } else {
         Vec::new()
     };
+    // Read before `session/new` is sent: every process this registration starts is later.
+    let registration_start = connections.registration_start();
     let (response, answered) = await_session_new(
         &connection.client,
         cwd,
@@ -412,6 +414,15 @@ pub(super) async fn create_provider_session<H: AgentRuntimeHost>(
         ora_session_id.as_ref(),
         options_answered,
     )?;
+    connections
+        .arm_registration_end(
+            &mut channel,
+            registration_start,
+            &plugin_id,
+            ora_session_id,
+            &agent_session_id,
+        )
+        .await;
     // Collected on the channel the actor inherits, so the non-command setup updates the agent sent
     // alongside them stay queued on it instead of being discarded with a throwaway registration.
     let mut config_options = response.config_options.unwrap_or_default();

@@ -57,6 +57,8 @@ pub(super) struct SessionChannel {
     pub controls: mpsc::UnboundedReceiver<SessionControl>,
     pub(super) _trace_registration: SessionTraceRegistration,
     pub(super) _registration: RouteRegistration,
+    /// Reclaims what this registration started once the channel is dropped, when armed.
+    pub(crate) registration_end: crate::process_reclaim::RegistrationEnd,
 }
 
 impl SessionChannel {
