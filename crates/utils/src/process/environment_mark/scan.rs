@@ -9,7 +9,7 @@
 use super::super::linux_process::{
     LinuxProcessStat, linux_process, linux_process_snapshot, read_pinned,
 };
-use super::{ClaimedProcess, EnvironmentMark, MarkScan, Reach};
+use super::{ClaimedProcess, MarkScan, MarkScope, Owners, Reach};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
@@ -42,12 +42,7 @@ pub(super) struct Candidate {
 ///
 /// Failing to enumerate procfs, running out of descriptors, or any read failure other than the
 /// process having exited is an error, never an empty scan.
-pub(super) fn scan(
-    mark: &EnvironmentMark,
-    since_ticks: u64,
-    uid: u32,
-    reach: Reach,
-) -> io::Result<MarkScan> {
+pub(super) fn scan(scope: &MarkScope) -> io::Result<MarkScan> {
     // SAFETY: geteuid only reads this process's credentials.
     let scanner = unsafe { libc::geteuid() };
     let own = std::process::id();
@@ -55,22 +50,31 @@ pub(super) fn scan(
     for observation in linux_process_snapshot()? {
         // Each observation owns its directory descriptor, released at the end of this iteration.
         let process = observation?;
-        if process.pid == own || process.start_ticks < since_ticks {
+        if process.pid == own || process.start_ticks < scope.since_ticks {
             continue;
         }
-        if let Some(candidate) = observe(mark, &process, scanner)? {
+        if let Some(candidate) = observe(scope, &process, scanner)? {
             candidates.push(candidate);
         }
     }
-    let (claimed, undecided) = classify(candidates, uid, scanner, reach, |pid, start_ticks| {
-        linux_process(pid).is_ok_and(|current| current.start_ticks == start_ticks)
-    });
+    let (claimed, undecided) = classify(
+        candidates,
+        Owner {
+            uid: scope.uid,
+            owners: scope.owners,
+        },
+        scanner,
+        scope.reach,
+        |pid, start_ticks| {
+            linux_process(pid).is_ok_and(|current| current.start_ticks == start_ticks)
+        },
+    );
     Ok(MarkScan { claimed, undecided })
 }
 
 /// Reads what one process's environment shows; `None` when it turned out to have exited.
 fn observe(
-    mark: &EnvironmentMark,
+    scope: &MarkScope,
     process: &LinuxProcessStat,
     scanner: u32,
 ) -> io::Result<Option<Candidate>> {
@@ -95,7 +99,7 @@ fn observe(
     let environ = if scanner != 0 && owner != scanner {
         Environ::Unreadable
     } else {
-        match read_environ(mark, process, &path)? {
+        match read_environ(scope, process, &path)? {
             Some(environ) => environ,
             None => return Ok(None),
         }
@@ -112,13 +116,13 @@ fn observe(
 
 /// Reads one environment file through the pinned directory; `None` when the process exited.
 fn read_environ(
-    mark: &EnvironmentMark,
+    scope: &MarkScope,
     process: &LinuxProcessStat,
     path: &CStr,
 ) -> io::Result<Option<Environ>> {
     Ok(Some(
         match read_pinned(&process.directory, path, ENVIRON_LIMIT) {
-            Ok((bytes, _)) if mark.is_in(&bytes) => Environ::Marked,
+            Ok((bytes, _)) if scope.marks(&bytes) => Environ::Marked,
             Ok((_, truncated)) if truncated => Environ::Unreadable,
             Ok(_) => Environ::Unmarked,
             Err(error) if gone(&error) => return Ok(None),
@@ -153,6 +157,23 @@ fn live_thread(pid: u32) -> io::Result<Option<u32>> {
     Ok(None)
 }
 
+/// The scope's user and whose processes it may claim.
+#[derive(Clone, Copy)]
+pub(super) struct Owner {
+    pub(super) uid: u32,
+    pub(super) owners: Owners,
+}
+
+impl Owner {
+    /// Whether a candidate may be claimed at all, through its environment or its parent.
+    fn admits(self, candidate: &Candidate) -> bool {
+        match self.owners {
+            Owners::ThroughParents => true,
+            Owners::ScopeUser => candidate.owner == self.uid,
+        }
+    }
+}
+
 /// Claims the marked candidates and, transitively, the children of claimed ones, and counts the
 /// unreadable candidates of the scope's user when the scanner runs as another user. `reach` then
 /// keeps the claimed and undecided processes the scope reports; claiming itself always uses every
@@ -163,7 +184,7 @@ fn live_thread(pid: u32) -> io::Result<Option<u32>> {
 /// pass, a child of that newcomer must not be claimed.
 pub(super) fn classify(
     candidates: Vec<Candidate>,
-    uid: u32,
+    owner: Owner,
     scanner: u32,
     reach: Reach,
     mut same: impl FnMut(u32, u64) -> bool,
@@ -174,7 +195,7 @@ pub(super) fn classify(
         .collect();
     let mut claimed: BTreeSet<u32> = candidates
         .iter()
-        .filter(|candidate| candidate.environ == Environ::Marked)
+        .filter(|candidate| candidate.environ == Environ::Marked && owner.admits(candidate))
         .map(|candidate| candidate.pid)
         .collect();
     let mut verified = BTreeMap::new();
@@ -183,7 +204,10 @@ pub(super) fn classify(
     loop {
         let before = claimed.len();
         for candidate in &candidates {
-            if claimed.contains(&candidate.pid) || !claimed.contains(&candidate.parent) {
+            if claimed.contains(&candidate.pid)
+                || !claimed.contains(&candidate.parent)
+                || !owner.admits(candidate)
+            {
                 continue;
             }
             let parent = candidate.parent;
@@ -227,8 +251,8 @@ pub(super) fn classify(
                 start_ticks: candidate.start_ticks,
             });
         } else if candidate.environ == Environ::Unreadable
-            && candidate.owner == uid
-            && scanner != uid
+            && candidate.owner == owner.uid
+            && scanner != owner.uid
         {
             undecided += 1;
         }
@@ -243,7 +267,7 @@ pub(super) fn gone(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, ClaimedProcess, Environ, Reach, classify};
+    use super::{Candidate, ClaimedProcess, Environ, Owner, Owners, Reach, classify};
     use pretty_assertions::assert_eq;
 
     /// Builds one candidate whose start tick is its PID.
@@ -255,6 +279,14 @@ mod tests {
             start_ticks: u64::from(pid),
             owner,
             environ,
+        }
+    }
+
+    /// The Node semantics: a claimed parent lends its children whatever user they run as.
+    fn through_parents(uid: u32) -> Owner {
+        Owner {
+            uid,
+            owners: Owners::ThroughParents,
         }
     }
 
@@ -281,14 +313,14 @@ mod tests {
         };
         let (same_user, same_user_undecided) = classify(
             candidates(),
-            /*uid*/ 1000,
+            through_parents(1000),
             /*scanner*/ 1000,
             Reach::All,
             |_, _| true,
         );
         let (foreign, foreign_undecided) = classify(
             candidates(),
-            /*uid*/ 1000,
+            through_parents(1000),
             /*scanner*/ 0,
             Reach::All,
             |_, _| true,
@@ -313,7 +345,7 @@ mod tests {
                 candidate(3, 1, 1000, Environ::Marked),
                 candidate(9, 3, 1000, Environ::Unmarked),
             ],
-            /*uid*/ 1000,
+            through_parents(1000),
             /*scanner*/ 1000,
             Reach::All,
             |pid, _| pid != 3,
@@ -357,14 +389,14 @@ mod tests {
         };
         let (claimed, undecided) = classify(
             candidates(),
-            /*uid*/ 1000,
+            through_parents(1000),
             /*scanner*/ 0,
             Reach::NewSessionsSince(10),
             |_, _| true,
         );
         let (all, all_undecided) = classify(
             candidates(),
-            /*uid*/ 1000,
+            through_parents(1000),
             /*scanner*/ 0,
             Reach::All,
             |_, _| true,
@@ -373,5 +405,36 @@ mod tests {
             (pids(claimed), undecided, pids(all), all_undecided),
             (vec![12, 13], 1, vec![2, 4, 10, 11, 12, 13], 3)
         );
+    }
+
+    /// Restricted to the scope's user, a marked process of another user is not claimed, and a
+    /// child that changed user (through `sudo`, say) is neither claimed nor lends the claim to its
+    /// own children; the same-user processes are claimed as before.
+    ///
+    /// Evidence for specs/test-cases/node/agent-runtime/agent-background-process-reclaim.md
+    /// "A Session Stop Reclaims Only Its Own Session's Background Processes".
+    #[test]
+    fn a_scope_user_restriction_stops_the_claim_at_another_user() {
+        let candidates = vec![
+            candidate(3, 1, 1000, Environ::Marked),
+            // A setuid child of the claimed process, and its own child back as the scope user.
+            candidate(4, 3, 0, Environ::Unreadable),
+            candidate(5, 4, 1000, Environ::Unmarked),
+            // A same-user child of the claimed process.
+            candidate(6, 3, 1000, Environ::Unmarked),
+            // A marked process of another user, readable to a root scanner.
+            candidate(7, 1, 2000, Environ::Marked),
+        ];
+        let (claimed, undecided) = classify(
+            candidates,
+            Owner {
+                uid: 1000,
+                owners: Owners::ScopeUser,
+            },
+            /*scanner*/ 1000,
+            Reach::All,
+            |_, _| true,
+        );
+        assert_eq!((pids(claimed), undecided), (vec![3, 6], 0));
     }
 }

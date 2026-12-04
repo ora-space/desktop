@@ -8,7 +8,8 @@ pub use child_identity::LinuxChildIdentity;
 mod environment_mark;
 #[cfg(target_os = "linux")]
 pub use environment_mark::{
-    ClaimedProcess, EnvironmentMark, MarkScan, MarkScope, linux_boot_ticks,
+    ClaimedProcess, EnvironmentMark, MarkScan, MarkScope, ReclaimEnd, ReclaimReport,
+    linux_boot_ticks,
 };
 #[cfg(target_os = "linux")]
 mod linux_process;

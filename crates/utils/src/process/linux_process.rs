@@ -31,6 +31,8 @@ pub enum ProcessSignal {
     Kill,
     /// Freezes the process so it can neither fork nor exit until it is killed or continued.
     Stop,
+    /// Lets a frozen process run again.
+    Continue,
 }
 
 /// A kernel handle keeps signal delivery tied to the original process after PID reuse.
@@ -99,6 +101,7 @@ impl LinuxPidFd {
             ProcessSignal::Terminate => libc::SIGTERM,
             ProcessSignal::Kill => libc::SIGKILL,
             ProcessSignal::Stop => libc::SIGSTOP,
+            ProcessSignal::Continue => libc::SIGCONT,
         };
         // SAFETY: the descriptor is live, and a null siginfo asks the kernel to construct it.
         if unsafe {
