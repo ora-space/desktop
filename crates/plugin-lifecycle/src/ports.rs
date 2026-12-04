@@ -40,6 +40,9 @@ pub struct PluginLaunchRequest {
     /// (Desktop). Non-agent plugins and hosts such as Node keep this disabled. Callers must keep
     /// this consistent with the `AllowWrite` grant derived from `permissions::permissions_for`.
     pub agent_data_dir_access: AgentDataDirAccess,
+    /// The token this generation's processes carry in `ORA_PLUGIN_PROCESS`, for an Agent plugin
+    /// on a host that reclaims them; `None` otherwise.
+    pub generation_mark: Option<String>,
 }
 
 /// Preserves the reason a plugin process could not start or stopped unexpectedly.

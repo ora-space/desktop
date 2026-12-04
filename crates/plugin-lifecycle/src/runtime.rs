@@ -6,6 +6,9 @@ use crate::ports::{
     LaunchedRuntime, PluginCallError, PluginLaunchRequest, PluginRuntime, PluginRuntimeExit,
     PluginRuntimeFailure, PluginRuntimeLauncher,
 };
+#[cfg(target_os = "linux")]
+use crate::process_mark::reclaim::GenerationScope;
+use crate::process_mark::{PLUGIN_PROCESS_ENV, generation_value, inherited_value};
 use crate::storage::PluginStorage;
 use ora_plugin_runtime::{
     HostRequestError, HostRequestHandler, PluginLogSetup, PluginProcessExit, PluginRegistration,
@@ -204,14 +207,35 @@ where
                 })?;
                 environment.insert(PLUGIN_DATA_DIR_ENV.to_string(), data_dir);
             }
+            let plugin_id = request.plugin_id.to_string();
+            let generation_mark = request.generation_mark.clone();
+            // The host's value is set last, over any value the environment provider supplied, so
+            // nothing outside the host can drop or change a generation's mark.
+            let generation_value = generation_mark
+                .as_deref()
+                .map(|token| generation_value(token, inherited_value().as_deref()));
+            if let Some(value) = &generation_value {
+                environment.retain(|key, _| !key.eq_ignore_ascii_case(PLUGIN_PROCESS_ENV));
+                environment.insert(PLUGIN_PROCESS_ENV.to_string(), value.clone());
+            }
             let processes = request.allow_childprocess.then(|| {
-                PluginProcessHost::with_environment_provider(
+                let processes = PluginProcessHost::with_environment_provider(
                     request.plugin_id.to_string(),
                     request.package_root.clone(),
                     spawner.clone(),
                     environment_provider,
-                )
+                );
+                if let Some(value) = &generation_value {
+                    processes.mark_generation(value.clone());
+                }
+                processes
             });
+            // Read before the process starts, so the scope's start precedes every process of
+            // this generation and follows every process an earlier generation left.
+            #[cfg(target_os = "linux")]
+            let generation_scope = generation_mark
+                .as_deref()
+                .and_then(|token| GenerationScope::begin(&plugin_id, token));
             let host_requests = PluginHostRequests {
                 storage: PluginStorage::new(request.data_dir),
                 processes: processes.clone(),
@@ -246,9 +270,17 @@ where
                             }
                         }
                     }
+                    // A generation that never became ready may still have started processes.
+                    #[cfg(target_os = "linux")]
+                    if let Some(scope) = generation_scope {
+                        scope.reclaim(&plugin_id).await;
+                    }
                     return Err(PluginRuntimeFailure::new(error.to_string()));
                 }
             };
+            if let Some(token) = generation_mark {
+                runtime.record_generation_mark(token);
+            }
             // The handler must exist before `launch` is called, so it can only learn how to push
             // notifications back to the plugin once `launch` has returned this handle.
             if let Some(processes) = &processes {
@@ -288,6 +320,14 @@ where
                     .unwrap_or_else(|_| {
                         Err(PluginRuntimeFailure::new("plugin cleanup deadline elapsed"))
                     });
+                    // After the tree termination above, end what left the tree but still carries
+                    // this generation's mark. Its outcome never changes the cleanup result.
+                    #[cfg(target_os = "linux")]
+                    if let Some(scope) = generation_scope {
+                        scope.reclaim(&plugin_id).await;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = &plugin_id;
                     cleanup_tx.send_replace(Some(result));
                 }
             });

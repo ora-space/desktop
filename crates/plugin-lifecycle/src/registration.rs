@@ -74,11 +74,9 @@ pub fn validate_registration(
 mod tests {
     use super::validate_registration;
     use crate::ports::PluginRuntimeFailure;
-    use ora_logging::ora_warn;
     use ora_plugin_manager::{
         InstalledPluginAgent, InstalledWorkbenchDescriptor, PluginContribution,
     };
-    use ora_plugin_protocol::SessionMarkDeclaration;
     use ora_plugin_runtime::PluginRegistration;
     use ora_utils::path::PortableRelativePath;
     use pretty_assertions::assert_eq;

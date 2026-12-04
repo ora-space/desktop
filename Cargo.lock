@@ -4172,6 +4172,7 @@ name = "ora-plugin-lifecycle"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "ora-contracts",
  "ora-domain",
  "ora-logging",

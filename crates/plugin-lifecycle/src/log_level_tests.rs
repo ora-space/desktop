@@ -174,6 +174,7 @@ fn open_capturing(
             data_directory: data_directory.to_path_buf(),
             deno_path: PathBuf::from("deno"),
             agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+            agent_process_reclaim: crate::AgentProcessReclaim::Disabled,
         },
         LogCapturingLauncher { setups: setups_tx },
         NoopStatusPublisher,

@@ -79,6 +79,7 @@ async fn replacement_waits_for_retirement_before_registering_the_successor() -> 
             data_directory: cwd.into(),
             deno_path: shared.config.deno_path.clone(),
             agent_data_dir_access: AgentDataDirAccess::Disabled,
+            agent_process_reclaim: ora_plugin_lifecycle::AgentProcessReclaim::Disabled,
         },
         launcher,
         IgnoredStatus,

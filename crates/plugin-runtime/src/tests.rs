@@ -53,6 +53,7 @@ fn test_inner_with_writer() -> (
         next_request_id: AtomicU64::new(1),
         call_timeout: Duration::from_secs(5),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     };
     (inner, inbound_rx, writer_rx)
 }
@@ -408,6 +409,7 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
         next_request_id: AtomicU64::new(11),
         call_timeout: Duration::from_millis(1),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     });
     let runtime = PluginRuntime {
         inner: Arc::clone(&inner),
@@ -630,6 +632,7 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
         next_request_id: AtomicU64::new(1),
         call_timeout: Duration::from_secs(5),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     });
     let runtime = PluginRuntime {
         inner: Arc::clone(&inner),
@@ -687,6 +690,7 @@ async fn process_exit_is_visible_to_the_connection_owner() {
         next_request_id: AtomicU64::new(1),
         call_timeout: Duration::from_secs(5),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     });
     let (process_exited, _) = watch::channel(false);
     let killed = Arc::new(AtomicBool::new(false));

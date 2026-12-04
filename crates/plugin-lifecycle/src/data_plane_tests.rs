@@ -194,6 +194,7 @@ fn open_lifecycle<Sink: PluginNotificationSink>(
             data_directory: temp_dir.to_path_buf(),
             deno_path: PathBuf::from("deno"),
             agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+            agent_process_reclaim: crate::AgentProcessReclaim::Disabled,
         },
         launcher,
         publisher,

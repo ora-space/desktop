@@ -7,6 +7,9 @@ mod launch;
 mod log_levels;
 mod permissions;
 mod ports;
+mod process_mark;
+#[cfg(test)]
+mod process_mark_tests;
 mod redactions;
 mod registration;
 mod runtime;
@@ -40,6 +43,7 @@ pub use ports::{
     PluginNotificationSink, PluginRuntime, PluginRuntimeExit, PluginRuntimeFailure,
     PluginRuntimeLauncher, PluginStatusPublisher,
 };
+pub use process_mark::{AgentProcessReclaim, PLUGIN_PROCESS_ENV};
 pub use redactions::RedactionRegistry;
 pub use registration::validate_registration;
 #[cfg(test)]
@@ -83,6 +87,9 @@ pub struct PluginLifecycleConfig {
     pub data_directory: PathBuf,
     pub deno_path: PathBuf,
     pub agent_data_dir_access: AgentDataDirAccess,
+    /// Whether Agent plugin generations carry `ORA_PLUGIN_PROCESS` and have their remaining
+    /// processes reclaimed when they end.
+    pub agent_process_reclaim: AgentProcessReclaim,
 }
 
 /// Reports a failure while constructing or operating plugin lifecycle state.
