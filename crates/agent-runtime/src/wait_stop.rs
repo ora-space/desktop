@@ -214,9 +214,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// Fails the running turn because its event queue overflowed: an Ora-side failure, not the
     /// Agent's (D2), so the turn is cancelled and the channel isolated.
+    ///
+    /// The overflow detached the route, so what is still queued is never streamed; permission
+    /// requests among it are still answered `Cancelled`, or the Agent would wait on them forever.
     pub(crate) async fn fail_overflowed_prompt(
         &mut self,
-        channel: SessionChannel,
+        mut channel: SessionChannel,
         stop: PromptStop<'_>,
     ) {
         stop.end_report.record(PromptEndCause::Unknown);
@@ -228,6 +231,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         );
         stop.followers.finish(StopReason::Cancelled);
         self.cancel(stop.client, stop.permissions).await;
+        for _ in 0..channel.events.len() {
+            let Ok(event) = channel.events.try_recv() else {
+                break;
+            };
+            crate::events::settle_idle_event(stop.client, event).await;
+        }
         let _ = stop
             .events
             .try_send(Err(crate::support::session_event_overflow(

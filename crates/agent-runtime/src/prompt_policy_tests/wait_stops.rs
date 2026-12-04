@@ -228,7 +228,8 @@ fn other_commands_read_during_the_watchdog_waits_are_served_afterwards() {
 
 /// An event queue that overflows during the resend wait may have dropped exactly the frame that
 /// should block the re-send, so the turn fails as Ora's overflow: `internal`, with the attempt
-/// cancelled and nothing re-sent.
+/// cancelled and nothing re-sent. A permission request queued before the overflow is still
+/// answered `cancelled`, or the Agent would wait on it forever.
 #[test]
 fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
     run_case(async {
@@ -236,6 +237,18 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
         let mut stream = stalled_in(&mut fixture, WaitPhase::ResendWait).await;
         // Routed without a pause, so the waiting actor cannot read any of it first.
         let routes = fixture.supervisor.routes.clone();
+        routes
+            .route_event(crate::routing::SessionEvent::Permission(
+                ora_acp::PermissionRequest {
+                    request_id: serde_json::from_value(json!("queued")).unwrap(),
+                    request: serde_json::from_value(json!({
+                        "sessionId": SESSION, "toolCall": {"toolCallId": "late"},
+                        "options": [{"optionId": "once", "name": "Once", "kind": "allow_once"}]
+                    }))
+                    .unwrap(),
+                },
+            ))
+            .unwrap();
         for _ in 0..=crate::CONTRACT_QUEUE_CAPACITY {
             let _ = routes.route_event(crate::routing::SessionEvent::update(
                 SessionNotification::new(
@@ -269,8 +282,21 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
                 })
             ))
         );
-        let frames = frames_since_the_cancel(&mut fixture);
-        assert!(!frames.contains(&json!("session/prompt")), "{frames:?}");
+        let mut frames = Vec::new();
+        while let Ok(frame) = fixture.frames.try_recv() {
+            frames.push(frame);
+        }
+        assert!(
+            frames.iter().any(|frame| frame["id"] == "queued"
+                && frame["result"]["outcome"]["outcome"] == "cancelled"),
+            "{frames:?}"
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| frame["method"] == "session/prompt"),
+            "{frames:?}"
+        );
         fixture.shutdown().await;
     });
 }
