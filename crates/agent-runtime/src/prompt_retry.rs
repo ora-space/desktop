@@ -35,6 +35,9 @@ pub(super) enum StalledPrompt {
         stop: WaitStop,
         answer: CancelAnswer,
     },
+    /// The session's event queue overflowed while the watchdog waited: frames of the cancelled
+    /// attempt may be lost, so the turn fails as Ora's own overflow instead of being re-sent.
+    Overflowed,
 }
 
 /// The answer a stop reports when the Agent had already confirmed the cancel.
@@ -200,6 +203,17 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
                     stop,
                     answer: answered_cancel(),
                 };
+            }
+            ResendSettle::Overflowed => return StalledPrompt::Overflowed,
+            // As when the route closes before the Agent answers the cancel: the Agent is gone, the
+            // turn fails as `agent_unavailable`, and nothing is re-sent or recorded as a retry.
+            ResendSettle::Lost => {
+                drain_queued_prompt_events(actor, channel, &client, events, saw_output, followers)
+                    .await;
+                return StalledPrompt::Failed(
+                    agent_timed_out("agent prompt made no progress")
+                        .with_turn_failure(crate::turn_failure::agent_unavailable_failure()),
+                );
             }
             ResendSettle::StillRunning { frames } => {
                 ora_warn!(

@@ -10,7 +10,7 @@ use super::RuntimeActor;
 use super::connection::AgentAcpClient;
 use super::prompt_liveness::PromptLiveness;
 use super::prompt_retry::wait_stop::WaitStop;
-use super::routing::{SessionChannel, SessionEvent};
+use super::routing::{SessionChannel, SessionControl, SessionEvent};
 use crate::AgentRuntimeHost;
 use crate::RuntimeError;
 use crate::actor::actor_prompt::produced_output;
@@ -33,6 +33,11 @@ pub(super) enum ResendSettle {
     StillRunning { frames: SettleFrames },
     /// A stop of the turn arrived during the wait, and the user's stop wins over the re-send.
     Stopped(WaitStop),
+    /// The session's event queue overflowed: frames that would have blocked the re-send may be
+    /// lost, so nothing can be concluded and the turn fails as Ora's overflow.
+    Overflowed,
+    /// The Agent's connection or route went away during the wait.
+    Lost,
 }
 
 /// Counts of the frames received while waiting, by type only, rendered as `tool_call=1` in logs.
@@ -81,9 +86,9 @@ fn update_type(update: &SessionUpdate) -> &'static str {
 ///
 /// A stop of prompt `operation_id` (a turn cancel, the stream's cancel, `CancelActivePrompt`, a
 /// session stop or a dropped command handle) ends the wait at once; any other command read here is
-/// handed back to the queue for the prompt loop. A route that closes during the wait proves
-/// nothing about the attempt, so it ends the wait as quiet: the re-send write then reports the
-/// Agent's absence exactly as without the wait.
+/// handed back to the queue for the prompt loop. A queue overflow or a lost route ends it too,
+/// before frames still queued: an overflow may have dropped exactly the frame that would have
+/// blocked the re-send, and a lost route leaves nothing to re-send to.
 ///
 /// Every update that arrives is recorded and shown as part of this turn, as during the cancel
 /// itself, whether or not it blocks the re-send. A permission request is answered `Cancelled`
@@ -115,6 +120,12 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                     Some(stop) => return ResendSettle::Stopped(stop),
                     None => continue,
                 }
+            }
+            control = channel.controls.recv() => {
+                return match control {
+                    Some(SessionControl::QueueOverflow) => ResendSettle::Overflowed,
+                    Some(SessionControl::ConnectionLost(_)) | None => ResendSettle::Lost,
+                };
             }
             event = channel.events.recv() => event,
             () = tokio::time::sleep_until(deadline) => return ResendSettle::Quiet,
@@ -160,7 +171,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                     }));
                 }
             }
-            None => return ResendSettle::Quiet,
+            None => return ResendSettle::Lost,
         }
     }
 }

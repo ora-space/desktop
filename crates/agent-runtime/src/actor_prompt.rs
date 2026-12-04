@@ -415,6 +415,23 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         .await;
                         return;
                     }
+                    StalledPrompt::Overflowed => {
+                        self.fail_overflowed_prompt(
+                            channel,
+                            crate::turn_cancel::PromptStop {
+                                operation_id,
+                                client: &client,
+                                permissions: &permissions.pending,
+                                events: &events,
+                                end_report: &end_report,
+                                followers: &mut followers,
+                                tool_timings: &tool_timings,
+                                saw_output: &mut saw_output,
+                            },
+                        )
+                        .await;
+                        return;
+                    }
                     StalledPrompt::Failed(error) => {
                         // The inactivity schedule gave up: this is a system timeout, never the
                         // user's own stop, even though both end the turn as `Cancelled`.

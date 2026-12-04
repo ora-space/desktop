@@ -117,7 +117,7 @@ fn assert_never_retried(fixture: &mut Fixture, events: &[PromptSessionEvent]) {
 
 /// Reads the stop reason and failure the turn recorded on `TurnEnded`, as history readers see
 /// them.
-fn recorded_turn_end(fixture: &Fixture) -> Option<(StopReason, Option<TurnFailure>)> {
+pub(super) fn recorded_turn_end(fixture: &Fixture) -> Option<(StopReason, Option<TurnFailure>)> {
     ora_history::read_session_history(&fixture._directory.path().join("sessions"), SESSION)
         .unwrap()
         .lines

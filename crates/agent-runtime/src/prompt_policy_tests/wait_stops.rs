@@ -1,15 +1,19 @@
-//! Commands that reach a prompt while the watchdog waits on the attempt it
+//! Commands and route failures that reach a prompt while the watchdog waits on the attempt it
 //! cancelled: its cancel grace and the wait before a re-send (pending-tool-liveness D3).
 //!
 //! See specs/test-cases/node/agent-runtime/pending-tool-liveness.md.
 
-use super::pending_tool_liveness::{SESSION, send_update, started};
+use super::pending_tool_liveness::{SESSION, recorded_turn_end, send_update, started};
 use super::{AgentInput, CancelReply, Fixture, completion, run_case};
 use crate::{PromptEndCause, SessionEventStream};
-use agent_client_protocol_schema::v1::{SessionUpdate, StopReason, UsageUpdate};
-use ora_contracts::{
-    CancelSessionPromptRequest, GetSessionOptionsRequest, PromptSessionEvent, StopSessionRequest,
+use agent_client_protocol_schema::v1::{
+    ContentChunk, SessionNotification, SessionUpdate, StopReason, UsageUpdate,
 };
+use ora_contracts::{
+    CancelSessionPromptRequest, EmptyErrorParams, GetSessionOptionsRequest, PromptSessionEvent,
+    PublicError, StopSessionRequest,
+};
+use ora_history::{TurnFailure, TurnFailureCode};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -217,5 +221,54 @@ fn other_commands_read_during_the_watchdog_waits_are_served_afterwards() {
             stream.cancel_and_wait().await.unwrap();
             fixture.shutdown().await;
         }
+    });
+}
+
+/// An event queue that overflows during the resend wait may have dropped exactly the frame that
+/// should block the re-send, so the turn fails as Ora's overflow: `internal`, with the attempt
+/// cancelled and nothing re-sent.
+#[test]
+fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut stream = stalled_in(&mut fixture, WaitPhase::ResendWait).await;
+        // Routed without a pause, so the waiting actor cannot read any of it first.
+        let routes = fixture.supervisor.routes.clone();
+        for _ in 0..=crate::CONTRACT_QUEUE_CAPACITY {
+            let _ = routes.route_event(crate::routing::SessionEvent::update(
+                SessionNotification::new(
+                    SESSION,
+                    SessionUpdate::AgentMessageChunk(ContentChunk::new("late".into())),
+                ),
+            ));
+        }
+        let error = loop {
+            match stream.recv().await.expect("the prompt ends") {
+                Err(error) => break error,
+                Ok(PromptSessionEvent::Retrying { .. }) => panic!("an overflow is never retried"),
+                Ok(_) => {}
+            }
+        };
+        assert_eq!(
+            error.public_error(),
+            &PublicError::InternalError(EmptyErrorParams {})
+        );
+        assert_eq!(
+            recorded_turn_end(&fixture),
+            Some((
+                StopReason::Cancelled,
+                Some(TurnFailure {
+                    code: TurnFailureCode::Internal,
+                    acp_code: None,
+                    message: None,
+                    message_truncated: None,
+                    attempts: None,
+                    answer: None,
+                })
+            ))
+        );
+        let frames = frames_since_the_cancel(&mut fixture);
+        assert!(!frames.contains(&json!("session/prompt")), "{frames:?}");
+        fixture.shutdown().await;
     });
 }
