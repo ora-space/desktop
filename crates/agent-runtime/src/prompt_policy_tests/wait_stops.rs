@@ -9,7 +9,8 @@ use super::pending_tool_liveness::{
 use super::{AgentInput, CancelReply, Fixture, completion, run_case, s1_subagent_frame};
 use crate::{PromptEndCause, SessionEventStream};
 use agent_client_protocol_schema::v1::{
-    ContentChunk, SessionNotification, SessionUpdate, StopReason, UsageUpdate,
+    ContentBlock, ContentChunk, SessionNotification, SessionUpdate, StopReason, TextContent,
+    UsageUpdate,
 };
 use ora_contracts::{
     CancelSessionPromptRequest, EmptyErrorParams, GetSessionOptionsRequest, PromptSessionEvent,
@@ -297,6 +298,63 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
                 .any(|frame| frame["method"] == "session/prompt"),
             "{frames:?}"
         );
+        fixture.shutdown().await;
+    });
+}
+
+/// A stop queued while the re-send is prepared (here, by the attempt instruction it rotates) wins
+/// before anything announces or records the retry: no `retrying`, no `PromptRetried`, no write.
+#[test]
+fn a_stop_while_the_resend_is_prepared_leaves_no_retry_behind() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        fixture.add_session(SESSION);
+        let manager = fixture.manager.clone();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let instruction: crate::AttemptInstruction = Box::new(move || {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                manager
+                    .cancel_session_prompt(CancelSessionPromptRequest {
+                        session_id: SESSION.to_string(),
+                    })
+                    .unwrap();
+            }
+            ContentBlock::Text(TextContent::new("instruction"))
+        });
+        let mut stream = super::opened(
+            fixture
+                .manager
+                .prompt_session_with_attempt_instruction(
+                    super::prompt(SESSION),
+                    ora_domain::PromptInactivityPolicy::Timeout,
+                    Some(instruction),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        loop {
+            match stream.recv().await.expect("the prompt ends") {
+                Ok(PromptSessionEvent::Retrying { .. }) => panic!("the stop came first"),
+                Ok(PromptSessionEvent::Completed { stop_reason, .. }) => {
+                    assert_eq!(stop_reason, StopReason::Cancelled);
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        assert_eq!(stream.end_cause(), Some(PromptEndCause::UserStopped));
+        let retried =
+            ora_history::read_session_history(&fixture._directory.path().join("sessions"), SESSION)
+                .unwrap()
+                .lines
+                .into_iter()
+                .any(|line| matches!(line.record, ora_history::HistoryRecord::PromptRetried));
+        assert!(!retried, "a stopped re-send is not recorded as a retry");
+        assert_eq!(frames_since_the_cancel(&mut fixture), Vec::<Value>::new());
         fixture.shutdown().await;
     });
 }

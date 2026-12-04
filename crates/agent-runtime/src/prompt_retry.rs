@@ -274,6 +274,26 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             failure
         });
     };
+    if let Some(instruction) = attempt_instruction
+        && let Some(block) = request.prompt.last_mut()
+    {
+        // Admission appended the host-only block last. Rotate it after the response fence;
+        // otherwise the abandoned send's pending completion could authorize its replacement.
+        *block = instruction();
+    }
+    // A stop that arrived while the retry was being prepared still wins: the Agent confirmed the
+    // stalled attempt cancelled, so nothing is resent and the session stays usable. Nothing below
+    // awaits before the write, so the retry is recorded and announced only once it will be sent.
+    let stop = match turn_cancel.deadline() {
+        Some(_) => Some(WaitStop::TurnCancel),
+        None => queued_stop(&mut actor.commands, operation_id),
+    };
+    if let Some(stop) = stop {
+        return StalledPrompt::Cancelled {
+            stop,
+            answer: answered_cancel(),
+        };
+    }
     ora_warn!(session_id = %actor.session.id, retry = retry.retry, max_retries = retry.max_retries, "prompt inactive; re-sending prompt");
     let outcome = actor.recorder.record_retry();
     let failed = matches!(outcome, super::RecordOutcome::JustFailed { .. });
@@ -300,26 +320,6 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     // carried one, was settled by the first accepted send and is not owed again. The
     // prompt is also already recorded, so history keeps a single user turn.
     ora_debug!(session_id = %actor.session.id, retry = retry.retry, "session/prompt re-sent");
-    if let Some(instruction) = attempt_instruction
-        && let Some(block) = request.prompt.last_mut()
-    {
-        // Admission appended the host-only block last. Rotate it after the response fence;
-        // otherwise the abandoned send's pending completion could authorize its replacement.
-        *block = instruction();
-    }
-    // A stop that arrived while the retry was being prepared still wins: the Agent confirmed the
-    // stalled attempt cancelled, so nothing is resent and the session stays usable. This check is
-    // the last step before the write, as for a first prompt.
-    let stop = match turn_cancel.deadline() {
-        Some(_) => Some(WaitStop::TurnCancel),
-        None => queued_stop(&mut actor.commands, operation_id),
-    };
-    if let Some(stop) = stop {
-        return StalledPrompt::Cancelled {
-            stop,
-            answer: answered_cancel(),
-        };
-    }
     match client
         .start_session_request::<_, PromptResponse>(
             AcpSessionId::new(actor.provider_session_id().to_string()),
