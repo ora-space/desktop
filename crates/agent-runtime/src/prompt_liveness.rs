@@ -398,6 +398,7 @@ impl PromptLiveness {
         if let Some(id) = tool {
             match projection {
                 Projection::Projected => {
+                    let before = self.timing();
                     let known = self.projected_tools.entry(id.clone()).or_default();
                     if delegate.is_some() {
                         *known = delegate;
@@ -405,6 +406,12 @@ impl PromptLiveness {
                     self.running_tools.remove(id);
                     self.pending_tools.remove(id);
                     self.tool_kinds.remove(id);
+                    // A parent tool that turns into a child projection leaves its timing mode;
+                    // the new mode's window starts from this frame, as for any other switch (D1).
+                    let after = self.timing();
+                    if after != before && after != TimingMode::Paused {
+                        self.reset_at(now);
+                    }
                     return;
                 }
                 // A cleared or malformed source republishes the same tool as the parent's, so
@@ -1412,6 +1419,78 @@ mod tests {
         assert_eq!(liveness.deadline(), None);
     }
 
+    /// A repeated `pending` that reclassifies an `execute` as an `edit` leaves the pause. The
+    /// repeat itself never rearms, so only the switch starts the pending-tool window, from there.
+    #[test]
+    fn reclassifying_a_pending_execute_as_an_edit_starts_the_pending_tool_window() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("call", ToolKind::Execute, ToolCallStatus::Pending),
+            base,
+        );
+        assert_eq!(liveness.deadline(), None);
+        let switched = base + Duration::from_secs(100);
+        liveness.observe_at(
+            &SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                "call",
+                ToolCallUpdateFields::new()
+                    .kind(ToolKind::Edit)
+                    .status(ToolCallStatus::Pending),
+            )),
+            switched,
+        );
+        assert_eq!(liveness.deadline(), Some(switched + PENDING_TOOL_WINDOW));
+        assert_eq!(liveness.snapshot().timing, TimingMode::PendingTool);
+    }
+
+    /// Reports the same parent tool again as a child projection, from `at` on.
+    fn projected_again(id: &str) -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(
+            ToolCallUpdate::new(id.to_owned(), ToolCallUpdateFields::new())
+                .meta(child_meta(&valid_source())),
+        )
+    }
+
+    /// A lone pending `edit` that turns into a child projection leaves the pending-tool window:
+    /// the base window runs from that frame instead of the edit's ten minutes.
+    #[test]
+    fn a_pending_tool_that_becomes_a_projection_returns_to_the_base_window_from_there() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("write", ToolKind::Edit, ToolCallStatus::Pending),
+            base,
+        );
+        assert_eq!(liveness.deadline(), Some(base + PENDING_TOOL_WINDOW));
+        let projected = base + Duration::from_secs(60);
+        liveness.observe_at(&projected_again("write"), projected);
+        assert_eq!(
+            liveness.deadline(),
+            Some(projected + Duration::from_secs(45))
+        );
+        assert_eq!(liveness.snapshot().timing, TimingMode::Base);
+    }
+
+    /// A running parent tool that turns into a child projection ends the pause with a full base
+    /// window from that frame, never the deadline that had already passed before the pause.
+    #[test]
+    fn a_running_tool_that_becomes_a_projection_restarts_the_base_window() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("read", ToolKind::Read, ToolCallStatus::InProgress),
+            base,
+        );
+        assert_eq!(liveness.deadline(), None);
+        let projected = base + Duration::from_secs(300);
+        liveness.observe_at(&projected_again("read"), projected);
+        assert_eq!(
+            liveness.deadline(),
+            Some(projected + Duration::from_secs(45))
+        );
+    }
+
     /// Projected child tools never take part: a subagent's pending `execute` cannot pause its
     /// parent, and it is not counted among the parent's pending tools.
     #[test]
@@ -1462,7 +1541,7 @@ mod tests {
         .unwrap();
         let open_cases: Vec<(&str, SessionUpdate, bool)> = vec![
             ("parent thought", thought(), true),
-            ("parent plan", plan.clone(), true),
+            ("parent plan", plan, true),
             (
                 "parent tool",
                 tool_status("call-1", ToolCallStatus::Pending),
