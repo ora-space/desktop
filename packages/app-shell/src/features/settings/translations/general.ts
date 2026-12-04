@@ -165,10 +165,10 @@ export const settingsTranslations = {
       "开启开发者模式后，可在此页面调整当前 Ora 进程的诊断行为。此模式不会改变访问权限。",
     "settings.developer.logLevel": "日志级别",
     "settings.developer.logLevelDescription":
-      "立即调整当前 Ora 进程记录的日志详细程度，并保存为下次启动的偏好。",
+      "立即调整当前 Ora 进程记录的日志详细程度，并保存为下次启动的偏好。从未设置过时默认为 Debug，便于导出诊断信息；改为 Info 可减少日志量。",
     "settings.developer.logLevel.trace": "Trace（最详细）",
     "settings.developer.logLevel.debug": "Debug",
-    "settings.developer.logLevel.info": "Info（推荐）",
+    "settings.developer.logLevel.info": "Info",
     "settings.developer.logLevel.warn": "Warn",
     "settings.developer.logLevel.error": "Error（最精简）",
     "settings.developer.logLevelLoading": "正在读取…",
@@ -179,7 +179,7 @@ export const settingsTranslations = {
     "settings.developer.logLevelUpdateError":
       "日志级别更新失败，已恢复为上次生效的设置。",
     "settings.developer.logLevelVolumeWarning":
-      "Trace 和 Debug 会显著增加日志量，建议仅在诊断问题时临时使用。",
+      "Trace 会显著增加日志量，建议仅在诊断问题时临时使用。",
     "settings.privacy.exportLogs": "导出全部日志",
     "settings.privacy.exportLogsDescription":
       "将 Ora 和插件已保留的全部日志打包为一个 ZIP，保存到你选择的位置，便于提交问题时附上。",
@@ -370,10 +370,10 @@ export const settingsTranslations = {
       "Enable developer mode to adjust diagnostic behavior for the current Ora process on this page. This mode does not change access permissions.",
     "settings.developer.logLevel": "Log level",
     "settings.developer.logLevelDescription":
-      "Change how much the current Ora process logs immediately and save the preference for its next start.",
+      "Change how much the current Ora process logs immediately and save the preference for its next start. Until you change it, the level is Debug so a diagnostic export has enough detail; choose Info to log less.",
     "settings.developer.logLevel.trace": "Trace (most detailed)",
     "settings.developer.logLevel.debug": "Debug",
-    "settings.developer.logLevel.info": "Info (recommended)",
+    "settings.developer.logLevel.info": "Info",
     "settings.developer.logLevel.warn": "Warn",
     "settings.developer.logLevel.error": "Error (least detailed)",
     "settings.developer.logLevelLoading": "Loading…",
@@ -384,7 +384,7 @@ export const settingsTranslations = {
     "settings.developer.logLevelUpdateError":
       "The log level update failed. The last effective setting has been restored.",
     "settings.developer.logLevelVolumeWarning":
-      "Trace and Debug can produce substantially more logs. Use them temporarily while diagnosing a problem.",
+      "Trace can produce substantially more logs. Use it temporarily while diagnosing a problem.",
     "settings.privacy.exportLogs": "Export all logs",
     "settings.privacy.exportLogsDescription":
       "Bundle every retained Ora and plugin log into one ZIP saved where you choose, ready to attach to a report.",
