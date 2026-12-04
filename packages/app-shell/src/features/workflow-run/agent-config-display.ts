@@ -62,14 +62,15 @@ export function resolveTheaterActDetail(
  * Start nodes read their kickoff text from `input`; every other node prefers the flat
  * `instruction` (Human prompt, or a legacy Agent instruction retained on older saved graphs)
  * and falls back to `agentConfig.prompt` for Agent nodes authored under the current model.
- * Empty / whitespace-only values collapse so the stage can show an em dash.
+ * The text is returned verbatim so copying keeps its leading and trailing whitespace; the
+ * stage decides when a whitespace-only value reads as empty.
  */
 export function resolveTheaterActInstruction(data: WorkflowNodeData): string {
   const text =
     data.kind === "start"
       ? (data.input ?? "")
       : (data.instruction ?? data.agentConfig?.prompt ?? "");
-  return typeof text === "string" ? text.trim() : "";
+  return typeof text === "string" ? text : "";
 }
 
 /**

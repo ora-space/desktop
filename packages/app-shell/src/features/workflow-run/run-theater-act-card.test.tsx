@@ -379,7 +379,8 @@ describe("RunTheaterActCard conversation", () => {
 
   it("shows agent prompt and executor detail when flat fields are absent", async () => {
     const user = userEvent.setup();
-    const longPrompt = "梳理现状、约束、风险与可选路径。".repeat(8);
+    const longPrompt =
+      "\n  " + "梳理现状、约束、风险与可选路径。".repeat(8) + "\n第二步\n";
     render(
       <RunTheaterActCard
         data={{
@@ -408,7 +409,7 @@ describe("RunTheaterActCard conversation", () => {
       await screen.findByText("OpenCode · deepseek/deepseek-v4-flash"),
     ).toBeInTheDocument();
     const instruction = screen.getByRole("group", { name: "指令" });
-    expect(instruction).toHaveTextContent(longPrompt);
+    expect(instruction.textContent).toBe(longPrompt);
     // A button cannot be selected from, so long text must not sit inside one.
     expect(instruction).toHaveAttribute("data-selectable");
     expect(instruction.closest("button")).toBeNull();

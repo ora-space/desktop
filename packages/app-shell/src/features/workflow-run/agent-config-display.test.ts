@@ -97,6 +97,17 @@ describe("agent-config-display", () => {
     ).toBe("— · —");
   });
 
+  it("keeps the instruction's surrounding whitespace for copying", () => {
+    expect(
+      resolveTheaterActInstruction({
+        kind: "start",
+        title: "开始",
+        description: "",
+        input: "\n  第一步\n第二步\n",
+      }),
+    ).toBe("\n  第一步\n第二步\n");
+  });
+
   it("prefers flat tool/condition and instruction over agentConfig", () => {
     const data: WorkflowNodeData = {
       kind: "agent",
