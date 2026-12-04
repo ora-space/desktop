@@ -283,8 +283,12 @@ impl PluginApi {
             }
         }
         ora_info!(plugin_id = %request.plugin_id, outcome = ?outcome, "installed marketplace pack");
-        // Only members this run landed can contribute new documents: a skipped member was already
-        // installed and its paths are already recorded, and a failed member was rolled back.
+        // Only members this run landed contribute documents here: a failed member was rolled
+        // back, and a skipped member was already installed, so this run does not import its
+        // documents. A skipped member's paths are not necessarily all recorded — members installed
+        // before this feature carry no source records, and paths that failed earlier keep no
+        // terminal record — so its unimported documents are left to the member card's retry or
+        // the next upgrade, not to this pack install.
         let installed_members = match &outcome {
             InstallOutcome::PackInstalled { members, .. } => members.clone(),
             // A pack never reports the single-package outcome; treating it as no members keeps the
