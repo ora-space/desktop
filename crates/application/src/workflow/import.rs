@@ -12,13 +12,29 @@ use crate::workflow_run::WorkflowGraph;
 /// Export naming suffixes the editor writes and a packager may leave on a document file name.
 const DOCUMENT_SUFFIXES: [&str; 2] = [".reactflow.json", ".json"];
 
+/// The text of one package document, or the reason it could not be read as text.
+///
+/// A package file can fail to read for a content reason (its bytes are not UTF-8) while the
+/// package around it is intact. That is the document's own problem, so the failure travels with
+/// the document and settles as that document's outcome instead of aborting the batch beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowDocumentContents {
+    /// The document's text, taken from the package without rewriting it.
+    Text(String),
+    /// The file could not be read as text; `reason` is reported as the document's failure.
+    Unreadable {
+        /// Human-readable reason the file could not be read as text.
+        reason: String,
+    },
+}
+
 /// Holds one workflow document read from a package, paired with the path it was read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowDocument {
     /// Package-relative path the document was read from, reported back with its outcome.
     pub source_file: String,
-    /// The document's text, taken from the package without rewriting it.
-    pub contents: String,
+    /// The document's text, or the reason reading it as text failed.
+    pub contents: WorkflowDocumentContents,
 }
 
 /// Imports workflow documents into the library, one workflow and one published snapshot each.
@@ -83,7 +99,13 @@ where
 
     /// Creates and publishes the workflow one document describes.
     fn try_import(&self, document: &WorkflowDocument) -> Result<ImportedWorkflowOutcome, String> {
-        let parsed = parse_workflow_document(&document.contents)?;
+        // A file that could not be read as text fails like a file that could not be parsed: it
+        // is this document's refusal, never the batch's.
+        let contents = match &document.contents {
+            WorkflowDocumentContents::Text(contents) => contents,
+            WorkflowDocumentContents::Unreadable { reason } => return Err(reason.clone()),
+        };
+        let parsed = parse_workflow_document(contents)?;
 
         let created = self
             .create
@@ -92,7 +114,7 @@ where
                 // The stored graph is the document verbatim. The engine ignores the editor
                 // metadata written beside the graph, so no field needs projecting out first, and
                 // keeping the document intact means an exported file round-trips unchanged.
-                graph: Some(document.contents.clone()),
+                graph: Some(contents.clone()),
             })
             .map_err(|error| error.to_string())?;
 
@@ -209,7 +231,9 @@ mod tests {
     };
     use pretty_assertions::assert_eq;
 
-    use super::{ImportWorkflowsHandler, WorkflowDocument, derive_publish_version};
+    use super::{
+        ImportWorkflowsHandler, WorkflowDocument, WorkflowDocumentContents, derive_publish_version,
+    };
     use crate::workflow::ports::{
         ActivateVersionResult, DeleteSnapshotResult, DeleteWorkflowResult, PublishSnapshotResult,
         RollbackDraftResult, UpdateDraftResult, UpdateWorkflowResult, WorkflowIdGenerator,
@@ -243,7 +267,7 @@ mod tests {
     fn document(source_file: &str, contents: String) -> WorkflowDocument {
         WorkflowDocument {
             source_file: source_file.to_string(),
-            contents,
+            contents: WorkflowDocumentContents::Text(contents),
         }
     }
 
@@ -535,6 +559,37 @@ mod tests {
             outcomes[2],
             ImportedWorkflowOutcome::Imported { .. }
         ));
+    }
+
+    /// A document whose bytes are not UTF-8 fails on its own, exactly like malformed JSON.
+    #[test]
+    fn reports_an_unreadable_document_without_stopping_the_batch() {
+        let handler = handler();
+
+        let outcomes = handler.handle(vec![
+            document(
+                "assets/workflows/1.0.0.json",
+                document_json(Some("好流程"), None),
+            ),
+            WorkflowDocument {
+                source_file: "assets/workflows/2.0.0.json".to_string(),
+                contents: WorkflowDocumentContents::Unreadable {
+                    reason: "document is not valid UTF-8".to_string(),
+                },
+            },
+        ]);
+
+        assert!(matches!(
+            outcomes[0],
+            ImportedWorkflowOutcome::Imported { .. }
+        ));
+        assert_eq!(
+            outcomes[1],
+            ImportedWorkflowOutcome::Failed {
+                source_file: "assets/workflows/2.0.0.json".to_string(),
+                reason: "document is not valid UTF-8".to_string(),
+            }
+        );
     }
 
     /// A document without a usable name is refused before anything is created.

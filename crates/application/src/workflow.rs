@@ -16,7 +16,7 @@ pub use handlers::{
     UpdateDraftHandler, UpdateWorkflowHandler,
 };
 pub use id_generator::UuidWorkflowIdGenerator;
-pub use import::{ImportWorkflowsHandler, WorkflowDocument};
+pub use import::{ImportWorkflowsHandler, WorkflowDocument, WorkflowDocumentContents};
 pub use marketplace_import::{
     ConflictSkipCommit, ImportCommit, ImportMarketplaceWorkflowsHandler,
     MarketplaceImportOperation, MarketplaceWorkflowDocument, NewImportedWorkflow,
