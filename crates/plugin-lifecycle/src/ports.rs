@@ -4,7 +4,7 @@
 //! window directly, so each of those can be replaced by a test double or a different runtime
 //! composition without changing orchestration code.
 
-use crate::permissions::DenoPermission;
+use crate::permissions::{AgentDataDirAccess, DenoPermission};
 use ora_domain::PluginId;
 use ora_plugin_runtime::{PluginLogSetup, PluginNotification, PluginRegistration};
 use serde_json::Value;
@@ -33,6 +33,13 @@ pub struct PluginLaunchRequest {
     /// MCP plugin runs with zero Deno permissions specifically so it cannot start a process; the
     /// launcher must not let a host request reopen that door.
     pub allow_childprocess: bool,
+    /// Whether the launcher should expose `data_dir` to the plugin process through
+    /// `ORA_PLUGIN_DATA_DIR`.
+    ///
+    /// Honored only for agent plugins on hosts that enable direct data-directory writes
+    /// (Desktop). Non-agent plugins and hosts such as Node keep this disabled. Callers must keep
+    /// this consistent with the `AllowWrite` grant derived from `permissions::permissions_for`.
+    pub agent_data_dir_access: AgentDataDirAccess,
 }
 
 /// Preserves the reason a plugin process could not start or stopped unexpectedly.

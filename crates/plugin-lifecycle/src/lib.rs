@@ -32,7 +32,8 @@ pub use ora_plugin_runtime::{
     PluginLogStats, PluginNotification, PluginRegistration, Redactions,
 };
 pub use permissions::{
-    DenoPermission, PermissionFlagError, ReadScope, agent_permissions, permissions_for,
+    AgentDataDirAccess, DenoPermission, PermissionFlagError, ReadScope, agent_permissions,
+    permissions_for,
 };
 pub use ports::{
     InboundNotification, LaunchedRuntime, PluginCallError, PluginLaunchRequest,
@@ -41,6 +42,8 @@ pub use ports::{
 };
 pub use redactions::RedactionRegistry;
 pub use registration::validate_registration;
+#[cfg(test)]
+pub(crate) use runtime::PLUGIN_DATA_DIR_ENV;
 pub use runtime::{DenoPluginRuntime, DenoPluginRuntimeLauncher, PluginRuntimeTimeouts};
 pub use storage::{
     MAX_STORAGE_FILE_BYTES, PluginStorage, STORAGE_LIST_METHOD, STORAGE_READ_METHOD,
@@ -79,6 +82,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 pub struct PluginLifecycleConfig {
     pub data_directory: PathBuf,
     pub deno_path: PathBuf,
+    pub agent_data_dir_access: AgentDataDirAccess,
 }
 
 /// Reports a failure while constructing or operating plugin lifecycle state.

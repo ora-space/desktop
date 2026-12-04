@@ -10,9 +10,24 @@
 //! has no process and is never launched.
 
 use ora_plugin_manager::PluginContribution;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+
+/// Controls whether Agent plugins receive `ORA_PLUGIN_DATA_DIR` and scoped write access to
+/// their host-managed data directory at launch.
+///
+/// Desktop enables this for single-user persistent plugin data, whereas hosts whose data root is
+/// not writable by the plugin workload (such as Node's separate-workload sessions) keep it
+/// disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentDataDirAccess {
+    /// Injects `ORA_PLUGIN_DATA_DIR` and appends `DenoPermission::AllowWrite(data_dir)` for
+    /// Agent plugins.
+    AllowWrite,
+    /// Leaves Agent plugins without `ORA_PLUGIN_DATA_DIR` or `--allow-write`.
+    Disabled,
+}
 
 /// Names the directory a read grant covers, keeping an unscoped grant explicit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,17 +54,15 @@ pub enum DenoPermission {
 pub enum PermissionFlagError {
     #[error("permission path `{path}` could not be canonicalized: {reason}")]
     Canonicalize { path: PathBuf, reason: String },
-    #[error("permission path `{0}` contains a comma, which Deno reads as a list separator")]
-    CommaInPath(PathBuf),
 }
 
 impl DenoPermission {
     /// Renders the permission as the exact `--allow-*` flag Deno expects.
     ///
     /// Paths are canonicalized first so the grant matches what Deno resolves at runtime (Deno
-    /// compares canonical paths, and a symlinked data directory would otherwise be denied). A
-    /// comma inside a path is rejected rather than escaped because Deno has no escape syntax:
-    /// it would silently split the grant into two unintended ones.
+    /// compares canonical paths, and a symlinked data directory would otherwise be denied).
+    /// Commas inside a path are escaped by doubling (`,,`), which Deno parses as a literal comma
+    /// within one grant rather than splitting the list into two paths.
     pub fn to_flag(&self) -> Result<OsString, PermissionFlagError> {
         match self {
             Self::AllowRead(ReadScope::Everything) => Ok(OsString::from("--allow-read")),
@@ -62,20 +75,49 @@ impl DenoPermission {
     }
 }
 
-/// Builds `<flag>=<canonical path>` after validating the path is representable as one grant.
+/// Builds `<flag>=<canonical path>` with commas escaped so Deno keeps the path as one grant.
 fn scoped_flag(flag: &str, path: &Path) -> Result<OsString, PermissionFlagError> {
     let canonical =
         std::fs::canonicalize(path).map_err(|error| PermissionFlagError::Canonicalize {
             path: path.to_path_buf(),
             reason: error.to_string(),
         })?;
-    if canonical.as_os_str().as_encoded_bytes().contains(&b',') {
-        return Err(PermissionFlagError::CommaInPath(canonical));
-    }
     let mut rendered = OsString::from(flag);
     rendered.push("=");
-    rendered.push(canonical);
+    rendered.push(escape_deno_commas(canonical.as_os_str()));
     Ok(rendered)
+}
+
+/// Escapes literal commas in a path by doubling them (`,,`), matching Deno's CLI permission
+/// list parser without losing non-UTF-8 platform path encodings.
+fn escape_deno_commas(value: &OsStr) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let bytes = value.as_bytes();
+        let mut escaped = Vec::with_capacity(bytes.len());
+        for &byte in bytes {
+            escaped.push(byte);
+            if byte == b',' {
+                escaped.push(b',');
+            }
+        }
+        OsString::from_vec(escaped)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let mut escaped = Vec::new();
+        for unit in value.encode_wide() {
+            escaped.push(unit);
+            if unit == u16::from(b',') {
+                escaped.push(u16::from(b','));
+            }
+        }
+        OsString::from_wide(&escaped)
+    }
 }
 
 /// Returns the permission set granted to every plugin of the contribution's kind.
@@ -83,12 +125,26 @@ fn scoped_flag(flag: &str, path: &Path) -> Result<OsString, PermissionFlagError>
 /// A workbench plugin gets nothing: under `--no-prompt` every filesystem, network, and
 /// environment access is a hard `PermissionDenied`, and everything it legitimately needs (its
 /// data directory) is served by the host over `ora/storage/*`. An agent plugin keeps the broad
-/// grants it has always had (see `agent_permissions`); narrowing them is deliberately out of
-/// scope here. Webview, skill, MCP, Hook, and workflow plugins are never launched, so their
-/// empty sets only make the match exhaustive.
-pub fn permissions_for(contribution: &PluginContribution) -> Vec<DenoPermission> {
+/// grants it has always had (see `agent_permissions`), plus scoped write access to its own
+/// host-managed `data_dir` when the host enables [`AgentDataDirAccess::AllowWrite`]; narrowing
+/// its other grants is deliberately out of scope here. Webview, skill, MCP, Hook, and workflow
+/// plugins are never launched, so their empty sets only make the match exhaustive.
+pub fn permissions_for(
+    contribution: &PluginContribution,
+    data_dir: &Path,
+    agent_data_dir_access: AgentDataDirAccess,
+) -> Vec<DenoPermission> {
     match contribution {
-        PluginContribution::Agent(_) => agent_permissions(),
+        PluginContribution::Agent(_) => {
+            let mut permissions = agent_permissions();
+            match agent_data_dir_access {
+                AgentDataDirAccess::AllowWrite => {
+                    permissions.push(DenoPermission::AllowWrite(data_dir.to_path_buf()));
+                }
+                AgentDataDirAccess::Disabled => {}
+            }
+            permissions
+        }
         PluginContribution::Workbench(_)
         | PluginContribution::Webview(_)
         | PluginContribution::Skill(_)
@@ -114,14 +170,16 @@ pub fn agent_permissions() -> Vec<DenoPermission> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DenoPermission, PermissionFlagError, ReadScope, permissions_for};
+    use super::{
+        AgentDataDirAccess, DenoPermission, PermissionFlagError, ReadScope, permissions_for,
+    };
     use ora_plugin_manager::{
         InstalledPluginAgent, InstalledWorkbenchDescriptor, PluginContribution,
     };
     use ora_utils::path::PortableRelativePath;
     use pretty_assertions::assert_eq;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
     /// Builds one workbench contribution with a static page.
@@ -134,22 +192,56 @@ mod tests {
         })
     }
 
-    /// Agent plugins keep the historical unscoped grants.
+    /// Agent plugins keep the historical unscoped grants and add a scoped write grant only when
+    /// the host enables direct data-directory writes.
     #[test]
-    fn agent_plugins_get_broad_permissions() {
+    fn agent_plugins_get_broad_permissions_and_optional_data_dir_write() {
+        let temp_dir = TempDir::new().expect("create data directory");
+        let data_dir = temp_dir.path().join("agent-data");
+        std::fs::create_dir_all(&data_dir).expect("create agent data directory");
+        let canonical = std::fs::canonicalize(&data_dir).expect("canonicalize agent data dir");
+
         let contribution = PluginContribution::Agent(InstalledPluginAgent {
             display_name: "Agent".to_string(),
             entrypoint: PortableRelativePath::parse("main.js").expect("entrypoint"),
         });
-        let permissions = permissions_for(&contribution);
-        let flags = permissions
+        let desktop_permissions =
+            permissions_for(&contribution, &data_dir, AgentDataDirAccess::AllowWrite);
+        let desktop_flags = desktop_permissions
             .iter()
-            .map(|permission| permission.to_flag().expect("render agent flag"))
+            .map(|permission| permission.to_flag().expect("render desktop agent flag"))
+            .collect::<Vec<_>>();
+        let disabled_permissions =
+            permissions_for(&contribution, &data_dir, AgentDataDirAccess::Disabled);
+        let disabled_flags = disabled_permissions
+            .iter()
+            .map(|permission| permission.to_flag().expect("render disabled agent flag"))
             .collect::<Vec<_>>();
 
+        let mut expected_write_flag = OsString::from("--allow-write=");
+        expected_write_flag.push(&canonical);
         assert_eq!(
-            (permissions, flags),
             (
+                desktop_permissions,
+                desktop_flags,
+                disabled_permissions,
+                disabled_flags,
+            ),
+            (
+                vec![
+                    DenoPermission::AllowRun,
+                    DenoPermission::AllowRead(ReadScope::Everything),
+                    DenoPermission::AllowEnv,
+                    DenoPermission::AllowNet,
+                    DenoPermission::AllowWrite(data_dir),
+                ],
+                vec![
+                    OsString::from("--allow-run"),
+                    OsString::from("--allow-read"),
+                    OsString::from("--allow-env"),
+                    OsString::from("--allow-net"),
+                    expected_write_flag,
+                ],
                 vec![
                     DenoPermission::AllowRun,
                     DenoPermission::AllowRead(ReadScope::Everything),
@@ -169,14 +261,25 @@ mod tests {
     /// Workbench plugins launch with no permission flags at all; their data goes through the host.
     #[test]
     fn workbench_plugins_get_no_permissions() {
-        assert_eq!(permissions_for(&workbench_contribution()), Vec::new());
+        assert_eq!(
+            permissions_for(
+                &workbench_contribution(),
+                Path::new("/plugins/data/official/workbench"),
+                AgentDataDirAccess::AllowWrite,
+            ),
+            Vec::new()
+        );
     }
 
     /// Skill plugins are static packages and never receive runtime permissions.
     #[test]
     fn skill_plugins_get_no_permissions() {
         assert_eq!(
-            permissions_for(&PluginContribution::Skill(Default::default())),
+            permissions_for(
+                &PluginContribution::Skill(Default::default()),
+                Path::new("/plugins/data/official/skill"),
+                AgentDataDirAccess::AllowWrite,
+            ),
             Vec::new()
         );
     }
@@ -194,9 +297,11 @@ mod tests {
             panic!("expected the MCP shape");
         };
         assert_eq!(
-            permissions_for(&PluginContribution::Mcp(InstalledMcpDescriptor {
-                configuration
-            })),
+            permissions_for(
+                &PluginContribution::Mcp(InstalledMcpDescriptor { configuration }),
+                Path::new("/plugins/data/official/mcp"),
+                AgentDataDirAccess::AllowWrite,
+            ),
             Vec::new()
         );
     }
@@ -222,17 +327,22 @@ mod tests {
         );
     }
 
-    /// A comma in a granted path would be read as two grants, so it refuses to render.
+    /// Commas inside a granted path are doubled so Deno parses the directory as one grant rather
+    /// than splitting on the comma.
     #[test]
-    fn rejects_paths_containing_a_comma() {
+    fn escapes_commas_in_scoped_paths() {
         let temp_dir = TempDir::new().expect("create data directory");
         let data_dir = temp_dir.path().join("a,b");
         std::fs::create_dir_all(&data_dir).expect("create comma directory");
         let canonical = std::fs::canonicalize(&data_dir).expect("canonicalize comma directory");
+        let expected_path = canonical
+            .to_str()
+            .expect("utf-8 temp path")
+            .replace(',', ",,");
 
         assert_eq!(
             DenoPermission::AllowWrite(data_dir).to_flag(),
-            Err(PermissionFlagError::CommaInPath(canonical)),
+            Ok(OsString::from(format!("--allow-write={expected_path}"))),
         );
     }
 

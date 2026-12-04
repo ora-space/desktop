@@ -31,6 +31,7 @@ pub struct ProcessSpec {
     args: Vec<OsString>,
     cwd: Option<PathBuf>,
     envs: Vec<(OsString, OsString)>,
+    removed_env_keys: Vec<String>,
     removed_env_prefixes: Vec<String>,
     stdin: ProcessStdio,
     stdout: ProcessStdio,
@@ -75,6 +76,7 @@ impl ProcessSpec {
             args: Vec::new(),
             cwd: None,
             envs: Vec::new(),
+            removed_env_keys: Vec::new(),
             removed_env_prefixes: Vec::new(),
             stdin: ProcessStdio::Piped,
             stdout: ProcessStdio::Piped,
@@ -114,6 +116,12 @@ impl ProcessSpec {
         self
     }
 
+    /// Removes one inherited variable (case-insensitively) before explicit overrides.
+    pub fn remove_env(mut self, key: impl Into<String>) -> Self {
+        self.removed_env_keys.push(key.into().to_ascii_uppercase());
+        self
+    }
+
     /// Removes inherited variables matching a case-insensitive prefix before explicit overrides.
     pub fn remove_env_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.removed_env_prefixes
@@ -124,9 +132,11 @@ impl ProcessSpec {
     /// Reports whether an inherited variable is excluded by the caller's environment policy.
     pub fn excludes_inherited_env(&self, key: &OsStr) -> bool {
         let key = key.to_string_lossy().to_ascii_uppercase();
-        self.removed_env_prefixes
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
+        self.removed_env_keys.contains(&key)
+            || self
+                .removed_env_prefixes
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
     }
 
     /// Sets the stdin policy for the child process.
@@ -255,6 +265,24 @@ mod tests {
                 .skip_reaper_registration()
                 .reaper_registration(),
             ReaperRegistration::Skip
+        );
+    }
+
+    /// Verifies exact inherited-environment removal matches case-insensitively without stripping
+    /// unrelated variables that merely share a prefix.
+    #[test]
+    fn excludes_inherited_env_matches_exact_keys_case_insensitively() {
+        use std::ffi::OsStr;
+
+        let spec = ProcessSpec::new("deno").remove_env("ORA_PLUGIN_DATA_DIR");
+        assert_eq!(
+            (
+                spec.excludes_inherited_env(OsStr::new("ORA_PLUGIN_DATA_DIR")),
+                spec.excludes_inherited_env(OsStr::new("ora_plugin_data_dir")),
+                spec.excludes_inherited_env(OsStr::new("Ora_Plugin_Data_Dir")),
+                spec.excludes_inherited_env(OsStr::new("ORA_PLUGIN_DATA_DIR_EXTRA")),
+            ),
+            (true, true, true, false),
         );
     }
 }

@@ -157,6 +157,7 @@ impl PluginRuntime {
             .arg("run")
             .arg("--no-prompt")
             .remove_env_prefix("ORA_SKILL_")
+            .remove_env("ORA_PLUGIN_DATA_DIR")
             .args(config.permissions.iter().map(String::as_str))
             .arg(config.entrypoint.as_os_str());
         if let Some(cwd) = &config.cwd {

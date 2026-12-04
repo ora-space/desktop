@@ -59,7 +59,7 @@ manifest crate 检查形状（字段类型、identifier 语法、`[webview]` 恰
 
 ### 启动
 
-生命周期创建 `data/<namespace>/<name>/`（含 `downloads/`），按种类推导 Deno 权限，并以包根目录为 cwd 启动 `main.js`。不注入任何环境变量；插件不知道任何宿主路径。握手之后按种类校验注册：workbench 插件可以暴露方法，但不能声明发出的通知；agent 的契约由 Agent 运行时验证。
+生命周期创建 `data/<namespace>/<name>/`（含 `downloads/`），按种类与宿主策略（`AgentDataDirAccess`）推导 Deno 权限，并以包根目录为 cwd 启动 `main.js`。非 agent 插件（如 workbench）不获得任何 Deno 权限，不注入环境变量也不暴露宿主路径，启动前还会排除宿主继承环境中的 `ORA_PLUGIN_DATA_DIR`。在 Desktop 宿主（`AgentDataDirAccess::AllowWrite`）上，agent 插件会额外获得仅覆盖自身数据目录的 `--allow-write=<canonical-data-dir>`，并注入指向同一规范化目录（Windows 去除 `\\?\` 前缀）的 `ORA_PLUGIN_DATA_DIR`（覆盖任何继承或环境提供者中的同名键）。在关闭数据目录直写能力的宿主（如 Node，`AgentDataDirAccess::Disabled`）上，agent 插件既不获得 `--allow-write`，也不会收到 `ORA_PLUGIN_DATA_DIR`（宿主继承与环境提供者中的同名键均被排除）。握手之后按种类校验注册：workbench 插件可以暴露方法，但不能声明发出的通知；agent 的契约由 Agent 运行时验证。
 
 ## 协议与 SDK
 

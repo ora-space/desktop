@@ -30,7 +30,9 @@ use ora_logging::ora_warn;
 use ora_node_protocol::{
     AgentSessionSpec, CommandId, ContentBlock, EndSessionReason, ExecutionId, OperationId, UserTurn,
 };
-use ora_plugin_lifecycle::{GenerationTaps, PluginLifecycle, PluginLifecycleConfig};
+use ora_plugin_lifecycle::{
+    AgentDataDirAccess, GenerationTaps, PluginLifecycle, PluginLifecycleConfig,
+};
 use ora_plugin_manager::PluginContribution;
 use ora_scheduler::Scheduler;
 use std::path::Path;
@@ -749,6 +751,9 @@ fn open_lifecycle(
         PluginLifecycleConfig {
             data_directory: config.home_directory.clone(),
             deno_path: config.deno_path.clone(),
+            // Node separate-workload sessions cannot write to `config.home_directory` and do not
+            // share a persistent per-plugin data directory across sessions.
+            agent_data_dir_access: AgentDataDirAccess::Disabled,
         },
         launcher,
         IgnoredStatus,

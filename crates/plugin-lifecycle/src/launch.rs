@@ -4,7 +4,7 @@
 //! newer stop or restart observes the mismatch and returns without touching state.
 
 use crate::connection::PluginGenerationKey;
-use crate::permissions::permissions_for;
+use crate::permissions::{AgentDataDirAccess, permissions_for};
 use crate::ports::{
     InboundNotification, LaunchedRuntime, PluginLaunchRequest, PluginRuntime, PluginRuntimeExit,
     PluginRuntimeFailure, PluginRuntimeLauncher, PluginStatusPublisher,
@@ -88,6 +88,11 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
         let environment_secrets = inner.launcher.environment_secrets(&plugin_id.to_string());
         inner.redactions.register(&plugin_id, environment_secrets);
     }
+    let agent_data_dir_access = if allow_childprocess {
+        inner.config.agent_data_dir_access
+    } else {
+        AgentDataDirAccess::Disabled
+    };
     let launch = inner
         .launcher
         .launch(
@@ -96,8 +101,9 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
                 deno_path: inner.config.deno_path.clone(),
                 entrypoint: plugin.package_root.join(entrypoint.to_path_buf()),
                 package_root: plugin.package_root.clone(),
-                permissions: permissions_for(&plugin.contributes),
+                permissions: permissions_for(&plugin.contributes, &data_dir, agent_data_dir_access),
                 allow_childprocess,
+                agent_data_dir_access,
                 data_dir,
             },
             log,

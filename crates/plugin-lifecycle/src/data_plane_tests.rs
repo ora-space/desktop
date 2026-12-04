@@ -5,9 +5,9 @@ use crate::tests::{
     NoopNotificationSink, RecordingStatusPublisher, trace_logging_guard, write_plugin_package,
 };
 use crate::{
-    ConnectionError, InboundNotification, LaunchedRuntime, PluginCallError, PluginGenerationKey,
-    PluginLaunchRequest, PluginLifecycle, PluginLifecycleConfig, PluginLogSetup,
-    PluginNotification, PluginNotificationSink, PluginRegistration, PluginRuntime,
+    AgentDataDirAccess, ConnectionError, InboundNotification, LaunchedRuntime, PluginCallError,
+    PluginGenerationKey, PluginLaunchRequest, PluginLifecycle, PluginLifecycleConfig,
+    PluginLogSetup, PluginNotification, PluginNotificationSink, PluginRegistration, PluginRuntime,
     PluginRuntimeExit, PluginRuntimeFailure, PluginRuntimeLauncher, SurfaceCloser,
 };
 use ora_contracts::{
@@ -193,6 +193,7 @@ fn open_lifecycle<Sink: PluginNotificationSink>(
         PluginLifecycleConfig {
             data_directory: temp_dir.to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,

@@ -48,9 +48,9 @@ use ora_domain::PluginId;
 use ora_logging::{ora_info, ora_trace, ora_warn};
 use ora_plugin_config::ConfigurationService;
 use ora_plugin_lifecycle::{
-    ConnectionError, DenoPluginRuntime, DenoPluginRuntimeLauncher, GenerationTaps,
-    InboundNotification, PluginGenerationLease, PluginLifecycle, PluginLifecycleConfig,
-    PluginLifecycleError, PluginNotificationSink, PluginRuntimeTimeouts,
+    AgentDataDirAccess, ConnectionError, DenoPluginRuntime, DenoPluginRuntimeLauncher,
+    GenerationTaps, InboundNotification, PluginGenerationLease, PluginLifecycle,
+    PluginLifecycleConfig, PluginLifecycleError, PluginNotificationSink, PluginRuntimeTimeouts,
 };
 use ora_plugin_manager::{Installer, PluginContribution, PluginManager};
 use ora_plugin_registry::RegistryIndex;
@@ -257,6 +257,7 @@ impl PluginApi {
             PluginLifecycleConfig {
                 data_directory: home_directory.clone(),
                 deno_path,
+                agent_data_dir_access: AgentDataDirAccess::AllowWrite,
             },
             DenoPluginRuntimeLauncher::with_environment_provider(
                 PluginRuntimeTimeouts::default(),
@@ -874,6 +875,7 @@ mod tests {
             ora_plugin_lifecycle::PluginLifecycleConfig {
                 data_directory: data_dir.path().to_path_buf(),
                 deno_path: std::path::PathBuf::from("deno"),
+                agent_data_dir_access: ora_plugin_lifecycle::AgentDataDirAccess::AllowWrite,
             },
             ora_plugin_lifecycle::DenoPluginRuntimeLauncher::with_environment_provider(
                 ora_plugin_lifecycle::PluginRuntimeTimeouts::default(),
