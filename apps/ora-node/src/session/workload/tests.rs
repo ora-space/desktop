@@ -6,8 +6,9 @@ use super::{
 use ora_domain::PluginId;
 use ora_node_protocol::{ExecutionId, GitIdentity};
 use ora_plugin_lifecycle::{
-    ChildProcessEnvironmentProvider, DenoPermission, DenoPluginRuntime, LaunchedRuntime,
-    PluginLaunchRequest, PluginLogSetup, PluginRuntimeFailure, PluginRuntimeLauncher, Redactions,
+    AgentDataDirAccess, ChildProcessEnvironmentProvider, DenoPermission, DenoPluginRuntime,
+    LaunchedRuntime, PluginLaunchRequest, PluginLogSetup, PluginRuntimeFailure,
+    PluginRuntimeLauncher, Redactions,
 };
 use ora_process::ProcessIdentity;
 use pretty_assertions::assert_eq;
@@ -363,6 +364,7 @@ fn request(package_root: &Path) -> PluginLaunchRequest {
         permissions: vec![DenoPermission::AllowRun, DenoPermission::AllowEnv],
         data_dir: PathBuf::from("/var/lib/ora/node/plugins/data/official/ora-space.echo"),
         allow_childprocess: true,
+        agent_data_dir_access: AgentDataDirAccess::Disabled,
     }
 }
 

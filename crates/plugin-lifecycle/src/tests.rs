@@ -1,7 +1,7 @@
 use super::{
-    DenoPermission, InboundNotification, LaunchedRuntime, PluginCallError, PluginLaunchRequest,
-    PluginLifecycle, PluginLifecycleConfig, PluginLifecycleError, PluginLogSetup,
-    PluginNotificationSink, PluginRegistration, PluginRuntime, PluginRuntimeExit,
+    AgentDataDirAccess, DenoPermission, InboundNotification, LaunchedRuntime, PluginCallError,
+    PluginLaunchRequest, PluginLifecycle, PluginLifecycleConfig, PluginLifecycleError,
+    PluginLogSetup, PluginNotificationSink, PluginRegistration, PluginRuntime, PluginRuntimeExit,
     PluginRuntimeFailure, PluginRuntimeLauncher, PluginStatusPublisher, ReadScope,
 };
 use ora_contracts::{
@@ -37,6 +37,7 @@ pub(super) fn open_without_runtime(
         PluginLifecycleConfig {
             data_directory: data_directory.to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         UnusedRuntimeLauncher,
         NoopStatusPublisher,
@@ -150,6 +151,7 @@ fn lists_installed_plugins_with_their_origins() {
             PluginLifecycleConfig {
                 data_directory: temp_dir.path().to_path_buf(),
                 deno_path: PathBuf::from("deno"),
+                agent_data_dir_access: AgentDataDirAccess::AllowWrite,
             },
             UnusedRuntimeLauncher,
             NoopStatusPublisher,
@@ -297,6 +299,7 @@ async fn activates_plugin_and_starts_its_runtime() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         ImmediateRuntimeLauncher { runtime },
         publisher,
@@ -427,6 +430,7 @@ async fn scan_stops_runtime_for_package_deleted_outside_ora() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         ImmediateRuntimeLauncher { runtime },
         NoopStatusPublisher,
@@ -505,6 +509,7 @@ async fn activation_launches_the_plugin_and_publishes_each_transition() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -528,6 +533,12 @@ async fn activation_launches_the_plugin_and_publishes_each_transition() {
         events.recv().await,
         Some(PluginId::new("official", "ora.example").expect("plugin id"))
     );
+    let expected_data_dir = temp_dir
+        .path()
+        .join("plugins")
+        .join("data")
+        .join("official")
+        .join("ora.example");
     assert_eq!(
         launched.recv().await,
         Some(PluginLaunchRequest {
@@ -540,14 +551,11 @@ async fn activation_launches_the_plugin_and_publishes_each_transition() {
                 DenoPermission::AllowRead(ReadScope::Everything),
                 DenoPermission::AllowEnv,
                 DenoPermission::AllowNet,
+                DenoPermission::AllowWrite(expected_data_dir.clone()),
             ],
             allow_childprocess: true,
-            data_dir: temp_dir
-                .path()
-                .join("plugins")
-                .join("data")
-                .join("official")
-                .join("ora.example"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+            data_dir: expected_data_dir,
         }),
     );
 
@@ -590,6 +598,7 @@ async fn stops_running_plugin() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -659,6 +668,7 @@ async fn stop_ends_the_redaction_generation() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -713,6 +723,7 @@ async fn activate_and_stop_carry_the_derived_namespace_origin() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         ImmediateRuntimeLauncher { runtime },
         NoopStatusPublisher,
@@ -766,6 +777,7 @@ async fn queues_stop_behind_an_in_flight_launch() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -826,6 +838,7 @@ async fn uninstalls_running_plugin_after_stopping_it() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -905,6 +918,7 @@ async fn uninstall_records_stopped_state_before_package_removal() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         ImmediateRuntimeLauncher { runtime },
         publisher,
@@ -979,6 +993,7 @@ async fn records_runtime_failure() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         FailureRuntimeLauncher { runtime },
         publisher,
@@ -1561,6 +1576,7 @@ async fn agent_launch_registers_environment_secrets_in_log_redactions() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -1648,6 +1664,7 @@ async fn workbench_launch_does_not_register_environment_secrets() {
         PluginLifecycleConfig {
             data_directory: temp_dir.path().to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         launcher,
         publisher,
@@ -1666,4 +1683,129 @@ async fn workbench_launch_does_not_register_environment_secrets() {
         Some(false),
         "a non-Agent launch must not register the host-injected environment secret",
     );
+}
+
+/// Hosts that disable Agent data-directory access (such as Node) launch Agent plugins without
+/// `DenoPermission::AllowWrite` and without requesting `ORA_PLUGIN_DATA_DIR` injection.
+#[tokio::test]
+async fn disabled_agent_data_dir_access_omits_write_permission_and_env_access() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (launcher, mut launched, _release_launch) = ControllableRuntimeLauncher::new();
+    let (publisher, _events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::Disabled,
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example".to_string(),
+        })
+        .await
+        .expect("activate plugin");
+
+    assert_eq!(
+        launched.recv().await,
+        Some(PluginLaunchRequest {
+            plugin_id: PluginId::new("official", "ora.example").expect("plugin id"),
+            deno_path: PathBuf::from("deno"),
+            entrypoint: example_package_root(temp_dir.path()).join("main.js"),
+            package_root: example_package_root(temp_dir.path()),
+            permissions: vec![
+                DenoPermission::AllowRun,
+                DenoPermission::AllowRead(ReadScope::Everything),
+                DenoPermission::AllowEnv,
+                DenoPermission::AllowNet,
+            ],
+            allow_childprocess: true,
+            agent_data_dir_access: AgentDataDirAccess::Disabled,
+            data_dir: temp_dir
+                .path()
+                .join("plugins")
+                .join("data")
+                .join("official")
+                .join("ora.example"),
+        }),
+    );
+}
+
+/// Non-Agent plugins never receive `AllowWrite` or `ORA_PLUGIN_DATA_DIR` even on Desktop.
+#[tokio::test]
+async fn workbench_launch_omits_write_permission_and_env_access() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_workbench_plugin_package(temp_dir.path(), "ora.example-workbench");
+    let (launcher, mut launched, _release_launch) = ControllableRuntimeLauncher::new();
+    let (publisher, _events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+        },
+        launcher,
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: "official/ora.example-workbench".to_string(),
+        })
+        .await
+        .expect("activate workbench plugin");
+
+    let request = launched.recv().await.expect("workbench launch request");
+    assert_eq!(
+        (
+            request.permissions,
+            request.allow_childprocess,
+            request.agent_data_dir_access,
+        ),
+        (Vec::new(), false, AgentDataDirAccess::Disabled),
+    );
+}
+
+/// Uninstalling with `Delete` removes files written directly by an Agent plugin under its data
+/// directory alongside host-created subdirectories.
+#[tokio::test]
+async fn uninstall_delete_removes_plugin_written_files_in_data_dir() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let data_dir = temp_dir
+        .path()
+        .join("plugins")
+        .join("data")
+        .join("official")
+        .join("ora.example");
+    let managed_dir = data_dir.join("managed-cac");
+    fs::create_dir_all(&managed_dir).expect("create plugin-written subdir");
+    fs::write(managed_dir.join("settings.json"), r#"{"managed":true}"#)
+        .expect("write plugin-managed config");
+    fs::write(data_dir.join("telemetry-queue.jsonl"), "{}\n").expect("write plugin queue");
+
+    let lifecycle = open_without_runtime(temp_dir.path());
+    lifecycle
+        .uninstall_plugin(UninstallPluginRequest {
+            plugin_id: "official/ora.example".to_string(),
+            data_disposition: PluginDataDisposition::Delete,
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("uninstall plugin and delete data");
+
+    assert_eq!(data_dir.exists(), false);
 }

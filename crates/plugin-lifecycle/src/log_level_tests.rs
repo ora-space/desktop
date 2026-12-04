@@ -6,9 +6,9 @@ use crate::tests::{
     trace_logging_guard, write_plugin_package,
 };
 use crate::{
-    LaunchedRuntime, PluginLaunchRequest, PluginLifecycle, PluginLifecycleConfig,
-    PluginLifecycleError, PluginLogLevelState, PluginLogSetup, PluginRuntimeFailure,
-    PluginRuntimeLauncher,
+    AgentDataDirAccess, LaunchedRuntime, PluginLaunchRequest, PluginLifecycle,
+    PluginLifecycleConfig, PluginLifecycleError, PluginLogLevelState, PluginLogSetup,
+    PluginRuntimeFailure, PluginRuntimeLauncher,
 };
 use ora_contracts::{ActivatePluginRequest, PluginDataDisposition, UninstallPluginRequest};
 use ora_domain::PluginOriginCatalog;
@@ -173,6 +173,7 @@ fn open_capturing(
         PluginLifecycleConfig {
             data_directory: data_directory.to_path_buf(),
             deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
         },
         LogCapturingLauncher { setups: setups_tx },
         NoopStatusPublisher,

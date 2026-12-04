@@ -7,7 +7,9 @@ use crate::session::{
 use ora_agent_runtime::SessionSetup;
 use ora_node_db::{SessionStopPackage, SessionStopProof, SessionStopState};
 use ora_node_protocol::{GitIdentity, PluginId, PluginVersion};
-use ora_plugin_lifecycle::{GenerationTaps, PluginLifecycle, PluginLifecycleConfig};
+use ora_plugin_lifecycle::{
+    AgentDataDirAccess, GenerationTaps, PluginLifecycle, PluginLifecycleConfig,
+};
 use ora_process::{ManagedProcess, ProcessSpawner, ProcessSpec};
 use ora_utils::http::ReqwestDownloader;
 use pretty_assertions::assert_eq;
@@ -76,6 +78,7 @@ async fn replacement_waits_for_retirement_before_registering_the_successor() -> 
         PluginLifecycleConfig {
             data_directory: cwd.into(),
             deno_path: shared.config.deno_path.clone(),
+            agent_data_dir_access: AgentDataDirAccess::Disabled,
         },
         launcher,
         IgnoredStatus,

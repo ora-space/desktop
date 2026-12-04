@@ -1,6 +1,7 @@
 use crate::childprocess::{
     ChildProcessEnvironmentProvider, NoChildProcessEnvironment, PluginProcessHost,
 };
+use crate::permissions::AgentDataDirAccess;
 use crate::ports::{
     LaunchedRuntime, PluginCallError, PluginLaunchRequest, PluginRuntime, PluginRuntimeExit,
     PluginRuntimeFailure, PluginRuntimeLauncher,
@@ -15,6 +16,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
+
+/// Environment variable that hands a Desktop Agent plugin the absolute path to its host-managed
+/// writable data directory.
+pub const PLUGIN_DATA_DIR_ENV: &str = "ORA_PLUGIN_DATA_DIR";
 
 /// Dispatches one plugin process's host requests to whichever handler owns the method's
 /// namespace. `ora-plugin-runtime` launches with exactly one [`HostRequestHandler`] per process,
@@ -172,11 +177,32 @@ where
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             // Only agent plugins may run processes, so only they receive a process environment.
-            let environment = if request.allow_childprocess {
+            let mut environment = if request.allow_childprocess {
                 environment_provider.plugin_environment(&request.plugin_id.to_string())
             } else {
                 BTreeMap::new()
             };
+            if request.allow_childprocess
+                && request.agent_data_dir_access == AgentDataDirAccess::AllowWrite
+            {
+                let data_dir =
+                    ora_utils::path::canonicalize(&request.data_dir).map_err(|error| {
+                        PluginRuntimeFailure::new(format!(
+                            "plugin data directory `{}` could not be canonicalized: {error}",
+                            request.data_dir.display()
+                        ))
+                    })?;
+                let data_dir = data_dir.into_os_string().into_string().map_err(|_| {
+                    PluginRuntimeFailure::new(format!(
+                        "plugin data directory `{}` is not valid UTF-8",
+                        request.data_dir.display()
+                    ))
+                })?;
+                // Host-owned data directory always overrides any provider-supplied entry,
+                // including differently cased keys on case-insensitive platforms such as Windows.
+                environment.retain(|key, _| !key.eq_ignore_ascii_case(PLUGIN_DATA_DIR_ENV));
+                environment.insert(PLUGIN_DATA_DIR_ENV.to_string(), data_dir);
+            }
             let processes = request.allow_childprocess.then(|| {
                 PluginProcessHost::with_environment_provider(
                     request.plugin_id.to_string(),

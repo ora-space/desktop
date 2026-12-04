@@ -1,9 +1,9 @@
 //! Real Deno processes verify both environment delivery paths without printing credential values.
 
 use crate::{
-    ChildProcessEnvironmentProvider, DenoPermission, DenoPluginRuntimeLauncher,
-    PluginLaunchRequest, PluginProcessHost, PluginRuntime, PluginRuntimeLauncher,
-    PluginRuntimeTimeouts,
+    AgentDataDirAccess, ChildProcessEnvironmentProvider, DenoPermission, DenoPluginRuntimeLauncher,
+    PLUGIN_DATA_DIR_ENV, PluginLaunchRequest, PluginProcessHost, PluginRuntime,
+    PluginRuntimeLauncher, PluginRuntimeTimeouts, ReadScope,
 };
 use ora_plugin_runtime::HostRequestHandler;
 use std::{
@@ -69,6 +69,7 @@ setInterval(() => {{}}, 1000);
                         DenoPermission::AllowRun,
                     ],
                     allow_childprocess: agent,
+                    agent_data_dir_access: AgentDataDirAccess::Disabled,
                 },
                 ora_plugin_runtime::PluginLogSetup {
                     root: root.path().join("logs"),
@@ -149,4 +150,222 @@ async fn real_host_child_receives_snapshot_with_or_without_cwd() {
         pretty_assertions::assert_eq!(std::fs::read_to_string(receipt).unwrap(), "ok");
     }
     host.kill_all().await.expect("host children stopped");
+}
+
+/// Provider that deliberately attempts to supply conflicting `ORA_PLUGIN_DATA_DIR` entries so
+/// tests can verify the host-owned directory always wins.
+#[derive(Clone)]
+struct ConflictingDataDirProvider;
+
+impl ChildProcessEnvironmentProvider for ConflictingDataDirProvider {
+    fn environment(&self, _id: &str, _cwd: &Path) -> Result<BTreeMap<String, String>, String> {
+        Ok(self.plugin_environment("fixture"))
+    }
+
+    fn plugin_environment(&self, _id: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (PLUGIN_DATA_DIR_ENV.into(), "/forged/provider/path".into()),
+            (
+                "ora_plugin_data_dir".into(),
+                "/forged/lowercase/path".into(),
+            ),
+        ])
+    }
+
+    fn secret_values(&self, _id: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Real Desktop Agent launch injects `ORA_PLUGIN_DATA_DIR` (overriding any provider entry and
+/// carrying no Windows verbatim prefix), permits writes inside that directory, and denies writes
+/// outside it with `PermissionDenied`.
+#[tokio::test]
+async fn real_agent_receives_ora_plugin_data_dir_and_scoped_write_permission() {
+    ora_logging::initialize_test_clock();
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("plugins/data/official/fixture");
+    let outside_dir = root.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let expected_data_dir = ora_utils::path::canonicalize(&data_dir).unwrap();
+    let expected_data_dir_str = expected_data_dir.to_str().unwrap().to_string();
+    let outside_file = ora_utils::path::canonicalize(&outside_dir)
+        .unwrap()
+        .join("escape.txt");
+
+    let script = root.path().join("agent-data-dir.js");
+    let source = format!(
+        r#"
+const expectedDir = {expected_dir};
+const outsideFile = {outside_file};
+const actualDir = Deno.env.get("ORA_PLUGIN_DATA_DIR");
+const envMatches = actualDir === expectedDir;
+const hasNoVerbatimPrefix = typeof actualDir === "string" && !actualDir.startsWith("\\\\?\\");
+let insideOk = false;
+try {{
+  const subdir = actualDir + "/managed-cac";
+  Deno.mkdirSync(subdir, {{ recursive: true }});
+  Deno.writeTextFileSync(subdir + "/settings.json", "ok");
+  insideOk = true;
+}} catch (_) {{}}
+let outsideDenied = false;
+try {{
+  Deno.writeTextFileSync(outsideFile, "nope");
+}} catch (err) {{
+  outsideDenied = err instanceof Deno.errors.NotCapable || err?.name === "NotCapable" || err?.name === "PermissionDenied";
+}}
+const methods = [
+  envMatches ? "env_matches" : "env_mismatch:" + String(actualDir),
+  hasNoVerbatimPrefix ? "no_verbatim" : "verbatim",
+  insideOk ? "inside_ok" : "inside_failed",
+  outsideDenied ? "outside_denied" : "outside_allowed",
+];
+const payload = new TextEncoder().encode(JSON.stringify({{jsonrpc:"2.0",method:"ora/register",params:{{methods,emits:[]}}}}));
+const frame = new Uint8Array(payload.length + 5);
+new DataView(frame.buffer).setUint32(0, payload.length + 1); frame[4] = 1; frame.set(payload,5);
+Deno.stdout.writeSync(frame);
+setInterval(() => {{}}, 1000);
+"#,
+        expected_dir = serde_json::to_string(&expected_data_dir_str).unwrap(),
+        outside_file = serde_json::to_string(outside_file.to_str().unwrap()).unwrap(),
+    );
+    std::fs::write(&script, source).unwrap();
+
+    let launcher = DenoPluginRuntimeLauncher::with_environment_provider(
+        PluginRuntimeTimeouts::default(),
+        ConflictingDataDirProvider,
+    );
+    let launched = launcher
+        .launch(
+            PluginLaunchRequest {
+                plugin_id: ora_domain::PluginId::parse("official/fixture").unwrap(),
+                deno_path: PathBuf::from("deno"),
+                entrypoint: script,
+                package_root: root.path().to_path_buf(),
+                data_dir: data_dir.clone(),
+                permissions: vec![
+                    DenoPermission::AllowRun,
+                    DenoPermission::AllowRead(ReadScope::Everything),
+                    DenoPermission::AllowEnv,
+                    DenoPermission::AllowNet,
+                    DenoPermission::AllowWrite(data_dir.clone()),
+                ],
+                allow_childprocess: true,
+                agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+            },
+            ora_plugin_runtime::PluginLogSetup {
+                root: root.path().join("logs"),
+                directory: root.path().join("logs/official/fixture"),
+                host_session_id: "test".into(),
+                generation: 1,
+                level: tokio::sync::watch::channel(ora_logging::LogLevel::Info).1,
+                redactions: tokio::sync::watch::channel(ora_plugin_runtime::Redactions::default())
+                    .1,
+            },
+        )
+        .await
+        .unwrap();
+
+    pretty_assertions::assert_eq!(
+        launched.runtime.registration().methods,
+        ["env_matches", "no_verbatim", "inside_ok", "outside_denied"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<std::collections::HashSet<_>>(),
+    );
+    pretty_assertions::assert_eq!(
+        (
+            std::fs::read_to_string(data_dir.join("managed-cac/settings.json")).unwrap(),
+            outside_file.exists(),
+        ),
+        ("ok".to_string(), false),
+    );
+    launched.runtime.stop().await.unwrap();
+}
+
+/// Real Deno processes for Node (`AgentDataDirAccess::Disabled`) and non-Agent plugins
+/// (`allow_childprocess: false`) do not receive `ORA_PLUGIN_DATA_DIR` and cannot write to
+/// `data_dir`.
+#[tokio::test]
+async fn real_disabled_agent_and_non_agent_do_not_receive_data_dir_or_write_access() {
+    ora_logging::initialize_test_clock();
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("plugins/data/official/fixture");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let target_file = ora_utils::path::canonicalize(&data_dir)
+        .unwrap()
+        .join("blocked.txt");
+
+    let cases = [
+        (true, AgentDataDirAccess::Disabled, 1u64),
+        (false, AgentDataDirAccess::AllowWrite, 2u64),
+    ];
+    for (allow_childprocess, access, generation) in cases {
+        let script = root.path().join(format!("no-data-dir-{generation}.js"));
+        let source = format!(
+            r#"
+const targetFile = {target_file};
+const envAbsent = Deno.env.get("ORA_PLUGIN_DATA_DIR") === undefined;
+let writeDenied = false;
+try {{
+  Deno.writeTextFileSync(targetFile, "nope");
+}} catch (err) {{
+  writeDenied = err instanceof Deno.errors.NotCapable || err?.name === "NotCapable" || err?.name === "PermissionDenied";
+}}
+const methods = [
+  envAbsent ? "env_absent" : "env_present",
+  writeDenied ? "write_denied" : "write_allowed",
+];
+const payload = new TextEncoder().encode(JSON.stringify({{jsonrpc:"2.0",method:"ora/register",params:{{methods,emits:[]}}}}));
+const frame = new Uint8Array(payload.length + 5);
+new DataView(frame.buffer).setUint32(0, payload.length + 1); frame[4] = 1; frame.set(payload,5);
+Deno.stdout.writeSync(frame);
+setInterval(() => {{}}, 1000);
+"#,
+            target_file = serde_json::to_string(target_file.to_str().unwrap()).unwrap(),
+        );
+        std::fs::write(&script, source).unwrap();
+
+        let launcher = DenoPluginRuntimeLauncher::new(PluginRuntimeTimeouts::default());
+        let launched = launcher
+            .launch(
+                PluginLaunchRequest {
+                    plugin_id: ora_domain::PluginId::parse("official/fixture").unwrap(),
+                    deno_path: PathBuf::from("deno"),
+                    entrypoint: script,
+                    package_root: root.path().to_path_buf(),
+                    data_dir: data_dir.clone(),
+                    permissions: vec![
+                        DenoPermission::AllowRead(ReadScope::Everything),
+                        DenoPermission::AllowEnv,
+                    ],
+                    allow_childprocess,
+                    agent_data_dir_access: access,
+                },
+                ora_plugin_runtime::PluginLogSetup {
+                    root: root.path().join("logs"),
+                    directory: root.path().join("logs/official/fixture"),
+                    host_session_id: "test".into(),
+                    generation,
+                    level: tokio::sync::watch::channel(ora_logging::LogLevel::Info).1,
+                    redactions: tokio::sync::watch::channel(
+                        ora_plugin_runtime::Redactions::default(),
+                    )
+                    .1,
+                },
+            )
+            .await
+            .unwrap();
+
+        pretty_assertions::assert_eq!(
+            launched.runtime.registration().methods,
+            ["env_absent", "write_denied"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<std::collections::HashSet<_>>(),
+        );
+        pretty_assertions::assert_eq!(target_file.exists(), false);
+        launched.runtime.stop().await.unwrap();
+    }
 }

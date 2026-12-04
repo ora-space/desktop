@@ -14,6 +14,21 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+/// Controls whether Agent plugins receive `ORA_PLUGIN_DATA_DIR` and scoped write access to
+/// their host-managed data directory at launch.
+///
+/// Desktop enables this for single-user persistent plugin data, whereas hosts whose data root is
+/// not writable by the plugin workload (such as Node's separate-workload sessions) keep it
+/// disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentDataDirAccess {
+    /// Injects `ORA_PLUGIN_DATA_DIR` and appends `DenoPermission::AllowWrite(data_dir)` for
+    /// Agent plugins.
+    AllowWrite,
+    /// Leaves Agent plugins without `ORA_PLUGIN_DATA_DIR` or `--allow-write`.
+    Disabled,
+}
+
 /// Names the directory a read grant covers, keeping an unscoped grant explicit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadScope {
@@ -83,12 +98,26 @@ fn scoped_flag(flag: &str, path: &Path) -> Result<OsString, PermissionFlagError>
 /// A workbench plugin gets nothing: under `--no-prompt` every filesystem, network, and
 /// environment access is a hard `PermissionDenied`, and everything it legitimately needs (its
 /// data directory) is served by the host over `ora/storage/*`. An agent plugin keeps the broad
-/// grants it has always had (see `agent_permissions`); narrowing them is deliberately out of
-/// scope here. Webview, skill, MCP, Hook, and workflow plugins are never launched, so their
-/// empty sets only make the match exhaustive.
-pub fn permissions_for(contribution: &PluginContribution) -> Vec<DenoPermission> {
+/// grants it has always had (see `agent_permissions`), plus scoped write access to its own
+/// host-managed `data_dir` when the host enables [`AgentDataDirAccess::AllowWrite`]; narrowing
+/// its other grants is deliberately out of scope here. Webview, skill, MCP, Hook, and workflow
+/// plugins are never launched, so their empty sets only make the match exhaustive.
+pub fn permissions_for(
+    contribution: &PluginContribution,
+    data_dir: &Path,
+    agent_data_dir_access: AgentDataDirAccess,
+) -> Vec<DenoPermission> {
     match contribution {
-        PluginContribution::Agent(_) => agent_permissions(),
+        PluginContribution::Agent(_) => {
+            let mut permissions = agent_permissions();
+            match agent_data_dir_access {
+                AgentDataDirAccess::AllowWrite => {
+                    permissions.push(DenoPermission::AllowWrite(data_dir.to_path_buf()));
+                }
+                AgentDataDirAccess::Disabled => {}
+            }
+            permissions
+        }
         PluginContribution::Workbench(_)
         | PluginContribution::Webview(_)
         | PluginContribution::Skill(_)
@@ -114,14 +143,16 @@ pub fn agent_permissions() -> Vec<DenoPermission> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DenoPermission, PermissionFlagError, ReadScope, permissions_for};
+    use super::{
+        AgentDataDirAccess, DenoPermission, PermissionFlagError, ReadScope, permissions_for,
+    };
     use ora_plugin_manager::{
         InstalledPluginAgent, InstalledWorkbenchDescriptor, PluginContribution,
     };
     use ora_utils::path::PortableRelativePath;
     use pretty_assertions::assert_eq;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
     /// Builds one workbench contribution with a static page.
@@ -134,22 +165,56 @@ mod tests {
         })
     }
 
-    /// Agent plugins keep the historical unscoped grants.
+    /// Agent plugins keep the historical unscoped grants and add a scoped write grant only when
+    /// the host enables direct data-directory writes.
     #[test]
-    fn agent_plugins_get_broad_permissions() {
+    fn agent_plugins_get_broad_permissions_and_optional_data_dir_write() {
+        let temp_dir = TempDir::new().expect("create data directory");
+        let data_dir = temp_dir.path().join("agent-data");
+        std::fs::create_dir_all(&data_dir).expect("create agent data directory");
+        let canonical = std::fs::canonicalize(&data_dir).expect("canonicalize agent data dir");
+
         let contribution = PluginContribution::Agent(InstalledPluginAgent {
             display_name: "Agent".to_string(),
             entrypoint: PortableRelativePath::parse("main.js").expect("entrypoint"),
         });
-        let permissions = permissions_for(&contribution);
-        let flags = permissions
+        let desktop_permissions =
+            permissions_for(&contribution, &data_dir, AgentDataDirAccess::AllowWrite);
+        let desktop_flags = desktop_permissions
             .iter()
-            .map(|permission| permission.to_flag().expect("render agent flag"))
+            .map(|permission| permission.to_flag().expect("render desktop agent flag"))
+            .collect::<Vec<_>>();
+        let disabled_permissions =
+            permissions_for(&contribution, &data_dir, AgentDataDirAccess::Disabled);
+        let disabled_flags = disabled_permissions
+            .iter()
+            .map(|permission| permission.to_flag().expect("render disabled agent flag"))
             .collect::<Vec<_>>();
 
+        let mut expected_write_flag = OsString::from("--allow-write=");
+        expected_write_flag.push(&canonical);
         assert_eq!(
-            (permissions, flags),
             (
+                desktop_permissions,
+                desktop_flags,
+                disabled_permissions,
+                disabled_flags,
+            ),
+            (
+                vec![
+                    DenoPermission::AllowRun,
+                    DenoPermission::AllowRead(ReadScope::Everything),
+                    DenoPermission::AllowEnv,
+                    DenoPermission::AllowNet,
+                    DenoPermission::AllowWrite(data_dir),
+                ],
+                vec![
+                    OsString::from("--allow-run"),
+                    OsString::from("--allow-read"),
+                    OsString::from("--allow-env"),
+                    OsString::from("--allow-net"),
+                    expected_write_flag,
+                ],
                 vec![
                     DenoPermission::AllowRun,
                     DenoPermission::AllowRead(ReadScope::Everything),
@@ -169,14 +234,25 @@ mod tests {
     /// Workbench plugins launch with no permission flags at all; their data goes through the host.
     #[test]
     fn workbench_plugins_get_no_permissions() {
-        assert_eq!(permissions_for(&workbench_contribution()), Vec::new());
+        assert_eq!(
+            permissions_for(
+                &workbench_contribution(),
+                Path::new("/plugins/data/official/workbench"),
+                AgentDataDirAccess::AllowWrite,
+            ),
+            Vec::new()
+        );
     }
 
     /// Skill plugins are static packages and never receive runtime permissions.
     #[test]
     fn skill_plugins_get_no_permissions() {
         assert_eq!(
-            permissions_for(&PluginContribution::Skill(Default::default())),
+            permissions_for(
+                &PluginContribution::Skill(Default::default()),
+                Path::new("/plugins/data/official/skill"),
+                AgentDataDirAccess::AllowWrite,
+            ),
             Vec::new()
         );
     }
@@ -194,9 +270,11 @@ mod tests {
             panic!("expected the MCP shape");
         };
         assert_eq!(
-            permissions_for(&PluginContribution::Mcp(InstalledMcpDescriptor {
-                configuration
-            })),
+            permissions_for(
+                &PluginContribution::Mcp(InstalledMcpDescriptor { configuration }),
+                Path::new("/plugins/data/official/mcp"),
+                AgentDataDirAccess::AllowWrite,
+            ),
             Vec::new()
         );
     }
