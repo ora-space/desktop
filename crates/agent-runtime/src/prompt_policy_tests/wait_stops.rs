@@ -481,6 +481,35 @@ fn a_route_lost_in_the_grace_reports_the_runtime_unavailable() {
     });
 }
 
+/// A stop that arrives while the retry is being recorded (history append and its host callback
+/// run before the write) still keeps the re-send from the Agent; the retry already announced
+/// stays on the record.
+#[test]
+fn a_stop_while_the_retry_is_recorded_is_never_followed_by_a_resend() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut manager = Some(fixture.manager.clone());
+        fixture.manager.inner.events.on_settled(move |line| {
+            if matches!(line.record, ora_history::HistoryRecord::PromptRetried)
+                && let Some(manager) = manager.take()
+            {
+                manager
+                    .cancel_session_prompt(CancelSessionPromptRequest {
+                        session_id: SESSION.to_string(),
+                    })
+                    .unwrap();
+            }
+        });
+        let mut stream = started(&mut fixture).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        assert_eq!(completion(&mut stream).await, StopReason::Cancelled);
+        assert_eq!(stream.end_cause(), Some(PromptEndCause::UserStopped));
+        tokio::time::sleep(crate::limits::RESEND_SETTLE_WAIT).await;
+        assert_eq!(frames_since_the_cancel(&mut fixture), Vec::<Value>::new());
+        fixture.shutdown().await;
+    });
+}
+
 /// The wait judges frames by what the cancelled attempt reported while its cancel drained: a
 /// delegation that returned during the grace is no longer open, so its later child frames are
 /// background output and the prompt is still re-sent.

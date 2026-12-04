@@ -93,10 +93,14 @@ impl AgentAttach for InstalledAgents {
     }
 }
 
+/// Called with each settled history line, inside the runtime's append.
+type SettledHook = Box<dyn FnMut(&HistoryLine) + Send>;
+
 /// Keeps every settled history line in order for assertions.
 #[derive(Clone, Default)]
 pub(crate) struct RecordedEvents {
     settled: Arc<Mutex<Vec<(SessionId, HistoryLine)>>>,
+    on_settled: Arc<Mutex<Option<SettledHook>>>,
     options_changed: Arc<Mutex<Vec<SessionId>>>,
     models_invalidated: Arc<Mutex<Vec<AgentRef>>>,
 }
@@ -108,6 +112,15 @@ impl RecordedEvents {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Runs `hook` on each later settled line while the runtime is still appending it, so a test
+    /// can act at exactly that point of a turn.
+    pub(crate) fn on_settled(&self, hook: impl FnMut(&HistoryLine) + Send + 'static) {
+        *self
+            .on_settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
     }
 
     /// Returns every session the runtime said may have other options, in announcement order.
@@ -151,6 +164,14 @@ impl RuntimeEvents for RecordedEvents {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((session_id.clone(), line.clone()));
+        if let Some(hook) = self
+            .on_settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            hook(line);
+        }
     }
 }
 

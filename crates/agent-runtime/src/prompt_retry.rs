@@ -293,13 +293,9 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         *block = instruction();
     }
     // A stop that arrived while the retry was being prepared still wins: the Agent confirmed the
-    // stalled attempt cancelled, so nothing is resent and the session stays usable. Nothing below
-    // awaits before the write, so the retry is recorded and announced only once it will be sent.
-    let stop = match turn_cancel.deadline() {
-        Some(_) => Some(WaitStop::TurnCancel),
-        None => queued_stop(&mut actor.commands, operation_id),
-    };
-    if let Some(stop) = stop {
+    // stalled attempt cancelled, so nothing is resent and the session stays usable. Checked before
+    // the retry is recorded or announced, so such a stop leaves no retry behind.
+    if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id) {
         return StalledPrompt::Cancelled {
             stop,
             answer: answered_cancel(),
@@ -330,6 +326,15 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     // Same provider session and the same blocks: the transcript handoff, if this prompt
     // carried one, was settled by the first accepted send and is not owed again. The
     // prompt is also already recorded, so history keeps a single user turn.
+    // Recording the retry writes history and calls the host, so a stop can still arrive in it.
+    // Checking again keeps that stop from reaching the Agent as a re-send; the retry it already
+    // announced stays on the record.
+    if let Some(stop) = stop_before_write(actor, &turn_cancel, operation_id) {
+        return StalledPrompt::Cancelled {
+            stop,
+            answer: answered_cancel(),
+        };
+    }
     ora_debug!(session_id = %actor.session.id, retry = retry.retry, "session/prompt re-sent");
     match client
         .start_session_request::<_, PromptResponse>(
@@ -346,6 +351,19 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         }
         // A transport failure on the resend is the Agent's absence, as on the first send (D2/D7).
         Err(error) => StalledPrompt::Failed(map_prompt_error(error)),
+    }
+}
+
+/// A stop of prompt `operation_id` that is already known before the re-send is written: Node's
+/// turn cancel, or one queued for the actor.
+fn stop_before_write<H: AgentRuntimeHost>(
+    actor: &mut RuntimeActor<H>,
+    turn_cancel: &super::turn_cancel::TurnCancelState,
+    operation_id: u64,
+) -> Option<WaitStop> {
+    match turn_cancel.deadline() {
+        Some(_) => Some(WaitStop::TurnCancel),
+        None => queued_stop(&mut actor.commands, operation_id),
     }
 }
 
