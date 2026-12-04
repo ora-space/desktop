@@ -149,7 +149,7 @@ function RunOverviewViewportControls({ onFit }: { onFit: () => void }) {
 
   return (
     <div
-      className="absolute right-3 top-3 z-10 flex items-center rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
+      className="absolute left-3 top-2 z-10 flex h-8 items-center rounded-lg border border-border/80 bg-background/95 p-px shadow-sm backdrop-blur"
       role="toolbar"
       aria-label={t("workflowRun.overview.zoomControls")}
     >
