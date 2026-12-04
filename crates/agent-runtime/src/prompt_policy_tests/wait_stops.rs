@@ -3,8 +3,10 @@
 //!
 //! See specs/test-cases/node/agent-runtime/pending-tool-liveness.md.
 
-use super::pending_tool_liveness::{SESSION, recorded_turn_end, send_update, started};
-use super::{AgentInput, CancelReply, Fixture, completion, run_case};
+use super::pending_tool_liveness::{
+    SESSION, open_delegation, recorded_turn_end, send_update, started,
+};
+use super::{AgentInput, CancelReply, Fixture, completion, run_case, s1_subagent_frame};
 use crate::{PromptEndCause, SessionEventStream};
 use agent_client_protocol_schema::v1::{
     ContentChunk, SessionNotification, SessionUpdate, StopReason, UsageUpdate,
@@ -269,6 +271,46 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
         );
         let frames = frames_since_the_cancel(&mut fixture);
         assert!(!frames.contains(&json!("session/prompt")), "{frames:?}");
+        fixture.shutdown().await;
+    });
+}
+
+/// The wait judges frames by what the cancelled attempt reported while its cancel drained: a
+/// delegation that returned during the grace is no longer open, so its later child frames are
+/// background output and the prompt is still re-sent.
+#[test]
+fn a_delegation_that_returns_while_the_cancel_drains_does_not_block_the_resend() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        hold_the_cancel_answer(&fixture).await;
+        let mut stream = started(&mut fixture).await;
+        open_delegation(&fixture, &mut stream).await;
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        send_update(
+            &fixture,
+            &mut stream,
+            SessionUpdate::ToolCallUpdate(agent_client_protocol_schema::v1::ToolCallUpdate::new(
+                "call-1",
+                agent_client_protocol_schema::v1::ToolCallUpdateFields::new()
+                    .status(agent_client_protocol_schema::v1::ToolCallStatus::Completed),
+            )),
+        )
+        .await;
+        fixture
+            .agent
+            .send(AgentInput::Finish(
+                SESSION.to_string(),
+                StopReason::Cancelled,
+            ))
+            .unwrap();
+        fixture
+            .agent
+            .send(AgentInput::RawFrame(s1_subagent_frame(json!({
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"background"}
+            }))))
+            .unwrap();
+        assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        stream.cancel_and_wait().await.unwrap();
         fixture.shutdown().await;
     });
 }

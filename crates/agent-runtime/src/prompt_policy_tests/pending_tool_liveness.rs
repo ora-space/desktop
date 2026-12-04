@@ -253,7 +253,10 @@ enum LateFrame {
 }
 
 /// Opens the captured s1 delegation on the parent so child frames have an open outer id.
-async fn open_delegation(fixture: &Fixture, stream: &mut SessionEventStream<PromptSessionEvent>) {
+pub(super) async fn open_delegation(
+    fixture: &Fixture,
+    stream: &mut SessionEventStream<PromptSessionEvent>,
+) {
     fixture
         .agent
         .send(AgentInput::Update(s1_parent_open()))
@@ -380,8 +383,16 @@ fn frames_of_the_cancelled_attempt_fail_the_turn_as_agent_not_stopped() {
             // The blocking frame ends the wait at once instead of after the full two seconds.
             assert_eq!(Instant::now(), late_at, "{name}");
             assert_eq!(
-                (error.public_error(), error.agent_answered()),
-                (&PublicError::AgentNotStopped(EmptyErrorParams {}), true),
+                (
+                    error.public_error(),
+                    error.agent_answered(),
+                    error.classification()
+                ),
+                (
+                    &PublicError::AgentNotStopped(EmptyErrorParams {}),
+                    true,
+                    crate::ErrorClassification::Unprocessable
+                ),
                 "{name}"
             );
             assert_eq!(
@@ -533,9 +544,8 @@ fn agent_not_stopped_isolates_the_channel_and_the_next_send_reattaches() {
             )))
             .unwrap();
         let error = loop {
-            match stream.recv().await.expect("the prompt ends") {
-                Err(error) => break error,
-                Ok(_) => {}
+            if let Err(error) = stream.recv().await.expect("the prompt ends") {
+                break error;
             }
         };
         assert_eq!(
@@ -571,4 +581,98 @@ fn agent_not_stopped_isolates_the_channel_and_the_next_send_reattaches() {
         assert_eq!(completion(&mut next).await, StopReason::EndTurn);
         fixture.shutdown().await;
     });
+}
+
+/// The last window has no re-send to protect: its confirmed cancel fails the turn as `no_progress`
+/// at once, without the wait before a re-send.
+#[test]
+fn the_last_attempt_fails_without_the_settle_wait() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut stream = started(&mut fixture).await;
+        for _ in 0..3 {
+            assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+            assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+        }
+        assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+        let cancelled_at = Instant::now();
+        let error = loop {
+            if let Err(error) = stream.recv().await.expect("the prompt ends") {
+                break error;
+            }
+        };
+        assert_eq!(Instant::now(), cancelled_at);
+        assert_eq!(
+            error.turn_failure().map(|failure| &failure.code),
+            Some(&TurnFailureCode::NoProgress)
+        );
+        fixture.shutdown().await;
+    });
+}
+
+/// D4: the `agent_not_stopped` warning names the attempt and counts the wait's frames by type,
+/// never their content.
+#[test]
+fn the_agent_not_stopped_warning_counts_the_frames_by_type_only() {
+    let logs = super::InactivityLogs::default();
+    ora_logging::initialize_test_clock();
+    ora_logging::with_recorded_trace_logging(logs.clone(), || {
+        super::block_on_paused_clock(async {
+            let mut fixture = Fixture::new().await;
+            let mut stream = started(&mut fixture).await;
+            assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+            send_update(
+                &fixture,
+                &mut stream,
+                SessionUpdate::UsageUpdate(UsageUpdate::new(1, 100)),
+            )
+            .await;
+            fixture
+                .agent
+                .send(AgentInput::Update(SessionNotification::new(
+                    SESSION,
+                    serde_json::from_value(json!({
+                        "sessionUpdate":"agent_message_chunk",
+                        "content":{"type":"text","text":"private-late-sentinel"}
+                    }))
+                    .unwrap(),
+                )))
+                .unwrap();
+            while let Some(event) = stream.recv().await {
+                if event.is_err() {
+                    break;
+                }
+            }
+            fixture.shutdown().await;
+        });
+    });
+    let recorded = logs.0.lock().unwrap().clone();
+    let warning = recorded
+        .into_iter()
+        .find(|fields| {
+            fields.get("message")
+                == Some(&json!(
+                    "agent kept working after confirming the cancel; not re-sending"
+                ))
+        })
+        .expect("the warning is logged");
+    assert_eq!(
+        warning,
+        std::collections::BTreeMap::from([
+            ("session_id".to_string(), json!(SESSION)),
+            ("policy".to_string(), json!("Timeout")),
+            ("attempt".to_string(), json!(1)),
+            ("frames".to_string(), json!(2)),
+            (
+                "frame_types".to_string(),
+                json!("agent_message_chunk=1,session_notification=1")
+            ),
+            ("method".to_string(), json!("retry_stalled_prompt")),
+            ("level".to_string(), json!("WARN")),
+            (
+                "message".to_string(),
+                json!("agent kept working after confirming the cancel; not re-sending")
+            ),
+        ])
+    );
 }

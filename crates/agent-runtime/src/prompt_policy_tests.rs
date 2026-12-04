@@ -1842,6 +1842,7 @@ impl<S: tracing::Subscriber> Layer<S> for InactivityLogs {
                 "prompt inactive; cancelling stalled attempt"
                     | "inactive prompt cancellation settled"
                     | "workflow prompt exceeded its silence limit"
+                    | "agent kept working after confirming the cancel; not re-sending"
             )
         ) {
             fields.0.insert(
