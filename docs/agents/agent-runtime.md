@@ -349,9 +349,12 @@ count. A stop during the grace or the wait wins over the re-send and ends the tu
 a turn cancel, the chat's stop, `cancelSessionPrompt`, a session stop or the host dropping its
 command handle; a session stop answers at once without waiting for the Agent's answer. Other
 commands read there are kept and served once the prompt loop reads its queue again. An event queue
-overflow during the wait fails the turn as `internal` (the attempt is cancelled and the Session
-isolated), since the overflow may have dropped a blocking frame, and a connection lost during the
-wait fails it as `agent_unavailable`; neither emits `retrying` or records `promptRetried`.
+overflow during the wait fails the turn as `internal` (the attempt is cancelled, permission requests
+still queued are answered `cancelled`, and the Session is isolated), since the overflow may have
+dropped a blocking frame. A connection lost during the grace or the wait fails it as
+`agent_unavailable` and reports `agent_runtime_unavailable`, as a loss while streaming does; neither
+emits `retrying` or records `promptRetried`. A stop is checked once more after the re-send is
+prepared, before `retrying` and `promptRetried`, so a stop there leaves no retry behind.
 Otherwise the same user prompt is re-sent on
 the same provider session, preceded by a `retrying { retry, maxRetries }` marker on the owning
 stream, and the next window starts when the re-send is written. That response fence is required
