@@ -309,7 +309,10 @@ export const workflowRunTranslations = {
     "workflowRun.inspector.skillOpen": "查看 Skill「{{name}}」简介",
     "workflowRun.inspector.roleOpen": "查看角色「{{name}}」简介",
     "workflowRun.inspector.mcpOpen": "查看 MCP「{{name}}」简介",
-    "workflowRun.inspector.textOpen": "查看完整{{field}}",
+    "workflowRun.text.copy": "复制{{field}}",
+    "workflowRun.text.copied": "已复制",
+    "workflowRun.text.error": "错误信息",
+    "workflowRun.text.copyFailed": "复制失败，请选中文本后复制",
     "workflowRun.inspector.catalogNoDescription": "暂无简介",
     "workflowRun.inspector.retryDefault_one":
       "默认：最多重试 {{count}} 次，首次等待 {{seconds}} 秒",
@@ -969,7 +972,11 @@ export const workflowRunTranslations = {
     "workflowRun.inspector.skillOpen": "View brief for skill “{{name}}”",
     "workflowRun.inspector.roleOpen": "View brief for role “{{name}}”",
     "workflowRun.inspector.mcpOpen": "View brief for MCP “{{name}}”",
-    "workflowRun.inspector.textOpen": "View full {{field}}",
+    "workflowRun.text.copy": "Copy {{field}}",
+    "workflowRun.text.copied": "Copied",
+    "workflowRun.text.error": "error message",
+    "workflowRun.text.copyFailed":
+      "Copy failed. Select the text and copy it instead",
     "workflowRun.inspector.catalogNoDescription": "No description available",
     "workflowRun.inspector.retryDefault_one":
       "Default: up to {{count}} retry, first wait {{seconds}} s",

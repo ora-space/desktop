@@ -661,9 +661,9 @@ describe("RunActInspector failure detail", () => {
     expect(
       await screen.findByText("本次尝试注入的上次失败信息"),
     ).toBeInTheDocument();
-    expect(document.querySelector("pre")?.textContent).toBe(
-      "## 上一次尝试（第 1 次）失败信息\n类型：结构化输出不合格",
-    );
+    expect(
+      screen.getByLabelText("本次尝试注入的上次失败信息").textContent,
+    ).toBe("## 上一次尝试（第 1 次）失败信息\n类型：结构化输出不合格");
   });
 
   it("omits injected previous-failure context when the node has none", async () => {
@@ -849,8 +849,8 @@ describe("RunActInspector AI diagnosis", () => {
     expect(await screen.findByText("round 2 exploded")).toBeInTheDocument();
     expect(screen.getByText("智能体会话失败")).toBeInTheDocument();
     expect(screen.getByText("本次尝试注入的上次失败信息")).toBeInTheDocument();
-    expect(document.querySelector("pre")?.textContent).toBe(
-      "## 上一次尝试（第 1 次）失败信息\n类型：会话失败",
-    );
+    expect(
+      screen.getByLabelText("本次尝试注入的上次失败信息").textContent,
+    ).toBe("## 上一次尝试（第 1 次）失败信息\n类型：会话失败");
   });
 });

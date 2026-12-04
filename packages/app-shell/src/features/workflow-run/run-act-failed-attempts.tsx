@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@ora/ui";
 import { formatRunClock } from "../../lib/format";
 import { NODE_FAILURE_KINDS } from "./node-failure-kinds";
+import { RunSelectableText } from "./run-text";
 import type {
   WorkflowNodeAttemptFailure,
   WorkflowNodeAttemptReplacement,
@@ -102,17 +103,17 @@ function FailedAttemptEntry({
           {timeLabel}
         </span>
       </div>
-      <p className="whitespace-pre-wrap break-words text-foreground/90">
+      <RunSelectableText className="whitespace-pre-wrap break-words text-foreground/90">
         {attempt.errorMessage}
-      </p>
+      </RunSelectableText>
       {rootCause !== undefined && (
-        <p className="whitespace-pre-wrap break-words text-muted-foreground">
+        <RunSelectableText className="whitespace-pre-wrap break-words text-muted-foreground">
           <span className="font-medium">
             {t("workflowRun.failedAttempts.rootCause")}
           </span>
           {": "}
           {rootCause}
-        </p>
+        </RunSelectableText>
       )}
       {attempt.sourceChain.length > 1 && (
         <details>
@@ -121,14 +122,16 @@ function FailedAttemptEntry({
               levels: attempt.sourceChain.length,
             })}
           </summary>
-          <ol className="mt-1 list-decimal space-y-0.5 pl-5 font-mono text-[10px] text-muted-foreground">
-            {attempt.sourceChain.map((entry, index) => (
-              // Chain entries can repeat verbatim, so the position is part of the key.
-              <li key={`${index}:${entry}`} className="break-words">
-                {entry}
-              </li>
-            ))}
-          </ol>
+          <RunSelectableText>
+            <ol className="mt-1 list-decimal space-y-0.5 pl-5 font-mono text-[10px] text-muted-foreground">
+              {attempt.sourceChain.map((entry, index) => (
+                // Chain entries can repeat verbatim, so the position is part of the key.
+                <li key={`${index}:${entry}`} className="break-words">
+                  {entry}
+                </li>
+              ))}
+            </ol>
+          </RunSelectableText>
         </details>
       )}
     </li>

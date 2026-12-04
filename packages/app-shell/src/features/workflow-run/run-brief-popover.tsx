@@ -26,7 +26,8 @@ interface RunBriefPopoverProps {
 }
 
 /**
- * Shared preview affordance for catalog briefs and truncated long text.
+ * Preview affordance for catalog briefs (role, skill, MCP). Long run text is not
+ * hidden behind it: a button cannot be selected, so use `RunTextBlock` instead.
  * Trigger stays in the same quiet field chrome as read-only inspector rows.
  */
 export function RunBriefPopover({
@@ -85,7 +86,10 @@ export function RunBriefPopover({
           <PopoverTitle className="text-xs font-medium leading-4">
             {title}
           </PopoverTitle>
-          <PopoverDescription className="max-h-64 overflow-y-auto whitespace-pre-wrap text-[11px] leading-5">
+          <PopoverDescription
+            data-selectable
+            className="max-h-64 overflow-y-auto whitespace-pre-wrap text-[11px] leading-5"
+          >
             {body}
           </PopoverDescription>
         </PopoverHeader>

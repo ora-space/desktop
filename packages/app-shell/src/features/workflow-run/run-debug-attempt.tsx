@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useWorkflowDebugAttempt } from "../../state/data/workflow-runs";
 import { RunStatusBadge } from "./run-status-mark";
+import { RunSelectableText, RunTextBlock } from "./run-text";
 
 /** Read the immutable dispatch configuration only when the user opens this exact attempt. */
 export function RunDebugAttempt({
@@ -59,9 +60,12 @@ function AttemptFacts({
           {attempt.configuration === null ? (
             <p>{t("workflowRun.debug.unrecorded")}</p>
           ) : (
-            <pre className="whitespace-pre-wrap break-words">
-              {JSON.stringify(attempt.configuration, null, 2)}
-            </pre>
+            <RunTextBlock
+              label={t("workflowRun.debug.recordedConfig")}
+              showLabel={false}
+              text={JSON.stringify(attempt.configuration, null, 2)}
+              className="max-h-80 font-mono"
+            />
           )}
           {attempt.selectedBranch !== null && (
             <p>
@@ -71,12 +75,16 @@ function AttemptFacts({
             </p>
           )}
           {attempt.output !== null && (
-            <p className="whitespace-pre-wrap">
-              {t("workflowRun.inspector.output")} · {attempt.output}
-            </p>
+            <RunTextBlock
+              label={t("workflowRun.inspector.output")}
+              text={attempt.output}
+              className="max-h-80"
+            />
           )}
           {attempt.error && (
-            <p className="whitespace-pre-wrap">{attempt.error}</p>
+            <RunSelectableText className="whitespace-pre-wrap break-words">
+              {attempt.error}
+            </RunSelectableText>
           )}
         </>
       )}

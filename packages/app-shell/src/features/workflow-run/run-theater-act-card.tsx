@@ -18,13 +18,12 @@ import {
   RunActSessionDock,
   type ActSessionDockTone,
 } from "./run-act-session-dock";
-import { RunBriefPopover } from "./run-brief-popover";
 import { RunStatusBadge } from "./run-status-mark";
+import { RunSelectableText, RunTextBlock } from "./run-text";
 import { isNodeWorking, runStatusTone } from "./run-status-style";
 import { abnormalParkBadge } from "./run-node-completion";
 import { RunNodeSessionChat } from "./run-node-session-chat";
 import { RunRetryWaitLabel } from "./run-retry-wait-label";
-import { shouldPreviewBrief } from "./should-preview-brief";
 import type {
   GraphWorkflowNodeState,
   WorkflowNodeConversationItem,
@@ -32,6 +31,9 @@ import type {
 } from "@ora/workflow-runtime";
 import "./theater-motion.css";
 import { RunConditionStage } from "./run-condition-stage";
+
+const STAGE_LABEL_CLASS =
+  "text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground";
 
 interface RunTheaterActCardProps {
   /** Loop history displays only committed output; token streams remain inside the session dock. */
@@ -338,50 +340,36 @@ export function RunTheaterActCard({
           <RunConditionStage data={data} state={state} />
         ) : data.kind === "output" ? (
           <div className="mt-5 rounded-xl border border-border/80 bg-muted/30 px-4 py-3">
-            <p className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
-              {t("workflowRun.inspector.output")}
-            </p>
             {state.output?.summary !== undefined ? (
-              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground/90">
-                {formatWorkflowNodeOutput(state.output.summary)}
-              </pre>
+              <RunTextBlock
+                label={t("workflowRun.inspector.output")}
+                labelClassName={STAGE_LABEL_CLASS}
+                text={formatWorkflowNodeOutput(state.output.summary)}
+                className="mt-1 max-h-80 font-mono text-xs leading-5 text-foreground/90"
+              />
             ) : (
-              <p className="mt-2 text-sm text-muted-foreground">
-                {t("workflowRun.theater.outputPending")}
-              </p>
+              <>
+                <p className={STAGE_LABEL_CLASS}>
+                  {t("workflowRun.inspector.output")}
+                </p>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {t("workflowRun.theater.outputPending")}
+                </p>
+              </>
             )}
           </div>
         ) : (
           <>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            <RunSelectableText className="mt-2 w-fit max-w-full text-sm leading-6 text-muted-foreground">
               {data.description}
-            </p>
+            </RunSelectableText>
             <div className="mt-5 rounded-xl border border-border/80 bg-muted/30 px-4 py-3">
-              <p className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
-                {t("workflowRun.theater.instruction")}
-              </p>
-              {shouldPreviewBrief(instruction) ? (
-                <div className="mt-1.5">
-                  <RunBriefPopover
-                    title={t("workflowRun.theater.instruction")}
-                    body={instruction}
-                    openLabel={t("workflowRun.inspector.textOpen", {
-                      field: t("workflowRun.theater.instruction"),
-                    })}
-                    side="bottom"
-                    stopPropagation
-                    className="border-border/60 bg-background/70 hover:bg-background/90"
-                  >
-                    <span className="line-clamp-4 whitespace-pre-wrap text-sm leading-6 text-foreground/90">
-                      {instruction}
-                    </span>
-                  </RunBriefPopover>
-                </div>
-              ) : (
-                <p className="mt-1.5 line-clamp-4 text-sm leading-6 text-foreground/90">
-                  {instruction === "" ? "—" : instruction}
-                </p>
-              )}
+              <RunTextBlock
+                label={t("workflowRun.theater.instruction")}
+                labelClassName={STAGE_LABEL_CLASS}
+                text={instruction}
+                className="mt-0.5 max-h-64 text-sm leading-6 text-foreground/90"
+              />
               {detail !== undefined && (
                 <p className="mt-2 font-mono text-[11px] text-muted-foreground">
                   {detail}
@@ -390,27 +378,32 @@ export function RunTheaterActCard({
             </div>
             {showCompletedOutput && (
               <div className="mt-3 rounded-xl border border-border/80 bg-muted/30 px-4 py-3">
-                <p className="text-xs text-muted-foreground">
-                  {t("workflowRun.inspector.output")}
-                </p>
                 {state.status === "succeeded" &&
                 state.output?.summary !== undefined ? (
-                  <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs">
-                    {formatWorkflowNodeOutput(state.output.summary)}
-                  </pre>
+                  <RunTextBlock
+                    label={t("workflowRun.inspector.output")}
+                    labelClassName="text-xs"
+                    text={formatWorkflowNodeOutput(state.output.summary)}
+                    className="mt-1 max-h-80 font-mono text-xs"
+                  />
                 ) : (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {t(
-                      state.status === "inactive"
-                        ? "workflowRun.theater.notRunThisRound"
-                        : "workflowRun.loopView.outputPending",
-                    )}
-                  </p>
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      {t("workflowRun.inspector.output")}
+                    </p>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      {t(
+                        state.status === "inactive"
+                          ? "workflowRun.theater.notRunThisRound"
+                          : "workflowRun.loopView.outputPending",
+                      )}
+                    </p>
+                  </>
                 )}
                 {state.errorMessage && (
-                  <p className="mt-2 text-sm text-destructive">
+                  <RunSelectableText className="mt-2 text-sm text-destructive">
                     {state.errorMessage}
-                  </p>
+                  </RunSelectableText>
                 )}
               </div>
             )}

@@ -4,6 +4,7 @@ import { IconBan, IconCheck, IconMap, IconX } from "@tabler/icons-react";
 import { RunStatusBadge } from "./run-status-mark";
 import { runStatusTone } from "./run-status-style";
 import { formatWorkflowNodeOutput } from "./format-node-output";
+import { RunTextBlock } from "./run-text";
 import type {
   GraphWorkflowRun,
   GraphWorkflowRunStatus,
@@ -73,12 +74,12 @@ export function RunResultAct({
 
         {run.status === "succeeded" && run.finalOutput !== undefined && (
           <div className="mt-5">
-            <h3 className="text-sm font-medium">
-              {t("workflowRun.inspector.output")}
-            </h3>
-            <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/30 p-3 text-xs">
-              {formatWorkflowNodeOutput(run.finalOutput)}
-            </pre>
+            <RunTextBlock
+              label={t("workflowRun.inspector.output")}
+              labelClassName="text-sm font-medium text-foreground"
+              text={formatWorkflowNodeOutput(run.finalOutput)}
+              className="mt-1 max-h-96 rounded-lg bg-muted/30 p-3 font-mono text-xs"
+            />
           </div>
         )}
         <dl className="mt-5 flex flex-wrap gap-2">
