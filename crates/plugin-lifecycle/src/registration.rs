@@ -4,8 +4,10 @@
 //! visibly in the settings page instead of failing later in the middle of a user action.
 
 use crate::ports::PluginRuntimeFailure;
+use ora_logging::ora_warn;
 use ora_plugin_manager::PluginContribution;
 use ora_plugin_manifest::MethodName;
+use ora_plugin_protocol::SessionMarkDeclaration;
 use ora_plugin_runtime::PluginRegistration;
 
 /// Rejects a registration that does not fit the contract implied by the manifest kind.
@@ -22,7 +24,17 @@ pub fn validate_registration(
     registration: &PluginRegistration,
 ) -> Result<(), PluginRuntimeFailure> {
     match contribution {
-        PluginContribution::Agent(_) => Ok(()),
+        PluginContribution::Agent(_) => {
+            // An unusable session mark name only turns session-level reclaim off for this agent;
+            // the plugin still serves its contract, and plugin-level reclaim still applies.
+            if let SessionMarkDeclaration::Rejected(reason) = &registration.session_mark_env {
+                ora_warn!(
+                    reason = %reason,
+                    "agent plugin declared an unusable session mark variable; ignoring it"
+                );
+            }
+            Ok(())
+        }
         PluginContribution::Workbench(_) => {
             if let Some(emit) = registration.emits.iter().next() {
                 return Err(PluginRuntimeFailure::new(format!(
@@ -88,14 +100,17 @@ mod tests {
     #[test]
     fn workbench_registrations_reject_emits_and_bad_names() {
         let with_emit = PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["counter/get".to_string()]),
             emits: HashSet::from(["counter/tick".to_string()]),
         };
         let bad_name = PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["Counter.Get".to_string()]),
             emits: HashSet::new(),
         };
         let superset = PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["counter/get".to_string(), "internal/reset".to_string()]),
             emits: HashSet::new(),
         };

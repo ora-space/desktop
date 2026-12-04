@@ -41,6 +41,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         // leave it on what the replacement offers.
         let mut changes = std::mem::take(&mut channel.config_changes);
         self.isolate_channel(channel).await;
+        // The stale registration's processes are reclaimed before the replacement starts.
+        self.settle_reclaims().await;
         let mut setup = self.rebuild_provider_session(model.as_deref()).await?;
         changes.accept();
         // Commands usually arrive only after setup, and then replace this empty catalog.

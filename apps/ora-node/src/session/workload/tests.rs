@@ -365,6 +365,7 @@ fn request(package_root: &Path) -> PluginLaunchRequest {
         data_dir: PathBuf::from("/var/lib/ora/node/plugins/data/official/ora-space.echo"),
         allow_childprocess: true,
         agent_data_dir_access: AgentDataDirAccess::Disabled,
+        generation_mark: None,
     }
 }
 

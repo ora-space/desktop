@@ -45,6 +45,10 @@ const DEFAULT_DESKTOP_LOG_LEVEL: LogLevel = LogLevel::Debug;
 
 /// The directory name under the user home where Ora-owned plugins and worktrees live.
 const ORA_HOME_DIRECTORY_NAME: &str = ".ora";
+/// How long ending every plugin generation's remaining processes may hold the exit, shared by
+/// all plugins.
+#[cfg(target_os = "linux")]
+const EXIT_RECLAIM_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Shares the backend's persisted settings with Tauri commands that only need Settings.
 fn register_settings_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>, backend: &Backend) {
@@ -161,6 +165,24 @@ pub fn run() {
             message = "process reaper failed during Desktop shutdown",
             error = %error,
         );
+    }
+    // Plugin generations still alive at exit were just terminated as trees; end what left those
+    // trees but still carries a generation's mark, within one budget shared by every plugin.
+    #[cfg(target_os = "linux")]
+    {
+        let reports = ora_process::reclaim_kept_on_exit(EXIT_RECLAIM_BUDGET);
+        let claimed: usize = reports.iter().map(|report| report.claimed).sum();
+        let unfinished = reports
+            .iter()
+            .filter(|report| !ora_process::reclaim_completed(report) || report.resumed > 0)
+            .count();
+        if unfinished > 0 {
+            ora_warn!(
+                claimed,
+                unfinished,
+                "plugin generation reclaim at exit did not finish cleanly"
+            );
+        }
     }
     run_result.expect("error while running tauri application");
 }

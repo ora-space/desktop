@@ -137,6 +137,31 @@ pub trait AgentAttach: Send + Sync + 'static {
         &self,
         plugin_id: &PluginId,
     ) -> impl Future<Output = Result<(), Self::StopError>> + Send;
+
+    /// Reads the clock process start times are measured in, on a host that ends a provider
+    /// session's background processes when its registration ends.
+    ///
+    /// `None`, the default, turns session-level reclaim off: no registration records a start, and
+    /// [`AgentAttach::reclaim_session_processes`] is never called.
+    fn session_process_clock(&self) -> Option<u64> {
+        None
+    }
+
+    /// Ends the processes one provider session registration left running: those that carry the
+    /// scope's plugin generation token and its session mark, started after the registration
+    /// started, and belong to the host's user.
+    ///
+    /// Called once per ended registration, after its `session/cancel` and `session/close`, and
+    /// awaited before the session's next registration on the same plugin generation starts. The
+    /// host bounds it with its own budget and reports problems itself: what it finds never changes
+    /// the session's outcome.
+    fn reclaim_session_processes(
+        &self,
+        processes: ora_plugin_lifecycle::SessionProcesses,
+    ) -> impl Future<Output = ()> + Send {
+        drop(processes);
+        async {}
+    }
 }
 
 /// Resolves the MCP servers every ACP `session/new` and `session/load` sends.

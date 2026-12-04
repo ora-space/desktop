@@ -28,10 +28,14 @@
 //!   itself non-dumpable; counting all of those would let unrelated programs block every stop.
 
 mod freeze;
+mod reclaim;
 mod scan;
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::time::Instant;
+
+pub use reclaim::{ReclaimEnd, ReclaimReport};
 
 /// Separates the tokens of nested launches inside one value.
 const SEPARATOR: u8 = b':';
@@ -80,7 +84,7 @@ impl EnvironmentMark {
     }
 
     /// Whether a NUL-separated environment block has an entry whose value lists this token.
-    fn is_in(&self, environ: &[u8]) -> bool {
+    pub(crate) fn is_in(&self, environ: &[u8]) -> bool {
         environ.split(|byte| *byte == 0).any(|entry| {
             entry
                 .strip_prefix(self.name.as_bytes())
@@ -99,9 +103,23 @@ impl EnvironmentMark {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MarkScope {
     mark: EnvironmentMark,
+    /// A second entry a process must carry as well before its own environment claims it.
+    companion: Option<EnvironmentMark>,
     since_ticks: u64,
     uid: u32,
     reach: Reach,
+    owners: Owners,
+}
+
+/// Whose processes a scope may claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Owners {
+    /// Marked processes of any user the scanner may read, and every child of a claimed process
+    /// whatever user it runs as.
+    ThroughParents,
+    /// Only processes whose proc directory the scope's user owns; a child of another user is
+    /// neither claimed nor lends the claim to its own children.
+    ScopeUser,
 }
 
 /// Which of the claimed processes a scope reports, kills and counts as undecided.
@@ -135,9 +153,38 @@ impl MarkScope {
     pub fn new(mark: EnvironmentMark, since_ticks: u64, uid: u32) -> Self {
         Self {
             mark,
+            companion: None,
             since_ticks,
             uid,
             reach: Reach::All,
+            owners: Owners::ThroughParents,
+        }
+    }
+
+    /// Requires a process to carry `companion` as well as the scope's mark before its own
+    /// environment claims it.
+    ///
+    /// A launcher that marks a whole generation of an agent plugin and a session inside it uses
+    /// this to claim one session's processes: the session's value alone may also appear outside
+    /// that generation, for example on a command a user started from a terminal. Children are
+    /// still claimed through a claimed parent whatever their environment shows.
+    pub fn requiring(&self, companion: EnvironmentMark) -> Self {
+        Self {
+            companion: Some(companion),
+            ..self.clone()
+        }
+    }
+
+    /// Restricts claiming, through the environment and through the parent link alike, to the
+    /// processes the scope's user owns.
+    ///
+    /// A claimed parent that started a program through `sudo` or another setuid binary would
+    /// otherwise hand that child, and its descendants, to a scanner able to signal other users.
+    /// Signals are delivered only after the owner is checked again on the pinned process.
+    pub fn scope_user_only(&self) -> Self {
+        Self {
+            owners: Owners::ScopeUser,
+            ..self.clone()
         }
     }
 
@@ -164,7 +211,16 @@ impl MarkScope {
     /// to enumerate procfs, running out of descriptors, or an unexpected read failure is an
     /// error rather than an empty scan.
     pub fn scan(&self) -> io::Result<MarkScan> {
-        scan::scan(&self.mark, self.since_ticks, self.uid, self.reach)
+        scan::scan(self)
+    }
+
+    /// Whether a NUL-separated environment block carries every entry the scope requires.
+    fn marks(&self, environ: &[u8]) -> bool {
+        self.mark.is_in(environ)
+            && self
+                .companion
+                .as_ref()
+                .is_none_or(|companion| companion.is_in(environ))
     }
 
     /// Freezes every claimed process, rescanning until a pass finds none it has not frozen, and
@@ -181,6 +237,36 @@ impl MarkScope {
     /// so callers decide on evidence, never on this call returning.
     pub fn kill(&self) -> io::Result<()> {
         freeze::kill_within(freeze::FREEZE_BOUND, || self.scan())
+    }
+
+    /// Ends what the scope claims once, for a caller that will not look again, and settles every
+    /// process it froze before returning.
+    ///
+    /// Unlike [`MarkScope::kill`], nothing may stay stopped for a later call: each process is
+    /// frozen only after a pidfd for it was opened and kept, and at the end every kept pidfd
+    /// receives `SIGKILL`, or `SIGCONT` when the kill could not be sent to a process that has not
+    /// exited. At most 256 pidfds are kept; past that, newly claimed processes are killed straight
+    /// away without freezing. A watchdog settles the frozen set two seconds after the call starts
+    /// even while a scan hangs, and later passes kill instead of freezing.
+    ///
+    /// At `deadline` the call is cancelled where it runs: no further scan starts, and no process
+    /// found after that is claimed, frozen or signalled; only the frozen set is settled. A call
+    /// that starts past its deadline does nothing.
+    pub fn reclaim(&self, deadline: Instant) -> ReclaimReport {
+        reclaim::reclaim_within(
+            reclaim::Limits::DEFAULT,
+            deadline,
+            |process| reclaim::pin(process, self.owner_check()),
+            || self.scan(),
+        )
+    }
+
+    /// The owner a pinned process must still have before it is signalled, if the scope checks one.
+    fn owner_check(&self) -> Option<u32> {
+        match self.owners {
+            Owners::ThroughParents => None,
+            Owners::ScopeUser => Some(self.uid),
+        }
     }
 }
 

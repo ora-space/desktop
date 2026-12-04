@@ -61,6 +61,8 @@ manifest crate 检查形状（字段类型、identifier 语法、`[webview]` 恰
 
 生命周期创建 `data/<namespace>/<name>/`（含 `downloads/`），按种类与宿主策略（`AgentDataDirAccess`）推导 Deno 权限，并以包根目录为 cwd 启动 `main.js`。非 agent 插件（如 workbench）不获得任何 Deno 权限，不注入环境变量也不暴露宿主路径，启动前还会排除宿主继承环境中的 `ORA_PLUGIN_DATA_DIR`。在 Desktop 宿主（`AgentDataDirAccess::AllowWrite`）上，agent 插件会额外获得仅覆盖自身数据目录的 `--allow-write=<canonical-data-dir>`，并注入指向同一规范化目录（Windows 去除 `\\?\` 前缀）的 `ORA_PLUGIN_DATA_DIR`（覆盖任何继承或环境提供者中的同名键）。在关闭数据目录直写能力的宿主（如 Node，`AgentDataDirAccess::Disabled`）上，agent 插件既不获得 `--allow-write`，也不会收到 `ORA_PLUGIN_DATA_DIR`（宿主继承与环境提供者中的同名键均被排除）。握手之后按种类校验注册：workbench 插件可以暴露方法，但不能声明发出的通知；agent 的契约由 Agent 运行时验证。
 
+在 Desktop（`AgentProcessReclaim::Enabled`）上，agent 插件的每一次启动是一“代”，有自己的 token，以 `ORA_PLUGIN_PROCESS` 写进 Deno 进程、它直接启动的一切进程和每个 `ora/childprocess/spawn` 子进程；宿主值在插件和环境提供者传入的同名值之后最后设置，继承来的值保留在前面（`<继承值>:<token>`）。在 Linux 上，一代结束时（停止、卸载、升级、崩溃，或退出应用，各插件共用 10 秒总预算），宿主在原有的整树终止之后，结束仍带这一代 token、启动晚于这一代、属于同一用户的进程，包括用 `&`、`nohup`、`setsid` 起的作业。Node 关闭这项能力，不设置 `ORA_PLUGIN_PROCESS`。
+
 ## 协议与 SDK
 
 `crates/plugin-protocol` 拥有 Rust 宿主、测试插件和 `packages/plugin-sdk` 共享的线上契约：分帧、JSON-RPC 方法常量、注册，以及 Agent 控制、存储、子进程和 workbench 调用的 DTO。`task export-contracts` 把生成的绑定写入 `packages/plugin-sdk/src/protocol`（`constants.ts` 和 DTO 模块）；`index.ts`、`json.ts` 和 `transport.ts` 保持手写。不要在 SDK 里重复线上名称：加到 `ora-plugin-protocol` 后重新生成。
@@ -78,6 +80,8 @@ stdout 只承载协议帧：四字节大端长度（含类型字节）、一字�
   },
 }
 ```
+
+agent 插件还可以声明 `"sessionMarkEnv": "OPENCODE_SESSION_ID"`：它的 CLI 给每条命令设置的、值为该命令所属 ACP `sessionId` 的变量（SDK 中为 `defineAgent({ sessionMarkEnv })`）。在 Linux 上，Desktop 在这个 provider 会话的登记结束时（停止、删除、放弃的一轮、连接丢失、恢复失败）结束这个会话的后台进程，包括开发服务器和 watch 进程：带这一代 token 与该会话 id、启动晚于登记、属于同一用户的进程。名字不是 ASCII 字母、数字、下划线，以数字开头或使用保留的 `ORA_` 前缀时被忽略并写一条警告；没有声明的插件只在一代结束时被回收。
 
 宿主只能调用列出的 `methods`；`emits` 之外的通知会让连接作废。插件发给宿主的请求不需要声明。仍在 `ora/register` 中附带 `effectResources` 的旧版 Agent 插件仍可连接成功：宿主忽略该遗留字段，且从不调用 `effect/*`。
 

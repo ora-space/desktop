@@ -33,6 +33,7 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
+use crate::process_mark::PLUGIN_PROCESS_ENV;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ora_logging::ora_warn;
@@ -179,6 +180,9 @@ struct Inner<S: ProcessSpawner, E: ChildProcessEnvironmentProvider> {
     tracked: StdMutex<HashMap<String, Tracked<S::Process>>>,
     admission: tokio::sync::Mutex<bool>,
     cleanup_failed: AtomicBool,
+    /// The generation's `ORA_PLUGIN_PROCESS` value, set once at launch on hosts that mark
+    /// generations; every spawned process receives it last, over anything else.
+    generation_mark: std::sync::OnceLock<String>,
     /// Filled in once by [`PluginProcessHost::attach_runtime`] after the plugin connection this
     /// handler serves becomes ready; see the module docs for why this cannot be known upfront.
     runtime: watch::Sender<Option<ProcessPluginRuntime>>,
@@ -242,9 +246,16 @@ where
             tracked: StdMutex::new(HashMap::new()),
             admission: tokio::sync::Mutex::new(true),
             cleanup_failed: AtomicBool::new(false),
+            generation_mark: std::sync::OnceLock::new(),
             runtime,
             _runtime_rx: runtime_rx,
         }))
+    }
+
+    /// Gives every process this handler spawns the generation's `ORA_PLUGIN_PROCESS` value. Only
+    /// the first call takes effect: a generation keeps one value for its whole life.
+    pub fn mark_generation(&self, value: String) {
+        let _ = self.0.generation_mark.set(value);
     }
 
     /// Supplies the plugin runtime handle used to push `stdout`/`stderr`/`exit` notifications.
@@ -391,14 +402,25 @@ where
         if let Some(cwd) = request.cwd {
             spec = spec.cwd(cwd);
         }
+        let generation_mark = self.0.generation_mark.get();
+        // A marked generation's own value is the only one its children may carry, whatever the
+        // plugin or the environment provider passes under the same name.
+        let overrides_mark =
+            |key: &str| generation_mark.is_some() && key.eq_ignore_ascii_case(PLUGIN_PROCESS_ENV);
         for (key, value) in request.env {
-            if key.to_ascii_uppercase().starts_with("ORA_SKILL_") {
+            if key.to_ascii_uppercase().starts_with("ORA_SKILL_") || overrides_mark(&key) {
                 continue;
             }
             spec = spec.env(key, value);
         }
         for (key, value) in host_environment {
+            if overrides_mark(&key) {
+                continue;
+            }
             spec = spec.env(key, value);
+        }
+        if let Some(value) = generation_mark {
+            spec = spec.env(PLUGIN_PROCESS_ENV, value);
         }
 
         let admission = self.0.admission.lock().await;

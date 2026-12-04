@@ -80,6 +80,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         self.mark_stopped();
     }
 
+    /// Waits for the reclaims of this session's ended registrations, so nothing the session does
+    /// next overlaps them.
+    pub(crate) async fn settle_reclaims(&self) {
+        self.connections.settle_reclaims(&self.session.id).await;
+    }
+
     /// Releases the provider-side registration when the agent advertises the call.
     async fn close_provider_session(&self, channel: &SessionChannel) {
         if channel.connection.close_session_supported {

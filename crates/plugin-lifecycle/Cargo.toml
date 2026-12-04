@@ -29,6 +29,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 ora-logging = { workspace = true }
 pretty_assertions = { workspace = true }

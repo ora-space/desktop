@@ -70,6 +70,7 @@ setInterval(() => {{}}, 1000);
                     ],
                     allow_childprocess: agent,
                     agent_data_dir_access: AgentDataDirAccess::Disabled,
+                    generation_mark: None,
                 },
                 ora_plugin_runtime::PluginLogSetup {
                     root: root.path().join("logs"),
@@ -266,6 +267,7 @@ setInterval(() => {{}}, 1000);
                 ],
                 allow_childprocess: true,
                 agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+                generation_mark: None,
             },
             ora_plugin_runtime::PluginLogSetup {
                 root: root.path().join("logs"),
@@ -367,6 +369,7 @@ setInterval(() => {{}}, 1000);
                     ],
                     allow_childprocess,
                     agent_data_dir_access: access,
+                    generation_mark: None,
                 },
                 ora_plugin_runtime::PluginLogSetup {
                     root: root.path().join("logs"),
@@ -477,6 +480,7 @@ setInterval(() => {{}}, 1000);
                 ],
                 allow_childprocess: true,
                 agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+                generation_mark: None,
             },
             ora_plugin_runtime::PluginLogSetup {
                 root: root.path().join("logs"),
@@ -589,6 +593,7 @@ setInterval(() => {{}}, 1000);
                 ],
                 allow_childprocess: true,
                 agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+                generation_mark: None,
             },
             ora_plugin_runtime::PluginLogSetup {
                 root: root.path().join("logs"),

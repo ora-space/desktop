@@ -105,6 +105,16 @@ nor `ORA_PLUGIN_DATA_DIR` (inherited and provider-supplied values are excluded).
 the registration is validated against the kind: workbench plugins may expose methods but cannot
 declare emitted notifications, and agent contracts are verified by the agent runtime.
 
+On Desktop (`AgentProcessReclaim::Enabled`), every launch of an agent plugin is a generation with
+its own token, carried as `ORA_PLUGIN_PROCESS` by the Deno process, by everything it starts
+directly and by every `ora/childprocess/spawn` child; the host value is set last, after any value
+the plugin or the environment provider passes, and an inherited value stays in front
+(`<inherited>:<token>`). On Linux, when a generation ends (stop, uninstall, upgrade, crash, or app
+exit, which shares one 10-second budget across plugins), the host ends, after the usual process-tree
+termination, every process of its user that still carries the token and started after the
+generation: jobs started with `&`, `nohup` or `setsid` included. Node keeps it disabled and sets no
+`ORA_PLUGIN_PROCESS`.
+
 ## Protocol and SDK
 
 `crates/plugin-protocol` owns the wire contract shared by the Rust host, test plugins and
@@ -130,6 +140,15 @@ A plugin declares both traffic directions once, in `ora/register`:
   },
 }
 ```
+
+An agent plugin may also declare `"sessionMarkEnv": "OPENCODE_SESSION_ID"`: the variable its CLI
+sets on every command to that command's ACP `sessionId` (`defineAgent({ sessionMarkEnv })` in the
+SDK). On Linux, Desktop then ends a session's background processes, dev servers and watchers
+included, whenever that provider session's registration ends (stop, delete, an abandoned turn, a
+lost connection, a failed restore): those carrying this generation's token and the session's id,
+started after the registration and owned by the same user. A name that is not ASCII letters,
+digits and underscores, starts with a digit or uses the reserved `ORA_` prefix is ignored with a
+warning; a plugin without the field is reclaimed only when its generation ends.
 
 The host can invoke only listed `methods`; a notification outside `emits` invalidates the
 connection. Requests from the plugin to the host need no declaration. Older agent plugins that

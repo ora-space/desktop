@@ -385,3 +385,45 @@ Deno.test("gives discover the host's deadline, before which cleanup keeps its ti
     await run;
   }
 });
+
+Deno.test("declares the session mark variable in the registration", async () => {
+  const definition = {
+    start: () => {},
+    stop: () => {},
+    discover: () => ({ models: [] }),
+    onAcp: () => {},
+  };
+  const plugin = defineAgent({
+    ...definition,
+    sessionMarkEnv: "OPENCODE_SESSION_ID",
+  });
+  const harness = createTransportHarness();
+  const run = plugin.run(harness.transport);
+
+  assertEquals((await harness.responses.next()).value, {
+    jsonrpc: "2.0",
+    method: "ora/register",
+    params: {
+      methods: [
+        "agent/start",
+        "agent/stop",
+        "agent/discover",
+        "agent/list_models",
+      ],
+      emits: ["agent/acp"],
+      sessionMarkEnv: "OPENCODE_SESSION_ID",
+    },
+  });
+  await harness.send({ jsonrpc: "2.0", method: "ora/shutdown", params: {} });
+  await run;
+
+  for (const name of ["", "1ABC", "A-B", "ORA_SESSION", "ora_x"]) {
+    let thrown = false;
+    try {
+      defineAgent({ ...definition, sessionMarkEnv: name });
+    } catch {
+      thrown = true;
+    }
+    assertEquals([name, thrown], [name, true]);
+  }
+});

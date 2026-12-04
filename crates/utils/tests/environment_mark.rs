@@ -284,3 +284,47 @@ fn stop_freezes_a_pinned_process() -> TestResult {
     child.wait()?;
     Ok(())
 }
+
+/// A scope requiring a companion entry claims only processes that carry both, and its single
+/// reclaim ends them while a process with either entry alone keeps running.
+///
+/// Evidence for specs/test-cases/node/agent-runtime/agent-background-process-reclaim.md
+/// "A Session Stop Reclaims Only Its Own Session's Background Processes".
+#[test]
+fn a_reclaim_requiring_two_entries_ends_only_processes_carrying_both() -> TestResult {
+    const SESSION: &str = "ORA_UTILS_TEST_SESSION";
+    let token = token("companion")?;
+    let mark = EnvironmentMark::new(NAME, &token)?;
+    let session = EnvironmentMark::new(SESSION, "ses_a")?;
+    let scope = scope(&mark)?.requiring(session).scope_user_only();
+    let spawn = |entries: &[(&str, &str)]| {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60");
+        for (name, value) in entries {
+            command.env(name, value);
+        }
+        command.spawn()
+    };
+    let mut children = [
+        spawn(&[(NAME, &token), (SESSION, "ses_a")])?,
+        spawn(&[(NAME, &token), (SESSION, "ses_b")])?,
+        spawn(&[(NAME, &token)])?,
+        spawn(&[(SESSION, "ses_a")])?,
+    ];
+    let report = scope.reclaim(Instant::now() + Duration::from_secs(/*secs*/ 5));
+    let ended =
+        pin(children[0].id()).map_or(Ok(true), |handle| exited(&[handle]).map(|()| true))?;
+    let survivors = children[1..]
+        .iter_mut()
+        .map(|child| child.try_wait().map(|status| status.is_none()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for child in &mut children {
+        let _ = child.kill();
+        child.wait()?;
+    }
+    assert_eq!(
+        (report.claimed, report.resumed, ended, survivors),
+        (1, 0, true, vec![true, true, true])
+    );
+    Ok(())
+}

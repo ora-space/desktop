@@ -276,6 +276,15 @@ impl AgentAttach for PluginApi {
         .await
         .map(|_stopped| ())
     }
+
+    /// Desktop reclaims a session's background processes where it can read them (Linux).
+    fn session_process_clock(&self) -> Option<u64> {
+        ora_plugin_lifecycle::session_process_clock()
+    }
+
+    async fn reclaim_session_processes(&self, processes: ora_plugin_lifecycle::SessionProcesses) {
+        ora_plugin_lifecycle::reclaim_session_processes(processes).await;
+    }
 }
 
 impl SessionSetup for SessionMcpHost {

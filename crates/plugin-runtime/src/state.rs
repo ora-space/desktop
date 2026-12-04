@@ -103,6 +103,9 @@ pub(crate) struct RuntimeInner {
     pub call_timeout: Duration,
     /// Loss accounting of this generation's plugin log, shared with its reader and writer.
     pub plugin_log: Arc<PluginLogCounters>,
+    /// The token this generation's processes carry in `ORA_PLUGIN_PROCESS`, once the launcher
+    /// that set it records it.
+    pub generation_mark: std::sync::OnceLock<String>,
 }
 
 /// Marks a protocol connection unusable and wakes every waiting caller.

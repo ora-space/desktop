@@ -105,6 +105,7 @@ export class Plugin {
   readonly #console: PluginConsole;
   readonly #methods = new Map<string, MethodHandler>();
   readonly #emits = new Set<string>();
+  #sessionMarkEnv: string | undefined;
   readonly #notificationHandlers = new Map<string, NotificationHandler>();
   readonly #pendingHostRequests = new Map<number, PendingHostRequest>();
   #nextHostRequestId = 1;
@@ -140,6 +141,21 @@ export class Plugin {
       throw new Error("Emitted method names cannot be empty");
     }
     this.#emits.add(name);
+  }
+
+  /**
+   * Names the environment variable the agent sets on every command it starts to that command's
+   * session id, so Ora can end a session's background processes when the session ends.
+   *
+   * Part of the same immutable registration as `registerMethod`. The name must be ASCII letters,
+   * digits and underscores, not start with a digit, and stay outside the reserved `ORA_` prefix.
+   */
+  declareSessionMarkEnv(name: string): void {
+    this.#assertRegistering();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || /^ora_/i.test(name)) {
+      throw new Error(`Invalid session mark variable name ${name}`);
+    }
+    this.#sessionMarkEnv = name;
   }
 
   /** Handles one host-sent notification, which never produces a response. */
@@ -243,6 +259,9 @@ export class Plugin {
     const registration = {
       methods: [...this.#methods.keys()],
       emits: [...this.#emits],
+      ...(this.#sessionMarkEnv === undefined
+        ? {}
+        : { sessionMarkEnv: this.#sessionMarkEnv }),
     } satisfies PluginRegistrationParams;
     await writer.write({
       jsonrpc: JSON_RPC_VERSION,

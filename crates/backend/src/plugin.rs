@@ -258,6 +258,7 @@ impl PluginApi {
                 data_directory: home_directory.clone(),
                 deno_path,
                 agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+                agent_process_reclaim: ora_plugin_lifecycle::AgentProcessReclaim::Enabled,
             },
             DenoPluginRuntimeLauncher::with_environment_provider(
                 PluginRuntimeTimeouts::default(),
@@ -876,6 +877,7 @@ mod tests {
                 data_directory: data_dir.path().to_path_buf(),
                 deno_path: std::path::PathBuf::from("deno"),
                 agent_data_dir_access: ora_plugin_lifecycle::AgentDataDirAccess::AllowWrite,
+                agent_process_reclaim: ora_plugin_lifecycle::AgentProcessReclaim::Enabled,
             },
             ora_plugin_lifecycle::DenoPluginRuntimeLauncher::with_environment_provider(
                 ora_plugin_lifecycle::PluginRuntimeTimeouts::default(),

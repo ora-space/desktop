@@ -53,6 +53,7 @@ fn test_inner_with_writer() -> (
         next_request_id: AtomicU64::new(1),
         call_timeout: Duration::from_secs(5),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     };
     (inner, inbound_rx, writer_rx)
 }
@@ -90,6 +91,7 @@ async fn accepts_initial_registration() {
     assert_eq!(
         inner.registration.read().await.clone(),
         PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::from(["example.tick".to_string()]),
         }
@@ -116,6 +118,7 @@ async fn defaults_missing_emits_to_an_empty_whitelist() {
     assert_eq!(
         inner.registration.read().await.clone(),
         PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::new(),
         }
@@ -393,6 +396,7 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
     let inner = Arc::new(RuntimeInner {
         plugin_id: "example".to_string(),
         registration: RwLock::new(PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::new(),
         }),
@@ -405,6 +409,7 @@ async fn ignores_a_late_response_to_an_abandoned_request() {
         next_request_id: AtomicU64::new(11),
         call_timeout: Duration::from_millis(1),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     });
     let runtime = PluginRuntime {
         inner: Arc::clone(&inner),
@@ -437,6 +442,7 @@ fn callable_runtime(call_timeout: Duration) -> (PluginRuntime, mpsc::Receiver<se
     let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
     let inner = Arc::new(RuntimeInner {
         registration: RwLock::new(PluginRegistration {
+            session_mark_env: Default::default(),
             methods: HashSet::from(["example.echo".to_string()]),
             emits: HashSet::new(),
         }),
@@ -626,6 +632,7 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
         next_request_id: AtomicU64::new(1),
         call_timeout: Duration::from_secs(5),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     });
     let runtime = PluginRuntime {
         inner: Arc::clone(&inner),
@@ -683,6 +690,7 @@ async fn process_exit_is_visible_to_the_connection_owner() {
         next_request_id: AtomicU64::new(1),
         call_timeout: Duration::from_secs(5),
         plugin_log: Arc::new(PluginLogCounters::default()),
+        generation_mark: std::sync::OnceLock::new(),
     });
     let (process_exited, _) = watch::channel(false);
     let killed = Arc::new(AtomicBool::new(false));

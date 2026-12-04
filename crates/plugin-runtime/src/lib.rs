@@ -199,6 +199,7 @@ impl PluginRuntime {
             next_request_id: AtomicU64::new(1),
             call_timeout: config.call_timeout,
             plugin_log: plugin_log.counters(),
+            generation_mark: std::sync::OnceLock::new(),
         });
         let runtime = Self {
             inner: Arc::clone(&inner),
@@ -272,6 +273,18 @@ impl PluginRuntime {
     /// Returns the capability declaration published by the plugin, fixed once the plugin is ready.
     pub async fn registration(&self) -> PluginRegistration {
         self.inner.registration.read().await.clone()
+    }
+
+    /// Records the token the launcher put in this generation's `ORA_PLUGIN_PROCESS`. Only the
+    /// first call takes effect: a generation keeps one token for its whole life.
+    pub fn record_generation_mark(&self, token: String) {
+        let _ = self.inner.generation_mark.set(token);
+    }
+
+    /// The token this generation's processes carry in `ORA_PLUGIN_PROCESS`, when the launcher
+    /// set one. Hosts that do not reclaim processes by environment mark never set it.
+    pub fn generation_mark(&self) -> Option<&str> {
+        self.inner.generation_mark.get().map(String::as_str)
     }
 
     /// Reports this generation's plugin-log loss accounting as of now.

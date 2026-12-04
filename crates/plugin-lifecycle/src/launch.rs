@@ -9,6 +9,7 @@ use crate::ports::{
     InboundNotification, LaunchedRuntime, PluginLaunchRequest, PluginRuntime, PluginRuntimeExit,
     PluginRuntimeFailure, PluginRuntimeLauncher, PluginStatusPublisher,
 };
+use crate::process_mark::{AgentProcessReclaim, generation_token};
 use crate::registration::validate_registration;
 use crate::state::ManagedPluginState;
 use crate::{PluginLifecycleInner, PluginNotificationSink};
@@ -93,6 +94,10 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
     } else {
         AgentDataDirAccess::Disabled
     };
+    // Only Agent plugins start processes, so only their generations are marked.
+    let generation_mark = (allow_childprocess
+        && inner.config.agent_process_reclaim == AgentProcessReclaim::Enabled)
+        .then(|| generation_token(&inner.host_session_id, attempt));
     let launch = inner
         .launcher
         .launch(
@@ -105,6 +110,7 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
                 allow_childprocess,
                 agent_data_dir_access,
                 data_dir,
+                generation_mark,
             },
             log,
         )

@@ -754,6 +754,7 @@ fn open_lifecycle(
             // Node separate-workload sessions cannot write to `config.home_directory` and do not
             // share a persistent per-plugin data directory across sessions.
             agent_data_dir_access: AgentDataDirAccess::Disabled,
+            agent_process_reclaim: ora_plugin_lifecycle::AgentProcessReclaim::Disabled,
         },
         launcher,
         IgnoredStatus,

@@ -43,6 +43,8 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     /// Serializes operations for one logical session while the shared connection remains concurrent.
     pub(super) async fn run(mut self) {
         loop {
+            // A registration that ended since the last pass is reclaimed before anything else.
+            self.settle_reclaims().await;
             self.announce_provider_change();
             // Residual events belong to the previous provider turn. Consume the current queue
             // snapshot before accepting a new command so they cannot cross turns. Turn traffic
@@ -90,8 +92,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 // a snapshot the manager has already moved past — that is exactly
                 // how a switch's new binding gets reverted to Stopped.
                 self.release().await;
+                self.settle_reclaims().await;
                 return;
             };
+            // Idle events drained while the command arrived may have ended the registration.
+            self.settle_reclaims().await;
             match command {
                 RuntimeCommand::Load {
                     cleanup,
@@ -164,6 +169,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 RuntimeCommand::Stop { response } => {
                     self.title_acquisition.close();
                     self.stop_unload().await;
+                    // A stop returns only once what the session started has been reclaimed (or
+                    // the reclaim's budget ran out), so the next step can use the workspace.
+                    self.settle_reclaims().await;
                     let _ = response.send(Ok(StopSessionResponse {
                         session: contract_session(self.session.clone()),
                     }));
