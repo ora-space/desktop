@@ -57,9 +57,10 @@ export interface WorkflowCanvasProps {
   onNodeDragStop: OnNodeDrag<WorkflowCanvasNode>;
   onDeleteAnnotation: (id: string) => void;
   canPasteSelection: boolean;
-  onCopySelection: () => void;
+  onCutSelection: (ids: string[]) => void;
+  onCopySelection: (ids: string[]) => void;
   onPasteSelection: () => void;
-  onDuplicateSelection: () => void;
+  onDuplicateSelection: (ids: string[]) => void;
   onAlignSelection: (mode: "left" | "top" | "distribute-x") => void;
   canUndo: boolean;
   canRedo: boolean;

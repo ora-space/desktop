@@ -96,6 +96,7 @@ import {
 import { isValidWorkflowConnection } from "./connection-validation";
 import { selectionAlignRootCount } from "./selection-align";
 import { WorkflowSelectionMenu } from "./selection-menu";
+import { isCuttableWorkflowNode } from "./duplicate-selection";
 import "@xyflow/react/dist/style.css";
 import "./workflow-flow.css";
 
@@ -230,6 +231,7 @@ function WorkflowCanvasInner({
   onNodeDragStart,
   onNodeDragStop,
   canPasteSelection,
+  onCutSelection,
   onCopySelection,
   onPasteSelection,
   onDuplicateSelection,
@@ -635,7 +637,7 @@ function WorkflowCanvasInner({
     [],
   );
 
-  /** Right-click selects an unselected card, then offers copy, paste, duplicate, and delete. */
+  /** Preserve the existing selection when right-clicking one of its nodes. */
   const handleNodeContextMenu = useCallback(
     (event: ReactMouseEvent, node: WorkflowCanvasNode): void => {
       if (readOnly) {
@@ -704,6 +706,10 @@ function WorkflowCanvasInner({
       nodes: selectionMenu.deleteIds.map((id) => ({ id })),
     });
   }, [deleteElements, selectionMenu]);
+  const menuWorkflowNodes =
+    selectionMenu === null
+      ? []
+      : nodes.filter((node) => selectionMenu.deleteIds.includes(node.id));
 
   /** Deletes an edge on double click through React Flow's own removal pipeline. */
   const handleEdgeDoubleClick = useCallback(
@@ -1105,7 +1111,8 @@ function WorkflowCanvasInner({
         <WorkflowSelectionMenu
           point={selectionMenu}
           selectedCount={selectionMenu.deleteIds.length}
-          canCopy={selectionMenu.deleteIds.length > 0}
+          canCopy={menuWorkflowNodes.length > 0}
+          canCut={menuWorkflowNodes.some(isCuttableWorkflowNode)}
           canPaste={canPasteSelection}
           canDelete={selectionMenu.deleteIds.length > 0}
           canAlign={
@@ -1114,9 +1121,10 @@ function WorkflowCanvasInner({
           canDistribute={
             selectionAlignRootCount(nodes, selectionMenu.deleteIds) >= 3
           }
-          onCopy={onCopySelection}
+          onCut={() => onCutSelection(selectionMenu.deleteIds)}
+          onCopy={() => onCopySelection(selectionMenu.deleteIds)}
           onPaste={onPasteSelection}
-          onDuplicate={onDuplicateSelection}
+          onDuplicate={() => onDuplicateSelection(selectionMenu.deleteIds)}
           onAlign={onAlignSelection}
           onDelete={deleteMenuNodes}
           onClose={closeSelectionMenu}

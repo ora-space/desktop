@@ -99,9 +99,12 @@ import { WorkflowCanvas } from "./workflow-canvas";
 import { WorkflowScrollSelectedNode } from "./workflow-flow/controls";
 import {
   captureSelection,
+  hasWorkflowRootStart,
+  isCuttableWorkflowNode,
   isTextEntryTarget,
   materializeCopy,
-  WORKFLOW_DUPLICATE_STEP,
+  selectionFitsWorkflow,
+  selectionPasteOffset,
   type WorkflowSelectionCopy,
 } from "./workflow-flow/duplicate-selection";
 import {
@@ -249,6 +252,12 @@ function isWorkflowAnnotationNode(
   node: WorkflowCanvasNode,
 ): node is WorkflowAnnotationNode {
   return node.type === "annotation";
+}
+
+function deselectCanvasElement<T extends { selected?: boolean }>(
+  element: T,
+): T {
+  return element.selected ? { ...element, selected: false } : element;
 }
 
 /** Rebuilds the persisted workflow from React Flow's mixed editor-node snapshot. */
@@ -535,10 +544,10 @@ function WorkflowEditorContent({
   /** Bumps on every persistable edit so in-flight writes can detect they are stale. */
   const editGenerationRef = useRef(0);
   const workflowRef = useRef<DemoWorkflow | null>(null);
-  const clipboardRef = useRef<
-    (WorkflowSelectionCopy & { pastes: number }) | null
+  const [clipboard, setClipboard] = useState<
+    (WorkflowSelectionCopy & { workflowId: string }) | null
   >(null);
-  const [canPasteSelection, setCanPasteSelection] = useState(false);
+  const cutPendingRef = useRef(false);
   const dragStartWorkflowRef = useRef<DemoWorkflow | null>(null);
   /** Names the iteration frame whose manual resize owns the open history transaction. */
   const iterationResizeRef = useRef<string | null>(null);
@@ -1182,30 +1191,85 @@ function WorkflowEditorContent({
   );
 
   const applySelectionShortcut = useCallback(
-    (mode: "copy" | "paste" | "duplicate"): void => {
+    (
+      mode: "cut" | "copy" | "paste" | "duplicate",
+      selectedIds?: string[],
+    ): boolean => {
       const current = workflowRef.current;
-      if (current === null || previewedVersion !== null) {
-        return;
+      if (
+        current === null ||
+        previewedVersion !== null ||
+        cutPendingRef.current
+      ) {
+        return false;
+      }
+      if (mode === "cut") {
+        const selected = new Set(selectedIds);
+        const nodes = current.nodes.filter(
+          (node) =>
+            isCuttableWorkflowNode(node) &&
+            (selectedIds === undefined ? node.selected : selected.has(node.id)),
+        );
+        if (nodes.length === 0) {
+          return false;
+        }
+        const captured = captureSelection(
+          current.nodes,
+          current.edges,
+          nodes.map((node) => node.id),
+        );
+        cutPendingRef.current = true;
+        // Use the actual deletion result, including cascaded children. Canceling
+        // a frame deletion must leave the clipboard intact.
+        void deleteElements({ nodes })
+          .then(({ deletedNodes }) => {
+            if (deletedNodes.length > 0) {
+              const ids = new Set(deletedNodes.map((node) => node.id));
+              setClipboard({
+                workflowId: current.id,
+                nodes: captured.nodes.filter((node) => ids.has(node.id)),
+                edges: captured.edges.filter(
+                  (edge) => ids.has(edge.source) && ids.has(edge.target),
+                ),
+              });
+            }
+          })
+          .catch((cause: unknown) => {
+            setManagerError(localizeContractError(cause, t));
+          })
+          .finally(() => {
+            cutPendingRef.current = false;
+          });
+        return true;
       }
       if (mode === "copy") {
-        const captured = captureSelection(current.nodes, current.edges);
+        const captured = captureSelection(
+          current.nodes,
+          current.edges,
+          selectedIds,
+        );
         if (captured.nodes.length === 0) {
-          return;
+          return false;
         }
-        clipboardRef.current = { ...captured, pastes: 0 };
-        setCanPasteSelection(true);
-        return;
+        setClipboard({ ...captured, workflowId: current.id });
+        return true;
       }
       const source =
         mode === "paste"
-          ? clipboardRef.current
-          : { ...captureSelection(current.nodes, current.edges), pastes: 0 };
+          ? clipboard
+          : captureSelection(current.nodes, current.edges, selectedIds);
       if (source === null || source.nodes.length === 0) {
-        return;
+        return false;
       }
-      const pastes = mode === "paste" ? source.pastes + 1 : 1;
-      if (mode === "paste" && clipboardRef.current !== null) {
-        clipboardRef.current = { ...clipboardRef.current, pastes };
+      if (
+        mode === "paste" &&
+        !selectionFitsWorkflow(
+          source,
+          current.nodes,
+          clipboard?.workflowId === current.id,
+        )
+      ) {
+        return false;
       }
       const created = materializeCopy(
         source,
@@ -1214,30 +1278,23 @@ function WorkflowEditorContent({
           ...(current.annotations ?? []).map((annotation) => annotation.id),
           ...current.edges.map((edge) => edge.id),
         ],
-        {
-          x: WORKFLOW_DUPLICATE_STEP * pastes,
-          y: WORKFLOW_DUPLICATE_STEP * pastes,
-        },
-        current.nodes.some(
-          (node) =>
-            node.data.kind === "start" &&
-            node.parentId === undefined &&
-            node.data.containerId === undefined,
-        ),
+        selectionPasteOffset(source, [
+          ...current.nodes,
+          ...(current.annotations ?? []),
+        ]),
+        hasWorkflowRootStart(current.nodes),
       );
       if (created.nodes.length === 0) {
-        return;
+        return false;
       }
       const lead = created.nodes[0]!;
       const before = captureWorkflowHistorySnapshot(current);
-      const next = {
+      const next = expandIterationFrames({
         ...current,
-        nodes: [
-          ...current.nodes.map((node) => ({ ...node, selected: false })),
-          ...created.nodes,
-        ],
-        edges: [...current.edges, ...created.edges],
-      };
+        nodes: [...current.nodes.map(deselectCanvasElement), ...created.nodes],
+        annotations: current.annotations?.map(deselectCanvasElement),
+        edges: [...current.edges.map(deselectCanvasElement), ...created.edges],
+      });
       workflowRef.current = next;
       setWorkflow(next);
       recordWorkflowHistory(
@@ -1254,13 +1311,23 @@ function WorkflowEditorContent({
       );
       editGenerationRef.current += 1;
       markWorkflowDirty();
+      return true;
     },
-    [markWorkflowDirty, previewedVersion, recordWorkflowHistory],
+    [
+      clipboard,
+      deleteElements,
+      markWorkflowDirty,
+      previewedVersion,
+      recordWorkflowHistory,
+      setManagerError,
+      t,
+    ],
   );
 
   useEffect(() => {
     function handleHistoryShortcut(event: KeyboardEvent): void {
       if (
+        event.defaultPrevented ||
         event.isComposing ||
         (!event.ctrlKey && !event.metaKey) ||
         previewedVersion !== null ||
@@ -1282,15 +1349,27 @@ function WorkflowEditorContent({
       } else if (
         !event.altKey &&
         !event.shiftKey &&
-        (key === "c" || key === "v" || key === "d")
+        (key === "x" || key === "c" || key === "v" || key === "d")
       ) {
-        if (isTextEntryTarget(event.target)) {
+        if (
+          event.repeat ||
+          isTextEntryTarget(event.target) ||
+          (event.target instanceof Element &&
+            event.target.closest('[role="dialog"], [role="alertdialog"]') !==
+              null) ||
+          (key === "c" && window.getSelection()?.isCollapsed === false)
+        ) {
           return;
         }
-        event.preventDefault();
-        applySelectionShortcut(
-          key === "c" ? "copy" : key === "v" ? "paste" : "duplicate",
-        );
+        const actions = {
+          x: "cut",
+          c: "copy",
+          v: "paste",
+          d: "duplicate",
+        } as const;
+        if (applySelectionShortcut(actions[key])) {
+          event.preventDefault();
+        }
       }
     }
     window.addEventListener("keydown", handleHistoryShortcut);
@@ -2407,7 +2486,11 @@ function WorkflowEditorContent({
           resolve,
         });
       });
-      if (!confirmed) {
+      if (
+        !confirmed ||
+        workflowRef.current?.id !== current.id ||
+        previewedVersionRef.current !== null
+      ) {
         return false;
       }
     }
@@ -2928,11 +3011,19 @@ function WorkflowEditorContent({
                   onNodeDragStart={startNodeDrag}
                   onNodeDragStop={stopNodeDrag}
                   onDeleteAnnotation={deleteAnnotation}
-                  canPasteSelection={canPasteSelection}
-                  onCopySelection={() => applySelectionShortcut("copy")}
+                  canPasteSelection={
+                    clipboard !== null &&
+                    selectionFitsWorkflow(
+                      clipboard,
+                      displayedWorkflow.nodes,
+                      clipboard.workflowId === displayedWorkflow.id,
+                    )
+                  }
+                  onCutSelection={(ids) => applySelectionShortcut("cut", ids)}
+                  onCopySelection={(ids) => applySelectionShortcut("copy", ids)}
                   onPasteSelection={() => applySelectionShortcut("paste")}
-                  onDuplicateSelection={() =>
-                    applySelectionShortcut("duplicate")
+                  onDuplicateSelection={(ids) =>
+                    applySelectionShortcut("duplicate", ids)
                   }
                   onAlignSelection={alignSelection}
                   canUndo={workflowHistory.canUndo}

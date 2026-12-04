@@ -1592,8 +1592,148 @@ describe("WorkflowEditor", () => {
 
     const prompt = await screen.findByLabelText("自定义 Prompt");
     fireEvent.keyDown(prompt, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(prompt, { key: "x", ctrlKey: true });
     fireEvent.keyDown(prompt, { key: "v", ctrlKey: true });
     expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(2);
+  });
+
+  it("copies a multi-selection from the menu and pastes independent connected groups", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    const condition = screen
+      .getByLabelText("条件分支节点: 质量门禁")
+      .closest(".react-flow__node")!;
+    await user.click(agent);
+    await user.keyboard("{Shift>}");
+    await user.click(condition);
+    await user.keyboard("{/Shift}");
+    fireEvent.contextMenu(condition);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+
+    await user.keyboard("{Control>}vv{/Control}");
+
+    const agents = await screen.findAllByLabelText("Agent节点: 理解改动");
+    const conditions = screen.getAllByLabelText("条件分支节点: 质量门禁");
+    expect(agents).toHaveLength(3);
+    expect(conditions).toHaveLength(3);
+    for (let index = 0; index < agents.length; index += 1) {
+      const source =
+        agents[index]!.closest(".react-flow__node")!.getAttribute("data-id");
+      const target =
+        conditions[index]!.closest(".react-flow__node")!.getAttribute(
+          "data-id",
+        );
+      expect(
+        screen.getByRole("button", {
+          name: `Edge from ${source} to ${target}`,
+        }),
+      ).toBeInTheDocument();
+    }
+  });
+
+  it("cuts a multi-selection while keeping Start, then pastes and undoes each edit", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    const condition = screen
+      .getByLabelText("条件分支节点: 质量门禁")
+      .closest(".react-flow__node")!;
+    const start = document.querySelector<HTMLElement>(
+      '.react-flow__node[data-id="start"]',
+    )!;
+    await user.click(agent);
+    await user.keyboard("{Shift>}");
+    await user.click(condition);
+    await user.click(start);
+    await user.keyboard("{/Shift}");
+    await user.keyboard("{Control>}x{/Control}");
+
+    await waitFor(() => expect(agent).not.toBeInTheDocument());
+    expect(condition).not.toBeInTheDocument();
+    expect(start).toBeInTheDocument();
+
+    const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
+    fireEvent.contextMenu(pane);
+    await user.click(await screen.findByRole("menuitem", { name: /^粘贴/ }));
+    const pastedAgent = await screen.findByLabelText("Agent节点: 理解改动");
+    const pastedCondition = screen.getByLabelText("条件分支节点: 质量门禁");
+    expect(pastedAgent.closest(".react-flow__node")).not.toHaveAttribute(
+      "data-id",
+      "understand",
+    );
+    expect(pastedCondition.closest(".react-flow__node")).not.toHaveAttribute(
+      "data-id",
+      "quality",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Edge from start to understand" }),
+    ).not.toBeInTheDocument();
+
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(pastedAgent).not.toBeInTheDocument());
+    await user.keyboard("{Control>}z{/Control}");
+    expect(
+      await screen.findByRole("button", {
+        name: "Edge from start to understand",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Edge from understand to quality" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the clipboard on cancellation and cuts the whole iteration after confirmation", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    renderEditor(undefined, state, undefined, false);
+
+    const frame = (await screen.findByLabelText("评审迭代: 迭代")).closest(
+      ".react-flow__node",
+    )!;
+    const member = screen
+      .getByLabelText("Agent节点: 评审成员")
+      .closest(".react-flow__node")!;
+    fireEvent.contextMenu(member);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    fireEvent.contextMenu(frame);
+    await user.click(await screen.findByRole("menuitem", { name: /^剪切/ }));
+    const confirmation = await screen.findByRole("alertdialog");
+    await user.click(
+      within(confirmation).getByRole("button", { name: "取消" }),
+    );
+    await user.keyboard("{Control>}v{/Control}");
+
+    await waitFor(() => {
+      expect(screen.getAllByLabelText("Agent节点: 评审成员")).toHaveLength(2);
+    });
+    expect(screen.getAllByLabelText("评审迭代: 迭代")).toHaveLength(1);
+    expect(frame).toBeInTheDocument();
+
+    fireEvent.contextMenu(frame);
+    await user.click(await screen.findByRole("menuitem", { name: /^剪切/ }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "删除节点",
+      }),
+    );
+    await waitFor(() => expect(frame).not.toBeInTheDocument());
+    expect(
+      screen.queryByLabelText("Agent节点: 评审成员"),
+    ).not.toBeInTheDocument();
+
+    await user.keyboard("{Control>}v{/Control}");
+    const pastedFrame = await screen.findByLabelText("评审迭代: 迭代");
+    expect(pastedFrame.closest(".react-flow__node")).not.toHaveAttribute(
+      "data-id",
+      "iter",
+    );
+    expect(screen.getAllByLabelText("Agent节点: 评审成员")).toHaveLength(2);
   });
 
   it("restores each workflow from its React Flow viewport snapshot", async () => {

@@ -5,6 +5,8 @@ import {
   captureSelection,
   isTextEntryTarget,
   materializeCopy,
+  selectionFitsWorkflow,
+  selectionPasteOffset,
   WORKFLOW_DUPLICATE_STEP,
 } from "./duplicate-selection";
 
@@ -82,6 +84,86 @@ describe("captureSelection", () => {
 });
 
 describe("materializeCopy", () => {
+  it("remaps only the selector root and keeps ordinary values and handle IDs", () => {
+    const original = [
+      node("agent-1", "agent", { selected: true }),
+      node("condition-1", "condition", {
+        selected: true,
+        data: {
+          kind: "condition",
+          title: "agent-1",
+          description: "agent-1",
+          cases: [
+            {
+              id: "agent-1",
+              conditions: [
+                {
+                  variableSelector: ["agent-1", "agent-1"],
+                  operator: "equals",
+                  value: "agent-1",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ];
+    const copy = captureSelection(original, [
+      {
+        id: "edge-1",
+        source: "condition-1",
+        target: "agent-1",
+        sourceHandle: "agent-1",
+      },
+    ]);
+    const pasted = materializeCopy(copy, [], { x: 20, y: 20 }, false);
+    expect(pasted.nodes[1]?.data).toEqual({
+      kind: "condition",
+      title: "agent-1",
+      description: "agent-1",
+      cases: [
+        {
+          id: "agent-1",
+          conditions: [
+            {
+              variableSelector: ["agent-2", "agent-1"],
+              operator: "equals",
+              value: "agent-1",
+            },
+          ],
+        },
+      ],
+    });
+    expect(pasted.edges[0]).toMatchObject({
+      id: "edge-2",
+      source: "condition-2",
+      target: "agent-2",
+      sourceHandle: "agent-1",
+    });
+  });
+
+  it("requires the original region for a copied member and skips occupied anchors", () => {
+    const frame = node("iteration-1", "iteration");
+    const member = node("agent-1", "agent", {
+      selected: true,
+      parentId: frame.id,
+    });
+    const occupied = node("agent-2", "agent", {
+      parentId: frame.id,
+      position: {
+        x: 100 + WORKFLOW_DUPLICATE_STEP,
+        y: 80 + WORKFLOW_DUPLICATE_STEP,
+      },
+    });
+    const copy = captureSelection([frame, member, occupied], []);
+    expect(selectionFitsWorkflow(copy, [frame], true)).toBe(true);
+    expect(selectionFitsWorkflow(copy, [frame], false)).toBe(false);
+    expect(selectionFitsWorkflow(copy, [], true)).toBe(false);
+    expect(selectionPasteOffset(copy, [frame, member, occupied])).toEqual({
+      x: 2 * WORKFLOW_DUPLICATE_STEP,
+      y: 2 * WORKFLOW_DUPLICATE_STEP,
+    });
+  });
   it("assigns new ids, copies config, and offsets by one grid step", () => {
     const original = node("agent-1", "agent", {
       data: {

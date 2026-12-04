@@ -77,17 +77,28 @@ active drafts that no run or published version references; `--apply` applies the
 SQLite backup. Published and run-referenced snapshots are never modified, and ambiguous ownership is
 reported instead of changed.
 
+## Canvas clipboard
+
+Select several nodes with Shift-click or box selection in Pointer mode. Use the canvas menu or
+Ctrl/Cmd+X, Ctrl/Cmd+C and Ctrl/Cmd+V to cut, copy and paste. Cut and paste can each be undone in
+one step. Text fields keep their usual editing shortcuts.
+
+A pasted group keeps its relative layout, internal connections and internal variable references,
+with fresh node and connection IDs. Reconnect links to the rest of the workflow as needed. A
+selected Loop or Iteration includes its members. To paste a member on its own, use its original
+region. Start stays in place during a cut, and pasting keeps the single Start required per scope.
+
 ## Node kinds
 
-| Kind | Role |
-|---|---|
-| `start` | The entry; declares typed Start inputs and the default run instruction |
-| `agent` | Prompts an agent session, see [Workflow runs](workflow-runs.md#agent-nodes) |
-| `condition` | IF / ELSE IF / ELSE branching on typed comparisons |
-| `aggregator` | Passes the first assigned of several branch outputs through as one variable |
-| `output` | Builds the run's result object |
+| Kind               | Role                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `start`            | The entry; declares typed Start inputs and the default run instruction                           |
+| `agent`            | Prompts an agent session, see [Workflow runs](workflow-runs.md#agent-nodes)                      |
+| `condition`        | IF / ELSE IF / ELSE branching on typed comparisons                                               |
+| `aggregator`       | Passes the first assigned of several branch outputs through as one variable                      |
+| `output`           | Builds the run's result object                                                                   |
 | `loop`, `loopExit` | Feedback containers and their explicit exit, see [Loops and iterations](loops-and-iterations.md) |
-| `iteration` | Foreach container over an array |
+| `iteration`        | Foreach container over an array                                                                  |
 
 The editor catalog also contains `tool`, `junction`, `human` and `subflow`. The run engine does not
 execute them: a reachable one fails publish or run start.
