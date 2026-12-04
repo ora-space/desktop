@@ -196,6 +196,55 @@ fn stop_session_during_the_watchdog_waits_answers_without_a_resend() {
     });
 }
 
+/// In the grace, `cancelSessionPrompt` is the user's stop even when the Agent never answers the
+/// cancel: the turn ends as `UserStopped` with no failure recorded, not as the watchdog giving up
+/// (`no_progress`), which is what a grace that never read the command would report.
+#[test]
+fn cancel_session_prompt_in_the_grace_is_the_users_stop_even_unanswered() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let mut stream = stalled_in(&mut fixture, WaitPhase::Grace).await;
+        fixture
+            .manager
+            .cancel_session_prompt(CancelSessionPromptRequest {
+                session_id: SESSION.to_string(),
+            })
+            .unwrap();
+        assert_eq!(completion(&mut stream).await, StopReason::Cancelled);
+        assert_eq!(stream.end_cause(), Some(PromptEndCause::UserStopped));
+        assert_eq!(
+            recorded_turn_end(&fixture),
+            Some((StopReason::Cancelled, None))
+        );
+        assert_eq!(frames_since_the_cancel(&mut fixture), Vec::<Value>::new());
+        fixture.shutdown().await;
+    });
+}
+
+/// In the grace, `stop_session` answers before the grace would have expired, although the Agent
+/// never answers the cancel: a session that is going away does not wait for it.
+#[test]
+fn stop_session_in_the_grace_answers_before_the_grace_expires() {
+    run_case(async {
+        let mut fixture = Fixture::new().await;
+        let _stream = stalled_in(&mut fixture, WaitPhase::Grace).await;
+        let asked = Instant::now();
+        fixture
+            .manager
+            .stop_session(StopSessionRequest {
+                session_id: SESSION.to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            asked.elapsed() < crate::limits::CANCELLATION_GRACE,
+            "{:?}",
+            asked.elapsed()
+        );
+        fixture.shutdown().await;
+    });
+}
+
 /// A command that is not a stop is not lost in either wait: it is served once the prompt loop
 /// reads the queue again, after the re-send.
 #[test]
