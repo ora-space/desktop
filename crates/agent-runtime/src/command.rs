@@ -13,6 +13,8 @@ use ora_contracts::{
     StopSessionResponse,
 };
 use ora_domain::{PromptInactivityPolicy, SessionTitle};
+use std::collections::VecDeque;
+use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot};
 
 /// One option a session's provider is to be asked for.
@@ -85,4 +87,65 @@ pub(crate) enum RuntimeCommand {
     TitleUpdate {
         update: Box<SessionUpdate>,
     },
+}
+
+/// The actor's command queue, with room to hand back commands a wait read but did not handle.
+///
+/// The watchdog's waits on a cancelled attempt must see a stop the moment it is queued, so they
+/// read commands; every other command they read goes back here and is served first, in its
+/// original order, by whichever loop reads the queue next.
+pub(crate) struct CommandQueue {
+    receiver: mpsc::UnboundedReceiver<RuntimeCommand>,
+    returned: VecDeque<RuntimeCommand>,
+}
+
+impl CommandQueue {
+    pub(crate) fn new(receiver: mpsc::UnboundedReceiver<RuntimeCommand>) -> Self {
+        Self {
+            receiver,
+            returned: VecDeque::new(),
+        }
+    }
+
+    /// A queue no host can reach, lent to the actor while its real queue is read elsewhere.
+    pub(crate) fn detached() -> Self {
+        Self::new(mpsc::unbounded_channel().1)
+    }
+
+    /// Receives the next command, a handed-back one first; `None` once the host dropped its handle.
+    pub(crate) async fn recv(&mut self) -> Option<RuntimeCommand> {
+        match self.returned.pop_front() {
+            Some(command) => Some(command),
+            None => self.receiver.recv().await,
+        }
+    }
+
+    /// Receives a command that is already queued, a handed-back one first.
+    pub(crate) fn try_recv(&mut self) -> Result<RuntimeCommand, TryRecvError> {
+        match self.returned.pop_front() {
+            Some(command) => Ok(command),
+            None => self.receiver.try_recv(),
+        }
+    }
+
+    /// How many commands are ready, handed-back ones included.
+    pub(crate) fn len(&self) -> usize {
+        self.returned.len() + self.receiver.len()
+    }
+
+    /// Receives the next command the host sent, skipping handed-back ones: a wait reads only what
+    /// it has not seen, so a command it handed back is never read by it again.
+    pub(crate) async fn recv_new(&mut self) -> Option<RuntimeCommand> {
+        self.receiver.recv().await
+    }
+
+    /// Receives a command the host already sent, skipping handed-back ones, as [`Self::recv_new`].
+    pub(crate) fn try_recv_new(&mut self) -> Result<RuntimeCommand, TryRecvError> {
+        self.receiver.try_recv()
+    }
+
+    /// Hands back a command a wait read but leaves to the loop that reads the queue next.
+    pub(crate) fn hand_back(&mut self, command: RuntimeCommand) {
+        self.returned.push_back(command);
+    }
 }

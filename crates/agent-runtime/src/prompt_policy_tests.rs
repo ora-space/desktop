@@ -14,6 +14,8 @@ mod skill_catalog_runtime_tests;
 mod turn_cancel_tests;
 #[path = "turn_failure_paths_tests.rs"]
 mod turn_failure_paths_tests;
+#[path = "prompt_policy_tests/wait_stops.rs"]
+mod wait_stops;
 
 use super::*;
 use crate::host::SessionStore;

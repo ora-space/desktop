@@ -9,6 +9,7 @@
 use super::RuntimeActor;
 use super::connection::AgentAcpClient;
 use super::prompt_liveness::PromptLiveness;
+use super::prompt_retry::wait_stop::WaitStop;
 use super::routing::{SessionChannel, SessionEvent};
 use crate::AgentRuntimeHost;
 use crate::RuntimeError;
@@ -24,15 +25,14 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 /// How the wait after a confirmed watchdog cancel ended.
-#[derive(Debug, PartialEq, Eq)]
 pub(super) enum ResendSettle {
     /// Nothing of the cancelled attempt arrived: the prompt may be re-sent.
     Quiet,
     /// The Agent was still working on the cancelled attempt; `frames` describes what the wait
     /// received, up to and including the frame that proved it.
     StillRunning { frames: SettleFrames },
-    /// A turn cancel arrived during the wait, and the user's stop wins over the re-send.
-    TurnCancelled,
+    /// A stop of the turn arrived during the wait, and the user's stop wins over the re-send.
+    Stopped(WaitStop),
 }
 
 /// Counts of the frames received while waiting, by type only, rendered as `tool_call=1` in logs.
@@ -79,8 +79,11 @@ fn update_type(update: &SessionUpdate) -> &'static str {
 
 /// Waits up to `wait` after the Agent answered `Cancelled` for proof it kept working.
 ///
-/// A route that closes during the wait proves nothing about the attempt, so it ends the wait as
-/// quiet: the re-send write then reports the Agent's absence exactly as without the wait.
+/// A stop of prompt `operation_id` (a turn cancel, the stream's cancel, `CancelActivePrompt`, a
+/// session stop or a dropped command handle) ends the wait at once; any other command read here is
+/// handed back to the queue for the prompt loop. A route that closes during the wait proves
+/// nothing about the attempt, so it ends the wait as quiet: the re-send write then reports the
+/// Agent's absence exactly as without the wait.
 ///
 /// Every update that arrives is recorded and shown as part of this turn, as during the cancel
 /// itself, whether or not it blocks the re-send. A permission request is answered `Cancelled`
@@ -93,6 +96,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
     actor: &mut RuntimeActor<H>,
     channel: &mut SessionChannel,
     client: &AgentAcpClient,
+    operation_id: u64,
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     liveness: &mut PromptLiveness,
     saw_output: &mut bool,
@@ -105,7 +109,13 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
     loop {
         let event = tokio::select! {
             biased;
-            () = turn_cancel.requested() => return ResendSettle::TurnCancelled,
+            () = turn_cancel.requested() => return ResendSettle::Stopped(WaitStop::TurnCancel),
+            command = actor.commands.recv_new() => {
+                match WaitStop::from_command(command, operation_id, &mut actor.commands) {
+                    Some(stop) => return ResendSettle::Stopped(stop),
+                    None => continue,
+                }
+            }
             event = channel.events.recv() => event,
             () = tokio::time::sleep_until(deadline) => return ResendSettle::Quiet,
         };

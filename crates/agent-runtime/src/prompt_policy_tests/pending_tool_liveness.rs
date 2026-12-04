@@ -19,10 +19,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// Every case runs on the s1 session id so captured CodeAgent frames route to it unchanged.
-const SESSION: &str = "sess-1";
+pub(super) const SESSION: &str = "sess-1";
 
 /// Starts a default-policy prompt on a fresh attached session and consumes its first send.
-async fn started(fixture: &mut Fixture) -> SessionEventStream<PromptSessionEvent> {
+pub(super) async fn started(fixture: &mut Fixture) -> SessionEventStream<PromptSessionEvent> {
     fixture.add_session(SESSION);
     let stream = opened(
         fixture
@@ -37,7 +37,7 @@ async fn started(fixture: &mut Fixture) -> SessionEventStream<PromptSessionEvent
 }
 
 /// Sends one parent update and waits until the actor forwarded it, so liveness saw it now.
-async fn send_update(
+pub(super) async fn send_update(
     fixture: &Fixture,
     stream: &mut SessionEventStream<PromptSessionEvent>,
     update: SessionUpdate,

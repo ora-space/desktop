@@ -286,7 +286,7 @@ fn unrun_actor(
         clock: inner.clock,
         connection: fixture.supervisor.clone(),
         channel: None,
-        commands: receiver,
+        commands: crate::command::CommandQueue::new(receiver),
         sessions_root: inner.sessions_root.clone(),
         connections: inner.connections.clone(),
         handoff: crate::HandoffDebt::Settled,

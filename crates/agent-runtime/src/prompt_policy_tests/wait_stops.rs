@@ -1,0 +1,221 @@
+//! Commands that reach a prompt while the watchdog waits on the attempt it
+//! cancelled: its cancel grace and the wait before a re-send (pending-tool-liveness D3).
+//!
+//! See specs/test-cases/node/agent-runtime/pending-tool-liveness.md.
+
+use super::pending_tool_liveness::{SESSION, send_update, started};
+use super::{AgentInput, CancelReply, Fixture, completion, run_case};
+use crate::{PromptEndCause, SessionEventStream};
+use agent_client_protocol_schema::v1::{SessionUpdate, StopReason, UsageUpdate};
+use ora_contracts::{
+    CancelSessionPromptRequest, GetSessionOptionsRequest, PromptSessionEvent, StopSessionRequest,
+};
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+
+/// Where the watchdog holds the prompt loop when a command arrives.
+#[derive(Clone, Copy, Debug)]
+enum WaitPhase {
+    /// After `session/cancel`, before the Agent answered it.
+    Grace,
+    /// After the Agent answered `Cancelled`, before the re-send.
+    ResendWait,
+}
+
+const PHASES: [WaitPhase; 2] = [WaitPhase::Grace, WaitPhase::ResendWait];
+
+/// Starts a prompt and lets its first window expire into `phase`. In the grace the Agent holds its
+/// answer to the cancel; a forwarded usage update proves the actor is waiting there.
+async fn stalled_in(
+    fixture: &mut Fixture,
+    phase: WaitPhase,
+) -> SessionEventStream<PromptSessionEvent> {
+    if let WaitPhase::Grace = phase {
+        hold_the_cancel_answer(fixture).await;
+    }
+    let mut stream = started(fixture).await;
+    assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+    send_update(
+        fixture,
+        &mut stream,
+        SessionUpdate::UsageUpdate(UsageUpdate::new(1, 100)),
+    )
+    .await;
+    stream
+}
+
+/// Makes the Agent hold its answer to the next `session/cancel` until the test sends one.
+async fn hold_the_cancel_answer(fixture: &Fixture) {
+    let (configured, confirmed) = oneshot::channel();
+    fixture
+        .agent
+        .send(AgentInput::CancelReply {
+            session_id: SESSION.to_string(),
+            reply: CancelReply::Ignore,
+            configured,
+        })
+        .unwrap();
+    confirmed.await.unwrap();
+}
+
+/// In the grace, answers the held cancel only after the actor has read what was just queued, so
+/// the grace is what sees the command; the resend wait needs no answer.
+async fn answer_the_cancel_after_the_command(fixture: &Fixture, phase: WaitPhase) {
+    if let WaitPhase::Grace = phase {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        fixture
+            .agent
+            .send(AgentInput::Finish(
+                SESSION.to_string(),
+                StopReason::Cancelled,
+            ))
+            .unwrap();
+    }
+}
+
+/// The wait itself saw the stop: the turn ended as soon as the Agent's answer allowed, not only at
+/// the last check before a re-send two seconds later.
+fn assert_stopped_at_once(asked: Instant, phase: WaitPhase) {
+    let took = Instant::now() - asked;
+    assert!(
+        took < crate::limits::RESEND_SETTLE_WAIT,
+        "{phase:?}: stopped after {took:?}"
+    );
+}
+
+/// Every method the Agent received since the stalled prompt's `session/cancel`.
+fn frames_since_the_cancel(fixture: &mut Fixture) -> Vec<Value> {
+    let mut frames = Vec::new();
+    while let Ok(frame) = fixture.frames.try_recv() {
+        frames.push(frame["method"].clone());
+    }
+    frames
+}
+
+/// The chat's stop (`cancel_and_wait`) during either wait ends the turn with its cleanup receipt,
+/// and the Agent never receives the re-sent prompt.
+#[test]
+fn the_chat_stop_during_the_watchdog_waits_is_never_followed_by_a_resend() {
+    run_case(async {
+        for phase in PHASES {
+            let mut fixture = Fixture::new().await;
+            let mut stream = stalled_in(&mut fixture, phase).await;
+            let asked = Instant::now();
+            let (stopped, ()) = tokio::join!(
+                stream.cancel_and_wait(),
+                answer_the_cancel_after_the_command(&fixture, phase)
+            );
+            assert!(stopped.is_ok(), "{phase:?}: {stopped:?}");
+            assert_stopped_at_once(asked, phase);
+            tokio::time::sleep(crate::limits::RESEND_SETTLE_WAIT).await;
+            assert_eq!(
+                frames_since_the_cancel(&mut fixture),
+                Vec::<Value>::new(),
+                "{phase:?}"
+            );
+            fixture.shutdown().await;
+        }
+    });
+}
+
+/// `cancelSessionPrompt` during either wait ends the turn as the user's stop, never re-sent.
+#[test]
+fn cancel_session_prompt_during_the_watchdog_waits_ends_as_the_users_stop() {
+    run_case(async {
+        for phase in PHASES {
+            let mut fixture = Fixture::new().await;
+            let mut stream = stalled_in(&mut fixture, phase).await;
+            let asked = Instant::now();
+            fixture
+                .manager
+                .cancel_session_prompt(CancelSessionPromptRequest {
+                    session_id: SESSION.to_string(),
+                })
+                .unwrap();
+            answer_the_cancel_after_the_command(&fixture, phase).await;
+            assert_eq!(
+                completion(&mut stream).await,
+                StopReason::Cancelled,
+                "{phase:?}"
+            );
+            assert_eq!(
+                stream.end_cause(),
+                Some(PromptEndCause::UserStopped),
+                "{phase:?}"
+            );
+            assert_stopped_at_once(asked, phase);
+            tokio::time::sleep(crate::limits::RESEND_SETTLE_WAIT).await;
+            assert_eq!(
+                frames_since_the_cancel(&mut fixture),
+                Vec::<Value>::new(),
+                "{phase:?}"
+            );
+            fixture.shutdown().await;
+        }
+    });
+}
+
+/// `stop_session` during either wait answers the stop at once, even while the Agent still holds
+/// its answer to the cancel, and nothing is re-sent.
+#[test]
+fn stop_session_during_the_watchdog_waits_answers_without_a_resend() {
+    run_case(async {
+        for phase in PHASES {
+            let mut fixture = Fixture::new().await;
+            let mut stream = stalled_in(&mut fixture, phase).await;
+            fixture
+                .manager
+                .stop_session(StopSessionRequest {
+                    session_id: SESSION.to_string(),
+                })
+                .await
+                .unwrap();
+            while let Some(event) = stream.recv().await {
+                assert!(
+                    !matches!(event, Ok(PromptSessionEvent::Retrying { .. })),
+                    "{phase:?}: a stopped session is never retried"
+                );
+            }
+            tokio::time::sleep(crate::limits::RESEND_SETTLE_WAIT).await;
+            assert!(
+                !frames_since_the_cancel(&mut fixture).contains(&json!("session/prompt")),
+                "{phase:?}"
+            );
+            fixture.shutdown().await;
+        }
+    });
+}
+
+/// A command that is not a stop is not lost in either wait: it is served once the prompt loop
+/// reads the queue again, after the re-send.
+#[test]
+fn other_commands_read_during_the_watchdog_waits_are_served_afterwards() {
+    run_case(async {
+        for phase in PHASES {
+            let mut fixture = Fixture::new().await;
+            let mut stream = stalled_in(&mut fixture, phase).await;
+            let manager = fixture.manager.clone();
+            let options = tokio::spawn(async move {
+                manager
+                    .get_session_options(GetSessionOptionsRequest {
+                        session_id: SESSION.to_string(),
+                    })
+                    .await
+            });
+            answer_the_cancel_after_the_command(&fixture, phase).await;
+            assert_eq!(
+                fixture.next_frame().await["method"],
+                "session/prompt",
+                "{phase:?}"
+            );
+            // A dropped command would answer `None`; the attached session reports its options.
+            let options = options.await.unwrap().unwrap();
+            assert!(options.config_options.is_some(), "{phase:?}");
+            stream.cancel_and_wait().await.unwrap();
+            fixture.shutdown().await;
+        }
+    });
+}

@@ -1769,7 +1769,7 @@ async fn run_direct_attach_reset_scenario() {
         clock: crate::clock::SystemClock,
         connection: connection.clone(),
         channel: None,
-        commands: command_receiver,
+        commands: crate::command::CommandQueue::new(command_receiver),
         recorder,
         sessions_root: dir.path().join("sessions"),
         connections,

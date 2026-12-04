@@ -5,9 +5,11 @@ use super::prompt_liveness::PromptLiveness;
 use super::resend_settle::{ResendSettle, await_resend_settle};
 use super::routing::SessionChannel;
 use super::support::map_prompt_error;
+use super::turn_cancel::CancelAnswer;
 use super::{agent_not_stopped, agent_timed_out};
 use crate::AgentRuntimeHost;
 use crate::RuntimeError;
+use crate::command::CommandQueue;
 use agent_client_protocol_schema::v1::AGENT_METHOD_NAMES;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{PromptRequest, PromptResponse, RequestId, StopReason};
@@ -19,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
+use wait_stop::{WaitStop, queued_stop};
 
 /// What the prompt loop does after its meaningful-activity window expired.
 pub(super) enum StalledPrompt {
@@ -26,12 +29,21 @@ pub(super) enum StalledPrompt {
     Resent(ora_acp::PendingSessionRequest<PromptResponse>),
     /// No retry is possible or the re-send failed; the loop ends the turn with this error.
     Failed(RuntimeError),
-    /// A turn cancel merged into this stop: never resend. `reusable` says whether the Agent
-    /// answered by the cancel's deadline.
+    /// A stop of the turn reached the watchdog's waits: never resend. `answer` says whether the
+    /// Agent answered the cancel by its deadline.
     Cancelled {
-        reusable: bool,
-        session_invalid: bool,
+        stop: WaitStop,
+        answer: CancelAnswer,
     },
+}
+
+/// The answer a stop reports when the Agent had already confirmed the cancel.
+fn answered_cancel() -> CancelAnswer {
+    CancelAnswer {
+        reusable: true,
+        session_invalid: false,
+        turn_deadline: None,
+    }
 }
 
 /// Cancels a stalled attempt and, while the schedule allows, re-sends the same prompt.
@@ -47,6 +59,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     actor: &mut RuntimeActor<H>,
     channel: &mut SessionChannel,
     pending: ora_acp::PendingSessionRequest<PromptResponse>,
+    operation_id: u64,
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     liveness: &mut PromptLiveness,
     permissions: &mut HashMap<String, (RequestId, Vec<String>)>,
@@ -76,6 +89,11 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     // replaces it with that cancel's deadline once, and the watchdog's cancel is that cancel's.
     let turn_cancel = Arc::clone(&actor.turn_cancel);
     let watchdog_deadline = Instant::now() + CANCELLATION_GRACE;
+    // The cancel's drain borrows the whole actor, so its command queue is lent out for the grace
+    // and put back before anything else reads it. A stop read here ends the turn as that stop;
+    // every other command is handed back for the prompt loop.
+    let mut commands = std::mem::replace(&mut actor.commands, CommandQueue::detached());
+    let mut stop = None;
     let settled = {
         // The resend wait below judges later frames against this attempt's tools, so what it
         // reports while settling (a delegation failing, say) must reach the observation too.
@@ -95,26 +113,41 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             // arrives between two reads cannot leave the watchdog's grace in charge.
             let merged = turn_cancel.deadline();
             let deadline = merged.unwrap_or(watchdog_deadline);
+            let listening = merged.is_none() && stop.is_none();
             tokio::select! {
                 settled = &mut settle => break Ok(settled),
                 () = tokio::time::sleep_until(deadline) => break Err(()),
-                () = turn_cancel.requested(), if merged.is_none() => {}
+                () = turn_cancel.requested(), if listening => {}
+                command = commands.recv_new(), if listening => {
+                    stop = WaitStop::from_command(command, operation_id, &mut commands);
+                    // A cancel keeps the grace to learn whether the Agent stopped; a session that
+                    // is going away does not wait for it.
+                    if stop.as_ref().is_some_and(WaitStop::ends_the_session) {
+                        break Err(());
+                    }
+                }
             }
         }
     };
-    if turn_cancel.deadline().is_some() {
+    actor.commands = commands;
+    if let Some(stop) = stop.or_else(|| turn_cancel.deadline().map(|_| WaitStop::TurnCancel)) {
         let reusable = matches!(
             settled,
             Ok(Some(Ok(_))) | Ok(Some(Err(ora_acp::AcpError::RequestFailed(_))))
         );
-        if !reusable {
+        // A cancel's own end drains an unanswered attempt; a session stop isolates it unread.
+        if !reusable && matches!(stop, WaitStop::TurnCancel) {
             drain_queued_prompt_events(actor, channel, &client, events, saw_output, followers)
                 .await;
         }
         let session_invalid = matches!(&settled, Ok(Some(Err(error))) if super::support::provider_session_invalid(error));
         return StalledPrompt::Cancelled {
-            reusable,
-            session_invalid,
+            stop,
+            answer: CancelAnswer {
+                reusable,
+                session_invalid,
+                turn_deadline: None,
+            },
         };
     }
     let (cancellation_result, stop_reason) = match &settled {
@@ -151,6 +184,7 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
             actor,
             channel,
             &client,
+            operation_id,
             events,
             liveness,
             saw_output,
@@ -161,10 +195,10 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         {
             ResendSettle::Quiet => {}
             // The user's stop wins, exactly as at the last check before the write below.
-            ResendSettle::TurnCancelled => {
+            ResendSettle::Stopped(stop) => {
                 return StalledPrompt::Cancelled {
-                    reusable: true,
-                    session_invalid: false,
+                    stop,
+                    answer: answered_cancel(),
                 };
             }
             ResendSettle::StillRunning { frames } => {
@@ -251,13 +285,17 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         // otherwise the abandoned send's pending completion could authorize its replacement.
         *block = instruction();
     }
-    // A turn cancel that arrived while the retry was being prepared still wins: the Agent
-    // confirmed the stalled attempt cancelled, so nothing is resent and the session stays usable.
-    // This check is the last step before the write, as for a first prompt.
-    if turn_cancel.deadline().is_some() {
+    // A stop that arrived while the retry was being prepared still wins: the Agent confirmed the
+    // stalled attempt cancelled, so nothing is resent and the session stays usable. This check is
+    // the last step before the write, as for a first prompt.
+    let stop = match turn_cancel.deadline() {
+        Some(_) => Some(WaitStop::TurnCancel),
+        None => queued_stop(&mut actor.commands, operation_id),
+    };
+    if let Some(stop) = stop {
         return StalledPrompt::Cancelled {
-            reusable: true,
-            session_invalid: false,
+            stop,
+            answer: answered_cancel(),
         };
     }
     match client
@@ -314,3 +352,6 @@ pub(super) fn no_progress_from_settled<E>(
     };
     crate::turn_failure::no_progress_failure(attempts, answer, acp_code, message, message_truncated)
 }
+
+#[path = "wait_stop.rs"]
+pub(super) mod wait_stop;
