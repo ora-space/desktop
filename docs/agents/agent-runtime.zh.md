@@ -81,8 +81,10 @@ ACP 的 stdout 是按行分隔的 JSON-RPC。连接读取器把帧无界、有�
 | `initialize` | 15 秒 |
 | 插件发现 | 60 秒 |
 | `session/new` / `session/load` 无活动 | 30 秒；交付 MCP server 时为 120 秒；setup 通知会重置 |
-| prompt 无活动窗口 | 45 秒，之后最多三次重试依次为 60、90、120 秒；工具运行和等待权限时暂停；未结束的 CodeAgent 委托由其子代理帧续期 |
+| prompt 无活动窗口 | 45 秒，之后最多三次重试依次为 60、90、120 秒；工具运行、`execute` 工具未决和等待权限时暂停；未结束的 CodeAgent 委托由其子代理帧续期 |
+| 未决工具无活动窗口 | 有 `kind` 既非 `execute` 也非 `think` 的父工具处于 `pending` 时为 10 分钟；每次重试相同 |
 | 取消结算宽限期 | 5 秒 |
+| 重发前等待 | Agent 回应看门狗的取消后 2 秒 |
 | 连接重试退避 | 250 毫秒，翻倍至 30 秒 |
 | 重启熔断 | 1 分钟内超过 3 次失败时打开 |
 | 会话队列深度 | 256 项 |
@@ -99,15 +101,25 @@ setup 按无活动计时，而不是总时长。交付 MCP server 的请求有 1
 
 在 `Timeout` 策略下，Agent 消息、思考、计划和工具生命周期更新会重置窗口；会话外围的通知（`available_commands_update`、`current_mode_update`、`config_option_update`、`session_info_update`、`usage_update`）不会。运行中的工具会暂停窗口直到最后一个并行工具结束，等待权限也会暂停到得到答复，所以一个长工具可以运行数小时。prompt 没有绝对时长上限。
 
+未结束的父工具还决定静默怎样计时，从上到下取第一条成立的规则：
+
+1. 有工具 `in_progress`，或有 ACP `kind` 为 `execute` 的 `pending` 工具时，暂停计时。
+2. 有 `kind` 既不是 `execute` 也不是 `think` 的 `pending` 工具时（缺少 kind 按 `other` 处理），改用 10 分钟窗口；每个有意义的更新都把它重新计满，重试时也不放宽。
+3. 其余情况（没有未结束的工具，或只有 `pending` 的 `think` 委托）使用本次尝试的基础窗口，委托按下文由子代理帧续期。
+
+工具的 kind 取它在本次尝试中最后一次声明的值。单看 `pending` 分不出是在流式生成参数还是已经在执行，所以用 kind 代表阶段：shell 命令的静默基本都是命令在运行，时长没有上界；编辑类工具的静默基本都是模型仍在生成有界的参数（大文件写入时就是整份文件）。暂停的 `execute` 只由 Agent 自己的工具超时和用户停止兜底；Agent 不报告工具结束时本轮会一直暂停，这与现有的运行中工具相同。在暂停、10 分钟窗口和基础窗口之间切换时，新窗口从触发切换的事件起计满：一个 `execute` 静默运行 12 分钟后结束，仍 `pending` 的编辑工具从这一刻起获得完整的 10 分钟。投影的子工具不参与判定，子代理里的命令不会暂停父计时。
+
 CodeAgent `_subagent/update` 帧是唯一的投影例外：只要其外层 `toolCallId` 指向本次尝试中仍为 `pending` 或 `in_progress` 的父委托，每一帧都为父窗口续期一个完整窗口但不暂停计时，重试则清除旧尝试的父委托观察重新开始（续期依赖父 `toolCallId` 在同一 provider 会话内唯一；若 provider 在新委托上复用同一 id，旧任务迟到的子帧仍可能为其续期）。实测 CodeAgent 父 `Task` 从不报告 `in_progress`，这一续期仅在子代理持续按窗口发帧期间保持前台委托存活。续期只看子帧是否到达、不判断子代理是否健康，在 CodeAgent 为父调用补发 `in_progress` 前有两个接受的边界：一是子代理内单个正常工具运行超过当次窗口且期间没有中间帧（或子代理停止发帧）时，父 prompt 仍会被取消并重试，使子代理和该工具重跑；二是子代理即使陷入错误或重试循环，只要持续发帧就会无限续期父窗口，须手动停止。
 
-窗口到期时，运行时发送 `session/cancel`，并在五秒宽限内等待卡住的那个请求的响应。如果响应带着 `stop_reason: cancelled` 到达且还有剩余窗口，就在同一个 provider session 上重发同一条用户 prompt，之前先在所属的流上发出 `retrying { retry, maxRetries }` 标记。必须有这个响应作为分界，因为 ACP 更新不带请求 id。缺少分界、其他 stop reason 或次数用尽时，prompt 以 `agent_timed_out` 失败，只隔离这个会话。重发复用会话，一条用户消息只记录一次。运行时在取消排空后写入 `promptRetried` 边界，排空期间的更新归入被放弃的尝试。宿主为新发送刷新尝试指令和完成 token。
+窗口到期时，运行时发送 `session/cancel`，并在五秒宽限内等待卡住的那个请求的响应。如果响应带着 `stop_reason: cancelled` 到达且还有剩余窗口，运行时先等待两秒让 Agent 收敛：`cancelled` 之后立即写出的重发曾被 provider 直接吞掉，而在真正停下之前就回应的 Agent 会把同一任务执行两遍。等待期间的更新照常记录和展示，授权请求回复 `cancelled`，不产生待处理项。授权请求、父帧，或外层委托在被取消的尝试中仍未结束的子帧（省略 metadata 的子工具增量沿用该工具首次出现时的外层委托），都说明 Agent 仍在执行那次尝试，此时不重发：本轮以 `agent_not_stopped` 失败（`failure` 记录已写出的 prompt 次数，回应为 `cancelled`），并隔离这个会话，下一次发送经 `session/load` 或交接重新附着，不在旧通道上接收迟到的帧。已返回的委托的帧和会话级通知不算。宽限期或等待期间到达的停止优先于重发，本轮按该停止结束：回合取消、聊天的停止、`cancelSessionPrompt`、停止会话，或宿主丢弃命令句柄；停止会话立即回复，不等 Agent 回应取消。期间读到的其他命令会保留，待 prompt 循环再次读取队列时处理。宽限期或等待期间事件队列溢出时本轮以 `internal` 失败（取消该尝试，已入队的授权请求回复 `cancelled`，并隔离会话），因为溢出可能丢掉了本应阻止重发的帧。宽限期或等待期间连接断开则以 `agent_unavailable` 失败，报告 `agent_runtime_unavailable`，与流式期间断开相同；两者都不发出 `retrying`，也不记录 `promptRetried`。重发准备好之后、发出 `retrying` 和写入 `promptRetried` 之前还会再检查一次停止，此时到达的停止不会留下重试记录；写出前再检查一次，记录重试期间到达的停止也不会让 Agent 收到重发（已写入的重试记录保留）。否则就在同一个 provider session 上重发同一条用户 prompt，之前先在所属的流上发出 `retrying { retry, maxRetries }` 标记，下一个窗口从重发实际写出时起算。必须有这个响应作为分界，因为 ACP 更新不带请求 id。缺少分界、其他 stop reason 或次数用尽时，prompt 以 `agent_timed_out` 失败，只隔离这个会话。重发复用会话，一条用户消息只记录一次。运行时在取消排空后写入 `promptRetried` 边界，排空期间的更新归入被放弃的尝试。宿主为新发送刷新尝试指令和完成 token。
+
+到期告警记录当时的计时方式（`base`、`pending_tool` 或 `paused`），以及未决父工具按 kind 的计数（例如 `edit=1,think=1`）；`agent_not_stopped` 的告警按类型记录等待期间收到的帧数。两者都不记录工具标题（可能包含完整命令）、参数或模型内容。
 
 `Wait` 仍会在正常响应、provider 错误、连接丢失、溢出、显式取消、所有者清理和关闭时结束，setup 和配置期限也仍然有效。它无法区分健康的隐藏子 Agent 和卡住的 provider，所以用户可能需要手动停止。
 
 ## 错误
 
-每个失败都以在产生处选定的类型化公开错误到达客户端。进程无法启动报告 `agent_start_failed`；所有运行时期限报告 `agent_timed_out`；列出模型失败报告 `agent_model_discovery_failed`。这些归为 `Unprocessable`，因为 CLI 缺失、不可用或太慢是用户可以处理的本地情况。队列溢出和 ACP 违规仍是 `internal_error`，因为它们是 Ora 的缺陷，其 request id 必须可以上报。插件编写的启动文本从不进入公开错误参数，只进入日志。
+每个失败都以在产生处选定的类型化公开错误到达客户端。进程无法启动报告 `agent_start_failed`；所有运行时期限报告 `agent_timed_out`，唯一的例外是 Agent 确认了看门狗的取消却仍在继续执行，这时报告 `agent_not_stopped`，聊天据此说明没有自动重发、Agent 可能仍在修改文件；列出模型失败报告 `agent_model_discovery_failed`。这些归为 `Unprocessable`，因为 CLI 缺失、不可用或太慢是用户可以处理的本地情况。队列溢出和 ACP 违规仍是 `internal_error`，因为它们是 Ora 的缺陷，其 request id 必须可以上报。插件编写的启动文本从不进入公开错误参数，只进入日志。
 
 prompt 是有序的 ACP `ContentBlock`（文本、图片、音频、资源链接、内嵌资源）。空列表或只有空白文本会被拒绝。
 

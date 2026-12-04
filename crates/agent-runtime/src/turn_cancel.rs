@@ -199,6 +199,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 events,
                 saw_output,
                 followers,
+                |_| {},
             ),
         )
         .await;
@@ -208,6 +209,50 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         );
         let session_invalid =
             matches!(&settled, Ok(Some(Err(error))) if provider_session_invalid(error));
+        let stop = PromptStop {
+            operation_id,
+            client,
+            permissions,
+            events,
+            end_report,
+            followers,
+            tool_timings,
+            saw_output,
+        };
+        let answer = CancelAnswer {
+            reusable,
+            session_invalid,
+            turn_deadline,
+        };
+        self.end_cancelled_prompt(channel, stop, answer, notify_owner, completion)
+            .await;
+    }
+
+    /// Reports the end of a prompt a stop cancelled once `answer` says how the Agent answered:
+    /// the turn ends as `cancelled`, an unanswered cancel loses the provider session, and the
+    /// stop's `completion` hears whether the Agent confirmed it.
+    pub(crate) async fn end_cancelled_prompt(
+        &mut self,
+        mut channel: SessionChannel,
+        stop: PromptStop<'_>,
+        answer: CancelAnswer,
+        notify_owner: bool,
+        completion: Option<oneshot::Sender<Result<(), RuntimeError>>>,
+    ) {
+        let PromptStop {
+            operation_id,
+            client,
+            events,
+            followers,
+            tool_timings,
+            saw_output,
+            ..
+        } = stop;
+        let CancelAnswer {
+            reusable,
+            session_invalid,
+            turn_deadline,
+        } = answer;
         if !reusable {
             drain_queued_prompt_events(self, &mut channel, client, events, saw_output, followers)
                 .await;
@@ -258,6 +303,16 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             let _ = completion.send(result);
         }
     }
+}
+
+/// How the Agent answered a cancel a stop wrote, as the stop's end reports it.
+pub(crate) struct CancelAnswer {
+    /// The Agent answered by the deadline, so the provider session can be kept.
+    pub(crate) reusable: bool,
+    /// The answer said the provider session no longer exists.
+    pub(crate) session_invalid: bool,
+    /// A Node turn cancel's own deadline, which must report an unanswered cancel.
+    pub(crate) turn_deadline: Option<Instant>,
 }
 
 /// The part of a prompt's state its own end reports into.

@@ -33,6 +33,7 @@ mod prompt_retry;
 mod prompt_wait;
 mod record;
 mod replay;
+mod resend_settle;
 mod restart_circuit;
 mod routing;
 mod scheduling;
@@ -176,7 +177,7 @@ struct RuntimeActor<H: AgentRuntimeHost> {
     clock: SystemClock,
     connection: ConnectionSupervisor,
     channel: Option<SessionChannel>,
-    commands: mpsc::UnboundedReceiver<RuntimeCommand>,
+    commands: command::CommandQueue,
     recorder: SessionRecorder<H::Events>,
     sessions_root: PathBuf,
     /// Opens provider sessions when a prompt needs one this actor does not hold.
@@ -790,7 +791,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 clock: self.inner.clock,
                 connection: setup.connection,
                 channel: setup.channel,
-                commands: receiver,
+                commands: command::CommandQueue::new(receiver),
                 recorder: setup.recorder,
                 sessions_root: self.inner.sessions_root.clone(),
                 connections: self.inner.connections.clone(),

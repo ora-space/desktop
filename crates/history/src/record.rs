@@ -139,6 +139,10 @@ pub enum TurnFailureCode {
     AgentError,
     NoProgress,
     AgentUnavailable,
+    /// The Agent answered the watchdog's cancel but kept sending frames of the cancelled attempt,
+    /// so the turn was not re-sent (pending-tool-liveness D3). Unlike `no_progress` the Agent did
+    /// not stall: it did not stop, and may still be changing files or running commands.
+    AgentNotStopped,
     #[serde(other)]
     Internal,
 }

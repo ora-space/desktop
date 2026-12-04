@@ -69,7 +69,7 @@ impl ActiveInputState {
         deadline: tokio::time::Instant,
         events: &mut mpsc::Receiver<SessionEvent>,
         controls: &mut mpsc::UnboundedReceiver<SessionControl>,
-        commands: &mut mpsc::UnboundedReceiver<RuntimeCommand>,
+        commands: &mut crate::command::CommandQueue,
         cancel: &crate::turn_cancel::TurnCancelState,
     ) -> Option<ActiveInput> {
         if self
@@ -123,7 +123,7 @@ impl ActiveInputState {
         &mut self,
         events: &mut mpsc::Receiver<SessionEvent>,
         controls: &mut mpsc::UnboundedReceiver<SessionControl>,
-        commands: &mut mpsc::UnboundedReceiver<RuntimeCommand>,
+        commands: &mut crate::command::CommandQueue,
     ) -> ActiveInput {
         if let Some(control) = self.deferred_control.take() {
             return match events.try_recv() {
@@ -192,7 +192,8 @@ mod tests {
     async fn bounded_deadline_takes_ready_response_before_expiry() {
         let (sender, mut events) = mpsc::channel(/*buffer*/ 4);
         let (_controls, mut controls) = mpsc::unbounded_channel();
-        let (_commands, mut commands) = mpsc::unbounded_channel();
+        let (_commands, commands) = mpsc::unbounded_channel();
+        let mut commands = crate::command::CommandQueue::new(commands);
         let response = crate::routing::tests::session_response("session-1").await;
         sender.try_send(SessionEvent::Response(response)).unwrap();
         let cancel = crate::turn_cancel::TurnCancelState::default();
@@ -227,7 +228,8 @@ mod tests {
     async fn renewed_wait_finishes_the_original_batch_before_resuming_work() {
         let (sender, mut events) = mpsc::channel(/*buffer*/ 2);
         let (_controls, mut controls) = mpsc::unbounded_channel();
-        let (_commands, mut commands) = mpsc::unbounded_channel();
+        let (_commands, commands) = mpsc::unbounded_channel();
+        let mut commands = crate::command::CommandQueue::new(commands);
         let terminal = crate::routing::tests::session_response("session-1").await;
         sender
             .try_send(SessionEvent::update(SessionNotification::new(
@@ -257,7 +259,8 @@ mod tests {
     async fn drains_queued_events_before_a_terminal_control() {
         let (events_sender, mut events) = mpsc::channel(/*buffer*/ 1);
         let (_controls_sender, mut controls) = mpsc::unbounded_channel();
-        let (_commands_sender, mut commands) = mpsc::unbounded_channel();
+        let (_commands_sender, commands) = mpsc::unbounded_channel();
+        let mut commands = crate::command::CommandQueue::new(commands);
         events_sender
             .send(SessionEvent::update(SessionNotification::new(
                 "session-1",
@@ -287,7 +290,8 @@ mod tests {
         let (events_sender, mut events) =
             mpsc::channel(/*buffer*/ MAX_EVENTS_BEFORE_COMMAND_POLL + 1);
         let (_controls_sender, mut controls) = mpsc::unbounded_channel();
-        let (commands_sender, mut commands) = mpsc::unbounded_channel();
+        let (commands_sender, commands) = mpsc::unbounded_channel();
+        let mut commands = crate::command::CommandQueue::new(commands);
         for index in 0..=MAX_EVENTS_BEFORE_COMMAND_POLL {
             events_sender
                 .send(SessionEvent::update(SessionNotification::new(

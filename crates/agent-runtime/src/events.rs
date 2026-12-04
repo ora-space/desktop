@@ -109,6 +109,10 @@ pub(super) async fn settle_idle_event(client: &AgentAcpClient, event: SessionEve
 }
 
 /// Drains a cancelled prompt through its response fence while preserving its history.
+///
+/// `observe` sees every update before it is recorded, so a caller that keeps judging the cancelled
+/// attempt afterwards (the watchdog's resend wait) works from what the attempt really sent.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn settle_cancelled_prompt<Response, H: AgentRuntimeHost>(
     actor: &mut RuntimeActor<H>,
     channel: &mut SessionChannel,
@@ -117,6 +121,7 @@ pub(super) async fn settle_cancelled_prompt<Response, H: AgentRuntimeHost>(
     events: &mpsc::Sender<Result<PromptSessionEvent, RuntimeError>>,
     saw_output: &mut bool,
     followers: &mut crate::session_followers::SessionFollowers,
+    mut observe: impl FnMut(&SessionUpdate),
 ) -> Option<Result<Response, ora_acp::AcpError>>
 where
     Response: serde::de::DeserializeOwned,
@@ -124,6 +129,7 @@ where
     loop {
         match channel.events.recv().await {
             Some(SessionEvent::Update(update, _)) => {
+                observe(&update.update);
                 *saw_output |= produced_output(&update.update);
                 channel.observe_commands(&update.update);
                 actor.observe_session_update(&update.update);

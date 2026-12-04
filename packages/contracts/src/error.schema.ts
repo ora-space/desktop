@@ -362,6 +362,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("agent_timed_out"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("agent_not_stopped"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("agent_authentication_required"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -790,6 +793,9 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("agent_timed_out"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("agent_not_stopped"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("agent_authentication_required"),

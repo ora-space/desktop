@@ -192,9 +192,11 @@ fn a_prompt_that_cannot_be_written_fails_as_agent_unavailable() {
     });
 }
 
-/// Case 7: a transport failure on the watchdog's resend is the Agent's absence too, not a stall.
+/// Case 7: losing the Agent around the watchdog's resend is its absence too, not a stall. A plugin
+/// shutdown after the cancel is answered is seen by the wait before the re-send, so the turn fails
+/// as `agent_unavailable` without announcing or recording a retry (pending-tool-liveness D3).
 #[test]
-fn a_resend_that_cannot_be_written_fails_as_agent_unavailable() {
+fn a_plugin_shutdown_before_the_resend_fails_as_agent_unavailable_without_a_retry() {
     run_case(async {
         let (mut fixture, released) = scripted(Script::Attached).await;
         let mut stream = fixture
@@ -207,12 +209,22 @@ fn a_resend_that_cannot_be_written_fails_as_agent_unavailable() {
         assert_eq!(fixture.next_frame().await["method"], "session/cancel");
         begin_plugin_shutdown(&fixture).await;
         released.notify_one();
-        let error = failure_of(&mut stream).await;
-        assert_eq!(error.turn_failure(), Some(&unavailable()));
+        let error = loop {
+            match stream.recv().await.expect("the prompt ends") {
+                Err(error) => break error,
+                Ok(PromptSessionEvent::Retrying { .. }) => panic!("a lost Agent is never retried"),
+                Ok(_) => {}
+            }
+        };
+        // The chat is told the Agent is unavailable, not that a retry schedule ran out.
         assert_eq!(
-            turn_records(&fixture),
-            vec![HistoryRecord::PromptRetried, failed(unavailable())]
+            error.public_error(),
+            &ora_contracts::PublicError::AgentRuntimeUnavailable(
+                ora_contracts::EmptyErrorParams {}
+            )
         );
+        assert_eq!(error.turn_failure(), Some(&unavailable()));
+        assert_eq!(turn_records(&fixture), vec![failed(unavailable())]);
         fixture.shutdown().await;
     });
 }

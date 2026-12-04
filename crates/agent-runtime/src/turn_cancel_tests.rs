@@ -118,6 +118,74 @@ fn a_cancel_merged_into_a_watchdog_stop_owns_its_deadline() {
     });
 }
 
+/// Node's turn cancel sets its deadline and then queues `CancelActivePrompt`, so both are ready at
+/// once in the watchdog's grace. The turn cancel always owns the stop: `cancel_applied` is marked,
+/// and an Agent that never answers reports `turn_cancel_unanswered`, never a plain completion.
+/// Repeated, because a grace that read the two in either order would fail some of the runs.
+#[test]
+fn a_turn_cancel_in_the_watchdog_grace_always_owns_the_stop() {
+    run_case(async {
+        for answered in [true, false] {
+            for _ in 0..12 {
+                let mut fixture = Fixture::new().await;
+                fixture.add_session("default");
+                let (configured, confirmed) = oneshot::channel();
+                fixture
+                    .agent
+                    .send(AgentInput::CancelReply {
+                        session_id: "default".to_string(),
+                        reply: CancelReply::Ignore,
+                        configured,
+                    })
+                    .unwrap();
+                confirmed.await.unwrap();
+                let mut stream = super::opened(
+                    fixture
+                        .manager
+                        .prompt_session(prompt("default"))
+                        .await
+                        .unwrap(),
+                )
+                .await;
+                assert_eq!(fixture.next_frame().await["method"], "session/prompt");
+                tokio::time::advance(Duration::from_secs(45)).await;
+                assert_eq!(fixture.next_frame().await["method"], "session/cancel");
+                fixture
+                    .manager
+                    .cancel_turn_prompt("default", Instant::now() + Duration::from_secs(15))
+                    .unwrap();
+                if answered {
+                    fixture
+                        .agent
+                        .send(AgentInput::Finish("default".into(), StopReason::Cancelled))
+                        .unwrap();
+                    assert_eq!(completion(&mut stream).await, StopReason::Cancelled);
+                } else {
+                    tokio::time::advance(Duration::from_secs(16)).await;
+                    let error = loop {
+                        match stream.recv().await.expect("the prompt ends") {
+                            Err(error) => break error,
+                            Ok(PromptSessionEvent::Completed { .. }) => {
+                                panic!("an unanswered turn cancel is not a completion")
+                            }
+                            Ok(_) => {}
+                        }
+                    };
+                    assert!(error.is_turn_cancel_unanswered(), "{error:?}");
+                }
+                assert_eq!(stream.end_cause(), Some(PromptEndCause::UserStopped));
+                assert!(
+                    stream
+                        .end_report()
+                        .is_some_and(|report| report.cancel_applied()),
+                    "answered: {answered}"
+                );
+                fixture.shutdown().await;
+            }
+        }
+    });
+}
+
 /// An answer that arrives once `session/cancel` is written answers the cancel, even if the Agent
 /// calls it `end_turn`: the turn is reported `cancelled` so its owner judges the stop.
 #[test]
@@ -286,7 +354,7 @@ fn unrun_actor(
         clock: inner.clock,
         connection: fixture.supervisor.clone(),
         channel: None,
-        commands: receiver,
+        commands: crate::command::CommandQueue::new(receiver),
         sessions_root: inner.sessions_root.clone(),
         connections: inner.connections.clone(),
         handoff: crate::HandoffDebt::Settled,

@@ -271,8 +271,10 @@ cancelled turn and keeps the actor reusable.
 | `initialize` | 15 s |
 | Plugin discovery | 60 s |
 | `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications |
-| Prompt inactivity windows | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools and permission waits; subagent frames renew open CodeAgent delegations |
+| Prompt inactivity windows | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
+| Pending-tool inactivity window | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry |
 | Cancellation settlement grace | 5 s |
+| Wait before a re-send | 2 s after the Agent answers the watchdog's cancel |
 | Connection retry backoff | 250 ms doubling to 30 s |
 | Restart circuit | Opens after more than 3 failures in 1 minute |
 | Session queue depth | 256 items |
@@ -299,6 +301,24 @@ Under `Timeout`, agent messages, thoughts, plans and tool lifecycle updates rear
 parallel tool settles and a permission wait pauses it until answered, so a long tool can run for
 hours. There is no absolute prompt limit.
 
+Open parent tools also choose how silence is timed; the first rule that holds wins:
+
+1. A tool `in_progress`, or a `pending` tool whose ACP `kind` is `execute`, pauses the window.
+2. A `pending` tool of any other kind except `think` (a missing kind counts as `other`) switches
+   to a 10-minute window that every meaningful update rearms and that does not widen on retries.
+3. Otherwise (no open tool, or only `pending` `think` delegations) the attempt's base window
+   applies, and subagent frames renew a delegation as described below.
+
+A tool's kind is the one it last declared in the attempt. `pending` alone cannot tell argument
+streaming from execution, so the kind stands in for the phase: a shell command's silence is almost
+always the command running, which has no upper bound, while an edit's silence is the model still
+streaming bounded arguments (a whole file for a large write). A paused `execute` is bounded only by
+the Agent's own tool timeout and by the user's stop; an Agent that never reports the tool's end
+keeps the turn paused, as with a running tool today. Switching between the pause, the 10-minute
+window and the base window starts the new window from the event that caused the switch: an
+`execute` that ends after twelve silent minutes leaves a still-pending edit a full 10 minutes.
+Projected child tools never take part, so a subagent's command cannot pause its parent.
+
 CodeAgent `_subagent/update` frames are the one projected exception: while their outer
 `toolCallId` names a delegation still `pending` or `in_progress` in the current attempt, each
 frame rearms a full window without pausing it, and a retry starts fresh without the previous
@@ -315,13 +335,41 @@ the parent window indefinitely and must be stopped manually.
 
 When a window expires the runtime sends `session/cancel` and waits up to the five-second grace for
 the stalled request's response. If it arrived with `stop_reason: cancelled` and the schedule has
-windows left, the same user prompt is re-sent on the same provider session, preceded by a
-`retrying { retry, maxRetries }` marker on the owning stream. That response fence is required
+windows left, the runtime first waits two seconds for the Agent to settle: a re-send written right
+after `cancelled` was seen to be swallowed by the provider, and an Agent that answers before it
+really stops would run the task twice. Updates in that wait are recorded and shown as usual and
+permission requests are answered `cancelled` without becoming pending items. A permission request,
+a parent frame, or a child frame whose outer delegation is still open in the cancelled attempt
+(a child delta without metadata keeps the delegation its tool was first seen under) proves the Agent
+kept working on that attempt, so nothing is re-sent: the turn fails with `agent_not_stopped`
+(`failure` carries the prompt writes so far and the answer `cancelled`) and the Session is isolated,
+so the next send re-attaches through `session/load` or a handoff instead of meeting late frames on
+the old channel. Frames of a delegation that already returned and session notifications do not
+count. A stop during the grace or the wait wins over the re-send and ends the turn as that stop:
+a turn cancel, the chat's stop, `cancelSessionPrompt`, a session stop or the host dropping its
+command handle; a session stop answers at once without waiting for the Agent's answer. Other
+commands read there are kept and served once the prompt loop reads its queue again. An event queue
+overflow during the grace or the wait fails the turn as `internal` (the attempt is cancelled, permission requests
+still queued are answered `cancelled`, and the Session is isolated), since the overflow may have
+dropped a blocking frame. A connection lost during the grace or the wait fails it as
+`agent_unavailable` and reports `agent_runtime_unavailable`, as a loss while streaming does; neither
+emits `retrying` or records `promptRetried`. A stop is checked once more after the re-send is
+prepared, before `retrying` and `promptRetried`, so a stop there leaves no retry behind, and again
+right before the write, so a stop that arrives while the retry is recorded never reaches the Agent
+as a re-send (the retry stays on the record).
+Otherwise the same user prompt is re-sent on
+the same provider session, preceded by a `retrying { retry, maxRetries }` marker on the owning
+stream, and the next window starts when the re-send is written. That response fence is required
 because ACP updates carry no request id. A missing fence, another stop reason or an exhausted
 schedule fails the prompt with `agent_timed_out` and isolates only that Session. A retry never closes
 the session or duplicates the recorded user message. Before resending, it records a
 `promptRetried` boundary after the cancellation drain. Updates from that drain belong to the
 abandoned send. The host refreshes the attempt instruction and completion token for the new send.
+
+The expiry warning names the timing mode in force (`base`, `pending_tool` or `paused`) and counts
+pending parent tools by kind (for example `edit=1,think=1`); the `agent_not_stopped` warning counts
+the frames the wait received by type. Neither records tool titles, which can hold whole commands,
+arguments or model content.
 
 `Wait` still ends on normal responses, provider errors, connection loss, overflow, explicit
 cancellation, owner cleanup and shutdown, and setup and configuration deadlines still apply. It
@@ -330,8 +378,10 @@ cannot tell a healthy hidden subagent from a stuck provider, so the user may nee
 ## Errors
 
 Every failure reaches the client as a typed public error chosen where it is raised. A process that
-will not start reports `agent_start_failed`; every runtime deadline reports `agent_timed_out`; model
-listing failures report `agent_model_discovery_failed`. These classify as `Unprocessable` because a
+will not start reports `agent_start_failed`; every runtime deadline reports `agent_timed_out`, except
+a watchdog stop the Agent confirmed but kept working past, which reports `agent_not_stopped` so chat
+can say nothing was re-sent and the Agent may still be changing files; model listing failures report
+`agent_model_discovery_failed`. These classify as `Unprocessable` because a
 missing, unusable or slow CLI is a local condition the user can act on. Queue overflow and ACP
 violations stay `internal_error` because they are Ora defects whose request id must be reportable.
 Plugin-authored startup text never enters public error parameters; it reaches logs only.

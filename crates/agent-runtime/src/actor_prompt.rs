@@ -12,7 +12,7 @@ use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
 use crate::attach::LoadRestoration;
-use crate::config_changes::{SessionAfterTurn, TurnChannelEnd, TurnReceiver};
+use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
 use agent_client_protocol_schema::v1::{
@@ -378,6 +378,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     self,
                     &mut channel,
                     pending,
+                    operation_id,
                     &events,
                     &mut liveness,
                     &mut permissions.pending,
@@ -393,39 +394,42 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                         pending = resent;
                         continue;
                     }
-                    StalledPrompt::Cancelled {
-                        reusable,
-                        session_invalid,
-                    } => {
-                        // A turn cancel merged into the watchdog's stop: the turn ends as the
-                        // user's cancel, never resent, and only an answered cancel keeps the
-                        // provider session.
-                        end_report.record(PromptEndCause::UserStopped);
-                        end_report.mark_cancel_applied();
-                        self.end_timed_turn_with(
-                            StopReason::Cancelled,
-                            &tool_timings,
-                            Some(TurnEndedBy::CallerCancel),
-                            None,
-                        );
-                        followers.finish(StopReason::Cancelled);
-                        if reusable {
-                            self.record_cleanup(operation_id, Ok(()));
-                            let receiver = TurnReceiver::from_send(&events.try_send(Ok(
-                                PromptSessionEvent::Completed {
-                                    stop_reason: StopReason::Cancelled,
-                                    token_usage: None,
-                                },
-                            )));
-                            // Reusable already: only an invalid session is lost.
-                            let session =
-                                SessionAfterTurn::after(/*reusable*/ true, session_invalid);
-                            self.end_on_channel(channel, TurnChannelEnd::of(session, receiver))
-                                .await;
-                        } else {
-                            let _ = events.try_send(Err(RuntimeError::turn_cancel_unanswered()));
-                            self.isolate_channel(channel).await;
-                        }
+                    StalledPrompt::Cancelled { stop, answer } => {
+                        // A stop that reached the watchdog's waits ends the turn as that stop,
+                        // never re-sent.
+                        self.finish_wait_stop(
+                            channel,
+                            stop,
+                            answer,
+                            crate::turn_cancel::PromptStop {
+                                operation_id,
+                                client: &client,
+                                permissions: &permissions.pending,
+                                events: &events,
+                                end_report: &end_report,
+                                followers: &mut followers,
+                                tool_timings: &tool_timings,
+                                saw_output: &mut saw_output,
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+                    StalledPrompt::Overflowed => {
+                        self.fail_overflowed_prompt(
+                            channel,
+                            crate::turn_cancel::PromptStop {
+                                operation_id,
+                                client: &client,
+                                permissions: &permissions.pending,
+                                events: &events,
+                                end_report: &end_report,
+                                followers: &mut followers,
+                                tool_timings: &tool_timings,
+                                saw_output: &mut saw_output,
+                            },
+                        )
+                        .await;
                         return;
                     }
                     StalledPrompt::Failed(error) => {
@@ -602,20 +606,20 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     return;
                 }
                 ActiveInput::Control(SessionControl::QueueOverflow) => {
-                    end_report.record(PromptEndCause::Unknown);
-                    // An Ora-side queue overflow is an internal failure, not the Agent's (D2).
-                    self.end_timed_turn_with(
-                        StopReason::Cancelled,
-                        &tool_timings,
-                        None,
-                        Some(crate::turn_failure::internal_failure()),
-                    );
-                    followers.finish(StopReason::Cancelled);
-                    self.cancel(&client, &permissions.pending).await;
-                    let _ = events.try_send(Err(session_event_overflow(
-                        "session event queue overflowed",
-                    )));
-                    self.isolate_channel(channel).await;
+                    self.fail_overflowed_prompt(
+                        channel,
+                        crate::turn_cancel::PromptStop {
+                            operation_id,
+                            client: &client,
+                            permissions: &permissions.pending,
+                            events: &events,
+                            end_report: &end_report,
+                            followers: &mut followers,
+                            tool_timings: &tool_timings,
+                            saw_output: &mut saw_output,
+                        },
+                    )
+                    .await;
                     return;
                 }
                 ActiveInput::Command(RuntimeCommand::RespondToPermission { request, response }) => {
@@ -670,22 +674,22 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     return;
                 }
                 ActiveInput::Command(RuntimeCommand::Stop { response }) => {
-                    end_report.record(PromptEndCause::Unknown);
-                    self.accept_changes_on(&mut channel);
-                    self.cancel(&client, &permissions.pending).await;
-                    // The host is ending the session (an `EndSession` or a D3 end decision), so
-                    // this running turn is attributed to the session end (D1).
-                    self.end_timed_turn_with(
-                        StopReason::Cancelled,
-                        &tool_timings,
-                        Some(TurnEndedBy::SessionEnd),
-                        None,
-                    );
-                    followers.finish(StopReason::Cancelled);
-                    self.isolate_channel(channel).await;
-                    let _ = response.send(Ok(StopSessionResponse {
-                        session: contract_session(self.session.clone()),
-                    }));
+                    self.stop_session_during_prompt(
+                        channel,
+                        crate::turn_cancel::PromptStop {
+                            operation_id,
+                            client: &client,
+                            permissions: &permissions.pending,
+                            events: &events,
+                            end_report: &end_report,
+                            followers: &mut followers,
+                            tool_timings: &tool_timings,
+                            saw_output: &mut saw_output,
+                        },
+                        /*cancel*/ true,
+                        response,
+                    )
+                    .await;
                     return;
                 }
                 ActiveInput::Command(RuntimeCommand::Prompt { accepted, .. }) => {
@@ -750,17 +754,21 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     self.observe_session_update(&update);
                 }
                 ActiveInput::CommandsClosed => {
-                    end_report.record(PromptEndCause::SessionCrashed);
-                    self.cancel(&client, &permissions.pending).await;
-                    // The host dropped its command handle: it is ending the session or exiting (D1).
-                    self.end_timed_turn_with(
-                        StopReason::Cancelled,
-                        &tool_timings,
-                        Some(TurnEndedBy::SessionEnd),
-                        None,
-                    );
-                    followers.finish(StopReason::Cancelled);
-                    self.isolate_channel(channel).await;
+                    self.end_prompt_without_commands(
+                        channel,
+                        crate::turn_cancel::PromptStop {
+                            operation_id,
+                            client: &client,
+                            permissions: &permissions.pending,
+                            events: &events,
+                            end_report: &end_report,
+                            followers: &mut followers,
+                            tool_timings: &tool_timings,
+                            saw_output: &mut saw_output,
+                        },
+                        /*cancel*/ true,
+                    )
+                    .await;
                     return;
                 }
             }

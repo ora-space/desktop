@@ -1,8 +1,9 @@
+use super::limits::PENDING_TOOL_INACTIVITY_WINDOW;
 use agent_client_protocol_schema::v1::{
-    Meta, SessionUpdate, ToolCallId, ToolCallStatus, ToolCallUpdate,
+    Meta, SessionUpdate, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use ora_domain::PromptInactivityPolicy;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -34,22 +35,60 @@ impl Projection {
     }
 }
 
+/// How the `timeout` policy times the current attempt, chosen from its open parent tools
+/// (pending-tool-liveness D1).
+///
+/// `pending` alone cannot tell argument generation from execution, so the tool's ACP `kind`
+/// stands in for the phase: an `execute` call's silence is almost always the command running,
+/// which has no upper bound, while other calls are mostly still streaming bounded arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimingMode {
+    /// No open parent tool, or only pending delegations (`think`), which child frames renew
+    /// within the attempt's own 45/60/90/120 s window (20261118 D6).
+    Base,
+    /// A pending parent tool whose kind is neither `execute` nor `think`: the long window that
+    /// still bounds argument generation if the model stream really broke.
+    PendingTool,
+    /// A running tool or a pending `execute`: silence never expires the attempt, and the
+    /// Agent's own tool timeout or the user's stop bounds it instead (D2).
+    Paused,
+}
+
+impl TimingMode {
+    /// Names the mode in diagnostics without exposing anything about the tools themselves (D4).
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::PendingTool => "pending_tool",
+            Self::Paused => "paused",
+        }
+    }
+}
+
 /// Session-local inactivity policy for one active prompt.
 ///
 /// The prompt is given a schedule of meaningful-activity windows: the first covers the
 /// initial send and each later one covers an automatic retry of the same prompt after
 /// the previous window expired without progress. Within a window every meaningful
-/// update rearms the full window; only expiry moves to the next one.
+/// update rearms the full window; only expiry moves to the next one. Open parent tools
+/// choose which window applies, or pause the clock ([`TimingMode`]).
 pub(super) struct PromptLiveness {
     windows: &'static [Duration],
+    /// Fixed for every attempt: argument generation is no slower on a retry (D1).
+    pending_tool_window: Duration,
     /// Index of the window currently in force; `windows.len() - 1` is the last attempt.
     attempt: usize,
     deadline: Instant,
     running_tools: HashSet<ToolCallId>,
     pending_tools: HashSet<ToolCallId>,
     seen_pending_tools: HashSet<ToolCallId>,
-    /// Projection ownership survives later deltas that omit metadata for the same tool.
-    projected_tools: HashSet<ToolCallId>,
+    /// The kind each parent tool last declared in this attempt; a tool that never declared one
+    /// is `other`, the ACP default.
+    tool_kinds: HashMap<ToolCallId, ToolKind>,
+    /// Projection ownership survives later deltas that omit metadata for the same tool. The
+    /// value is the outer delegation the tool was first seen under, so such a delta can still be
+    /// attributed to that delegation while the runtime waits for a cancelled attempt to settle.
+    projected_tools: HashMap<ToolCallId, Option<ToolCallId>>,
     /// Single-send waits continue counting even when the retry clock pauses for an active tool.
     wait_progress: Option<WaitProgress>,
 }
@@ -77,13 +116,66 @@ pub(super) struct PromptRetry {
 }
 
 /// Bounded, content-free evidence explaining an inactivity decision for the current attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PromptLivenessSnapshot {
     pub(super) attempt: usize,
     pub(super) window: Duration,
     pub(super) silent_elapsed: Duration,
     pub(super) running_tools: usize,
     pub(super) pending_tools: usize,
+    pub(super) timing: TimingMode,
+    /// Pending parent tools counted by kind, pending delegations included (D4). Only the ACP
+    /// kind is kept: titles and arguments can hold whole commands.
+    pub(super) pending_kinds: PendingToolKinds,
+}
+
+/// Counts of pending parent tools per ACP kind, rendered as `edit=1,think=1` in logs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PendingToolKinds(BTreeMap<&'static str, usize>);
+
+impl std::fmt::Display for PendingToolKinds {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, (kind, count)) in self.0.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str(",")?;
+            }
+            write!(formatter, "{kind}={count}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Names a tool kind by its ACP wire value; a kind this schema version does not know is reported
+/// as the ACP default `other`, the same fallback the schema applies when decoding.
+fn kind_label(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "read",
+        ToolKind::Edit => "edit",
+        ToolKind::Delete => "delete",
+        ToolKind::Move => "move",
+        ToolKind::Search => "search",
+        ToolKind::Execute => "execute",
+        ToolKind::Think => "think",
+        ToolKind::Fetch => "fetch",
+        ToolKind::SwitchMode => "switch_mode",
+        _ => "other",
+    }
+}
+
+/// The source metadata and parent tool id a turn frame carries; session-level notifications
+/// carry neither and are never attempt progress.
+fn turn_frame(update: &SessionUpdate) -> Option<(Option<&Meta>, Option<&ToolCallId>)> {
+    match update {
+        SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk) => {
+            Some((chunk.meta.as_ref(), None))
+        }
+        SessionUpdate::Plan(plan) => Some((plan.meta.as_ref(), None)),
+        SessionUpdate::ToolCall(call) => Some((call.meta.as_ref(), Some(&call.tool_call_id))),
+        SessionUpdate::ToolCallUpdate(change) => {
+            Some((change.meta.as_ref(), Some(&change.tool_call_id)))
+        }
+        _ => None,
+    }
 }
 
 impl PromptLiveness {
@@ -97,12 +189,14 @@ impl PromptLiveness {
     fn new_at(windows: &'static [Duration], now: Instant) -> Self {
         let mut liveness = Self {
             windows,
+            pending_tool_window: PENDING_TOOL_INACTIVITY_WINDOW,
             attempt: 0,
             deadline: now,
             running_tools: HashSet::new(),
             pending_tools: HashSet::new(),
             seen_pending_tools: HashSet::new(),
-            projected_tools: HashSet::new(),
+            tool_kinds: HashMap::new(),
+            projected_tools: HashMap::new(),
             wait_progress: None,
         };
         liveness.reset_at(now);
@@ -121,26 +215,70 @@ impl PromptLiveness {
         state
     }
 
+    /// Replaces the pending-tool window so tests can observe it without the production length.
+    #[cfg(test)]
+    fn with_pending_tool_window(mut self, window: Duration) -> Self {
+        self.pending_tool_window = window;
+        self
+    }
+
     /// Returns a deadline only while ordinary prompt progress is expected.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.running_tools.is_empty().then_some(self.deadline)
+        (self.timing() != TimingMode::Paused).then_some(self.deadline)
+    }
+
+    /// Chooses the timing mode from the open parent tools, first matching rule wins (D1).
+    fn timing(&self) -> TimingMode {
+        if !self.running_tools.is_empty() {
+            return TimingMode::Paused;
+        }
+        let mut pending_tool = false;
+        for id in &self.pending_tools {
+            match self.tool_kinds.get(id).copied().unwrap_or_default() {
+                ToolKind::Execute => return TimingMode::Paused,
+                // A delegation stays on the base window; its child frames renew it (D6).
+                ToolKind::Think => {}
+                _ => pending_tool = true,
+            }
+        }
+        if pending_tool {
+            TimingMode::PendingTool
+        } else {
+            TimingMode::Base
+        }
+    }
+
+    /// The window the current timing mode rearms; a paused clock keeps the base window so the
+    /// snapshot still measures silence from the last rearm.
+    fn window(&self) -> Duration {
+        match self.timing() {
+            TimingMode::PendingTool => self.pending_tool_window,
+            TimingMode::Base | TimingMode::Paused => self.windows[self.attempt],
+        }
     }
 
     /// Captures the exact window and tool ownership used by an inactivity decision.
     pub(super) fn snapshot(&self) -> PromptLivenessSnapshot {
         let (window, last) = self.wait_progress.as_ref().map_or_else(
             || {
-                let window = self.windows[self.attempt];
+                let window = self.window();
                 (window, self.deadline - window)
             },
             |wait| (wait.limit, wait.last),
         );
+        let mut pending_kinds = PendingToolKinds::default();
+        for id in &self.pending_tools {
+            let kind = kind_label(self.tool_kinds.get(id).copied().unwrap_or_default());
+            *pending_kinds.0.entry(kind).or_default() += 1;
+        }
         PromptLivenessSnapshot {
             attempt: self.attempt + 1,
             window,
             silent_elapsed: Instant::now().saturating_duration_since(last),
             running_tools: self.running_tools.len(),
             pending_tools: self.pending_tools.len(),
+            timing: self.timing(),
+            pending_kinds,
         }
     }
 
@@ -162,6 +300,11 @@ impl PromptLiveness {
         }
     }
 
+    /// Reports whether the schedule still has a window for another re-send.
+    pub(super) fn has_next_attempt(&self) -> bool {
+        self.attempt + 1 < self.windows.len()
+    }
+
     /// Moves to the next window after the current one expired, or reports the schedule
     /// is exhausted so the caller fails the prompt instead of re-sending it.
     ///
@@ -180,11 +323,45 @@ impl PromptLiveness {
         self.running_tools.clear();
         self.pending_tools.clear();
         self.seen_pending_tools.clear();
+        self.tool_kinds.clear();
         self.projected_tools.clear();
         self.reset_at(now);
         Some(PromptRetry {
             retry: u32::try_from(self.attempt).unwrap_or(u32::MAX),
             max_retries: u32::try_from(max_retries).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Starts the re-sent attempt's window when its `session/prompt` is actually written, so the
+    /// wait for the cancelled attempt to settle never eats into it (D3).
+    pub(super) fn restart_window(&mut self) {
+        self.reset_at(Instant::now());
+    }
+
+    /// Reports whether a frame received after the Agent answered `Cancelled` still belongs to the
+    /// cancelled attempt, which proves the Agent has not stopped it (D3).
+    ///
+    /// Ownership follows the same source rule as [`Self::observe_at`]: parent frames always
+    /// belong; a child frame belongs only while its outer delegation is still open in this
+    /// attempt, using the delegation a metadata-less delta inherited from the tool's first
+    /// sourced frame. A child frame whose delegation already returned, or that names none, is
+    /// background output unrelated to the attempt (20261118 D6.2), as are session notifications.
+    pub(super) fn belongs_to_attempt(&self, update: &SessionUpdate) -> bool {
+        let Some((meta, tool)) = turn_frame(update) else {
+            return false;
+        };
+        let delegate = match (Projection::of(meta), tool) {
+            (Projection::Projected, tool) => ora_history::subagent_delegation_tool_call_id(meta)
+                .map(ToolCallId::new)
+                .or_else(|| tool.and_then(|id| self.projected_tools.get(id).cloned().flatten())),
+            (Projection::Inherited, Some(id)) => match self.projected_tools.get(id) {
+                Some(known) => known.clone(),
+                None => return true,
+            },
+            (Projection::Inherited | Projection::Parent, _) => return true,
+        };
+        delegate.is_some_and(|delegate| {
+            self.pending_tools.contains(&delegate) || self.running_tools.contains(&delegate)
         })
     }
 
@@ -196,39 +373,45 @@ impl PromptLiveness {
 
     /// Apply progress at route arrival, independent of actor scheduling delays.
     pub(super) fn observe_at(&mut self, update: &SessionUpdate, now: Instant) {
+        let Some((meta, tool)) = turn_frame(update) else {
+            return;
+        };
         // A display projection is not proof that this prompt awaits that child. Parent delegate
         // tools keep their existing in-progress pause; child output cannot create another pause.
-        let (meta, tool) = match update {
-            SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk) => {
-                (&chunk.meta, None)
-            }
-            SessionUpdate::Plan(plan) => (&plan.meta, None),
-            SessionUpdate::ToolCall(call) => (&call.meta, Some(&call.tool_call_id)),
-            SessionUpdate::ToolCallUpdate(change) => (&change.meta, Some(&change.tool_call_id)),
-            _ => (&None, None),
-        };
-        let projection = Projection::of(meta.as_ref());
+        let projection = Projection::of(meta);
         // D6: a CodeAgent subagent frame proves its open parent delegation moved, so it rearms
         // the parent window without pausing it. Only a delegation still pending or in progress
         // in this attempt qualifies; completed, failed, unknown or absent outer ids do not
         // renew, and the delegate's own in-progress pause keeps priority over renewal.
-        if projection == Projection::Projected
-            && let Some(delegate) = ora_history::subagent_delegation_tool_call_id(meta.as_ref())
+        let delegate = (projection == Projection::Projected)
+            .then(|| ora_history::subagent_delegation_tool_call_id(meta))
+            .flatten()
+            .map(ToolCallId::new);
+        if let Some(delegate) = &delegate
+            && (self.pending_tools.contains(delegate) || self.running_tools.contains(delegate))
         {
-            let delegate = ToolCallId::new(delegate);
-            if self.pending_tools.contains(&delegate) || self.running_tools.contains(&delegate) {
-                self.reset_at(now);
-                if let Some(wait) = &mut self.wait_progress {
-                    wait.observe(update, now);
-                }
+            self.reset_at(now);
+            if let Some(wait) = &mut self.wait_progress {
+                wait.observe(update, now);
             }
         }
         if let Some(id) = tool {
             match projection {
                 Projection::Projected => {
-                    self.projected_tools.insert(id.clone());
+                    let before = self.timing();
+                    let known = self.projected_tools.entry(id.clone()).or_default();
+                    if delegate.is_some() {
+                        *known = delegate;
+                    }
                     self.running_tools.remove(id);
                     self.pending_tools.remove(id);
+                    self.tool_kinds.remove(id);
+                    // A parent tool that turns into a child projection leaves its timing mode;
+                    // the new mode's window starts from this frame, as for any other switch (D1).
+                    let after = self.timing();
+                    if after != before && after != TimingMode::Paused {
+                        self.reset_at(now);
+                    }
                     return;
                 }
                 // A cleared or malformed source republishes the same tool as the parent's, so
@@ -237,7 +420,7 @@ impl PromptLiveness {
                     self.projected_tools.remove(id);
                 }
                 Projection::Inherited => {
-                    if self.projected_tools.contains(id) {
+                    if self.projected_tools.contains_key(id) {
                         return;
                     }
                 }
@@ -248,23 +431,27 @@ impl PromptLiveness {
         if let Some(wait) = &mut self.wait_progress {
             wait.observe(update, now);
         }
+        let before = self.timing();
         match update {
-            SessionUpdate::AgentMessageChunk(_)
-            | SessionUpdate::AgentThoughtChunk(_)
-            | SessionUpdate::Plan(_) => self.reset_at(now),
             SessionUpdate::ToolCall(call) => {
+                self.tool_kinds.insert(call.tool_call_id.clone(), call.kind);
                 self.observe_tool(&call.tool_call_id, Some(call.status), now);
             }
             SessionUpdate::ToolCallUpdate(update) => {
+                if let Some(kind) = update.fields.kind {
+                    self.tool_kinds.insert(update.tool_call_id.clone(), kind);
+                }
                 self.observe_tool(&update.tool_call_id, update.fields.status, now);
             }
-            SessionUpdate::UserMessageChunk(_)
-            | SessionUpdate::AvailableCommandsUpdate(_)
-            | SessionUpdate::CurrentModeUpdate(_)
-            | SessionUpdate::ConfigOptionUpdate(_)
-            | SessionUpdate::SessionInfoUpdate(_)
-            | SessionUpdate::UsageUpdate(_) => {}
-            _ => {}
+            // Only turn frames reach here; message, thought and plan frames are activity.
+            _ => self.reset_at(now),
+        }
+        // A switch into the pending-tool or base window starts it from this event instead of
+        // keeping the previous deadline (D1). Entering the pause is not activity of its own: the
+        // pause has no deadline, and leaving it rearms.
+        let after = self.timing();
+        if after != before && after != TimingMode::Paused {
+            self.reset_at(now);
         }
     }
 
@@ -280,7 +467,7 @@ impl PromptLiveness {
                 self.permission_progress(&tool.tool_call_id);
             }
             Projection::Inherited => {
-                if !self.projected_tools.contains(&tool.tool_call_id) {
+                if !self.projected_tools.contains_key(&tool.tool_call_id) {
                     self.permission_progress(&tool.tool_call_id);
                 }
             }
@@ -322,8 +509,9 @@ impl PromptLiveness {
         }
     }
 
+    /// Rearms the window the current timing mode applies, from `now`.
     fn reset_at(&mut self, now: Instant) {
-        self.deadline = now + self.windows[self.attempt];
+        self.deadline = now + self.window();
     }
 }
 
@@ -413,10 +601,12 @@ impl ToolProgress {
 
 #[cfg(test)]
 mod tests {
-    use super::{PromptLiveness, PromptLivenessSnapshot, PromptRetry};
+    use super::{
+        PendingToolKinds, PromptLiveness, PromptLivenessSnapshot, PromptRetry, TimingMode,
+    };
     use agent_client_protocol_schema::v1::{
         Meta, Plan, SessionUpdate, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-        UsageUpdate,
+        ToolKind, UsageUpdate,
     };
     use pretty_assertions::assert_eq;
     use serde_json::{Value, json};
@@ -653,7 +843,9 @@ mod tests {
     async fn snapshots_track_current_tools_and_the_attempt_window() {
         let mut liveness = PromptLiveness::new(&WIDENING_WINDOWS);
         let pending = SessionUpdate::ToolCall(
-            ToolCall::new("delegate", "Explore").status(ToolCallStatus::Pending),
+            ToolCall::new("delegate", "Explore")
+                .kind(ToolKind::Think)
+                .status(ToolCallStatus::Pending),
         );
         liveness.observe(&pending);
         tokio::time::advance(Duration::from_secs(10)).await;
@@ -666,6 +858,8 @@ mod tests {
                 silent_elapsed: Duration::from_secs(10),
                 running_tools: 0,
                 pending_tools: 1,
+                timing: TimingMode::Base,
+                pending_kinds: kinds(&[("think", 1)]),
             }
         );
         liveness.observe(&SessionUpdate::ToolCall(
@@ -679,6 +873,8 @@ mod tests {
                 silent_elapsed: Duration::from_secs(10),
                 running_tools: 1,
                 pending_tools: 0,
+                timing: TimingMode::Paused,
+                pending_kinds: PendingToolKinds::default(),
             }
         );
         liveness.observe(&SessionUpdate::ToolCall(
@@ -698,6 +894,8 @@ mod tests {
                 silent_elapsed: Duration::ZERO,
                 running_tools: 0,
                 pending_tools: 0,
+                timing: TimingMode::Base,
+                pending_kinds: PendingToolKinds::default(),
             }
         );
         liveness.next_attempt();
@@ -710,6 +908,8 @@ mod tests {
                 silent_elapsed: Duration::ZERO,
                 running_tools: 0,
                 pending_tools: 1,
+                timing: TimingMode::Base,
+                pending_kinds: kinds(&[("think", 1)]),
             }
         );
     }
@@ -734,12 +934,16 @@ mod tests {
         assert_eq!(liveness.deadline(), Some(base + Duration::from_secs(120)));
     }
 
+    /// A pending delegation stays on the base window, where repeating its status does not renew it.
     #[test]
     fn pending_rearms_once_and_direct_terminal_rearms() {
         let base = Instant::now();
         let mut liveness = PromptLiveness::new_at(&SINGLE_WINDOW, base);
-        let pending =
-            SessionUpdate::ToolCall(ToolCall::new("tool", "Tool").status(ToolCallStatus::Pending));
+        let pending = SessionUpdate::ToolCall(
+            ToolCall::new("tool", "Tool")
+                .kind(ToolKind::Think)
+                .status(ToolCallStatus::Pending),
+        );
 
         liveness.observe_at(&pending, base + Duration::from_secs(10));
         liveness.observe_at(&pending, base + Duration::from_secs(20));
@@ -840,8 +1044,11 @@ mod tests {
     fn a_retry_drops_the_stalled_attempts_tool_bookkeeping() {
         let base = Instant::now();
         let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
-        let pending =
-            SessionUpdate::ToolCall(ToolCall::new("tool", "Tool").status(ToolCallStatus::Pending));
+        let pending = SessionUpdate::ToolCall(
+            ToolCall::new("tool", "Tool")
+                .kind(ToolKind::Think)
+                .status(ToolCallStatus::Pending),
+        );
         liveness.observe_at(&pending, base + Duration::from_secs(10));
 
         let expiry = base + Duration::from_secs(70);
@@ -868,7 +1075,16 @@ mod tests {
 
     /// Builds the parent `Task` opening exactly as the captured s1 sequence sends it.
     fn parent_delegate(status: ToolCallStatus) -> SessionUpdate {
-        SessionUpdate::ToolCall(ToolCall::new("call-1", "Task").status(status))
+        SessionUpdate::ToolCall(
+            ToolCall::new("call-1", "Task")
+                .kind(ToolKind::Think)
+                .status(status),
+        )
+    }
+
+    /// Builds the expected pending-kind counts of a snapshot.
+    fn kinds(counts: &[(&'static str, usize)]) -> PendingToolKinds {
+        PendingToolKinds(counts.iter().copied().collect())
     }
 
     /// Builds one normalized `_subagent/update` chunk as the connection translator emits it.
@@ -921,6 +1137,8 @@ mod tests {
                 silent_elapsed: Duration::ZERO,
                 running_tools: 0,
                 pending_tools: 1,
+                timing: TimingMode::Base,
+                pending_kinds: kinds(&[("think", 1)]),
             }
         );
 
@@ -1020,5 +1238,369 @@ mod tests {
             expiry + Duration::from_secs(30),
         );
         assert_eq!(liveness.deadline(), Some(expiry + Duration::from_secs(90)));
+    }
+
+    /// Builds a parent tool call with an explicit ACP kind and status.
+    fn tool(id: &str, kind: ToolKind, status: ToolCallStatus) -> SessionUpdate {
+        SessionUpdate::ToolCall(
+            ToolCall::new(id.to_owned(), "Tool")
+                .kind(kind)
+                .status(status),
+        )
+    }
+
+    /// Builds a parent status update that declares no kind of its own.
+    fn tool_status(id: &str, status: ToolCallStatus) -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            id.to_owned(),
+            ToolCallUpdateFields::new().status(status),
+        ))
+    }
+
+    /// Builds a parent thought, which is meaningful activity for whichever window applies.
+    fn thought() -> SessionUpdate {
+        serde_json::from_value(json!({
+            "sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}
+        }))
+        .unwrap()
+    }
+
+    const PENDING_TOOL_WINDOW: Duration = Duration::from_secs(600);
+
+    /// D1 row 2, the CodeAgent bash shape: an `execute` that only ever reports `pending` before
+    /// `failed` pauses the clock for as long as it runs, and its end restarts the base window.
+    #[test]
+    fn a_pending_execute_pauses_until_it_ends() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("bash", ToolKind::Execute, ToolCallStatus::Pending),
+            base + Duration::from_secs(5),
+        );
+        assert_eq!(liveness.deadline(), None);
+        assert_eq!(liveness.snapshot().timing, TimingMode::Paused);
+        let ended = base + Duration::from_secs(3600);
+        liveness.observe_at(&tool_status("bash", ToolCallStatus::Failed), ended);
+        assert_eq!(liveness.deadline(), Some(ended + Duration::from_secs(45)));
+    }
+
+    /// D1 row 3, the OpenCode large-write shape: a pending `edit` silently streaming its
+    /// arguments gets the pending-tool window, every meaningful update renews that window, its
+    /// `in_progress` pauses, and its end returns to the base window.
+    #[test]
+    fn a_pending_edit_uses_the_pending_tool_window() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        let pending_at = base + Duration::from_secs(5);
+        liveness.observe_at(
+            &tool("write", ToolKind::Edit, ToolCallStatus::Pending),
+            pending_at,
+        );
+        assert_eq!(liveness.deadline(), Some(pending_at + PENDING_TOOL_WINDOW));
+        let renewed = pending_at + Duration::from_secs(300);
+        liveness.observe_at(&thought(), renewed);
+        assert_eq!(liveness.deadline(), Some(renewed + PENDING_TOOL_WINDOW));
+        // Session chrome is still no activity under the long window.
+        liveness.observe_at(
+            &SessionUpdate::UsageUpdate(UsageUpdate::new(1, 100)),
+            renewed + Duration::from_secs(10),
+        );
+        assert_eq!(liveness.deadline(), Some(renewed + PENDING_TOOL_WINDOW));
+        liveness.observe_at(
+            &tool_status("write", ToolCallStatus::InProgress),
+            renewed + Duration::from_secs(79),
+        );
+        assert_eq!(liveness.deadline(), None);
+        let done = renewed + Duration::from_secs(80);
+        liveness.observe_at(&tool_status("write", ToolCallStatus::Completed), done);
+        assert_eq!(liveness.deadline(), Some(done + Duration::from_secs(45)));
+    }
+
+    /// The pending-tool window does not widen with the retry schedule, and a missing kind counts
+    /// as `other`, which also takes it.
+    #[test]
+    fn the_pending_tool_window_is_the_same_on_retries_and_covers_a_missing_kind() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        let expiry = base + Duration::from_secs(45);
+        liveness.next_attempt_at(expiry);
+        let pending_at = expiry + Duration::from_secs(1);
+        liveness.observe_at(&tool_status("mcp", ToolCallStatus::Pending), pending_at);
+        assert_eq!(liveness.deadline(), Some(pending_at + PENDING_TOOL_WINDOW));
+        assert_eq!(liveness.snapshot().pending_kinds, kinds(&[("other", 1)]));
+    }
+
+    /// The window length is injectable, so the actor's choice can be observed without its
+    /// production length.
+    #[test]
+    fn the_pending_tool_window_is_injectable() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&SINGLE_WINDOW, base)
+            .with_pending_tool_window(Duration::from_secs(5));
+        liveness.observe_at(
+            &tool("write", ToolKind::Edit, ToolCallStatus::Pending),
+            base,
+        );
+        assert_eq!(liveness.deadline(), Some(base + Duration::from_secs(5)));
+    }
+
+    /// D1 row 4: a pending `think` delegation keeps the base window, so a stuck subagent is
+    /// still found within 45 s; beside a pending non-delegation tool the long window applies and
+    /// subagent frames renew that one instead.
+    #[test]
+    fn a_pending_delegation_keeps_the_base_window_unless_another_tool_is_pending() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(&parent_delegate(ToolCallStatus::Pending), base);
+        assert_eq!(liveness.deadline(), Some(base + Duration::from_secs(45)));
+        let renewed = base + Duration::from_secs(30);
+        liveness.observe_at(&subagent_chunk(Some("call-1")), renewed);
+        assert_eq!(liveness.deadline(), Some(renewed + Duration::from_secs(45)));
+
+        let edit_at = renewed + Duration::from_secs(10);
+        liveness.observe_at(
+            &tool("write", ToolKind::Edit, ToolCallStatus::Pending),
+            edit_at,
+        );
+        assert_eq!(liveness.deadline(), Some(edit_at + PENDING_TOOL_WINDOW));
+        let child_at = edit_at + Duration::from_secs(20);
+        liveness.observe_at(&subagent_chunk(Some("call-1")), child_at);
+        assert_eq!(liveness.deadline(), Some(child_at + PENDING_TOOL_WINDOW));
+        assert_eq!(
+            liveness.snapshot().pending_kinds,
+            kinds(&[("edit", 1), ("think", 1)])
+        );
+    }
+
+    /// D1 switching: when a paused `execute` ends, a still-pending `edit` gets a full pending-tool
+    /// window from that moment rather than a deadline left from before the pause.
+    #[test]
+    fn switching_timing_modes_starts_the_new_window_at_the_switch() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("write", ToolKind::Edit, ToolCallStatus::Pending),
+            base,
+        );
+        liveness.observe_at(
+            &tool("bash", ToolKind::Execute, ToolCallStatus::Pending),
+            base + Duration::from_secs(1),
+        );
+        assert_eq!(liveness.deadline(), None);
+        let ended = base + Duration::from_secs(12 * 60);
+        liveness.observe_at(&tool_status("bash", ToolCallStatus::Completed), ended);
+        assert_eq!(liveness.deadline(), Some(ended + PENDING_TOOL_WINDOW));
+        assert_eq!(liveness.snapshot().timing, TimingMode::PendingTool);
+    }
+
+    /// The kind a tool last declared decides: an update that reclassifies a pending tool as
+    /// `execute` pauses it, and a later repeated status without a kind keeps that kind.
+    #[test]
+    fn a_kind_update_reclassifies_a_pending_tool() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("call", ToolKind::Other, ToolCallStatus::Pending),
+            base,
+        );
+        assert_eq!(liveness.deadline(), Some(base + PENDING_TOOL_WINDOW));
+        liveness.observe_at(
+            &SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                "call",
+                ToolCallUpdateFields::new().kind(ToolKind::Execute),
+            )),
+            base + Duration::from_secs(10),
+        );
+        assert_eq!(liveness.deadline(), None);
+        liveness.observe_at(
+            &tool_status("call", ToolCallStatus::Pending),
+            base + Duration::from_secs(20),
+        );
+        assert_eq!(liveness.deadline(), None);
+    }
+
+    /// A repeated `pending` that reclassifies an `execute` as an `edit` leaves the pause. The
+    /// repeat itself never rearms, so only the switch starts the pending-tool window, from there.
+    #[test]
+    fn reclassifying_a_pending_execute_as_an_edit_starts_the_pending_tool_window() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("call", ToolKind::Execute, ToolCallStatus::Pending),
+            base,
+        );
+        assert_eq!(liveness.deadline(), None);
+        let switched = base + Duration::from_secs(100);
+        liveness.observe_at(
+            &SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                "call",
+                ToolCallUpdateFields::new()
+                    .kind(ToolKind::Edit)
+                    .status(ToolCallStatus::Pending),
+            )),
+            switched,
+        );
+        assert_eq!(liveness.deadline(), Some(switched + PENDING_TOOL_WINDOW));
+        assert_eq!(liveness.snapshot().timing, TimingMode::PendingTool);
+    }
+
+    /// Reports the same parent tool again as a child projection, from `at` on.
+    fn projected_again(id: &str) -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(
+            ToolCallUpdate::new(id.to_owned(), ToolCallUpdateFields::new())
+                .meta(child_meta(&valid_source())),
+        )
+    }
+
+    /// A lone pending `edit` that turns into a child projection leaves the pending-tool window:
+    /// the base window runs from that frame instead of the edit's ten minutes.
+    #[test]
+    fn a_pending_tool_that_becomes_a_projection_returns_to_the_base_window_from_there() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("write", ToolKind::Edit, ToolCallStatus::Pending),
+            base,
+        );
+        assert_eq!(liveness.deadline(), Some(base + PENDING_TOOL_WINDOW));
+        let projected = base + Duration::from_secs(60);
+        liveness.observe_at(&projected_again("write"), projected);
+        assert_eq!(
+            liveness.deadline(),
+            Some(projected + Duration::from_secs(45))
+        );
+        assert_eq!(liveness.snapshot().timing, TimingMode::Base);
+    }
+
+    /// A running parent tool that turns into a child projection ends the pause with a full base
+    /// window from that frame, never the deadline that had already passed before the pause.
+    #[test]
+    fn a_running_tool_that_becomes_a_projection_restarts_the_base_window() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(
+            &tool("read", ToolKind::Read, ToolCallStatus::InProgress),
+            base,
+        );
+        assert_eq!(liveness.deadline(), None);
+        let projected = base + Duration::from_secs(300);
+        liveness.observe_at(&projected_again("read"), projected);
+        assert_eq!(
+            liveness.deadline(),
+            Some(projected + Duration::from_secs(45))
+        );
+    }
+
+    /// Projected child tools never take part: a subagent's pending `execute` cannot pause its
+    /// parent, and it is not counted among the parent's pending tools.
+    #[test]
+    fn a_projected_child_execute_never_pauses_the_parent() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(&parent_delegate(ToolCallStatus::Pending), base);
+        let child: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate":"tool_call",
+            "toolCallId":"subagent:6:task-1:call-2",
+            "title":"Bash",
+            "kind":"execute",
+            "status":"pending",
+            "_meta":{"_subagent/update":{"sessionId":"sess-1","taskId":"task-1","toolCallId":"call-1"}},
+        }))
+        .unwrap();
+        let child_at = base + Duration::from_secs(10);
+        liveness.observe_at(&child, child_at);
+        assert_eq!(
+            liveness.deadline(),
+            Some(child_at + Duration::from_secs(45))
+        );
+        assert_eq!(liveness.snapshot().pending_kinds, kinds(&[("think", 1)]));
+    }
+
+    /// Builds a child tool delta that omits every source namespace.
+    fn sourceless_child_delta() -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "subagent:6:task-1:call-2",
+            ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+        ))
+    }
+
+    /// D3 ownership: parent frames always belong to the cancelled attempt; child frames only
+    /// while their outer delegation is still open; session notifications never do.
+    #[test]
+    fn frames_after_a_cancel_are_attributed_by_the_source_rule() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(&parent_delegate(ToolCallStatus::Pending), base);
+        liveness.observe_at(&subagent_tool_call("call-1"), base);
+        let plan = SessionUpdate::Plan(Plan::new(Vec::new()));
+        let cleared: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate":"tool_call_update",
+            "toolCallId":"subagent:6:task-1:call-2",
+            "_meta":{"opencode/child-session":null},
+        }))
+        .unwrap();
+        let open_cases: Vec<(&str, SessionUpdate, bool)> = vec![
+            ("parent thought", thought(), true),
+            ("parent plan", plan, true),
+            (
+                "parent tool",
+                tool_status("call-1", ToolCallStatus::Pending),
+                true,
+            ),
+            (
+                "child of an open delegation",
+                subagent_chunk(Some("call-1")),
+                true,
+            ),
+            (
+                "sourceless delta of a known child",
+                sourceless_child_delta(),
+                true,
+            ),
+            ("child naming no delegation", subagent_chunk(None), false),
+            (
+                "child of an unknown delegation",
+                subagent_chunk(Some("call-9")),
+                false,
+            ),
+            (
+                "session notification",
+                SessionUpdate::UsageUpdate(UsageUpdate::new(1, 100)),
+                false,
+            ),
+            ("cleared source returns to the parent", cleared, true),
+        ];
+        let actual: Vec<_> = open_cases
+            .iter()
+            .map(|(name, update, _)| (*name, liveness.belongs_to_attempt(update)))
+            .collect();
+        let expected: Vec<_> = open_cases
+            .iter()
+            .map(|(name, _, belongs)| (*name, *belongs))
+            .collect();
+        assert_eq!(actual, expected);
+
+        // Once the delegation returned, its later child frames are background output (D6.2),
+        // including the sourceless delta that inherits that delegation.
+        liveness.observe_at(
+            &tool_status("call-1", ToolCallStatus::Completed),
+            base + Duration::from_secs(1),
+        );
+        assert_eq!(
+            (
+                liveness.belongs_to_attempt(&subagent_chunk(Some("call-1"))),
+                liveness.belongs_to_attempt(&sourceless_child_delta()),
+                liveness.belongs_to_attempt(&thought()),
+            ),
+            (false, false, true)
+        );
+    }
+
+    /// A delta for a tool that never carried a source is the parent's, not "missing an outer
+    /// id", so it blocks a re-send.
+    #[test]
+    fn a_sourceless_delta_of_a_never_sourced_tool_belongs_to_the_parent() {
+        let liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, Instant::now());
+        assert!(liveness.belongs_to_attempt(&sourceless_child_delta()));
     }
 }

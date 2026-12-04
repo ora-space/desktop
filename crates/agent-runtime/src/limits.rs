@@ -25,6 +25,22 @@ pub(super) const PROMPT_INACTIVITY_WINDOWS: [Duration; 4] = [
     Duration::from_secs(90),
     Duration::from_secs(120),
 ];
+/// Silence window while a pending parent tool of a kind other than `execute` or `think` is open
+/// (pending-tool-liveness D1).
+///
+/// Such a tool is almost always still streaming its arguments, which a single model call's output
+/// limit bounds: at the measured ~72 tokens/s, 10 minutes is ~43k tokens, beyond common output
+/// caps. It stays bounded so a model stream that really broke is still noticed, and it does not
+/// widen on retries because argument generation is no slower on a re-send.
+pub(super) const PENDING_TOOL_INACTIVITY_WINDOW: Duration = Duration::from_secs(600);
+/// How long a confirmed watchdog cancel waits before the prompt is re-sent (pending-tool-liveness
+/// D3).
+///
+/// A re-send written right after `Cancelled` was observed to be swallowed by the provider within
+/// 65-90 ms, while a manual send one second later worked; two seconds doubles that margin. Any
+/// frame of the cancelled attempt inside this wait means the Agent did not stop, and the turn
+/// fails instead of being re-sent.
+pub(super) const RESEND_SETTLE_WAIT: Duration = Duration::from_secs(2);
 pub(super) const CONTRACT_QUEUE_CAPACITY: usize = 256;
 pub(super) const MAX_PROMPT_BYTES: usize = 16 * 1024 * 1024;
 

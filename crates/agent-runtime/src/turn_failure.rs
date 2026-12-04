@@ -149,6 +149,19 @@ pub(crate) fn no_progress_failure(
     }
 }
 
+/// Builds an `agent_not_stopped` failure: the Agent confirmed the watchdog's cancel after
+/// `attempts` prompt writes, then kept working on the cancelled attempt (pending-tool-liveness D3).
+pub(crate) fn agent_not_stopped_failure(attempts: u32) -> TurnFailure {
+    TurnFailure {
+        code: TurnFailureCode::AgentNotStopped,
+        acp_code: None,
+        message: None,
+        message_truncated: None,
+        attempts: Some(attempts),
+        answer: Some(TurnFailureAnswer::Cancelled),
+    }
+}
+
 /// Builds an `agent_unavailable` failure: the Agent died or its ACP transport broke mid-turn.
 pub(crate) fn agent_unavailable_failure() -> TurnFailure {
     TurnFailure {
@@ -180,6 +193,7 @@ pub(crate) fn failure_code(c: &TurnFailureCode) -> &'static str {
         TurnFailureCode::AgentError => "agent_error",
         TurnFailureCode::NoProgress => "no_progress",
         TurnFailureCode::AgentUnavailable => "agent_unavailable",
+        TurnFailureCode::AgentNotStopped => "agent_not_stopped",
         TurnFailureCode::Internal => "internal",
     }
 }
