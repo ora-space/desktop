@@ -1,12 +1,12 @@
 //! Reads the workflow documents an imported or installed Workflow package contributes.
 //!
 //! This stays out of the plugin API itself so the plugin layer only has to hand over document
-//! text. Deciding what a workflow is belongs to the workflow use case, which the caller sequences
-//! once the package is committed.
+//! text, or the reason a file could not be read as text. Deciding what a workflow is belongs to
+//! the workflow use case, which the caller sequences once the package is committed.
 
 use super::ContributedWorkflowDocument;
 use crate::BackendError;
-use ora_application::WorkflowDocument;
+use ora_application::{WorkflowDocument, WorkflowDocumentContents};
 use ora_plugin_manager::{InstalledPlugin, PluginContribution, PluginManager};
 use std::path::Path;
 
@@ -69,16 +69,28 @@ fn read_package_documents(plugin: &InstalledPlugin) -> Result<Vec<WorkflowDocume
     let mut documents = Vec::with_capacity(descriptor.files.len());
     for file in &descriptor.files {
         let path = plugin.package_root.join(file.to_path_buf());
-        // A read failure here is not a per-document content problem: discovery already proved
-        // this is a regular file inside the package it just extracted, so failing to read it
-        // means the data directory itself is unusable. The IO error alone does not name the file,
-        // and the file is the whole point of the report.
-        let contents = std::fs::read_to_string(&path).map_err(|error| {
-            BackendError::internal(
-                "failed to read an installed workflow document",
-                std::io::Error::new(error.kind(), format!("{}: {error}", path.display())),
-            )
-        })?;
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(contents) => WorkflowDocumentContents::Text(contents),
+            // Not being UTF-8 is a problem with this document's content, not with the data
+            // directory: the package around it is intact, so the failure belongs to this
+            // document's outcome and must not cost the user the installation or the documents
+            // beside it. It travels with the document and settles like a parse failure.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                WorkflowDocumentContents::Unreadable {
+                    reason: format!("document is not valid UTF-8: {error}"),
+                }
+            }
+            // Any other read failure is not a per-document content problem: discovery already
+            // proved this is a regular file inside the package it just extracted, so failing to
+            // read it means the data directory itself is unusable. The IO error alone does not
+            // name the file, and the file is the whole point of the report.
+            Err(error) => {
+                return Err(BackendError::internal(
+                    "failed to read an installed workflow document",
+                    std::io::Error::new(error.kind(), format!("{}: {error}", path.display())),
+                ));
+            }
+        };
         documents.push(WorkflowDocument {
             source_file: file.as_str().to_string(),
             contents,

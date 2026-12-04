@@ -83,8 +83,8 @@ pub use workflow::{
     NewImportedWorkflow, PublishSnapshotResult, PublishWorkflowHandler, RollbackDraftResult,
     RollbackWorkflowHandler, SourcePrecondition, UpdateDraftHandler, UpdateDraftResult,
     UpdateWorkflowHandler, UpdateWorkflowResult, UuidWorkflowIdGenerator, WorkflowDocument,
-    WorkflowDocumentSource, WorkflowDocumentSourceRecord, WorkflowDocumentSourceRepository,
-    WorkflowIdGenerator, WorkflowRepository,
+    WorkflowDocumentContents, WorkflowDocumentSource, WorkflowDocumentSourceRecord,
+    WorkflowDocumentSourceRepository, WorkflowIdGenerator, WorkflowRepository,
 };
 pub use workflow_run::{
     AUTO_RETRY_KEY, AdvanceWorkflowRunResult, AgentCompletion, AgentCompletionSignal, AgentConfig,

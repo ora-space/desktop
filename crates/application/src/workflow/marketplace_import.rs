@@ -14,7 +14,9 @@ use ora_contracts::MarketplaceWorkflowOutcome;
 use ora_domain::{AuditFields, Namespace, Workflow, WorkflowId, WorkflowSnapshot};
 
 use crate::RepositoryError;
-use crate::workflow::import::{derive_publish_version, parse_workflow_document};
+use crate::workflow::import::{
+    WorkflowDocumentContents, derive_publish_version, parse_workflow_document,
+};
 use crate::workflow::ports::{WorkflowIdGenerator, WorkflowRepository};
 use crate::workflow::version::DRAFT_VERSION;
 use crate::{Clock, workflow::version::is_publishable_version};
@@ -187,8 +189,8 @@ pub trait WorkflowDocumentSourceRepository {
 pub struct MarketplaceWorkflowDocument {
     /// Source path the document is recorded under.
     pub source: WorkflowDocumentSource,
-    /// The document's text, taken from the package without rewriting it.
-    pub contents: String,
+    /// The document's text, or the reason reading it as text failed.
+    pub contents: WorkflowDocumentContents,
 }
 
 /// Whether one document's attempt settled on an outcome or has to be judged again.
@@ -321,7 +323,15 @@ where
         document: &MarketplaceWorkflowDocument,
         precondition: &SourcePrecondition,
     ) -> DocumentAttempt {
-        let parsed = match parse_workflow_document(&document.contents) {
+        // A file that could not be read as text is refused exactly like one that could not be
+        // parsed: same outcome, same record handling, so the path stays retryable.
+        let contents = match &document.contents {
+            WorkflowDocumentContents::Text(contents) => contents,
+            WorkflowDocumentContents::Unreadable { reason } => {
+                return self.attempt_failed(document, precondition, reason.clone());
+            }
+        };
+        let parsed = match parse_workflow_document(contents) {
             Ok(parsed) => parsed,
             Err(reason) => return self.attempt_failed(document, precondition, reason),
         };
@@ -355,7 +365,7 @@ where
             self.id_generator.generate_snapshot_id(),
             workflow_id.clone(),
             DRAFT_VERSION,
-            document.contents.clone(),
+            contents.clone(),
             now,
             Some(now),
             /*is_deleted*/ false,
@@ -372,7 +382,7 @@ where
             self.id_generator.generate_snapshot_id(),
             workflow_id.clone(),
             version.clone(),
-            document.contents.clone(),
+            contents.clone(),
             now,
             Some(now),
             /*is_deleted*/ false,
@@ -494,8 +504,8 @@ mod tests {
     use super::{
         ConflictSkipCommit, ImportCommit, ImportMarketplaceWorkflowsHandler,
         MarketplaceImportOperation, MarketplaceWorkflowDocument, NewImportedWorkflow,
-        SourcePrecondition, WorkflowDocumentSource, WorkflowDocumentSourceRecord,
-        WorkflowDocumentSourceRepository,
+        SourcePrecondition, WorkflowDocumentContents, WorkflowDocumentSource,
+        WorkflowDocumentSourceRecord, WorkflowDocumentSourceRepository,
     };
     use crate::workflow::ports::{
         ActivateVersionResult, DeleteSnapshotResult, DeleteWorkflowResult, PublishSnapshotResult,
@@ -745,7 +755,17 @@ mod tests {
                 identifier: "ora.cdase-workflow".to_string(),
                 document_path: "assets/workflows/1.0.0.json".to_string(),
             },
-            contents: contents.to_string(),
+            contents: WorkflowDocumentContents::Text(contents.to_string()),
+        }
+    }
+
+    /// The same document path, but the file could not be read as text.
+    fn unreadable_document() -> MarketplaceWorkflowDocument {
+        MarketplaceWorkflowDocument {
+            contents: WorkflowDocumentContents::Unreadable {
+                reason: "document is not valid UTF-8".to_string(),
+            },
+            ..document(VALID_DOCUMENT_LOWER)
         }
     }
 
@@ -1033,6 +1053,122 @@ mod tests {
                     && reason.starts_with("document is not valid JSON")
             ),
             "the refusal is reported while the record stays on the fallback path: {outcomes:?}"
+        );
+        assert_eq!(*sources.forget_calls.lock().expect("forget_calls lock"), 1);
+    }
+
+    /// A file that is not UTF-8 fails as that document's outcome, leaves no record, and a later
+    /// retry imports the same path once the file reads as text.
+    #[test]
+    fn reports_an_unreadable_document_as_failed_and_retryable() {
+        let sources = ScriptedSourceRepository {
+            records: Mutex::new(VecDeque::from([None, None])),
+            commits: Mutex::new(VecDeque::from([ImportCommit::Committed])),
+            ..Default::default()
+        };
+        let handler = ImportMarketplaceWorkflowsHandler::new(
+            Arc::new(FakeWorkflowRepository::default()),
+            &sources,
+            CountingIdGenerator::default(),
+            FixedClock(42),
+        );
+
+        let first = handler.handle(
+            MarketplaceImportOperation::Install,
+            vec![unreadable_document()],
+        );
+
+        assert_eq!(
+            first,
+            vec![MarketplaceWorkflowOutcome::Failed {
+                plugin_id: "official/ora.cdase-workflow".to_string(),
+                source_file: "assets/workflows/1.0.0.json".to_string(),
+                reason: "document is not valid UTF-8".to_string(),
+            }]
+        );
+        assert_eq!(
+            *sources.commit_count.lock().expect("commit_count lock"),
+            0,
+            "an unreadable document must not create a copy or a record"
+        );
+
+        let retried = handler.handle(
+            MarketplaceImportOperation::Retry,
+            vec![document(VALID_DOCUMENT_LOWER)],
+        );
+
+        assert_eq!(
+            retried,
+            vec![MarketplaceWorkflowOutcome::Imported {
+                plugin_id: "official/ora.cdase-workflow".to_string(),
+                source_file: "assets/workflows/1.0.0.json".to_string(),
+                workflow_id: "workflow-1".to_string(),
+                name: "release flow".to_string(),
+                version: "1.0.0".to_string(),
+            }]
+        );
+    }
+
+    /// A surviving copy is skipped even when the package file no longer reads as text: the user
+    /// already has the workflow, so the import never needs the file's bytes.
+    #[test]
+    fn skips_an_unreadable_document_whose_copy_is_alive() {
+        let sources = ScriptedSourceRepository {
+            records: Mutex::new(VecDeque::from([Some(
+                WorkflowDocumentSourceRecord::ImportedAlive,
+            )])),
+            ..Default::default()
+        };
+        let handler = ImportMarketplaceWorkflowsHandler::new(
+            Arc::new(FakeWorkflowRepository::default()),
+            &sources,
+            CountingIdGenerator::default(),
+            FixedClock(42),
+        );
+
+        let outcomes = handler.handle(
+            MarketplaceImportOperation::Install,
+            vec![unreadable_document()],
+        );
+
+        assert_eq!(
+            outcomes,
+            vec![MarketplaceWorkflowOutcome::SkippedProcessed {
+                plugin_id: "official/ora.cdase-workflow".to_string(),
+                source_file: "assets/workflows/1.0.0.json".to_string(),
+            }]
+        );
+    }
+
+    /// A failed recovery of a deleted copy hands the path back even when the failure is a read
+    /// failure, exactly as a parse failure does, so the rest of the cycle can retry it.
+    #[test]
+    fn clears_the_deleted_copy_record_for_an_unreadable_document_on_install() {
+        let sources = ScriptedSourceRepository {
+            records: Mutex::new(VecDeque::from([Some(
+                WorkflowDocumentSourceRecord::ImportedDeleted(WorkflowId::new("workflow-1")),
+            )])),
+            ..Default::default()
+        };
+        let handler = ImportMarketplaceWorkflowsHandler::new(
+            Arc::new(FakeWorkflowRepository::default()),
+            &sources,
+            CountingIdGenerator::default(),
+            FixedClock(42),
+        );
+
+        let outcomes = handler.handle(
+            MarketplaceImportOperation::Install,
+            vec![unreadable_document()],
+        );
+
+        assert_eq!(
+            outcomes,
+            vec![MarketplaceWorkflowOutcome::Failed {
+                plugin_id: "official/ora.cdase-workflow".to_string(),
+                source_file: "assets/workflows/1.0.0.json".to_string(),
+                reason: "document is not valid UTF-8".to_string(),
+            }]
         );
         assert_eq!(*sources.forget_calls.lock().expect("forget_calls lock"), 1);
     }

@@ -1364,6 +1364,20 @@ fn write_workflow_orax_version(
     version: &str,
     documents: &[(&str, &str)],
 ) {
+    let documents = documents
+        .iter()
+        .map(|(name, contents)| (*name, contents.as_bytes()))
+        .collect::<Vec<_>>();
+    write_workflow_orax_version_bytes(path, identifier, version, &documents);
+}
+
+/// Writes a Workflow `.orax` carrying raw document bytes, so a fixture can hold non-UTF-8 content.
+fn write_workflow_orax_version_bytes(
+    path: &Path,
+    identifier: &str,
+    version: &str,
+    documents: &[(&str, &[u8])],
+) {
     let manifest = format!(
         "resolver = 1\nidentifier = \"{identifier}\"\nkind = \"workflow\"\nversion = \"{version}\"\ndescription = \"Workflow package\"\n"
     );
@@ -1375,9 +1389,20 @@ fn write_workflow_orax_version(
         writer
             .start_file(format!("assets/workflows/{name}"), options)
             .unwrap();
-        writer.write_all(contents.as_bytes()).unwrap();
+        writer.write_all(contents).unwrap();
     }
     writer.finish().unwrap();
+}
+
+/// A workflow document whose bytes are not UTF-8: a GBK-encoded name inside otherwise valid
+/// JSON shape, so only reading the file as text can refuse it.
+fn non_utf8_document_bytes() -> Vec<u8> {
+    let mut bytes = br#"{"name":""#.to_vec();
+    bytes.extend_from_slice(&[0xB5, 0xBC, 0xC8, 0xEB]);
+    bytes.extend_from_slice(
+        br#"","version":"2.0.0","viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"start"}}],"edges":[]}"#,
+    );
+    bytes
 }
 
 /// A Workflow package installs and turns each document into a workflow with a published
@@ -1450,6 +1475,59 @@ fn imports_workflow_package_documents_alongside_the_plugin() {
                 assert!(reason.contains("not valid JSON"), "{reason}");
             });
     });
+}
+
+/// circus#1024 regression: a local document that is not UTF-8 is that document's failure, not
+/// the import's: the package lands and the working document beside it still becomes a workflow.
+#[tokio::test]
+async fn imports_a_non_utf8_document_as_its_own_failure() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let api = test_plugin_api(data_dir.path(), &pool);
+    let archive = data_dir.path().join("workflows.orax");
+    write_workflow_orax_version_bytes(
+        &archive,
+        "ora.workflows",
+        "0.1.0",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT.as_bytes()),
+            ("2.0.0.json", &non_utf8_document_bytes()),
+        ],
+    );
+
+    let response = api
+        .import(ImportPluginRequest {
+            path: archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import the workflow package");
+
+    assert_eq!(response.outcome, InstallOutcome::Installed);
+    let [imported, failed] = response.workflows.as_slice() else {
+        panic!(
+            "expected two document outcomes, got {:?}",
+            response.workflows
+        );
+    };
+    assert!(
+        matches!(
+            imported,
+            ImportedWorkflowOutcome::Imported { source_file, .. }
+                if source_file == "assets/workflows/1.0.0.json"
+        ),
+        "the valid document imports: {imported:?}"
+    );
+    let ImportedWorkflowOutcome::Failed {
+        source_file,
+        reason,
+    } = failed
+    else {
+        panic!("expected the non-UTF-8 document to fail, got {failed:?}");
+    };
+    assert_eq!(source_file, "assets/workflows/2.0.0.json");
+    assert!(reason.contains("UTF-8"), "{reason}");
 }
 
 /// A fresh pack install reconciles every member as present at the recorded version.
@@ -4341,11 +4419,25 @@ fn build_workflow_artifact(
     version: &str,
     documents: &[(&str, &str)],
 ) -> (PathBuf, String) {
+    let documents = documents
+        .iter()
+        .map(|(name, contents)| (*name, contents.as_bytes()))
+        .collect::<Vec<_>>();
+    build_workflow_artifact_bytes(root, identifier, version, &documents)
+}
+
+/// Builds one marketplace artifact carrying raw document bytes, for non-UTF-8 fixtures.
+fn build_workflow_artifact_bytes(
+    root: &Path,
+    identifier: &str,
+    version: &str,
+    documents: &[(&str, &[u8])],
+) -> (PathBuf, String) {
     let artifact = root
         .join("artifacts")
         .join(format!("{identifier}-{version}.orax"));
     fs::create_dir_all(artifact.parent().unwrap()).expect("create artifacts dir");
-    write_workflow_orax_version(&artifact, identifier, version, documents);
+    write_workflow_orax_version_bytes(&artifact, identifier, version, documents);
     let sha = ora_utils::hash::sha256_file(&artifact).expect("hash artifact");
     (artifact, sha)
 }
@@ -4540,6 +4632,79 @@ async fn pack_install_imports_workflow_documents_of_its_members() {
     );
 }
 
+/// circus#1024 regression: a pack install succeeds when a member document is not UTF-8, and the
+/// failure is reported against that member and path instead of costing the pack.
+#[tokio::test]
+async fn pack_install_reports_a_non_utf8_member_document_as_its_own_failure() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const MEMBER: &str = "ora-space.cdase-workflow";
+    const MEMBER_ID: &str = "official/ora-space.cdase-workflow";
+    const PACK: &str = "ora-space.cdase-pack";
+    const PACK_ID: &str = "official/ora-space.cdase-pack";
+
+    let (artifact, sha) = build_workflow_artifact_bytes(
+        data_dir.path(),
+        MEMBER,
+        "0.1.0",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT.as_bytes()),
+            ("2.0.0.json", &non_utf8_document_bytes()),
+        ],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+            (PACK, pack_listing(PACK, &member_table(MEMBER))),
+        ],
+    );
+    host.use_local_marketplace_release(MEMBER_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("install the pack");
+
+    assert_eq!(
+        installed.outcome,
+        InstallOutcome::PackInstalled {
+            members: vec![MEMBER_ID.to_owned()],
+            skipped: Vec::new(),
+            failed: None,
+        }
+    );
+    assert_eq!(listed_workflow_names(&pool), vec!["导入流程".to_string()]);
+    assert!(
+        matches!(
+            installed.workflows.as_slice(),
+            [
+                MarketplaceWorkflowOutcome::Imported {
+                    plugin_id: imported_member,
+                    source_file: first,
+                    ..
+                },
+                MarketplaceWorkflowOutcome::Failed {
+                    plugin_id: failed_member,
+                    source_file: second,
+                    reason,
+                }
+            ] if imported_member == MEMBER_ID
+                && failed_member == MEMBER_ID
+                && first == "assets/workflows/1.0.0.json"
+                && second == "assets/workflows/2.0.0.json"
+                && reason.contains("UTF-8")
+        ),
+        "the pack install reports the non-UTF-8 document against its member: {:?}",
+        installed.workflows
+    );
+}
+
 /// An upgrade imports only the documents the new version added, and never rewrites the copy an
 /// earlier version delivered.
 #[tokio::test]
@@ -4647,6 +4812,87 @@ async fn marketplace_upgrade_imports_only_new_documents() {
     assert_eq!(
         detail.draft.graph, WORKFLOW_DOCUMENT,
         "an upgrade never rewrites a copy an earlier version delivered"
+    );
+}
+
+/// circus#1024 regression: an upgrade whose new document is not UTF-8 still succeeds; the bad
+/// path reports its own failure while the earlier delivery stays untouched.
+#[tokio::test]
+async fn marketplace_upgrade_reports_a_non_utf8_document_as_its_own_failure() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+
+    let (v1, sha_v1) = build_workflow_artifact(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.1.0",
+        &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha_v1))],
+    );
+    host.use_local_marketplace_release(PLUGIN_ID, v1);
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("install the first version");
+
+    let (v2, sha_v2) = build_workflow_artifact_bytes(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.2.0",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT.as_bytes()),
+            ("2.0.0.json", &non_utf8_document_bytes()),
+        ],
+    );
+    publish_listing(
+        data_dir.path(),
+        IDENTIFIER,
+        &workflow_listing(IDENTIFIER, "0.2.0", &sha_v2),
+        "publish workflow package 0.2.0",
+    );
+    plugins
+        .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
+        .expect("sync marketplace");
+    host.use_local_marketplace_release(PLUGIN_ID, v2);
+    let updated = plugins
+        .update(UpdatePluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("update the workflow package");
+
+    assert_eq!(listed_workflow_names(&pool), vec!["导入流程".to_string()]);
+    assert!(
+        matches!(
+            updated.workflows.as_slice(),
+            [
+                MarketplaceWorkflowOutcome::SkippedProcessed {
+                    source_file: first,
+                    ..
+                },
+                MarketplaceWorkflowOutcome::Failed {
+                    plugin_id,
+                    source_file: second,
+                    reason,
+                }
+            ] if first == "assets/workflows/1.0.0.json"
+                && plugin_id == PLUGIN_ID
+                && second == "assets/workflows/2.0.0.json"
+                && reason.contains("UTF-8")
+        ),
+        "the upgrade reports the non-UTF-8 document as its own failure: {:?}",
+        updated.workflows
     );
 }
 
@@ -4823,6 +5069,103 @@ async fn retry_workflow_import_reconsiders_only_unrecorded_paths() {
     // The user fixes the document in place (a repaired package would ship the same bytes), then
     // asks for a retry without reinstalling anything.
     let broken = installed_workflow_document(data_dir.path(), MEMBER, "0.1.0", "2.0.0.json");
+    fs::write(&broken, SECOND_WORKFLOW_DOCUMENT).expect("repair the document");
+
+    let retried = plugins
+        .retry_workflow_import(RetryWorkflowImportRequest {
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .expect("retry the document import");
+    assert!(
+        matches!(
+            retried.workflows.as_slice(),
+            [
+                MarketplaceWorkflowOutcome::SkippedProcessed {
+                    source_file: first,
+                    ..
+                },
+                MarketplaceWorkflowOutcome::Imported {
+                    source_file: second,
+                    name,
+                    version,
+                    ..
+                }
+            ] if first == "assets/workflows/1.0.0.json"
+                && second == "assets/workflows/2.0.0.json"
+                && name == "发布流程"
+                && version == "2.0.0"
+        ),
+        "the retry skips the imported path and imports the repaired one: {:?}",
+        retried.workflows
+    );
+    assert_eq!(
+        listed_workflow_names(&pool),
+        vec!["发布流程".to_string(), "导入流程".to_string()]
+    );
+}
+
+/// circus#1024 regression: a marketplace document that is not UTF-8 is that document's failure.
+///
+/// The install succeeds and imports the working document beside it; the failed path keeps no
+/// record, so the card retry imports it once the file reads as text.
+#[tokio::test]
+async fn marketplace_install_reports_a_non_utf8_document_as_its_own_failure() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+
+    let (artifact, sha) = build_workflow_artifact_bytes(
+        data_dir.path(),
+        IDENTIFIER,
+        "0.1.0",
+        &[
+            ("1.0.0.json", WORKFLOW_DOCUMENT.as_bytes()),
+            ("2.0.0.json", &non_utf8_document_bytes()),
+        ],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+    );
+    host.use_local_marketplace_release(PLUGIN_ID, artifact);
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PLUGIN_ID.to_owned(),
+        })
+        .await
+        .expect("install the workflow package from the marketplace");
+
+    assert_eq!(installed.outcome, InstallOutcome::Installed);
+    assert_eq!(listed_workflow_names(&pool), vec!["导入流程".to_string()]);
+    assert!(
+        matches!(
+            installed.workflows.as_slice(),
+            [
+                MarketplaceWorkflowOutcome::Imported {
+                    source_file: first,
+                    ..
+                },
+                MarketplaceWorkflowOutcome::Failed {
+                    plugin_id,
+                    source_file: second,
+                    reason,
+                }
+            ] if first == "assets/workflows/1.0.0.json"
+                && plugin_id == PLUGIN_ID
+                && second == "assets/workflows/2.0.0.json"
+                && reason.contains("UTF-8")
+        ),
+        "the install reports the non-UTF-8 document as its own failure: {:?}",
+        installed.workflows
+    );
+
+    // The user fixes the document in place, then asks for a retry without reinstalling anything.
+    let broken = installed_workflow_document(data_dir.path(), IDENTIFIER, "0.1.0", "2.0.0.json");
     fs::write(&broken, SECOND_WORKFLOW_DOCUMENT).expect("repair the document");
 
     let retried = plugins
