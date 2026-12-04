@@ -2,6 +2,8 @@
 
 #[path = "discovery_tests.rs"]
 mod discovery_tests;
+#[path = "prompt_policy_tests/pending_tool_liveness.rs"]
+mod pending_tool_liveness;
 #[path = "plugin_replacement_tests.rs"]
 mod plugin_replacement_tests;
 #[path = "prompt_policy_tests/restore_replay.rs"]
@@ -1713,7 +1715,8 @@ fn default_policy_exhausts_three_retries() {
     });
 }
 
-/// Parent Pending does not claim a running tool; unrelated child updates cannot refresh it.
+/// A pending parent delegation does not claim a running tool or the pending-tool window, and
+/// unrelated child updates cannot refresh it.
 #[test]
 fn child_updates_do_not_rearm_the_parent_prompt() {
     run_case(async {
@@ -1747,6 +1750,7 @@ fn child_updates_do_not_rearm_the_parent_prompt() {
                 "parent",
                 SessionUpdate::ToolCall(
                     agent_client_protocol_schema::v1::ToolCall::new("delegate", "Explore")
+                        .kind(agent_client_protocol_schema::v1::ToolKind::Think)
                         .status(agent_client_protocol_schema::v1::ToolCallStatus::Pending),
                 ),
             )))
@@ -1938,21 +1942,37 @@ fn inactivity_diagnostics_record_the_window_tools_and_cancellation_result() {
                     let mut stream =
                         opened(fixture.manager.prompt_session(request).await.unwrap()).await;
                     fixture.next_frame().await;
-                    fixture
-                        .agent
-                        .send(AgentInput::Update(SessionNotification::new(
-                            "default",
-                            SessionUpdate::ToolCall(
-                                agent_client_protocol_schema::v1::ToolCall::new(
-                                    "secret-tool-id",
-                                    "private-tool-sentinel",
-                                )
-                                .status(agent_client_protocol_schema::v1::ToolCallStatus::Pending),
-                            ),
-                        )))
-                        .unwrap();
-                    stream.recv().await.unwrap().unwrap();
-                    tokio::time::advance(Duration::from_secs(45)).await;
+                    for (id, kind) in [
+                        (
+                            "secret-tool-id",
+                            agent_client_protocol_schema::v1::ToolKind::Edit,
+                        ),
+                        (
+                            "secret-delegate-id",
+                            agent_client_protocol_schema::v1::ToolKind::Think,
+                        ),
+                    ] {
+                        fixture
+                            .agent
+                            .send(AgentInput::Update(SessionNotification::new(
+                                "default",
+                                SessionUpdate::ToolCall(
+                                    agent_client_protocol_schema::v1::ToolCall::new(
+                                        id,
+                                        "private-tool-sentinel",
+                                    )
+                                    .kind(kind)
+                                    .raw_input(json!({"command":"private-argument-sentinel"}))
+                                    .status(
+                                        agent_client_protocol_schema::v1::ToolCallStatus::Pending,
+                                    ),
+                                ),
+                            )))
+                            .unwrap();
+                        stream.recv().await.unwrap().unwrap();
+                    }
+                    // The pending edit holds the long window; the delegation is only counted.
+                    tokio::time::advance(Duration::from_secs(600)).await;
                     fixture.next_frame().await;
                     fixture.next_frame().await;
                     assert!(matches!(
@@ -1974,10 +1994,12 @@ fn inactivity_diagnostics_record_the_window_tools_and_cancellation_result() {
                 ("session_id".to_string(), json!("default")),
                 ("policy".to_string(), json!("Timeout")),
                 ("attempt".to_string(), json!(1)),
-                ("window_ms".to_string(), json!(45000.0)),
-                ("silent_elapsed_ms".to_string(), json!(45000.0)),
+                ("window_ms".to_string(), json!(600000.0)),
+                ("silent_elapsed_ms".to_string(), json!(600000.0)),
                 ("running_tools".to_string(), json!(0)),
-                ("pending_tools".to_string(), json!(1)),
+                ("pending_tools".to_string(), json!(2)),
+                ("timing".to_string(), json!("pending_tool")),
+                ("pending_tool_kinds".to_string(), json!("edit=1,think=1")),
                 ("method".to_string(), json!("retry_stalled_prompt")),
                 ("level".to_string(), json!("WARN")),
                 (

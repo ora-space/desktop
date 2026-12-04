@@ -65,6 +65,8 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         silent_elapsed_ms = snapshot.silent_elapsed.as_secs_f64() * 1000.0,
         running_tools = snapshot.running_tools,
         pending_tools = snapshot.pending_tools,
+        timing = snapshot.timing.label(),
+        pending_tool_kinds = %snapshot.pending_kinds,
         "prompt inactive; cancelling stalled attempt"
     );
     let client = channel.connection.client.clone();
