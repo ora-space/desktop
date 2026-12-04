@@ -182,6 +182,10 @@ where
             } else {
                 BTreeMap::new()
             };
+            // Always strip provider-supplied `ORA_PLUGIN_DATA_DIR` (case-insensitively) so
+            // disabled hosts (Node) and non-Agent launches never inherit it from the provider,
+            // and Desktop's host-owned canonical directory always wins when enabled.
+            environment.retain(|key, _| !key.eq_ignore_ascii_case(PLUGIN_DATA_DIR_ENV));
             if request.allow_childprocess
                 && request.agent_data_dir_access == AgentDataDirAccess::AllowWrite
             {
@@ -198,9 +202,6 @@ where
                         request.data_dir.display()
                     ))
                 })?;
-                // Host-owned data directory always overrides any provider-supplied entry,
-                // including differently cased keys on case-insensitive platforms such as Windows.
-                environment.retain(|key, _| !key.eq_ignore_ascii_case(PLUGIN_DATA_DIR_ENV));
                 environment.insert(PLUGIN_DATA_DIR_ENV.to_string(), data_dir);
             }
             let processes = request.allow_childprocess.then(|| {

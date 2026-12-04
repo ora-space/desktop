@@ -812,6 +812,7 @@ async fn launch_applies_permissions_cwd_and_environment_to_the_process_spec() {
         .arg("run")
         .arg("--no-prompt")
         .remove_env_prefix("ORA_SKILL_")
+        .remove_env("ORA_PLUGIN_DATA_DIR")
         .arg("--allow-read=/tmp/data")
         .arg(entrypoint.as_os_str())
         .cwd(package_root.path())

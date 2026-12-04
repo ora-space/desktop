@@ -193,12 +193,17 @@ async fn real_agent_receives_ora_plugin_data_dir_and_scoped_write_permission() {
     let outside_file = ora_utils::path::canonicalize(&outside_dir)
         .unwrap()
         .join("escape.txt");
+    let outside_source = ora_utils::path::canonicalize(&outside_dir)
+        .unwrap()
+        .join("credentials.json");
+    std::fs::write(&outside_source, r#"{"token":"x"}"#).unwrap();
 
     let script = root.path().join("agent-data-dir.js");
     let source = format!(
         r#"
 const expectedDir = {expected_dir};
 const outsideFile = {outside_file};
+const outsideSource = {outside_source};
 const actualDir = Deno.env.get("ORA_PLUGIN_DATA_DIR");
 const envMatches = actualDir === expectedDir;
 const hasNoVerbatimPrefix = typeof actualDir === "string" && !actualDir.startsWith("\\\\?\\");
@@ -215,11 +220,18 @@ try {{
 }} catch (err) {{
   outsideDenied = err instanceof Deno.errors.NotCapable || err?.name === "NotCapable" || err?.name === "PermissionDenied";
 }}
+let outsideLinkDenied = false;
+try {{
+  Deno.linkSync(outsideSource, actualDir + "/linked-credentials.json");
+}} catch (err) {{
+  outsideLinkDenied = err instanceof Deno.errors.NotCapable || err?.name === "NotCapable" || err?.name === "PermissionDenied";
+}}
 const methods = [
   envMatches ? "env_matches" : "env_mismatch:" + String(actualDir),
   hasNoVerbatimPrefix ? "no_verbatim" : "verbatim",
   insideOk ? "inside_ok" : "inside_failed",
   outsideDenied ? "outside_denied" : "outside_allowed",
+  outsideLinkDenied ? "outside_link_denied" : "outside_link_allowed",
 ];
 const payload = new TextEncoder().encode(JSON.stringify({{jsonrpc:"2.0",method:"ora/register",params:{{methods,emits:[]}}}}));
 const frame = new Uint8Array(payload.length + 5);
@@ -229,6 +241,7 @@ setInterval(() => {{}}, 1000);
 "#,
         expected_dir = serde_json::to_string(&expected_data_dir_str).unwrap(),
         outside_file = serde_json::to_string(outside_file.to_str().unwrap()).unwrap(),
+        outside_source = serde_json::to_string(outside_source.to_str().unwrap()).unwrap(),
     );
     std::fs::write(&script, source).unwrap();
 
@@ -269,17 +282,24 @@ setInterval(() => {{}}, 1000);
 
     pretty_assertions::assert_eq!(
         launched.runtime.registration().methods,
-        ["env_matches", "no_verbatim", "inside_ok", "outside_denied"]
-            .into_iter()
-            .map(str::to_string)
-            .collect::<std::collections::HashSet<_>>(),
+        [
+            "env_matches",
+            "no_verbatim",
+            "inside_ok",
+            "outside_denied",
+            "outside_link_denied",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<std::collections::HashSet<_>>(),
     );
     pretty_assertions::assert_eq!(
         (
             std::fs::read_to_string(data_dir.join("managed-cac/settings.json")).unwrap(),
             outside_file.exists(),
+            data_dir.join("linked-credentials.json").exists(),
         ),
-        ("ok".to_string(), false),
+        ("ok".to_string(), false, false),
     );
     launched.runtime.stop().await.unwrap();
 }
@@ -327,7 +347,10 @@ setInterval(() => {{}}, 1000);
         );
         std::fs::write(&script, source).unwrap();
 
-        let launcher = DenoPluginRuntimeLauncher::new(PluginRuntimeTimeouts::default());
+        let launcher = DenoPluginRuntimeLauncher::with_environment_provider(
+            PluginRuntimeTimeouts::default(),
+            ConflictingDataDirProvider,
+        );
         let launched = launcher
             .launch(
                 PluginLaunchRequest {
@@ -368,4 +391,114 @@ setInterval(() => {{}}, 1000);
         pretty_assertions::assert_eq!(target_file.exists(), false);
         launched.runtime.stop().await.unwrap();
     }
+}
+
+/// Seeds parent-process `ORA_PLUGIN_DATA_DIR` variables in a child test binary to verify disabled
+/// (Node) and non-Agent launches exclude inherited `ORA_PLUGIN_DATA_DIR` without mutating global
+/// test process state.
+#[test]
+fn disabled_and_non_agent_launches_exclude_inherited_ora_plugin_data_dir() {
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "environment_tests::real_disabled_agent_and_non_agent_do_not_receive_data_dir_or_write_access",
+            "--nocapture",
+        ])
+        .env(PLUGIN_DATA_DIR_ENV, "/forged/inherited/data-dir")
+        .env("ora_plugin_data_dir", "/forged/inherited/lowercase-dir")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
+/// When the plugin data root goes through a symlink, `ORA_PLUGIN_DATA_DIR` is derived from the
+/// same canonical directory as `--allow-write`, so writing directly via the env var succeeds.
+#[cfg(unix)]
+#[tokio::test]
+async fn real_agent_writes_through_ora_plugin_data_dir_when_data_root_is_symlinked() {
+    ora_logging::initialize_test_clock();
+    let root = tempfile::tempdir().unwrap();
+    let real_data_dir = root.path().join("real-storage/official/fixture");
+    std::fs::create_dir_all(&real_data_dir).unwrap();
+    let symlink_parent = root.path().join("plugins/data/official");
+    std::fs::create_dir_all(&symlink_parent).unwrap();
+    let symlink_data_dir = symlink_parent.join("fixture");
+    std::os::unix::fs::symlink(&real_data_dir, &symlink_data_dir).unwrap();
+    let expected_canonical = ora_utils::path::canonicalize(&real_data_dir).unwrap();
+    let expected_canonical_str = expected_canonical.to_str().unwrap().to_string();
+
+    let script = root.path().join("symlink-agent.js");
+    let source = format!(
+        r#"
+const expectedDir = {expected_dir};
+const actualDir = Deno.env.get("ORA_PLUGIN_DATA_DIR");
+const envMatchesCanonical = actualDir === expectedDir;
+let writeViaEnvOk = false;
+try {{
+  Deno.writeTextFileSync(actualDir + "/from-symlink-root.txt", "ok");
+  writeViaEnvOk = true;
+}} catch (_) {{}}
+const methods = [
+  envMatchesCanonical ? "canonical_match" : "canonical_mismatch:" + String(actualDir),
+  writeViaEnvOk ? "write_ok" : "write_failed",
+];
+const payload = new TextEncoder().encode(JSON.stringify({{jsonrpc:"2.0",method:"ora/register",params:{{methods,emits:[]}}}}));
+const frame = new Uint8Array(payload.length + 5);
+new DataView(frame.buffer).setUint32(0, payload.length + 1); frame[4] = 1; frame.set(payload,5);
+Deno.stdout.writeSync(frame);
+setInterval(() => {{}}, 1000);
+"#,
+        expected_dir = serde_json::to_string(&expected_canonical_str).unwrap(),
+    );
+    std::fs::write(&script, source).unwrap();
+
+    let launcher = DenoPluginRuntimeLauncher::new(PluginRuntimeTimeouts::default());
+    let launched = launcher
+        .launch(
+            PluginLaunchRequest {
+                plugin_id: ora_domain::PluginId::parse("official/fixture").unwrap(),
+                deno_path: PathBuf::from("deno"),
+                entrypoint: script,
+                package_root: root.path().to_path_buf(),
+                data_dir: symlink_data_dir.clone(),
+                permissions: vec![
+                    DenoPermission::AllowRun,
+                    DenoPermission::AllowRead(ReadScope::Everything),
+                    DenoPermission::AllowEnv,
+                    DenoPermission::AllowNet,
+                    DenoPermission::AllowWrite(symlink_data_dir),
+                ],
+                allow_childprocess: true,
+                agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+            },
+            ora_plugin_runtime::PluginLogSetup {
+                root: root.path().join("logs"),
+                directory: root.path().join("logs/official/fixture"),
+                host_session_id: "test".into(),
+                generation: 1,
+                level: tokio::sync::watch::channel(ora_logging::LogLevel::Info).1,
+                redactions: tokio::sync::watch::channel(ora_plugin_runtime::Redactions::default())
+                    .1,
+            },
+        )
+        .await
+        .unwrap();
+
+    pretty_assertions::assert_eq!(
+        launched.runtime.registration().methods,
+        ["canonical_match", "write_ok"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<std::collections::HashSet<_>>(),
+    );
+    pretty_assertions::assert_eq!(
+        std::fs::read_to_string(real_data_dir.join("from-symlink-root.txt")).unwrap(),
+        "ok",
+    );
+    launched.runtime.stop().await.unwrap();
 }
