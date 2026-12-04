@@ -11,6 +11,7 @@ use super::connection::AgentAcpClient;
 use super::prompt_liveness::PromptLiveness;
 use super::prompt_retry::wait_stop::WaitStop;
 use super::routing::{SessionChannel, SessionControl, SessionEvent};
+use super::support::runtime_unavailable;
 use crate::AgentRuntimeHost;
 use crate::RuntimeError;
 use crate::actor::actor_prompt::produced_output;
@@ -36,8 +37,9 @@ pub(super) enum ResendSettle {
     /// The session's event queue overflowed: frames that would have blocked the re-send may be
     /// lost, so nothing can be concluded and the turn fails as Ora's overflow.
     Overflowed,
-    /// The Agent's connection or route went away during the wait.
-    Lost,
+    /// The Agent's connection or route went away during the wait; carries the error the main
+    /// loop reports for the same loss.
+    Lost(RuntimeError),
 }
 
 /// Counts of the frames received while waiting, by type only, rendered as `tool_call=1` in logs.
@@ -124,7 +126,8 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
             control = channel.controls.recv() => {
                 return match control {
                     Some(SessionControl::QueueOverflow) => ResendSettle::Overflowed,
-                    Some(SessionControl::ConnectionLost(_)) | None => ResendSettle::Lost,
+                    Some(SessionControl::ConnectionLost(error)) => ResendSettle::Lost(error),
+                    None => ResendSettle::Lost(runtime_unavailable()),
                 };
             }
             event = channel.events.recv() => event,
@@ -171,7 +174,7 @@ pub(super) async fn await_resend_settle<H: AgentRuntimeHost>(
                     }));
                 }
             }
-            None => return ResendSettle::Lost,
+            None => return ResendSettle::Lost(runtime_unavailable()),
         }
     }
 }

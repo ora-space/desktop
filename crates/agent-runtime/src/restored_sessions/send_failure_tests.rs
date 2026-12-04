@@ -216,6 +216,13 @@ fn a_plugin_shutdown_before_the_resend_fails_as_agent_unavailable_without_a_retr
                 Ok(_) => {}
             }
         };
+        // The chat is told the Agent is unavailable, not that a retry schedule ran out.
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::AgentRuntimeUnavailable(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
         assert_eq!(error.turn_failure(), Some(&unavailable()));
         assert_eq!(turn_records(&fixture), vec![failed(unavailable())]);
         fixture.shutdown().await;

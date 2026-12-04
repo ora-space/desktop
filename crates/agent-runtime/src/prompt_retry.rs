@@ -210,14 +210,14 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
                 };
             }
             ResendSettle::Overflowed => return StalledPrompt::Overflowed,
-            // As when the route closes before the Agent answers the cancel: the Agent is gone, the
-            // turn fails as `agent_unavailable`, and nothing is re-sent or recorded as a retry.
-            ResendSettle::Lost => {
+            // As when the route is lost while streaming: the Agent is gone, the turn fails as
+            // `agent_unavailable` on the record and the error alike, and nothing is re-sent or
+            // recorded as a retry.
+            ResendSettle::Lost(error) => {
                 drain_queued_prompt_events(actor, channel, &client, events, saw_output, followers)
                     .await;
                 return StalledPrompt::Failed(
-                    agent_timed_out("agent prompt made no progress")
-                        .with_turn_failure(crate::turn_failure::agent_unavailable_failure()),
+                    error.with_turn_failure(crate::turn_failure::agent_unavailable_failure()),
                 );
             }
             ResendSettle::StillRunning { frames } => {
@@ -258,13 +258,16 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
                 .await;
         }
         // A closed channel while waiting is a lost Agent, not a stalled one (D2/D5), so it is
-        // `agent_unavailable`. Otherwise the watchdog gave up on a stalled turn: `no_progress`.
+        // `agent_unavailable` on the record and the error alike, as when the route is lost while
+        // streaming or in the resend wait. Otherwise the watchdog gave up on a stalled turn:
+        // `no_progress`.
         let failure = if matches!(settled, Ok(None)) {
-            crate::turn_failure::agent_unavailable_failure()
+            super::support::runtime_unavailable()
+                .with_turn_failure(crate::turn_failure::agent_unavailable_failure())
         } else {
-            no_progress_from_settled(snapshot.attempt, &settled)
+            agent_timed_out("agent prompt made no progress")
+                .with_turn_failure(no_progress_from_settled(snapshot.attempt, &settled))
         };
-        let failure = agent_timed_out("agent prompt made no progress").with_turn_failure(failure);
         return StalledPrompt::Failed(if answered {
             failure.answered()
         } else {
