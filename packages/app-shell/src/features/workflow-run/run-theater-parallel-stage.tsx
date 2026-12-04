@@ -26,6 +26,20 @@ const CLICK_SLOP_PX = 8;
 const SLIDE_MS = 480;
 const SNAP_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 
+function isInsideSelectableText(target: EventTarget): boolean {
+  return (
+    target instanceof Element && target.closest("[data-selectable]") !== null
+  );
+}
+
+/** Text selection and controls win over drag-to-switch; capture would steal both. */
+function ownsPointerGesture(target: EventTarget): boolean {
+  return (
+    isInsideSelectableText(target) ||
+    (target instanceof Element && target.closest("button") !== null)
+  );
+}
+
 interface ParallelAct {
   nodeId: string;
   data: WorkflowNodeData;
@@ -168,7 +182,12 @@ export function RunTheaterParallelStage({
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
-    if (event.button !== 0 || acts.length <= 1 || slideIndex !== null) {
+    if (
+      event.button !== 0 ||
+      acts.length <= 1 ||
+      slideIndex !== null ||
+      ownsPointerGesture(event.target)
+    ) {
       return;
     }
     pointerIdRef.current = event.pointerId;
@@ -234,6 +253,10 @@ export function RunTheaterParallelStage({
   }
 
   function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    // Arrows inside run text move or extend its selection, not the carousel.
+    if (isInsideSelectableText(event.target)) {
+      return;
+    }
     if (event.key === "ArrowLeft" && canGoPrev) {
       event.preventDefault();
       slideTo(committedIndex - 1);
@@ -343,6 +366,9 @@ export function RunTheaterParallelStage({
                   key={act.nodeId}
                   className="w-full shrink-0 px-2"
                   aria-hidden={act.nodeId !== primaryId}
+                  // Peers stay mounted for the slide; inert keeps Tab and copy actions
+                  // on the act the reader can see.
+                  inert={act.nodeId !== primaryId}
                 >
                   <div
                     className="origin-center will-change-transform"

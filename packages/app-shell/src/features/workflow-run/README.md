@@ -40,8 +40,11 @@ Keep these stacks separate — shared chrome only where noted.
     (settings-parity) opens as a right **overlay** from the stage card click
     (or a new outcome) so the centered act card does not shift. Configuration
     fields are always **read-only** (settings-parity, including Agent model /
-    role / enabled skills / prompt). Role/skills with catalog descriptions and
-    long instruction/prompt text open a brief preview popover. The rail stays
+    role / enabled skills / prompt). Role/skills with catalog descriptions open
+    a brief preview popover. Instructions, prompts, outputs and errors stay in
+    place (`run-text`): they scroll, can be selected and copied, and show a
+    copy action on hover or focus. In the parallel carousel, pressing on
+    selectable text selects it instead of starting a drag. The rail stays
     resizable/collapsible — drag the handle to resize, drag narrow or use the
     close control to dismiss. Switching acts updates the open panel.
     The focused stage card owns a **session dock**. Without HITL it sits

@@ -8,6 +8,7 @@ import {
   conditionBranchesSummary,
   createWorkflowSummaryLabels,
 } from "../workflow-node-chrome";
+import { RunSelectableText } from "./run-text";
 
 /** Conditions route execution; their scheduler decisions are not Agent output or instructions. */
 export function RunConditionStage({
@@ -47,16 +48,20 @@ export function RunConditionStage({
                   </span>
                 )}
               </span>
-              <p className="mt-1 whitespace-pre-wrap break-words text-foreground/90">
+              <RunSelectableText className="mt-1 whitespace-pre-wrap break-words text-foreground/90">
                 {conditionBranchesSummary(
                   { ...data, cases: [branch], conditionCases: [branch] },
                   labels,
                   locale,
                 )}
-              </p>
+              </RunSelectableText>
             </li>
           ))}
-          {cases.length === 0 && <li>{data.condition ?? "—"}</li>}
+          {cases.length === 0 && (
+            <li>
+              <RunSelectableText>{data.condition ?? "—"}</RunSelectableText>
+            </li>
+          )}
           <li
             className={
               selected === "else"
@@ -98,7 +103,9 @@ export function RunConditionStage({
               )}
         </p>
         {state.errorMessage && (
-          <p className="mt-2 text-sm text-destructive">{state.errorMessage}</p>
+          <RunSelectableText className="mt-2 text-sm text-destructive">
+            {state.errorMessage}
+          </RunSelectableText>
         )}
       </section>
     </div>

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Badge, Button, cn } from "@ora/ui";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { formatRunClock } from "../../lib/format";
+import { RunTextBlock } from "./run-text";
 import type { WorkflowArtifact } from "@ora/workflow-runtime";
 
 interface RunActArtifactsProps {
@@ -128,12 +129,12 @@ function ActArtifactItem({
         </span>
       </Button>
       {open && (
-        <pre
-          data-selectable
-          className="max-h-48 overflow-auto border-t border-border/50 px-3 py-2.5 font-sans text-[11px] leading-5 whitespace-pre-wrap text-foreground/90"
-        >
-          {artifact.body}
-        </pre>
+        <RunTextBlock
+          label={artifact.title}
+          showLabel={false}
+          text={artifact.body}
+          className="max-h-48 border-t border-border/50 px-3 py-2.5 text-[11px] leading-5 text-foreground/90"
+        />
       )}
     </div>
   );

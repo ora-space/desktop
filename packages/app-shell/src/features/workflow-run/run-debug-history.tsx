@@ -58,7 +58,9 @@ export function DebugImpact({ preview: p }: { preview: WorkflowDebugPreview }) {
       {p.memberConfigurations && (
         <details>
           <summary>{t("workflowRun.debug.members")}</summary>
-          <pre>{JSON.stringify(p.memberConfigurations, null, 2)}</pre>
+          <pre data-selectable>
+            {JSON.stringify(p.memberConfigurations, null, 2)}
+          </pre>
         </details>
       )}
       <p>{t("workflowRun.debug.files")}</p>
@@ -89,7 +91,7 @@ function History({
                 </summary>
                 <DebugOperation operation={e.operation} />
                 <DebugImpact preview={e.preview} />
-                <pre>{JSON.stringify(e.patch, null, 2)}</pre>
+                <pre data-selectable>{JSON.stringify(e.patch, null, 2)}</pre>
                 {e.preview.target.nodeRunId && (
                   <RunDebugAttempt
                     runId={runId}

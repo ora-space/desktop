@@ -587,9 +587,9 @@ describe("RunActInspector earlier failed attempts", () => {
 
     const injected = screen.getByText("本次尝试注入的上次失败信息");
     expect(injected.tagName).toBe("SUMMARY");
-    expect(injected.parentElement?.querySelector("pre")?.textContent).toBe(
-      "## 上一次尝试（第 2 次）失败信息\n类型：结构化输出不合格",
-    );
+    expect(
+      screen.getByLabelText("本次尝试注入的上次失败信息").textContent,
+    ).toBe("## 上一次尝试（第 2 次）失败信息\n类型：结构化输出不合格");
 
     const section = document.querySelector<HTMLElement>(
       '[data-slot="failed-attempts"]',

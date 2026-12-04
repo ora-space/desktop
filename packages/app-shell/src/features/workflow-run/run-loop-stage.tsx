@@ -6,6 +6,7 @@ import type {
 } from "@ora/workflow-runtime";
 import { RunStatusBadge } from "./run-status-mark";
 import { formatWorkflowNodeOutput } from "./format-node-output";
+import { RunSelectableText, RunTextBlock } from "./run-text";
 import { loopRoundOutcome } from "./loop-round-state";
 import { projectRunPathStructure } from "./run-path-structure";
 
@@ -79,13 +80,18 @@ export function RunLoopStage({
         <>
           <p className="mb-3 text-sm text-muted-foreground">{t(reason)}</p>
           {parent?.errorMessage && (
-            <p className="text-sm text-destructive">{parent.errorMessage}</p>
+            <RunSelectableText className="text-sm text-destructive">
+              {parent.errorMessage}
+            </RunSelectableText>
           )}
           {parent?.status === "succeeded" &&
             parent.output?.summary !== undefined && (
-              <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/30 p-3 text-xs">
-                {formatWorkflowNodeOutput(parent.output.summary)}
-              </pre>
+              <RunTextBlock
+                label={t("workflowRun.inspector.output")}
+                showLabel={false}
+                text={formatWorkflowNodeOutput(parent.output.summary)}
+                className="max-h-96 rounded-lg bg-muted/30 p-3 font-mono text-xs"
+              />
             )}
         </>
       ) : round === undefined ? (
@@ -121,14 +127,17 @@ export function RunLoopStage({
                   </button>
                   {state?.status === "succeeded" &&
                     state.output?.summary !== undefined && (
-                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/30 p-3 text-xs">
-                        {formatWorkflowNodeOutput(state.output.summary)}
-                      </pre>
+                      <RunTextBlock
+                        label={`${node.data.title} · ${t("workflowRun.inspector.output")}`}
+                        showLabel={false}
+                        text={formatWorkflowNodeOutput(state.output.summary)}
+                        className="mt-2 max-h-48 rounded-lg bg-muted/30 p-3 font-mono text-xs"
+                      />
                     )}
                   {state?.errorMessage && (
-                    <p className="mt-2 text-sm text-destructive">
+                    <RunSelectableText className="mt-2 text-sm text-destructive">
                       {state.errorMessage}
-                    </p>
+                    </RunSelectableText>
                   )}
                   {node.data.kind === "agent" &&
                     state?.status === "running" && (

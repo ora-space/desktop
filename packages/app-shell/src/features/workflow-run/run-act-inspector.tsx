@@ -27,11 +27,10 @@ import type {
   PendingWorkflowDebugTarget,
 } from "@ora/contracts";
 import { RunActFileChanges } from "./run-act-file-changes";
-import { RunBriefPopover } from "./run-brief-popover";
 import { RunLoopRoundHistory } from "./run-loop-round-history";
 import { RunRetryWaitLabel } from "./run-retry-wait-label";
 import { RunStatusBadge } from "./run-status-mark";
-import { shouldPreviewBrief } from "./should-preview-brief";
+import { RunSelectableText, RunTextBlock } from "./run-text";
 import { useDiagnoseWorkflowNodeFailure } from "../../state/data/workflow-runs";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
@@ -732,7 +731,7 @@ function RunActInspectorPanel({
                 className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] leading-5 text-destructive"
               >
                 {state.errorDetail != null && (
-                  <div className="mb-2 space-y-1">
+                  <RunSelectableText className="mb-2 space-y-1">
                     <p className="font-medium">
                       {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind)
                         ? t(`workflowRun.errorKind.${state.errorDetail.kind}`)
@@ -770,9 +769,14 @@ function RunActInspectorPanel({
                       !injectionSwitchedOff && (
                         <p>{t("workflowRun.errorNotResumableHint")}</p>
                       )}
-                  </div>
+                  </RunSelectableText>
                 )}
-                <p>{state.errorMessage}</p>
+                <RunTextBlock
+                  label={t("workflowRun.text.error")}
+                  showLabel={false}
+                  text={state.errorMessage}
+                  className="max-h-80"
+                />
               </div>
             )}
           {state.status === "failed" && startedAutoRetries > 0 && (
@@ -797,9 +801,12 @@ function RunActInspectorPanel({
             state.injectedFailureContext !== "" && (
               <details>
                 <summary>{t("workflowRun.injectedFailure.title")}</summary>
-                <pre className="whitespace-pre-wrap text-[11px] leading-5">
-                  {state.injectedFailureContext}
-                </pre>
+                <RunTextBlock
+                  label={t("workflowRun.injectedFailure.title")}
+                  showLabel={false}
+                  text={state.injectedFailureContext}
+                  className="max-h-80 font-mono text-[11px] leading-5"
+                />
               </details>
             )}
           {state.status === "failed" &&
@@ -813,9 +820,14 @@ function RunActInspectorPanel({
                       model: state.aiDiagnosis.model,
                     })}
                   </h5>
-                  <p className="mt-1 whitespace-pre-wrap text-[11px] leading-5">
-                    {state.aiDiagnosis.text}
-                  </p>
+                  <RunTextBlock
+                    label={t("workflowRun.aiDiagnosis.title", {
+                      model: state.aiDiagnosis.model,
+                    })}
+                    showLabel={false}
+                    text={state.aiDiagnosis.text}
+                    className="mt-1 max-h-80 text-[11px] leading-5"
+                  />
                   <p className="mt-2 text-[10px] text-muted-foreground">
                     {t("workflowRun.aiDiagnosis.disclaimer")}
                   </p>
@@ -864,12 +876,12 @@ function RunActInspectorPanel({
 
         <InspectorSection title={t("workflowRun.artifacts.title")}>
           {completedAgentOutput !== undefined && (
-            <pre
-              data-selectable
-              className="mb-3 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/60 bg-muted/20 p-3 text-xs leading-5"
-            >
-              {formatWorkflowNodeOutput(completedAgentOutput)}
-            </pre>
+            <RunTextBlock
+              label={t("workflowRun.inspector.output")}
+              showLabel={false}
+              text={formatWorkflowNodeOutput(completedAgentOutput)}
+              className="mb-3 max-h-80 rounded-lg border border-border/60 bg-muted/20 p-3 font-mono text-xs leading-5"
+            />
           )}
           {fileChanges.length > 0 && <RunActFileChanges files={fileChanges} />}
           {artifacts.length > 0 && (
@@ -992,41 +1004,27 @@ function ReadOnlyField({
   mono?: boolean;
   multiline?: boolean;
 }) {
-  const { t } = useTranslation();
-  const trimmed = value.trim();
-  const previewable = multiline && shouldPreviewBrief(trimmed);
+  const fieldClass = cn(
+    "rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground/90",
+    mono && "font-mono text-[11px]",
+  );
+
+  if (multiline) {
+    return (
+      <RunTextBlock
+        label={label}
+        text={value}
+        className={cn(fieldClass, "max-h-64 leading-5")}
+      />
+    );
+  }
 
   return (
     <div className="space-y-1">
       <p className="text-[11px] text-muted-foreground">{label}</p>
-      {previewable ? (
-        <RunBriefPopover
-          title={label}
-          body={trimmed}
-          openLabel={t("workflowRun.inspector.textOpen", { field: label })}
-        >
-          <span
-            className={cn(
-              "line-clamp-4 whitespace-pre-wrap text-xs leading-5",
-              mono && "font-mono text-[11px]",
-            )}
-          >
-            {trimmed}
-          </span>
-        </RunBriefPopover>
-      ) : (
-        <div
-          data-selectable
-          className={cn(
-            "rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground/90",
-            mono && "font-mono text-[11px]",
-            multiline &&
-              "max-h-40 overflow-y-auto whitespace-pre-wrap leading-5",
-          )}
-        >
-          {trimmed === "" ? "—" : trimmed}
-        </div>
-      )}
+      <RunSelectableText className={cn(fieldClass, "break-words")}>
+        {value.trim() === "" ? "—" : value}
+      </RunSelectableText>
     </div>
   );
 }

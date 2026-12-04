@@ -9,6 +9,7 @@ import {
   IconLoader2,
 } from "@tabler/icons-react";
 import { formatRunClock } from "../../lib/format";
+import { RunSelectableText } from "./run-text";
 import type {
   HitlField,
   HitlGateKind,
@@ -463,14 +464,14 @@ export function RunHitlComposer({
                 {t("workflowRun.hitl.modelQuestion")}
               </p>
             )}
-            <p
+            <RunSelectableText
               className={cn(
                 "whitespace-pre-wrap text-sm leading-6 text-foreground/90",
                 gateKind === "clarify" && "mt-1",
               )}
             >
               {schemaPrompt}
-            </p>
+            </RunSelectableText>
           </div>
         )}
 

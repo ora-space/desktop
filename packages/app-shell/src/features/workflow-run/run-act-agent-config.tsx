@@ -20,7 +20,10 @@ import {
   resolveAgentRetryDisplay,
 } from "./agent-config-display";
 import { RunBriefPopover } from "./run-brief-popover";
-import { shouldPreviewBrief } from "./should-preview-brief";
+import { RunSelectableText, RunTextBlock } from "./run-text";
+
+const STATIC_FIELD_CLASS =
+  "rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground/90";
 
 interface RunActAgentConfigProps {
   config: WorkflowAgentConfig;
@@ -30,7 +33,7 @@ interface RunActAgentConfigProps {
  * Read-only Agent contract for the run inspector — settings field parity without
  * editable controls. Role, enabled skills, and enabled MCP bindings each open a
  * brief popover (catalog label/description, or a quiet “no description” tip when
- * empty). Long prompt text also opens a preview when it would otherwise truncate.
+ * empty). The prompt is shown in full, selectable and copyable.
  * Retry always shows the policy the engine applies, including the implicit default.
  */
 export function RunActAgentConfig({
@@ -64,7 +67,7 @@ export function RunActAgentConfig({
     ? agentCatalog.find((agent) => agent.agentRef === config.executor.agentCli)
         ?.logo
     : undefined;
-  const prompt = (config.prompt ?? "").trim();
+  const prompt = config.prompt ?? "";
   const retry = resolveAgentRetryDisplay(config);
   const retryText =
     retry.kind === "interactive"
@@ -104,26 +107,11 @@ export function RunActAgentConfig({
         </div>
       </div>
 
-      <div className="space-y-1">
-        <p className="text-[11px] text-muted-foreground">
-          {t("settings.workflow.field.prompt")}
-        </p>
-        {shouldPreviewBrief(prompt) ? (
-          <RunBriefPopover
-            title={t("settings.workflow.field.prompt")}
-            body={prompt}
-            openLabel={t("workflowRun.inspector.textOpen", {
-              field: t("settings.workflow.field.prompt"),
-            })}
-          >
-            <span className="line-clamp-4 whitespace-pre-wrap text-xs leading-5">
-              {prompt}
-            </span>
-          </RunBriefPopover>
-        ) : (
-          <StaticValue value={prompt} multiline />
-        )}
-      </div>
+      <RunTextBlock
+        label={t("settings.workflow.field.prompt")}
+        text={prompt}
+        className={cn(STATIC_FIELD_CLASS, "max-h-64 leading-5")}
+      />
 
       <div className="space-y-1">
         <p className="text-[11px] text-muted-foreground">
@@ -250,22 +238,10 @@ export function RunActAgentConfig({
 }
 
 /** Quiet static field chrome when there is no brief to preview. */
-function StaticValue({
-  value,
-  multiline = false,
-}: {
-  value: string;
-  multiline?: boolean;
-}) {
+function StaticValue({ value }: { value: string }) {
   return (
-    <div
-      data-selectable
-      className={cn(
-        "rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground/90",
-        multiline && "max-h-40 overflow-y-auto whitespace-pre-wrap leading-5",
-      )}
-    >
+    <RunSelectableText className={STATIC_FIELD_CLASS}>
       {value === "" ? "—" : value}
-    </div>
+    </RunSelectableText>
   );
 }
