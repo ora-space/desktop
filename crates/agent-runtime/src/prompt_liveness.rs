@@ -300,6 +300,11 @@ impl PromptLiveness {
         }
     }
 
+    /// Reports whether the schedule still has a window for another re-send.
+    pub(super) fn has_next_attempt(&self) -> bool {
+        self.attempt + 1 < self.windows.len()
+    }
+
     /// Moves to the next window after the current one expired, or reports the schedule
     /// is exhausted so the caller fails the prompt instead of re-sending it.
     ///
@@ -324,6 +329,39 @@ impl PromptLiveness {
         Some(PromptRetry {
             retry: u32::try_from(self.attempt).unwrap_or(u32::MAX),
             max_retries: u32::try_from(max_retries).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Starts the re-sent attempt's window when its `session/prompt` is actually written, so the
+    /// wait for the cancelled attempt to settle never eats into it (D3).
+    pub(super) fn restart_window(&mut self) {
+        self.reset_at(Instant::now());
+    }
+
+    /// Reports whether a frame received after the Agent answered `Cancelled` still belongs to the
+    /// cancelled attempt, which proves the Agent has not stopped it (D3).
+    ///
+    /// Ownership follows the same source rule as [`Self::observe_at`]: parent frames always
+    /// belong; a child frame belongs only while its outer delegation is still open in this
+    /// attempt, using the delegation a metadata-less delta inherited from the tool's first
+    /// sourced frame. A child frame whose delegation already returned, or that names none, is
+    /// background output unrelated to the attempt (20261118 D6.2), as are session notifications.
+    pub(super) fn belongs_to_attempt(&self, update: &SessionUpdate) -> bool {
+        let Some((meta, tool)) = turn_frame(update) else {
+            return false;
+        };
+        let delegate = match (Projection::of(meta), tool) {
+            (Projection::Projected, tool) => ora_history::subagent_delegation_tool_call_id(meta)
+                .map(ToolCallId::new)
+                .or_else(|| tool.and_then(|id| self.projected_tools.get(id).cloned().flatten())),
+            (Projection::Inherited, Some(id)) => match self.projected_tools.get(id) {
+                Some(known) => known.clone(),
+                None => return true,
+            },
+            (Projection::Inherited | Projection::Parent, _) => return true,
+        };
+        delegate.is_some_and(|delegate| {
+            self.pending_tools.contains(&delegate) || self.running_tools.contains(&delegate)
         })
     }
 
@@ -1397,5 +1435,93 @@ mod tests {
             Some(child_at + Duration::from_secs(45))
         );
         assert_eq!(liveness.snapshot().pending_kinds, kinds(&[("think", 1)]));
+    }
+
+    /// Builds a child tool delta that omits every source namespace.
+    fn sourceless_child_delta() -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "subagent:6:task-1:call-2",
+            ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+        ))
+    }
+
+    /// D3 ownership: parent frames always belong to the cancelled attempt; child frames only
+    /// while their outer delegation is still open; session notifications never do.
+    #[test]
+    fn frames_after_a_cancel_are_attributed_by_the_source_rule() {
+        let base = Instant::now();
+        let mut liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, base);
+        liveness.observe_at(&parent_delegate(ToolCallStatus::Pending), base);
+        liveness.observe_at(&subagent_tool_call("call-1"), base);
+        let plan = SessionUpdate::Plan(Plan::new(Vec::new()));
+        let cleared: SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate":"tool_call_update",
+            "toolCallId":"subagent:6:task-1:call-2",
+            "_meta":{"opencode/child-session":null},
+        }))
+        .unwrap();
+        let open_cases: Vec<(&str, SessionUpdate, bool)> = vec![
+            ("parent thought", thought(), true),
+            ("parent plan", plan.clone(), true),
+            (
+                "parent tool",
+                tool_status("call-1", ToolCallStatus::Pending),
+                true,
+            ),
+            (
+                "child of an open delegation",
+                subagent_chunk(Some("call-1")),
+                true,
+            ),
+            (
+                "sourceless delta of a known child",
+                sourceless_child_delta(),
+                true,
+            ),
+            ("child naming no delegation", subagent_chunk(None), false),
+            (
+                "child of an unknown delegation",
+                subagent_chunk(Some("call-9")),
+                false,
+            ),
+            (
+                "session notification",
+                SessionUpdate::UsageUpdate(UsageUpdate::new(1, 100)),
+                false,
+            ),
+            ("cleared source returns to the parent", cleared, true),
+        ];
+        let actual: Vec<_> = open_cases
+            .iter()
+            .map(|(name, update, _)| (*name, liveness.belongs_to_attempt(update)))
+            .collect();
+        let expected: Vec<_> = open_cases
+            .iter()
+            .map(|(name, _, belongs)| (*name, *belongs))
+            .collect();
+        assert_eq!(actual, expected);
+
+        // Once the delegation returned, its later child frames are background output (D6.2),
+        // including the sourceless delta that inherits that delegation.
+        liveness.observe_at(
+            &tool_status("call-1", ToolCallStatus::Completed),
+            base + Duration::from_secs(1),
+        );
+        assert_eq!(
+            (
+                liveness.belongs_to_attempt(&subagent_chunk(Some("call-1"))),
+                liveness.belongs_to_attempt(&sourceless_child_delta()),
+                liveness.belongs_to_attempt(&thought()),
+            ),
+            (false, false, true)
+        );
+    }
+
+    /// A delta for a tool that never carried a source is the parent's, not "missing an outer
+    /// id", so it blocks a re-send.
+    #[test]
+    fn a_sourceless_delta_of_a_never_sourced_tool_belongs_to_the_parent() {
+        let liveness = PromptLiveness::new_at(&WIDENING_WINDOWS, Instant::now());
+        assert!(liveness.belongs_to_attempt(&sourceless_child_delta()));
     }
 }

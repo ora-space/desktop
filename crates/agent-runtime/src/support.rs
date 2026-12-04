@@ -221,6 +221,19 @@ pub(super) fn agent_timed_out(context: impl Into<String>) -> RuntimeError {
     )
 }
 
+/// Builds the error for a stalled turn the watchdog did not re-send because the Agent kept working
+/// on the attempt it had confirmed cancelled (pending-tool-liveness D3).
+///
+/// It shares `agent_timed_out`'s classification, but users must hear something different: nothing
+/// was re-sent and the Agent may still be changing files, so it has its own public code.
+pub(super) fn agent_not_stopped(context: impl Into<String>) -> RuntimeError {
+    RuntimeError::new(
+        ErrorClassification::Unprocessable,
+        PublicError::AgentNotStopped(EmptyErrorParams {}),
+        context,
+    )
+}
+
 /// Builds the error reported when an agent could not enumerate the models it offers.
 ///
 /// Model discovery runs against the agent's own process, so a failure is that agent's condition

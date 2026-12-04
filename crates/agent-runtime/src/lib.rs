@@ -33,6 +33,7 @@ mod prompt_retry;
 mod prompt_wait;
 mod record;
 mod replay;
+mod resend_settle;
 mod restart_circuit;
 mod routing;
 mod scheduling;

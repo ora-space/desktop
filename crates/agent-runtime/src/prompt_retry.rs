@@ -1,10 +1,11 @@
 use super::RuntimeActor;
-use super::agent_timed_out;
 use super::events::{drain_queued_prompt_events, settle_cancelled_prompt};
-use super::limits::CANCELLATION_GRACE;
+use super::limits::{CANCELLATION_GRACE, RESEND_SETTLE_WAIT};
 use super::prompt_liveness::PromptLiveness;
+use super::resend_settle::{ResendSettle, await_resend_settle};
 use super::routing::SessionChannel;
 use super::support::map_prompt_error;
+use super::{agent_not_stopped, agent_timed_out};
 use crate::AgentRuntimeHost;
 use crate::RuntimeError;
 use agent_client_protocol_schema::v1::AGENT_METHOD_NAMES;
@@ -76,8 +77,17 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     let turn_cancel = Arc::clone(&actor.turn_cancel);
     let watchdog_deadline = Instant::now() + CANCELLATION_GRACE;
     let settled = {
+        // The resend wait below judges later frames against this attempt's tools, so what it
+        // reports while settling (a delegation failing, say) must reach the observation too.
         let settle = settle_cancelled_prompt(
-            actor, channel, &client, pending, events, saw_output, followers,
+            actor,
+            channel,
+            &client,
+            pending,
+            events,
+            saw_output,
+            followers,
+            |update| liveness.observe_at(update, Instant::now()),
         );
         tokio::pin!(settle);
         loop {
@@ -126,12 +136,64 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
     // agent finished the turn at the boundary, and a late or missing fence means it
     // is wedged; neither is a stall worth re-sending into, so both fail the prompt
     // exactly as an unretried timeout did.
-    let retry = match settled {
+    let confirmed = matches!(
+        settled,
         Ok(Some(Ok(PromptResponse {
             stop_reason: StopReason::Cancelled,
             ..
-        }))) => liveness.next_attempt(),
-        Ok(Some(Ok(_) | Err(_))) | Ok(None) | Err(_) => None,
+        })))
+    );
+    // A confirmed cancel is re-sent only after the Agent stays quiet about the cancelled attempt
+    // for a short while (D3). The wait runs before `next_attempt`, which would drop the tool
+    // observations it needs to tell that attempt's frames from unrelated background output.
+    if confirmed && liveness.has_next_attempt() {
+        match await_resend_settle(
+            actor,
+            channel,
+            &client,
+            events,
+            liveness,
+            saw_output,
+            followers,
+            RESEND_SETTLE_WAIT,
+        )
+        .await
+        {
+            ResendSettle::Quiet => {}
+            // The user's stop wins, exactly as at the last check before the write below.
+            ResendSettle::TurnCancelled => {
+                return StalledPrompt::Cancelled {
+                    reusable: true,
+                    session_invalid: false,
+                };
+            }
+            ResendSettle::StillRunning { frames } => {
+                ora_warn!(
+                    session_id = %actor.session.id,
+                    policy = ?PromptInactivityPolicy::Timeout,
+                    attempt = snapshot.attempt,
+                    frames = frames.total(),
+                    frame_types = %frames,
+                    "agent kept working after confirming the cancel; not re-sending"
+                );
+                drain_queued_prompt_events(actor, channel, &client, events, saw_output, followers)
+                    .await;
+                // The turn fails rather than re-sending into an Agent still running the same
+                // task. The caller isolates the channel, so the next send re-attaches through
+                // `session/load` or a handoff instead of continuing where late frames may land.
+                let attempts = u32::try_from(snapshot.attempt).unwrap_or(u32::MAX);
+                return StalledPrompt::Failed(
+                    agent_not_stopped("agent kept working after confirming the cancel")
+                        .with_turn_failure(crate::turn_failure::agent_not_stopped_failure(attempts))
+                        .answered(),
+                );
+            }
+        }
+    }
+    let retry = if confirmed {
+        liveness.next_attempt()
+    } else {
+        None
     };
     let Some(retry) = retry else {
         let answered = matches!(
@@ -206,7 +268,11 @@ pub(super) async fn retry_stalled_prompt<H: AgentRuntimeHost>(
         )
         .await
     {
-        Ok(pending) => StalledPrompt::Resent(pending),
+        Ok(pending) => {
+            // The next window starts at the write, so the settle wait never shortens it (D3).
+            liveness.restart_window();
+            StalledPrompt::Resent(pending)
+        }
         // A transport failure on the resend is the Agent's absence, as on the first send (D2/D7).
         Err(error) => StalledPrompt::Failed(map_prompt_error(error)),
     }

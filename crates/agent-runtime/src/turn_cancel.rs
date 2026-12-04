@@ -199,6 +199,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 events,
                 saw_output,
                 followers,
+                |_| {},
             ),
         )
         .await;
