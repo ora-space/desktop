@@ -458,9 +458,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        DEFAULT_DESKTOP_LOG_LEVEL, DesktopTimezoneWarning, ResolvedDesktopTimezone,
-        desktop_logging_config, initialize_desktop_logging, resolve_system_timezone,
-        restore_desktop_log_level,
+        DesktopTimezoneWarning, ResolvedDesktopTimezone, desktop_logging_config,
+        initialize_desktop_logging, resolve_system_timezone, restore_desktop_log_level,
     };
 
     /// Boot recovery spawns the agent driver before DesktopState is published.
@@ -518,7 +517,7 @@ mod tests {
         // neither a test clock nor a scoped test dispatcher bypasses production initialization.
         let logging = initialize_desktop_logging(&directory, chrono_tz::Asia::Shanghai).unwrap();
         let (_guard, control) = logging.into_parts();
-        assert_eq!(control.current_level().unwrap(), DEFAULT_DESKTOP_LOG_LEVEL);
+        assert_eq!(control.current_level().unwrap(), LogLevel::Debug);
 
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let backend = Backend::open(test_backend_paths(&directory)).unwrap();
@@ -560,12 +559,12 @@ mod tests {
                         .unwrap()
                         .execute(statement, [])
                         .unwrap();
-                    let control = ora_logging::test_log_level_control(DEFAULT_DESKTOP_LOG_LEVEL);
+                    let control = ora_logging::test_log_level_control(LogLevel::Debug);
                     assert!(matches!(
                         restore_desktop_log_level(backend.settings(), &control).await,
                         Err(super::DesktopBootstrapError::RuntimePreference(_))
                     ));
-                    assert_eq!(control.current_level().unwrap(), DEFAULT_DESKTOP_LOG_LEVEL);
+                    assert_eq!(control.current_level().unwrap(), LogLevel::Debug);
                 }
             })
         });
