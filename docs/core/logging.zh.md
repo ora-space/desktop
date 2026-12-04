@@ -14,7 +14,7 @@ Desktop、Controller 和 Node 通过 `ora-logging` 写结构化日志。插件�
 
 ## Desktop 配置
 
-Desktop 在打开存储之前先以 `info` 初始化临时日志，然后恢复 `user_config.log_level`；未设置的偏好同样表示 `info`。存储读取失败或值格式错误会中止启动。不读取 `ORA_LOG_LEVEL`，也没有启动时的覆盖方式。应用内设置及其持久化偏好是唯一的配置入口；编译期日志上限不变。
+Desktop 在打开存储之前先以 `debug` 初始化临时日志，然后恢复 `user_config.log_level`；未设置的偏好同样表示 `debug`，所以第一次导出诊断信息就带有 debug 记录。已经保存的级别（包括显式保存的 `info`）原样恢复，不做迁移。存储读取失败或值格式错误会中止启动。不读取 `ORA_LOG_LEVEL`，也没有启动时的覆盖方式。应用内设置及其持久化偏好是唯一的配置入口；编译期日志上限不变。
 
 `ora-runtime-settings` 管理器串行化实时的级别变更：先重载进程过滤器再持久化，持久化失败时回滚过滤器，即使发起请求的 Tauri future 被取消，已开始的提交或补偿也会完成。见[设置](../desktop/settings.zh.md)。
 

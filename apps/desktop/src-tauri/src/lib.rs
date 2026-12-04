@@ -41,7 +41,7 @@ macro_rules! desktop_command_registry {
 }
 
 /// Logs emitted before storage opens use the same explicit default as an unset preference.
-const DEFAULT_DESKTOP_LOG_LEVEL: LogLevel = LogLevel::Info;
+const DEFAULT_DESKTOP_LOG_LEVEL: LogLevel = LogLevel::Debug;
 
 /// The directory name under the user home where Ora-owned plugins and worktrees live.
 const ORA_HOME_DIRECTORY_NAME: &str = ".ora";
@@ -480,7 +480,7 @@ mod tests {
     fn legacy_log_level_environment_does_not_affect_startup() {
         for value in ["trace", " DEBUG ", "error", "verbose", ""] {
             let directory = TempDir::new().unwrap();
-            for expected in ["info", "warn"] {
+            for expected in ["debug", "warn"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
@@ -518,7 +518,7 @@ mod tests {
         // neither a test clock nor a scoped test dispatcher bypasses production initialization.
         let logging = initialize_desktop_logging(&directory, chrono_tz::Asia::Shanghai).unwrap();
         let (_guard, control) = logging.into_parts();
-        assert_eq!(control.current_level().unwrap(), LogLevel::Info);
+        assert_eq!(control.current_level().unwrap(), DEFAULT_DESKTOP_LOG_LEVEL);
 
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let backend = Backend::open(test_backend_paths(&directory)).unwrap();
@@ -565,7 +565,7 @@ mod tests {
                         restore_desktop_log_level(backend.settings(), &control).await,
                         Err(super::DesktopBootstrapError::RuntimePreference(_))
                     ));
-                    assert_eq!(control.current_level().unwrap(), LogLevel::Info);
+                    assert_eq!(control.current_level().unwrap(), DEFAULT_DESKTOP_LOG_LEVEL);
                 }
             })
         });

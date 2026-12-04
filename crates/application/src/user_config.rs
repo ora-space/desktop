@@ -159,7 +159,7 @@ where
             .get(ConfigKey::LogLevel)
             .map_err(ApplicationError::from_user_config_repository_error)?
         else {
-            return Ok(LogLevel::Info);
+            return Ok(LogLevel::Debug);
         };
         let level = value
             .parse::<LogLevel>()
