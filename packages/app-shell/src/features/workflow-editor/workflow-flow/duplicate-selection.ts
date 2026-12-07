@@ -1,5 +1,8 @@
 import type { Edge, Node } from "@xyflow/react";
-import type { WorkflowNodeData } from "@ora/workflow-mock";
+import type {
+  WorkflowConditionComparison,
+  WorkflowNodeData,
+} from "@ora/workflow-mock";
 import { WORKFLOW_SNAP_GRID } from "./layout";
 
 export const WORKFLOW_DUPLICATE_STEP = WORKFLOW_SNAP_GRID[0];
@@ -10,6 +13,21 @@ export type WorkflowCopyNode = Node<WorkflowNodeData, "workflow">;
 export interface WorkflowSelectionCopy {
   nodes: WorkflowCopyNode[];
   edges: Edge[];
+}
+
+export function isCuttableWorkflowNode(node: WorkflowCopyNode): boolean {
+  return node.deletable !== false && node.data.kind !== "start";
+}
+
+export function hasWorkflowRootStart(
+  nodes: readonly WorkflowCopyNode[],
+): boolean {
+  return nodes.some(
+    (node) =>
+      node.data.kind === "start" &&
+      node.parentId === undefined &&
+      node.data.containerId === undefined,
+  );
 }
 
 /** True when the key event should stay with a text control instead of the graph. */
@@ -41,8 +59,8 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 export function captureSelection(
   nodes: readonly WorkflowCopyNode[],
   edges: readonly Edge[],
+  selected = nodes.filter((node) => node.selected).map((node) => node.id),
 ): WorkflowSelectionCopy {
-  const selected = nodes.filter((node) => node.selected).map((node) => node.id);
   const included = expandSelection(nodes, selected);
   const copiedNodes = nodes.filter((node) => included.has(node.id));
   const copiedEdges = edges.filter(
@@ -54,6 +72,68 @@ export function captureSelection(
   };
 }
 
+/** A standalone region member can only be pasted back into its original region. */
+export function selectionFitsWorkflow(
+  copy: WorkflowSelectionCopy,
+  nodes: readonly WorkflowCopyNode[],
+  sameWorkflow: boolean,
+): boolean {
+  const eligible = copyableNodes(copy.nodes, hasWorkflowRootStart(nodes));
+  const copied = new Set(eligible.map((node) => node.id));
+  const regions = new Set(
+    sameWorkflow
+      ? nodes
+          .filter(
+            (node) =>
+              node.data.kind === "loop" || node.data.kind === "iteration",
+          )
+          .map((node) => node.id)
+      : [],
+  );
+  return (
+    eligible.length > 0 &&
+    eligible.every((node) =>
+      [node.parentId, node.data.containerId].every(
+        (id) => id === undefined || copied.has(id) || regions.has(id),
+      ),
+    )
+  );
+}
+
+/** Step past any existing card at the same anchor without changing the copied layout. */
+export function selectionPasteOffset(
+  copy: WorkflowSelectionCopy,
+  nodes: readonly Node[],
+): { x: number; y: number } {
+  const copied = new Set(copy.nodes.map((node) => node.id));
+  const roots = copy.nodes.filter((node) => !copied.has(node.parentId ?? ""));
+  const occupied = new Set(
+    nodes.map(({ parentId, position }) =>
+      JSON.stringify([parentId, position.x, position.y]),
+    ),
+  );
+  let step = WORKFLOW_DUPLICATE_STEP;
+  // Imported coordinates can be too large for a grid step to change their
+  // floating-point representation. Limit attempts to the number of pairs.
+  for (
+    let attempts = 0;
+    attempts < occupied.size * roots.length;
+    attempts += 1
+  ) {
+    if (
+      !roots.some(({ parentId, position }) =>
+        occupied.has(
+          JSON.stringify([parentId, position.x + step, position.y + step]),
+        ),
+      )
+    ) {
+      break;
+    }
+    step += WORKFLOW_DUPLICATE_STEP;
+  }
+  return { x: step, y: step };
+}
+
 /** Builds new ids and shifts nodes that are not positioned inside a copied parent. */
 export function materializeCopy(
   copy: WorkflowSelectionCopy,
@@ -61,30 +141,19 @@ export function materializeCopy(
   offset: { x: number; y: number },
   omitStart: boolean,
 ): WorkflowSelectionCopy {
-  let nodes = copy.nodes;
-  if (omitStart) {
-    const dropped = new Set(
-      nodes
-        .filter(
-          (node) =>
-            node.data.kind === "start" &&
-            node.parentId === undefined &&
-            node.data.containerId === undefined,
-        )
-        .map((node) => node.id),
-    );
-    if (dropped.size > 0) {
-      const removed = expandSelection(nodes, [...dropped]);
-      nodes = nodes.filter((node) => !removed.has(node.id));
-    }
-  }
+  const copiedById = new Map(copy.nodes.map((node) => [node.id, node]));
+  const nodes = copyableNodes(copy.nodes, omitStart);
   if (nodes.length === 0) {
     return { nodes: [], edges: [] };
   }
   const kept = new Set(nodes.map((node) => node.id));
   const taken = new Set(occupiedIds);
+  // Keep cut IDs reserved even though the originals are already gone.
+  for (const { id } of [...copy.nodes, ...copy.edges]) {
+    taken.add(id);
+  }
   const ordered = [...nodes].sort(
-    (left, right) => depth(left, nodes) - depth(right, nodes),
+    (left, right) => depth(left, copiedById) - depth(right, copiedById),
   );
   const idMap = new Map<string, string>();
   for (const node of ordered) {
@@ -101,7 +170,7 @@ export function materializeCopy(
     clone.position = parentCopied
       ? { ...node.position }
       : { x: node.position.x + offset.x, y: node.position.y + offset.y };
-    clone.data = remapValue(clone.data, idMap) as WorkflowNodeData;
+    remapNodeReferences(clone.data, idMap);
     return clone;
   });
   const createdEdges = copy.edges
@@ -112,30 +181,53 @@ export function materializeCopy(
       taken.add(clone.id);
       clone.source = idMap.get(edge.source)!;
       clone.target = idMap.get(edge.target)!;
-      if (clone.data !== undefined) {
-        clone.data = remapValue(clone.data, idMap) as Edge["data"];
-      }
       return clone;
     });
   return { nodes: createdNodes, edges: createdEdges };
+}
+
+function copyableNodes(
+  nodes: readonly WorkflowCopyNode[],
+  omitRootStart: boolean,
+): WorkflowCopyNode[] {
+  const copied = new Set(nodes.map((node) => node.id));
+  return nodes.filter((node) => {
+    if (node.data.kind !== "start") {
+      return true;
+    }
+    const parent = node.parentId ?? node.data.containerId;
+    return parent === undefined ? !omitRootStart : copied.has(parent);
+  });
 }
 
 function expandSelection(
   nodes: readonly WorkflowCopyNode[],
   roots: readonly string[],
 ): Set<string> {
+  const childrenByParent = new Map<string, string[]>();
+  for (const node of nodes) {
+    for (const parent of [node.parentId, node.data.containerId]) {
+      if (parent === undefined) {
+        continue;
+      }
+      const children = childrenByParent.get(parent);
+      if (children === undefined) {
+        childrenByParent.set(parent, [node.id]);
+      } else {
+        children.push(node.id);
+      }
+    }
+  }
   const included = new Set(roots);
   const pending = [...roots];
   while (pending.length > 0) {
     const id = pending.pop()!;
-    for (const node of nodes) {
-      if (included.has(node.id)) {
+    for (const child of childrenByParent.get(id) ?? []) {
+      if (included.has(child)) {
         continue;
       }
-      if (node.parentId === id || node.data.containerId === id) {
-        included.add(node.id);
-        pending.push(node.id);
-      }
+      included.add(child);
+      pending.push(child);
     }
   }
   return included;
@@ -143,9 +235,8 @@ function expandSelection(
 
 function depth(
   node: WorkflowCopyNode,
-  nodes: readonly WorkflowCopyNode[],
+  byId: ReadonlyMap<string, WorkflowCopyNode>,
 ): number {
-  const byId = new Map(nodes.map((candidate) => [candidate.id, candidate]));
   let level = 0;
   let current = node;
   const seen = new Set<string>();
@@ -208,36 +299,96 @@ function cloneEdge(edge: Edge): Edge {
   return clone;
 }
 
-function remapValue(
-  value: unknown,
+/** Rewrite graph references in the detached config, preserving authored literals. */
+function remapNodeReferences(
+  data: WorkflowNodeData,
   idMap: ReadonlyMap<string, string>,
-): unknown {
-  if (typeof value === "string") {
-    const mapped = idMap.get(value);
-    if (mapped !== undefined) {
-      return mapped;
+): void {
+  function remapSelector(selector: string[]): void {
+    if (!Array.isArray(selector)) {
+      return;
     }
-    const pairs = [...idMap.entries()].sort(
-      (left, right) => right[0].length - left[0].length,
-    );
-    return pairs.reduce(
-      (current, [from, to]) =>
-        current
-          .replaceAll(`{{#${from}.`, `{{#${to}.`)
-          .replaceAll(`{{#${from}#`, `{{#${to}#`),
-      value,
+    const oldId = selector[0];
+    const newId = oldId === undefined ? undefined : idMap.get(oldId);
+    if (newId !== undefined) {
+      selector[0] = newId;
+    }
+  }
+
+  function remapTemplate(value: string): string {
+    return value.replace(
+      // Consume an unterminated tail once instead of retrying at each opener.
+      /\{\{#(?:(.*?)#\}\}|.*$)/gs,
+      (token: string, selector: string | undefined) => {
+        if (selector === undefined) {
+          return token;
+        }
+        // Match the runtime delimiter and split only the producer from the path.
+        const separator = selector.indexOf(".");
+        if (separator <= 0) {
+          return token;
+        }
+        const mapped = idMap.get(selector.slice(0, separator));
+        return mapped === undefined
+          ? token
+          : `{{#${mapped}${selector.slice(separator)}#}}`;
+      },
     );
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => remapValue(item, idMap));
+
+  function remapComparison(condition: WorkflowConditionComparison): void {
+    remapSelector(condition.variableSelector);
+    if (typeof condition.value === "string") {
+      condition.value = remapTemplate(condition.value);
+    }
   }
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [
-        key,
-        remapValue(child, idMap),
-      ]),
-    );
+
+  if (data.containerId !== undefined) {
+    data.containerId = idMap.get(data.containerId) ?? data.containerId;
   }
-  return value;
+  const agent = data.agentConfig;
+  if (typeof agent?.prompt === "string") {
+    agent.prompt = remapTemplate(agent.prompt);
+  }
+  for (const cases of [data.cases, data.conditionCases]) {
+    for (const branch of cases ?? []) {
+      branch.conditions.forEach(remapComparison);
+    }
+  }
+  for (const branch of data.conditionBranches ?? []) {
+    for (const condition of branch.conditions) {
+      const parts = condition.variable.split(".");
+      const index = parts.findIndex((part) => part.trim() !== "");
+      const root = parts[index];
+      if (root !== undefined) {
+        const id = root.trim();
+        const mapped = idMap.get(id);
+        if (mapped !== undefined) {
+          parts[index] = root.replace(id, () => mapped);
+          condition.variable = parts.join(".");
+        }
+      }
+      if (typeof condition.value === "string") {
+        condition.value = remapTemplate(condition.value);
+      }
+    }
+  }
+  data.aggregatorConfig?.variables?.forEach(remapSelector);
+  data.outputs?.forEach((output) => remapSelector(output.variableSelector));
+  const iteration = data.iterationConfig;
+  if (iteration != null) {
+    remapSelector(iteration.iteratorSelector);
+    remapSelector(iteration.collectSelector);
+  }
+  const loop = data.loopConfig;
+  if (loop != null) {
+    for (const variable of loop.variables ?? []) {
+      if (variable.initial?.kind === "variable") {
+        remapSelector(variable.initial.selector);
+      }
+      remapSelector(variable.feedback);
+    }
+    loop.until?.conditions?.forEach(remapComparison);
+    loop.outputs?.forEach((output) => remapSelector(output.variableSelector));
+  }
 }

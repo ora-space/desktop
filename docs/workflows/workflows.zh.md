@@ -36,17 +36,23 @@
 
 `deno run -A scripts/repair_workflow_snapshots.mjs --database <path>` 预览对活跃草稿（没有任何运行或发布版本引用的）的布局修复；`--apply` 在完整备份 SQLite 之后应用修复。发布的快照和被运行引用的快照从不被修改，归属不明确的情况只报告不修改。
 
+## 画布剪贴板
+
+在指针模式下框选，或按住 Shift 点击，可选中多个节点。通过画布右键菜单或 Ctrl/Cmd+X、Ctrl/Cmd+C、Ctrl/Cmd+V 剪切、复制和粘贴。使用快捷键剪切时，焦点需在画布或节点上。剪切和粘贴各可一步撤销。在文本框内按 Ctrl/Cmd+Z 会撤销文字编辑。画布注释（便签）不参与剪切和复制。
+
+粘贴保留选区的相对布局、内部连线和内部变量引用，并分配新的节点和连线 ID。与工作流其他节点的连线可按需重新连接。选择 Loop 或 Iteration 时会包含其成员，单独复制的成员只能粘贴回原区域。剪切会保留 Start，粘贴时每个作用域仍保留唯一的 Start。
+
 ## 节点种类
 
-| 种类 | 作用 |
-|---|---|
-| `start` | 入口；声明类型化的 Start 输入和默认的运行指令 |
-| `agent` | 驱动一个 Agent 会话，见[工作流运行](workflow-runs.zh.md#agent-节点) |
-| `condition` | 基于类型化比较的 IF / ELSE IF / ELSE 分支 |
-| `aggregator` | 把多个分支输出中第一个已赋值的作为一个变量传出 |
-| `output` | 构建运行的结果对象 |
-| `loop`、`loopExit` | 反馈容器及其显式退出，见[循环与迭代](loops-and-iterations.zh.md) |
-| `iteration` | 遍历数组的 foreach 容器 |
+| 种类               | 作用                                                                |
+| ------------------ | ------------------------------------------------------------------- |
+| `start`            | 入口；声明类型化的 Start 输入和默认的运行指令                       |
+| `agent`            | 驱动一个 Agent 会话，见[工作流运行](workflow-runs.zh.md#agent-节点) |
+| `condition`        | 基于类型化比较的 IF / ELSE IF / ELSE 分支                           |
+| `aggregator`       | 把多个分支输出中第一个已赋值的作为一个变量传出                      |
+| `output`           | 构建运行的结果对象                                                  |
+| `loop`、`loopExit` | 反馈容器及其显式退出，见[循环与迭代](loops-and-iterations.zh.md)    |
+| `iteration`        | 遍历数组的 foreach 容器                                             |
 
 编辑器目录中还有 `tool`、`junction`、`human` 和 `subflow`。运行引擎不执行它们：可达的这类节点会让发布或运行启动失败。
 

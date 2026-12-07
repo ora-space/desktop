@@ -5,13 +5,15 @@ import {
   captureSelection,
   isTextEntryTarget,
   materializeCopy,
+  selectionFitsWorkflow,
+  selectionPasteOffset,
   WORKFLOW_DUPLICATE_STEP,
 } from "./duplicate-selection";
 
 function node(
   id: string,
   kind: WorkflowNodeData["kind"],
-  extras: Partial<Node<WorkflowNodeData, "workflow">> & {
+  extras: Partial<Omit<Node<WorkflowNodeData, "workflow">, "data">> & {
     data?: Partial<WorkflowNodeData>;
   } = {},
 ): Node<WorkflowNodeData, "workflow"> {
@@ -82,6 +84,150 @@ describe("captureSelection", () => {
 });
 
 describe("materializeCopy", () => {
+  it("remaps only the selector root and keeps ordinary values and handle IDs", () => {
+    const original = [
+      node("agent-1", "agent", { selected: true }),
+      node("condition-1", "condition", {
+        selected: true,
+        data: {
+          kind: "condition",
+          title: "agent-1",
+          description: "agent-1",
+          cases: [
+            {
+              id: "agent-1",
+              conditions: [
+                {
+                  variableSelector: ["agent-1", "agent-1"],
+                  operator: "equals",
+                  value: "agent-1",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ];
+    const copy = captureSelection(original, [
+      {
+        id: "edge-1",
+        source: "condition-1",
+        target: "agent-1",
+        sourceHandle: "agent-1",
+      },
+    ]);
+    const pasted = materializeCopy(copy, [], { x: 20, y: 20 }, false);
+    expect(pasted.nodes[1]?.data).toEqual({
+      kind: "condition",
+      title: "agent-1",
+      description: "agent-1",
+      cases: [
+        {
+          id: "agent-1",
+          conditions: [
+            {
+              variableSelector: ["agent-2", "agent-1"],
+              operator: "equals",
+              value: "agent-1",
+            },
+          ],
+        },
+      ],
+    });
+    expect(pasted.edges[0]).toMatchObject({
+      id: "edge-2",
+      source: "condition-2",
+      target: "agent-2",
+      sourceHandle: "agent-1",
+    });
+  });
+
+  it("requires the original region for a copied member and skips occupied anchors", () => {
+    const frame = node("iteration-1", "iteration");
+    const member = node("agent-1", "agent", {
+      selected: true,
+      parentId: frame.id,
+    });
+    const occupied = node("agent-2", "agent", {
+      parentId: frame.id,
+      position: {
+        x: 100 + WORKFLOW_DUPLICATE_STEP,
+        y: 80 + WORKFLOW_DUPLICATE_STEP,
+      },
+    });
+    const copy = captureSelection([frame, member, occupied], []);
+    expect(selectionFitsWorkflow(copy, [frame], true)).toBe(true);
+    expect(selectionFitsWorkflow(copy, [frame], false)).toBe(false);
+    expect(selectionFitsWorkflow(copy, [], true)).toBe(false);
+    expect(selectionPasteOffset(copy, [frame, member, occupied])).toEqual({
+      x: 2 * WORKFLOW_DUPLICATE_STEP,
+      y: 2 * WORKFLOW_DUPLICATE_STEP,
+    });
+  });
+
+  it("remaps templates in current and legacy condition comparisons", () => {
+    const unterminatedTail = " {{#agent-1.output\n{{#agent-1.other";
+    const rule = {
+      variableSelector: ["agent-1", "output"],
+      operator: "equals",
+      value:
+        "agent-1 {{#agent-1.output.cost#usd{net}#}} {{#external.output#}}" +
+        unterminatedTail,
+    };
+    const copy = captureSelection(
+      [
+        node("agent-1", "agent", { selected: true }),
+        node("condition-1", "condition", {
+          selected: true,
+          data: {
+            kind: "condition",
+            cases: [{ id: "if", conditions: [rule] }],
+            conditionCases: [{ id: "legacy", conditions: [{ ...rule }] }],
+            conditionBranches: [
+              {
+                conditions: [
+                  {
+                    variable: " agent-1 . output ",
+                    operator: rule.operator,
+                    value: rule.value,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ],
+      [],
+    );
+    const { nodes } = materializeCopy(copy, [], { x: 20, y: 20 }, false);
+    const condition = nodes[1]?.data;
+    const value =
+      "agent-1 {{#agent-2.output.cost#usd{net}#}} {{#external.output#}}" +
+      unterminatedTail;
+    const expected = {
+      ...rule,
+      variableSelector: ["agent-2", "output"],
+      value,
+    };
+    expect(condition?.cases?.[0]?.conditions).toEqual([expected]);
+    expect(condition?.conditionCases?.[0]?.conditions).toEqual([expected]);
+    expect(condition?.conditionBranches?.[0]?.conditions).toEqual([
+      { variable: " agent-2 . output ", operator: rule.operator, value },
+    ]);
+  });
+
+  it("pastes an aggregator from a draft with no variable list", () => {
+    const aggregator = node("aggregator-1", "aggregator", {
+      selected: true,
+    });
+    // Older drafts may contain this shape despite the current authored type.
+    Object.assign(aggregator.data, { aggregatorConfig: {} });
+    const copy = captureSelection([aggregator], []);
+    const { nodes } = materializeCopy(copy, [], { x: 20, y: 20 }, false);
+    expect(nodes[0]?.id).toBe("aggregator-2");
+    expect(nodes[0]?.data.aggregatorConfig).toEqual({});
+  });
+
   it("assigns new ids, copies config, and offsets by one grid step", () => {
     const original = node("agent-1", "agent", {
       data: {
@@ -191,7 +337,8 @@ describe("materializeCopy", () => {
                 conditions: [
                   {
                     variableSelector: ["loop-1-agent", "output"],
-                    operator: "not_empty",
+                    operator: "equals",
+                    value: "{{#loop-1-agent.output#}}",
                   },
                 ],
               },
@@ -233,6 +380,13 @@ describe("materializeCopy", () => {
     expect(frame?.data.loopConfig?.variables[0]?.feedback).toEqual([
       "loop-2-agent",
       "output",
+    ]);
+    expect(frame?.data.loopConfig?.until?.conditions).toEqual([
+      {
+        variableSelector: ["loop-2-agent", "output"],
+        operator: "equals",
+        value: "{{#loop-2-agent.output#}}",
+      },
     ]);
     expect(created.edges[0]).toMatchObject({
       source: "loop-2",
