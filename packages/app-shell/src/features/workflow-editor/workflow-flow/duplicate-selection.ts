@@ -1,5 +1,8 @@
 import type { Edge, Node } from "@xyflow/react";
-import type { WorkflowNodeData } from "@ora/workflow-mock";
+import type {
+  WorkflowConditionComparison,
+  WorkflowNodeData,
+} from "@ora/workflow-mock";
 import { WORKFLOW_SNAP_GRID } from "./layout";
 
 export const WORKFLOW_DUPLICATE_STEP = WORKFLOW_SNAP_GRID[0];
@@ -312,12 +315,8 @@ function remapNodeReferences(
     }
   }
 
-  if (data.containerId !== undefined) {
-    data.containerId = idMap.get(data.containerId) ?? data.containerId;
-  }
-  const agent = data.agentConfig;
-  if (typeof agent?.prompt === "string") {
-    agent.prompt = agent.prompt.replace(
+  function remapTemplate(value: string): string {
+    return value.replace(
       /\{\{#([^.#{}]+)([^#{}]*)#\}\}/g,
       (token: string, id: string, path: string) => {
         const mapped = idMap.get(id);
@@ -325,21 +324,45 @@ function remapNodeReferences(
       },
     );
   }
+
+  function remapComparison(condition: WorkflowConditionComparison): void {
+    remapSelector(condition.variableSelector);
+    if (typeof condition.value === "string") {
+      condition.value = remapTemplate(condition.value);
+    }
+  }
+
+  if (data.containerId !== undefined) {
+    data.containerId = idMap.get(data.containerId) ?? data.containerId;
+  }
+  const agent = data.agentConfig;
+  if (typeof agent?.prompt === "string") {
+    agent.prompt = remapTemplate(agent.prompt);
+  }
   for (const cases of [data.cases, data.conditionCases]) {
     for (const branch of cases ?? []) {
-      branch.conditions.forEach((condition) =>
-        remapSelector(condition.variableSelector),
-      );
+      branch.conditions.forEach(remapComparison);
     }
   }
   for (const branch of data.conditionBranches ?? []) {
     for (const condition of branch.conditions) {
       const parts = condition.variable.split(".");
-      remapSelector(parts);
-      condition.variable = parts.join(".");
+      const index = parts.findIndex((part) => part.trim() !== "");
+      const root = parts[index];
+      if (root !== undefined) {
+        const id = root.trim();
+        const mapped = idMap.get(id);
+        if (mapped !== undefined) {
+          parts[index] = root.replace(id, () => mapped);
+          condition.variable = parts.join(".");
+        }
+      }
+      if (typeof condition.value === "string") {
+        condition.value = remapTemplate(condition.value);
+      }
     }
   }
-  data.aggregatorConfig?.variables.forEach(remapSelector);
+  data.aggregatorConfig?.variables?.forEach(remapSelector);
   data.outputs?.forEach((output) => remapSelector(output.variableSelector));
   const iteration = data.iterationConfig;
   if (iteration != null) {
@@ -354,9 +377,7 @@ function remapNodeReferences(
       }
       remapSelector(variable.feedback);
     }
-    loop.until?.conditions?.forEach((condition) =>
-      remapSelector(condition.variableSelector),
-    );
+    loop.until?.conditions?.forEach(remapComparison);
     loop.outputs?.forEach((output) => remapSelector(output.variableSelector));
   }
 }

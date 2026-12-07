@@ -13,7 +13,7 @@ import {
 function node(
   id: string,
   kind: WorkflowNodeData["kind"],
-  extras: Partial<Node<WorkflowNodeData, "workflow">> & {
+  extras: Partial<Omit<Node<WorkflowNodeData, "workflow">, "data">> & {
     data?: Partial<WorkflowNodeData>;
   } = {},
 ): Node<WorkflowNodeData, "workflow"> {
@@ -164,6 +164,65 @@ describe("materializeCopy", () => {
       y: 2 * WORKFLOW_DUPLICATE_STEP,
     });
   });
+
+  it("remaps templates in current and legacy condition comparisons", () => {
+    const rule = {
+      variableSelector: ["agent-1", "output"],
+      operator: "equals",
+      value: "agent-1 {{#agent-1.output.field#}} {{#external.output#}}",
+    };
+    const copy = captureSelection(
+      [
+        node("agent-1", "agent", { selected: true }),
+        node("condition-1", "condition", {
+          selected: true,
+          data: {
+            kind: "condition",
+            cases: [{ id: "if", conditions: [rule] }],
+            conditionCases: [{ id: "legacy", conditions: [{ ...rule }] }],
+            conditionBranches: [
+              {
+                conditions: [
+                  {
+                    variable: " agent-1 . output ",
+                    operator: rule.operator,
+                    value: rule.value,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ],
+      [],
+    );
+    const { nodes } = materializeCopy(copy, [], { x: 20, y: 20 }, false);
+    const condition = nodes[1]?.data;
+    const value = "agent-1 {{#agent-2.output.field#}} {{#external.output#}}";
+    const expected = {
+      ...rule,
+      variableSelector: ["agent-2", "output"],
+      value,
+    };
+    expect(condition?.cases?.[0]?.conditions).toEqual([expected]);
+    expect(condition?.conditionCases?.[0]?.conditions).toEqual([expected]);
+    expect(condition?.conditionBranches?.[0]?.conditions).toEqual([
+      { variable: " agent-2 . output ", operator: rule.operator, value },
+    ]);
+  });
+
+  it("pastes an aggregator from a draft with no variable list", () => {
+    const aggregator = node("aggregator-1", "aggregator", {
+      selected: true,
+    });
+    // Older drafts may contain this shape despite the current authored type.
+    Object.assign(aggregator.data, { aggregatorConfig: {} });
+    const copy = captureSelection([aggregator], []);
+    const { nodes } = materializeCopy(copy, [], { x: 20, y: 20 }, false);
+    expect(nodes[0]?.id).toBe("aggregator-2");
+    expect(nodes[0]?.data.aggregatorConfig).toEqual({});
+  });
+
   it("assigns new ids, copies config, and offsets by one grid step", () => {
     const original = node("agent-1", "agent", {
       data: {
@@ -273,7 +332,8 @@ describe("materializeCopy", () => {
                 conditions: [
                   {
                     variableSelector: ["loop-1-agent", "output"],
-                    operator: "not_empty",
+                    operator: "equals",
+                    value: "{{#loop-1-agent.output#}}",
                   },
                 ],
               },
@@ -315,6 +375,13 @@ describe("materializeCopy", () => {
     expect(frame?.data.loopConfig?.variables[0]?.feedback).toEqual([
       "loop-2-agent",
       "output",
+    ]);
+    expect(frame?.data.loopConfig?.until?.conditions).toEqual([
+      {
+        variableSelector: ["loop-2-agent", "output"],
+        operator: "equals",
+        value: "{{#loop-2-agent.output#}}",
+      },
     ]);
     expect(created.edges[0]).toMatchObject({
       source: "loop-2",
