@@ -1646,6 +1646,63 @@ describe("WorkflowEditor", () => {
     await waitFor(() => expect(agent).not.toBeInTheDocument());
   });
 
+  it("leaves Ctrl+X alone when focus is outside the canvas", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (
+      await screen.findByLabelText("Agent节点: 理解改动")
+    ).closest<HTMLElement>(".react-flow__node")!;
+    await user.click(agent);
+    expect(agent).toHaveClass("selected");
+    const graph = agent.closest<HTMLElement>("[data-workflow-graph]")!;
+    act(() => graph.blur());
+    expect(document.body).toHaveFocus();
+
+    expect(fireEvent.keyDown(document.body, { key: "x", ctrlKey: true })).toBe(
+      true,
+    );
+    expect(agent).toBeInTheDocument();
+  });
+
+  it("focuses the canvas graph when pressing the empty pane", async () => {
+    renderEditor();
+    const canvas = await screen.findByLabelText("工作流画布");
+    const agent = (
+      await screen.findByLabelText("Agent节点: 理解改动")
+    ).closest<HTMLElement>(".react-flow__node")!;
+    act(() => agent.focus());
+    expect(agent).toHaveFocus();
+
+    const pane = canvas.querySelector(".react-flow__pane")!;
+    fireEvent.pointerDown(pane, { button: 0 });
+    try {
+      expect(canvas.querySelector("[data-workflow-graph]")).toHaveFocus();
+    } finally {
+      fireEvent.pointerUp(pane, { button: 0 });
+    }
+  });
+
+  it("leaves Ctrl+X alone when text on the canvas is selected", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const label = await screen.findByLabelText("Agent节点: 理解改动");
+    const agent = label.closest(".react-flow__node")!;
+    await user.click(agent);
+    expect(agent).toHaveClass("selected");
+    const range = document.createRange();
+    range.selectNodeContents(within(label).getByText("理解改动"));
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    try {
+      expect(selection.toString()).toBe("理解改动");
+      expect(fireEvent.keyDown(agent, { key: "x", ctrlKey: true })).toBe(true);
+      expect(agent).toBeInTheDocument();
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
   it.each([
     ["MacIntel", "⌘"],
     ["Win32", "Ctrl+"],
@@ -1882,6 +1939,166 @@ describe("WorkflowEditor", () => {
     expect(screen.getAllByLabelText(memberLabel)).toHaveLength(1);
   });
 
+  it("keeps a copied region and its members after deleting the original", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    renderEditor(undefined, state, undefined, false);
+
+    const frameLabel = "评审迭代: 迭代";
+    const memberLabel = "Agent节点: 评审成员";
+    const frame = (await screen.findByLabelText(frameLabel)).closest(
+      ".react-flow__node",
+    )!;
+    fireEvent.contextMenu(frame);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    fireEvent.contextMenu(frame);
+    await user.click(await screen.findByRole("menuitem", { name: /^删除/ }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "删除节点",
+      }),
+    );
+    await waitFor(() => expect(frame).not.toBeInTheDocument());
+    expect(screen.queryByLabelText(memberLabel)).not.toBeInTheDocument();
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(frameLabel)).toBeInTheDocument();
+    expect(screen.getByLabelText(memberLabel)).toBeInTheDocument();
+  });
+
+  /** Seeds a published iteration with the draft's region ID and a distinct title. */
+  function seedIterationShowcaseWithHistory(state: FixtureState): void {
+    seedIterationShowcase(state);
+    const record = state.workflows[0]!;
+    const historicalGraph = parseWorkflowGraph(record.draft.graph);
+    const historicalFrame = historicalGraph.nodes.find(
+      ({ id }) => id === "iter",
+    )!;
+    historicalFrame.data.title = "历史迭代";
+    record.published.push({
+      ...record.draft,
+      id: "historical-iteration",
+      version: "2026-09-16T09:00:00.000",
+      graph: serializeWorkflowGraph(historicalGraph),
+      updatedAt: null,
+    });
+  }
+
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  it.each([
+    ["Agent节点: 评审成员", false],
+    ["评审迭代: 迭代", true],
+  ])(
+    "checks clipboard ownership after activating history with %s copied",
+    async (copiedLabel, canPaste) => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      seedIterationShowcaseWithHistory(state);
+      renderEditor(undefined, state, undefined, false);
+
+      const copied = await screen.findByLabelText(copiedLabel);
+      fireEvent.contextMenu(copied.closest(".react-flow__node")!);
+      await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+      const canvas = screen.getByLabelText("工作流画布");
+      const pane = canvas.querySelector(".react-flow__pane")!;
+      fireEvent.contextMenu(pane);
+      expect(
+        await screen.findByRole("menuitem", { name: /^粘贴/ }),
+      ).toBeEnabled();
+      await user.keyboard("{Escape}");
+
+      await user.click(screen.getByLabelText("版本历史"));
+      await user.click(screen.getByRole("button", { name: /已发布版本/ }));
+      await user.click(
+        await screen.findByRole("button", { name: "设为生效版本" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByLabelText("工作流名称")).toBeEnabled(),
+      );
+      expect(
+        screen.getByLabelText("历史迭代: 迭代").closest(".react-flow__node"),
+      ).toHaveAttribute("data-id", "iter");
+
+      expect(fireEvent.keyDown(canvas, { key: "v", ctrlKey: true })).toBe(
+        !canPaste,
+      );
+      expect(screen.getAllByLabelText("Agent节点: 评审成员")).toHaveLength(
+        canPaste ? 2 : 1,
+      );
+    },
+  );
+
+  it("invalidates a member copied after undoing its region deletion during activation", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcaseWithHistory(state);
+    const activationStarted = deferred();
+    const activationResponse = deferred();
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const activateWorkflow = handlers.activateWorkflow!;
+        handlers.activateWorkflow = async (request) => {
+          activationStarted.resolve();
+          await activationResponse.promise;
+          return activateWorkflow(request);
+        };
+      },
+      false,
+    );
+
+    const frameLabel = "评审迭代: 迭代";
+    const memberLabel = "Agent节点: 评审成员";
+    const frame = (await screen.findByLabelText(frameLabel)).closest(
+      ".react-flow__node",
+    )!;
+    fireEvent.contextMenu(frame);
+    await user.click(await screen.findByRole("menuitem", { name: /^删除/ }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "删除节点",
+      }),
+    );
+    await waitFor(() => expect(frame).not.toBeInTheDocument());
+
+    await user.click(screen.getByLabelText("版本历史"));
+    await user.click(screen.getByRole("button", { name: /已发布版本/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "设为生效版本" }),
+    );
+    await activationStarted.promise;
+    await user.click(screen.getByRole("button", { name: "返回草稿" }));
+
+    const canvas = screen.getByLabelText("工作流画布");
+    fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+    const member = await screen.findByLabelText(memberLabel);
+    fireEvent.contextMenu(member.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    fireEvent.contextMenu(canvas.querySelector(".react-flow__pane")!);
+    expect(
+      await screen.findByRole("menuitem", { name: /^粘贴/ }),
+    ).toBeEnabled();
+    await user.keyboard("{Escape}");
+
+    await act(async () => activationResponse.resolve());
+    const historicalFrame = await screen.findByLabelText("历史迭代: 迭代");
+    expect(historicalFrame.closest(".react-flow__node")).toHaveAttribute(
+      "data-id",
+      "iter",
+    );
+    expect(fireEvent.keyDown(canvas, { key: "v", ctrlKey: true })).toBe(true);
+    expect(screen.getAllByLabelText(memberLabel)).toHaveLength(1);
+  });
+
   it("pastes a copied region with its members into another workflow but rejects a member alone", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -1897,6 +2114,13 @@ describe("WorkflowEditor", () => {
     await user.click(screen.getByText("粘贴目标").closest("button")!);
     const targetName = screen.getByLabelText("工作流名称");
     await waitFor(() => expect(targetName).toHaveValue("粘贴目标"));
+    fireEvent.contextMenu(
+      screen.getByLabelText("工作流画布").querySelector(".react-flow__pane")!,
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: /^粘贴/ }),
+    ).toBeDisabled();
+    await user.keyboard("{Escape}");
     expect(
       fireEvent.keyDown(screen.getByLabelText("工作流画布"), {
         key: "v",

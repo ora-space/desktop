@@ -87,7 +87,9 @@ text edits. Canvas notes are excluded from cut and copy.
 A pasted group keeps its relative layout, internal connections and internal variable references,
 with fresh node and connection IDs. Reconnect links to the rest of the workflow as needed. A
 selected Loop or Iteration includes its members. To paste a member on its own, use its original
-region. Start stays in place during a cut, and pasting keeps the single Start required per scope.
+region. Activating a historical version clears a selection from that workflow if it depends on a
+region outside the selection. Start stays in place during a cut, and pasting keeps the single Start
+required per scope.
 
 ## Node kinds
 
