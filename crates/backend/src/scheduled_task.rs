@@ -7,6 +7,9 @@ mod artifact;
 mod calendar;
 #[path = "scheduled_task_runtime.rs"]
 mod runtime;
+#[cfg(test)]
+#[path = "scheduled_task_runtime_replay_tests.rs"]
+mod runtime_replay_tests;
 #[path = "scheduled_task_worktree.rs"]
 mod worktree;
 

@@ -253,7 +253,7 @@ impl ScheduledTaskRuntime {
             .map(Some)
     }
 
-    async fn trigger(self: Arc<Self>, task_id: ScheduledTaskId, scheduled_at: i64) {
+    pub(super) async fn trigger(self: Arc<Self>, task_id: ScheduledTaskId, scheduled_at: i64) {
         let task = match self.tasks.find_scheduled_task(&task_id) {
             Ok(Some(task)) => task,
             Ok(None) => return,
