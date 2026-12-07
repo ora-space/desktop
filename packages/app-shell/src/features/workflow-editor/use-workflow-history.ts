@@ -27,7 +27,10 @@ const HISTORY_GROUP_WINDOW_MS = 500;
 
 /** Provides session-scoped workflow history while keeping the canvas state controlled by React. */
 export function useWorkflowHistory(
-  onRestore: (snapshot: WorkflowHistorySnapshot) => void,
+  onRestore: (
+    snapshot: WorkflowHistorySnapshot,
+    removedNodeIds?: ReadonlySet<string>,
+  ) => void,
 ) {
   const historyRef = useRef<WorkflowHistoryState>(createWorkflowHistoryState());
   const currentSnapshotRef = useRef<WorkflowHistorySnapshot | null>(null);
@@ -227,6 +230,7 @@ export function useWorkflowHistory(
       let nextState = historyRef.current;
       let workingWorkflow = workflow;
       let restoredSnapshot: WorkflowHistorySnapshot | null = null;
+      const removedNodeIds = new Set<string>();
       for (let index = 0; index < steps; index += 1) {
         const current = captureWorkflowHistorySnapshot(workingWorkflow);
         const result =
@@ -238,6 +242,13 @@ export function useWorkflowHistory(
         }
         nextState = result.state;
         restoredSnapshot = result.snapshot;
+        // A region can disappear and its ID can reappear within one jump.
+        const nextNodeIds = new Set(
+          restoredSnapshot.nodes.map((node) => node.id),
+        );
+        for (const node of workingWorkflow.nodes) {
+          if (!nextNodeIds.has(node.id)) removedNodeIds.add(node.id);
+        }
         workingWorkflow = restoreWorkflowHistorySnapshot(
           workingWorkflow,
           result.snapshot,
@@ -253,7 +264,7 @@ export function useWorkflowHistory(
       transactionRef.current = null;
       activeGroupRef.current = null;
       activeGroupAtRef.current = 0;
-      onRestore(restoredSnapshot);
+      onRestore(restoredSnapshot, removedNodeIds);
       notify();
       return true;
     },

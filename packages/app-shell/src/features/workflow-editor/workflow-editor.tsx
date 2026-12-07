@@ -569,17 +569,48 @@ function WorkflowEditorContent({
   const [iterationDeleteConfirmation, setIterationDeleteConfirmation] =
     useState<PendingIterationDeleteConfirmation | null>(null);
 
+  const invalidateClipboardForRemovedRegions = useCallback(
+    (workflowId: string, removedIds: ReadonlySet<string>): void => {
+      if (removedIds.size === 0) return;
+      setClipboard((copy) => {
+        if (copy === null || copy.workflowId !== workflowId) return copy;
+        const copiedIds = new Set(copy.nodes.map((node) => node.id));
+        const lostRegion = copy.nodes.some((node) =>
+          [node.parentId, node.data.containerId].some(
+            (id) => id !== undefined && removedIds.has(id) && !copiedIds.has(id),
+          ),
+        );
+        // Region IDs can be reused after deletion. A member-only copy belongs
+        // to the region that existed at capture time.
+        return lostRegion ? null : copy;
+      });
+    },
+    [],
+  );
+
   const restoreHistorySnapshot = useCallback(
-    (snapshot: Parameters<typeof restoreWorkflowHistorySnapshot>[1]): void => {
+    (
+      snapshot: Parameters<typeof restoreWorkflowHistorySnapshot>[1],
+      removedNodeIds?: ReadonlySet<string>,
+    ): void => {
       const current = workflowRef.current;
       if (current === null) {
         return;
       }
       const restored = restoreWorkflowHistorySnapshot(current, snapshot);
+      if (removedNodeIds === undefined) {
+        const restoredIds = new Set(restored.nodes.map((node) => node.id));
+        removedNodeIds = new Set(
+          current.nodes
+            .map((node) => node.id)
+            .filter((id) => !restoredIds.has(id)),
+        );
+      }
+      invalidateClipboardForRemovedRegions(current.id, removedNodeIds);
       workflowRef.current = restored;
       setWorkflow(restored);
     },
-    [],
+    [invalidateClipboardForRemovedRegions],
   );
   const workflowHistory = useWorkflowHistory(restoreHistorySnapshot);
   const resetWorkflowHistory = workflowHistory.reset;
@@ -2594,6 +2625,10 @@ function WorkflowEditorContent({
         .filter((change) => change.type === "remove")
         .map((change) => change.id),
     );
+    const activeWorkflow = workflowRef.current ?? workflow;
+    if (activeWorkflow !== null) {
+      invalidateClipboardForRemovedRegions(activeWorkflow.id, removedNodeIds);
+    }
     let clearedCollectSelectorIterationIds: string[] = [];
     // Real card sizes arrive only after render, so the insert-time frame estimate can
     // undershoot a tall member and React Flow's parent extent then clamps that member

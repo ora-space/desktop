@@ -1795,6 +1795,44 @@ describe("WorkflowEditor", () => {
     expect(screen.getAllByLabelText("Agent节点: 评审成员")).toHaveLength(2);
   });
 
+  it("does not paste a copied member into a replacement Loop with the same ID", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const addLoop = await screen.findByRole("button", { name: "循环" });
+    await user.click(addLoop);
+    const loopLabel = "循环节点: 循环 1";
+    const memberLabel = "Agent节点: 循环 Agent";
+    const loop = (await screen.findByLabelText(loopLabel)).closest(
+      ".react-flow__node",
+    )!;
+    const originalId = loop.getAttribute("data-id");
+    const member = screen.getByLabelText(memberLabel);
+    fireEvent.contextMenu(member.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+
+    await user.click(loop);
+    await user.click(screen.getByRole("button", { name: "删除循环 1" }));
+    await waitFor(() => expect(loop).not.toBeInTheDocument());
+    await user.click(addLoop);
+    const replacement = await screen.findByLabelText(loopLabel);
+    expect(replacement.closest(".react-flow__node")).toHaveAttribute(
+      "data-id",
+      originalId,
+    );
+    const canvas = screen.getByLabelText("工作流画布");
+    expect(fireEvent.keyDown(canvas, { key: "v", ctrlKey: true })).toBe(true);
+    expect(screen.getAllByLabelText(memberLabel)).toHaveLength(1);
+
+    const replacementMember = screen.getByLabelText(memberLabel);
+    fireEvent.contextMenu(replacementMember.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    await user.click(screen.getByRole("button", { name: "变更历史" }));
+    await user.click(screen.getByRole("button", { name: /2 步后退/ }));
+    expect(screen.getByLabelText(loopLabel)).toBeInTheDocument();
+    expect(fireEvent.keyDown(canvas, { key: "v", ctrlKey: true })).toBe(true);
+    expect(screen.getAllByLabelText(memberLabel)).toHaveLength(1);
+  });
+
   it("pastes a copied region with its members into another workflow but rejects a member alone", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
