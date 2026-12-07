@@ -89,6 +89,12 @@ with fresh node and connection IDs. Reconnect links to the rest of the workflow 
 selected Loop or Iteration includes its members. To paste a member on its own, use its original
 region. Start stays in place during a cut, and pasting keeps the single Start required per scope.
 
+Within the same workflow, references to nodes outside the selection are preserved. When pasting
+into another workflow, Start references point to the destination's Start, and built-in system
+variables carry over. References to other nodes outside the selection and to workflow-defined
+globals are cleared even if the destination has a matching ID or name. Rebind the empty selectors
+and template references flagged by validation before running.
+
 ## Node kinds
 
 | Kind               | Role                                                                                             |

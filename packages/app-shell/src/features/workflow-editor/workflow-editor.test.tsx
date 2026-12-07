@@ -1887,6 +1887,32 @@ describe("WorkflowEditor", () => {
     const state = createFixtureState();
     seedIterationShowcase(state);
     seedIterationShowcase(state, "iteration-target", "粘贴目标");
+    for (const { draft } of state.workflows) {
+      const graph = parseWorkflowGraph(draft.graph);
+      const member = graph.nodes.find(({ id }) => id === "member")!;
+      const frame = graph.nodes.find(({ id }) => id === "iter")!;
+      frame.data.iterationConfig!.iteratorSelector = [
+        "upstream",
+        "structured_output",
+        "items",
+      ];
+      member.data.agentConfig = {
+        schemaVersion: 3,
+        executor: { agentCli: "codex", modelId: "m" },
+        roleId: "",
+        skills: [],
+        mcps: [],
+        prompt: "用 {{#upstream.output#}} 和 {{#start.条目#}}",
+      };
+      graph.nodes.push({
+        ...member,
+        id: "upstream",
+        parentId: undefined,
+        position: { x: 140, y: 40 },
+        data: { ...member.data, title: "外部节点" },
+      });
+      draft.graph = serializeWorkflowGraph(graph);
+    }
     renderEditor(undefined, state, undefined, false);
 
     const memberLabel = "Agent节点: 评审成员";
@@ -1931,10 +1957,17 @@ describe("WorkflowEditor", () => {
         (node) => node.data.kind === "iteration" && node.id !== "iter",
       );
       const pastedMember = graph.nodes.find(
-        (node) => node.data.kind === "agent" && node.id !== "member",
+        (node) => node.data.title === "评审成员" && node.id !== "member",
       );
       expect(pastedFrame).toBeDefined();
       expect(pastedMember?.parentId).toBe(pastedFrame?.id);
+      expect(pastedFrame?.data.iterationConfig).toMatchObject({
+        iteratorSelector: [],
+        collectSelector: [pastedMember?.id, "输出"],
+      });
+      expect(pastedMember?.data.agentConfig?.prompt).toBe(
+        "用 {{#.output#}} 和 {{#start.条目#}}",
+      );
       expect(graph.edges).toContainEqual(
         expect.objectContaining({
           source: pastedFrame?.id,

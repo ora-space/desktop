@@ -1,7 +1,8 @@
 import type { Edge, Node } from "@xyflow/react";
-import type {
-  WorkflowConditionComparison,
-  WorkflowNodeData,
+import {
+  DEFAULT_WORKFLOW_GLOBAL_VARIABLES,
+  type WorkflowConditionComparison,
+  type WorkflowNodeData,
 } from "@ora/workflow-mock";
 import { WORKFLOW_SNAP_GRID } from "./layout";
 
@@ -13,21 +14,23 @@ export type WorkflowCopyNode = Node<WorkflowNodeData, "workflow">;
 export interface WorkflowSelectionCopy {
   nodes: WorkflowCopyNode[];
   edges: Edge[];
+  /** Source workflow entry, which may be outside the selection. */
+  rootStartId?: string;
 }
 
 export function isCuttableWorkflowNode(node: WorkflowCopyNode): boolean {
   return node.deletable !== false && node.data.kind !== "start";
 }
 
-export function hasWorkflowRootStart(
+export function workflowRootStartId(
   nodes: readonly WorkflowCopyNode[],
-): boolean {
-  return nodes.some(
+): string | undefined {
+  return nodes.find(
     (node) =>
       node.data.kind === "start" &&
       node.parentId === undefined &&
       node.data.containerId === undefined,
-  );
+  )?.id;
 }
 
 /** True when the key event should stay with a text control instead of the graph. */
@@ -69,6 +72,7 @@ export function captureSelection(
   return {
     nodes: copiedNodes.map((node) => cloneNode(node, false)),
     edges: copiedEdges.map((edge) => cloneEdge(edge)),
+    rootStartId: workflowRootStartId(nodes),
   };
 }
 
@@ -78,7 +82,10 @@ export function selectionFitsWorkflow(
   nodes: readonly WorkflowCopyNode[],
   sameWorkflow: boolean,
 ): boolean {
-  const eligible = copyableNodes(copy.nodes, hasWorkflowRootStart(nodes));
+  const eligible = copyableNodes(
+    copy.nodes,
+    workflowRootStartId(nodes) !== undefined,
+  );
   const copied = new Set(eligible.map((node) => node.id));
   const regions = new Set(
     sameWorkflow
@@ -140,7 +147,8 @@ export function materializeCopy(
   occupiedIds: Iterable<string>,
   offset: { x: number; y: number },
   omitStart: boolean,
-): WorkflowSelectionCopy {
+  crossWorkflow?: { targetStartId: string | undefined },
+): Pick<WorkflowSelectionCopy, "nodes" | "edges"> {
   const copiedById = new Map(copy.nodes.map((node) => [node.id, node]));
   const nodes = copyableNodes(copy.nodes, omitStart);
   if (nodes.length === 0) {
@@ -170,7 +178,7 @@ export function materializeCopy(
     clone.position = parentCopied
       ? { ...node.position }
       : { x: node.position.x + offset.x, y: node.position.y + offset.y };
-    remapNodeReferences(clone.data, idMap);
+    remapNodeReferences(clone.data, idMap, resolveProducer);
     return clone;
   });
   const createdEdges = copy.edges
@@ -184,6 +192,19 @@ export function materializeCopy(
       return clone;
     });
   return { nodes: createdNodes, edges: createdEdges };
+
+  function resolveProducer(id: string, variable: string | undefined): string {
+    const mapped = idMap.get(id);
+    if (mapped !== undefined) return mapped;
+    if (crossWorkflow === undefined || id === "") return id;
+    if (id === copy.rootStartId) return crossWorkflow.targetStartId ?? "";
+    // System declarations have the same meaning in every workflow.
+    return DEFAULT_WORKFLOW_GLOBAL_VARIABLES.some(
+      ({ name }) => name === `${id}.${variable}`,
+    )
+      ? id
+      : "";
+  }
 }
 
 function copyableNodes(
@@ -303,16 +324,15 @@ function cloneEdge(edge: Edge): Edge {
 function remapNodeReferences(
   data: WorkflowNodeData,
   idMap: ReadonlyMap<string, string>,
+  resolveProducer: (id: string, variable: string | undefined) => string,
 ): void {
-  function remapSelector(selector: string[]): void {
-    if (!Array.isArray(selector)) {
-      return;
-    }
-    const oldId = selector[0];
-    const newId = oldId === undefined ? undefined : idMap.get(oldId);
-    if (newId !== undefined) {
-      selector[0] = newId;
-    }
+  function remapSelector(selector: string[]): string[] {
+    if (!Array.isArray(selector)) return selector;
+    const [id, ...path] = selector;
+    if (id === undefined) return selector;
+    const mapped = resolveProducer(id, path[0]);
+    if (mapped === id) return selector;
+    return mapped === "" ? [] : [mapped, ...path];
   }
 
   function remapTemplate(value: string): string {
@@ -328,19 +348,25 @@ function remapNodeReferences(
         if (separator <= 0) {
           return token;
         }
-        const mapped = idMap.get(selector.slice(0, separator));
-        return mapped === undefined
-          ? token
-          : `{{#${mapped}${selector.slice(separator)}#}}`;
+        const id = selector.slice(0, separator);
+        const path = selector.slice(separator + 1);
+        const mapped = resolveProducer(id, path.split(".", 1)[0]);
+        // An empty producer keeps the token visible and fails existing validation.
+        return `{{#${mapped}.${path}#}}`;
       },
     );
   }
 
-  function remapComparison(condition: WorkflowConditionComparison): void {
-    remapSelector(condition.variableSelector);
-    if (typeof condition.value === "string") {
-      condition.value = remapTemplate(condition.value);
-    }
+  function remapComparison(
+    condition: WorkflowConditionComparison,
+  ): WorkflowConditionComparison {
+    return {
+      ...condition,
+      variableSelector: remapSelector(condition.variableSelector),
+      ...(typeof condition.value === "string"
+        ? { value: remapTemplate(condition.value) }
+        : {}),
+    };
   }
 
   if (data.containerId !== undefined) {
@@ -350,9 +376,13 @@ function remapNodeReferences(
   if (typeof agent?.prompt === "string") {
     agent.prompt = remapTemplate(agent.prompt);
   }
-  for (const cases of [data.cases, data.conditionCases]) {
-    for (const branch of cases ?? []) {
-      branch.conditions.forEach(remapComparison);
+  for (const key of ["cases", "conditionCases"] as const) {
+    const cases = data[key];
+    if (cases != null) {
+      data[key] = cases.map((branch) => ({
+        ...branch,
+        conditions: branch.conditions.map(remapComparison),
+      }));
     }
   }
   for (const branch of data.conditionBranches ?? []) {
@@ -362,33 +392,43 @@ function remapNodeReferences(
       const root = parts[index];
       if (root !== undefined) {
         const id = root.trim();
-        const mapped = idMap.get(id);
-        if (mapped !== undefined) {
-          parts[index] = root.replace(id, () => mapped);
-          condition.variable = parts.join(".");
-        }
+        const variable = parts
+          .slice(index + 1)
+          .find((part) => part.trim() !== "");
+        const mapped = resolveProducer(id, variable?.trim());
+        parts[index] = root.replace(id, () => mapped);
+        condition.variable = mapped === "" ? "" : parts.join(".");
       }
       if (typeof condition.value === "string") {
         condition.value = remapTemplate(condition.value);
       }
     }
   }
-  data.aggregatorConfig?.variables?.forEach(remapSelector);
-  data.outputs?.forEach((output) => remapSelector(output.variableSelector));
+  const aggregator = data.aggregatorConfig;
+  if (aggregator?.variables != null) {
+    aggregator.variables = aggregator.variables.map(remapSelector);
+  }
+  for (const output of data.outputs ?? []) {
+    output.variableSelector = remapSelector(output.variableSelector);
+  }
   const iteration = data.iterationConfig;
   if (iteration != null) {
-    remapSelector(iteration.iteratorSelector);
-    remapSelector(iteration.collectSelector);
+    iteration.iteratorSelector = remapSelector(iteration.iteratorSelector);
+    iteration.collectSelector = remapSelector(iteration.collectSelector);
   }
   const loop = data.loopConfig;
   if (loop != null) {
     for (const variable of loop.variables ?? []) {
       if (variable.initial?.kind === "variable") {
-        remapSelector(variable.initial.selector);
+        variable.initial.selector = remapSelector(variable.initial.selector);
       }
-      remapSelector(variable.feedback);
+      variable.feedback = remapSelector(variable.feedback);
     }
-    loop.until?.conditions?.forEach(remapComparison);
-    loop.outputs?.forEach((output) => remapSelector(output.variableSelector));
+    if (loop.until?.conditions != null) {
+      loop.until.conditions = loop.until.conditions.map(remapComparison);
+    }
+    for (const output of loop.outputs ?? []) {
+      output.variableSelector = remapSelector(output.variableSelector);
+    }
   }
 }

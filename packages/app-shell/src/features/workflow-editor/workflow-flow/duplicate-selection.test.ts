@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, Node } from "@xyflow/react";
+import { invalidComparisonField, validReferences } from "@ora/workflow-mock";
 import type { WorkflowNodeData } from "@ora/workflow-mock";
 import {
   captureSelection,
@@ -84,6 +85,74 @@ describe("captureSelection", () => {
 });
 
 describe("materializeCopy", () => {
+  it("clears cross-workflow references and leaves them invalid even with a matching node ID", () => {
+    const external = node("agent-1", "agent");
+    const copied = node("agent-2", "agent", { selected: true });
+    const start = node("source-start", "start");
+    const value =
+      "{{#agent-1.output#}} {{#agent-2.output#}} {{#source-start.topic#}} {{#sys.workflow_id#}}";
+    const rule = {
+      variableSelector: [external.id, "output"],
+      operator: "equals",
+      value,
+    };
+    const consumer = node("condition-1", "condition", {
+      selected: true,
+      data: {
+        cases: [{ id: "if", conditions: [rule] }],
+        conditionBranches: [
+          {
+            conditions: [
+              { variable: " agent-1 . output ", operator: "equals", value },
+            ],
+          },
+        ],
+      },
+    });
+    const copy = captureSelection([start, external, copied, consumer], []);
+    const occupied = [external.id, "target-start"];
+    const offset = { x: 20, y: 20 };
+    const same = materializeCopy(copy, occupied, offset, true);
+    expect(same.nodes[1]?.data.cases?.[0]?.conditions[0]).toEqual({
+      ...rule,
+      value: value.replace("agent-2", "agent-3"),
+    });
+
+    const cross = materializeCopy(copy, occupied, offset, true, {
+      targetStartId: "target-start",
+    });
+    const data = cross.nodes[1]!.data;
+    const crossValue =
+      "{{#.output#}} {{#agent-3.output#}} {{#target-start.topic#}} {{#sys.workflow_id#}}";
+    const comparison = data.cases![0]!.conditions[0]!;
+    expect(comparison).toEqual({
+      ...rule,
+      variableSelector: [],
+      value: crossValue,
+    });
+    expect(data.conditionBranches?.[0]?.conditions[0]).toEqual({
+      variable: "",
+      operator: "equals",
+      value: crossValue,
+    });
+    const catalog = [
+      ["agent-1", "output"],
+      ["agent-3", "output"],
+      ["target-start", "topic"],
+      ["sys", "workflow_id"],
+    ].map((selector) => ({
+      selector,
+      sourceNodeId: selector[0]!,
+      variableName: selector[1]!,
+      valueType: "string" as const,
+    }));
+    expect(invalidComparisonField(comparison, catalog, [])).toBe("variable");
+    expect(validReferences(crossValue, catalog)).toBe(false);
+    expect(
+      validReferences(crossValue.replace("{{#.output#}} ", ""), catalog),
+    ).toBe(true);
+  });
+
   it("remaps only the selector root and keeps ordinary values and handle IDs", () => {
     const original = [
       node("agent-1", "agent", { selected: true }),
