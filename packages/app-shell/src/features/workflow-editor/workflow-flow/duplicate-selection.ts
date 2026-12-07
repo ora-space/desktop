@@ -317,10 +317,17 @@ function remapNodeReferences(
 
   function remapTemplate(value: string): string {
     return value.replace(
-      /\{\{#([^.#{}]+)([^#{}]*)#\}\}/g,
-      (token: string, id: string, path: string) => {
-        const mapped = idMap.get(id);
-        return mapped === undefined ? token : `{{#${mapped}${path}#}}`;
+      /\{\{#(.*?)#\}\}/gs,
+      (token: string, selector: string) => {
+        // Match the runtime delimiter and split only the producer from the path.
+        const separator = selector.indexOf(".");
+        if (separator <= 0) {
+          return token;
+        }
+        const mapped = idMap.get(selector.slice(0, separator));
+        return mapped === undefined
+          ? token
+          : `{{#${mapped}${selector.slice(separator)}#}}`;
       },
     );
   }

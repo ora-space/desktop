@@ -169,7 +169,7 @@ describe("materializeCopy", () => {
     const rule = {
       variableSelector: ["agent-1", "output"],
       operator: "equals",
-      value: "agent-1 {{#agent-1.output.field#}} {{#external.output#}}",
+      value: "agent-1 {{#agent-1.output.cost#usd{net}#}} {{#external.output#}}",
     };
     const copy = captureSelection(
       [
@@ -198,7 +198,8 @@ describe("materializeCopy", () => {
     );
     const { nodes } = materializeCopy(copy, [], { x: 20, y: 20 }, false);
     const condition = nodes[1]?.data;
-    const value = "agent-1 {{#agent-2.output.field#}} {{#external.output#}}";
+    const value =
+      "agent-1 {{#agent-2.output.cost#usd{net}#}} {{#external.output#}}";
     const expected = {
       ...rule,
       variableSelector: ["agent-2", "output"],
