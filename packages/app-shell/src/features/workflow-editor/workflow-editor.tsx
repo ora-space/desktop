@@ -1843,6 +1843,11 @@ function WorkflowEditorContent({
         workflowId: workflow.id,
         snapshotId,
       });
+      // A snapshot replaces the original regions, even when it reuses their IDs.
+      invalidateClipboardForRemovedRegions(
+        workflow.id,
+        new Set(workflow.nodes.map((node) => node.id)),
+      );
       // Discard any pre-activate dirty flag; the synced draft remounts next.
       autosave.cancel();
       setHydratedWorkflowId(null);
