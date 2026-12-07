@@ -1362,6 +1362,10 @@ function WorkflowEditorContent({
         event.defaultPrevented ||
         event.isComposing ||
         (!event.ctrlKey && !event.metaKey) ||
+        isTextEntryTarget(event.target) ||
+        (event.target instanceof Element &&
+          event.target.closest('[role="dialog"], [role="alertdialog"]') !==
+            null) ||
         previewedVersion !== null ||
         workflowRef.current === null
       ) {
@@ -1385,10 +1389,10 @@ function WorkflowEditorContent({
       ) {
         if (
           event.repeat ||
-          isTextEntryTarget(event.target) ||
-          (event.target instanceof Element &&
-            event.target.closest('[role="dialog"], [role="alertdialog"]') !==
-              null) ||
+          (key === "x" &&
+            (!(event.target instanceof Element) ||
+              !event.target.closest("[data-workflow-graph]") ||
+              event.target.closest("button, a[href]") !== null)) ||
           ((key === "c" || key === "x") &&
             window.getSelection()?.isCollapsed === false)
         ) {

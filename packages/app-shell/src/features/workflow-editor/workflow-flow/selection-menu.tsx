@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { cn } from "@ora/ui";
@@ -41,6 +41,24 @@ export function WorkflowSelectionMenu({
   onClose,
 }: WorkflowSelectionMenuProps) {
   const { t } = useTranslation();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const modifier = /Mac/i.test(navigator.platform) ? "⌘" : "Ctrl+";
+  useLayoutEffect(() => {
+    const menu = menuRef.current!;
+    function placeMenu(): void {
+      const { width, height } = menu.getBoundingClientRect();
+      menu.style.left = `${Math.max(0, Math.min(point.x, window.innerWidth - width))}px`;
+      menu.style.top = `${Math.max(0, Math.min(point.y, window.innerHeight - height))}px`;
+    }
+    placeMenu();
+    const observer = new ResizeObserver(placeMenu);
+    observer.observe(menu);
+    window.addEventListener("resize", placeMenu);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", placeMenu);
+    };
+  }, [point.x, point.y]);
   useEffect(() => {
     function onPointerDown(event: PointerEvent): void {
       if (
@@ -66,14 +84,14 @@ export function WorkflowSelectionMenu({
 
   return createPortal(
     <div
+      ref={menuRef}
       role="menu"
       data-workflow-selection-menu=""
-      className="fixed z-[80] min-w-36 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
-      style={{ left: point.x, top: point.y }}
+      className="fixed z-[80] max-h-screen min-w-[min(9rem,100vw)] max-w-[100vw] overflow-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
     >
       <SelectionMenuItem
         label={t("chat.cut")}
-        shortcut="Ctrl+X"
+        shortcut={`${modifier}X`}
         disabled={!canCut}
         onSelect={() => {
           onCut();
@@ -82,7 +100,7 @@ export function WorkflowSelectionMenu({
       />
       <SelectionMenuItem
         label={t("chat.copy")}
-        shortcut="Ctrl+C"
+        shortcut={`${modifier}C`}
         disabled={!canCopy}
         onSelect={() => {
           onCopy();
@@ -91,7 +109,7 @@ export function WorkflowSelectionMenu({
       />
       <SelectionMenuItem
         label={t("chat.paste")}
-        shortcut="Ctrl+V"
+        shortcut={`${modifier}V`}
         disabled={!canPaste}
         onSelect={() => {
           onPaste();
@@ -100,7 +118,7 @@ export function WorkflowSelectionMenu({
       />
       <SelectionMenuItem
         label={t("settings.workflow.duplicateNodes")}
-        shortcut="Ctrl+D"
+        shortcut={`${modifier}D`}
         disabled={!canCopy}
         onSelect={() => {
           onDuplicate();

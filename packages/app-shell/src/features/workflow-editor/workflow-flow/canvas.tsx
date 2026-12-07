@@ -604,7 +604,22 @@ function WorkflowCanvasInner({
   /** Reopens a collapsed inspector for a workflow card click; drag-collapse keeps
    * the node selected, so a same-node click is a no-op for React Flow selection. */
   const handleNodeClick = useCallback(
-    (_event: unknown, node: WorkflowCanvasNode): void => {
+    (event: ReactMouseEvent, node: WorkflowCanvasNode): void => {
+      // Keep pointer selection on the canvas when the inspector changes focus.
+      if (
+        event.target instanceof Element &&
+        !event.target.closest("button, input, textarea, [contenteditable]")
+      ) {
+        const graph = event.target.closest<HTMLElement>(
+          "[data-workflow-graph]",
+        );
+        if (
+          graph &&
+          (event.shiftKey || !graph.contains(document.activeElement))
+        ) {
+          graph.focus({ preventScroll: true });
+        }
+      }
       if (
         node.type === WORKFLOW_FLOW_NODE_TYPE &&
         inspectorCollapsed &&
@@ -924,7 +939,7 @@ function WorkflowCanvasInner({
    * Blocks pan starts in the thin horizontal strip where resizable panel
    * handles overlap the canvas so a near-miss resize never becomes a pan.
    */
-  function guardPanelResizeEdge(
+  function handleCanvasPointerDown(
     event: ReactPointerEvent<HTMLDivElement>,
   ): void {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -934,6 +949,18 @@ function WorkflowCanvasInner({
     );
     if (bounds.width > 24 && nearestHorizontalEdge <= 12) {
       event.stopPropagation();
+      return;
+    }
+    if (
+      event.button === 0 &&
+      event.target instanceof HTMLElement &&
+      event.target.matches(
+        ".react-flow__pane, .react-flow__nodesselection-rect",
+      )
+    ) {
+      event.target.closest<HTMLElement>("[data-workflow-graph]")?.focus({
+        preventScroll: true,
+      });
     }
   }
 
@@ -945,7 +972,7 @@ function WorkflowCanvasInner({
         aria-label={t("settings.workflow.canvas")}
         data-workflow-edge-count={edges.length}
         data-workflow-node-count={nodes.length}
-        onPointerDownCapture={guardPanelResizeEdge}
+        onPointerDownCapture={handleCanvasPointerDown}
         onPointerMoveCapture={updateConnectionCandidate}
       >
         <WorkflowConnectionStateProvider value={connectionState}>
@@ -962,6 +989,8 @@ function WorkflowCanvasInner({
                 {(edgeHover) => (
                   <ReactFlow
                     className="workflow-flow bg-muted/25"
+                    data-workflow-graph=""
+                    tabIndex={-1}
                     data-interaction-mode={interactionMode}
                     nodes={renderedNodes}
                     edges={canvasEdges}
