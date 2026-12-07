@@ -1967,6 +1967,32 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText(memberLabel)).toBeInTheDocument();
   });
 
+  /** Seeds a published iteration with the draft's region ID and a distinct title. */
+  function seedIterationShowcaseWithHistory(state: FixtureState): void {
+    seedIterationShowcase(state);
+    const record = state.workflows[0]!;
+    const historicalGraph = parseWorkflowGraph(record.draft.graph);
+    const historicalFrame = historicalGraph.nodes.find(
+      ({ id }) => id === "iter",
+    )!;
+    historicalFrame.data.title = "历史迭代";
+    record.published.push({
+      ...record.draft,
+      id: "historical-iteration",
+      version: "2026-09-16T09:00:00.000",
+      graph: serializeWorkflowGraph(historicalGraph),
+      updatedAt: null,
+    });
+  }
+
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
   it.each([
     ["Agent节点: 评审成员", false],
     ["评审迭代: 迭代", true],
@@ -1975,20 +2001,7 @@ describe("WorkflowEditor", () => {
     async (copiedLabel, canPaste) => {
       const user = userEvent.setup();
       const state = createFixtureState();
-      seedIterationShowcase(state);
-      const record = state.workflows[0]!;
-      const historicalGraph = parseWorkflowGraph(record.draft.graph);
-      const historicalFrame = historicalGraph.nodes.find(
-        ({ id }) => id === "iter",
-      )!;
-      historicalFrame.data.title = "历史迭代";
-      record.published.push({
-        ...record.draft,
-        id: "historical-iteration",
-        version: "2026-09-16T09:00:00.000",
-        graph: serializeWorkflowGraph(historicalGraph),
-        updatedAt: null,
-      });
+      seedIterationShowcaseWithHistory(state);
       renderEditor(undefined, state, undefined, false);
 
       const copied = await screen.findByLabelText(copiedLabel);
@@ -2022,6 +2035,69 @@ describe("WorkflowEditor", () => {
       );
     },
   );
+
+  it("invalidates a member copied after undoing its region deletion during activation", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcaseWithHistory(state);
+    const activationStarted = deferred();
+    const activationResponse = deferred();
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const activateWorkflow = handlers.activateWorkflow!;
+        handlers.activateWorkflow = async (request) => {
+          activationStarted.resolve();
+          await activationResponse.promise;
+          return activateWorkflow(request);
+        };
+      },
+      false,
+    );
+
+    const frameLabel = "评审迭代: 迭代";
+    const memberLabel = "Agent节点: 评审成员";
+    const frame = (await screen.findByLabelText(frameLabel)).closest(
+      ".react-flow__node",
+    )!;
+    fireEvent.contextMenu(frame);
+    await user.click(await screen.findByRole("menuitem", { name: /^删除/ }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "删除节点",
+      }),
+    );
+    await waitFor(() => expect(frame).not.toBeInTheDocument());
+
+    await user.click(screen.getByLabelText("版本历史"));
+    await user.click(screen.getByRole("button", { name: /已发布版本/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "设为生效版本" }),
+    );
+    await activationStarted.promise;
+    await user.click(screen.getByRole("button", { name: "返回草稿" }));
+
+    const canvas = screen.getByLabelText("工作流画布");
+    fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+    const member = await screen.findByLabelText(memberLabel);
+    fireEvent.contextMenu(member.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    fireEvent.contextMenu(canvas.querySelector(".react-flow__pane")!);
+    expect(
+      await screen.findByRole("menuitem", { name: /^粘贴/ }),
+    ).toBeEnabled();
+    await user.keyboard("{Escape}");
+
+    await act(async () => activationResponse.resolve());
+    const historicalFrame = await screen.findByLabelText("历史迭代: 迭代");
+    expect(historicalFrame.closest(".react-flow__node")).toHaveAttribute(
+      "data-id",
+      "iter",
+    );
+    expect(fireEvent.keyDown(canvas, { key: "v", ctrlKey: true })).toBe(true);
+    expect(screen.getAllByLabelText(memberLabel)).toHaveLength(1);
+  });
 
   it("pastes a copied region with its members into another workflow but rejects a member alone", async () => {
     const user = userEvent.setup();

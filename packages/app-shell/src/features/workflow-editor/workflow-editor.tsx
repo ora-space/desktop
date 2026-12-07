@@ -570,15 +570,17 @@ function WorkflowEditorContent({
     useState<PendingIterationDeleteConfirmation | null>(null);
 
   const invalidateClipboardForRemovedRegions = useCallback(
-    (workflowId: string, removedIds: ReadonlySet<string>): void => {
-      if (removedIds.size === 0) return;
+    (workflowId: string, removedIds: ReadonlySet<string> | "all"): void => {
+      if (removedIds !== "all" && removedIds.size === 0) return;
       setClipboard((copy) => {
         if (copy === null || copy.workflowId !== workflowId) return copy;
         const copiedIds = new Set(copy.nodes.map((node) => node.id));
         const lostRegion = copy.nodes.some((node) =>
           [node.parentId, node.data.containerId].some(
             (id) =>
-              id !== undefined && removedIds.has(id) && !copiedIds.has(id),
+              id !== undefined &&
+              !copiedIds.has(id) &&
+              (removedIds === "all" || removedIds.has(id)),
           ),
         );
         // Region IDs can be reused after deletion. A member-only copy belongs
@@ -1843,11 +1845,9 @@ function WorkflowEditorContent({
         workflowId: workflow.id,
         snapshotId,
       });
-      // A snapshot replaces the original regions, even when it reuses their IDs.
-      invalidateClipboardForRemovedRegions(
-        workflow.id,
-        new Set(workflow.nodes.map((node) => node.id)),
-      );
+      // The draft can change while activation is pending. Every original
+      // region is replaced, even when the snapshot reuses its ID.
+      invalidateClipboardForRemovedRegions(workflow.id, "all");
       // Discard any pre-activate dirty flag; the synced draft remounts next.
       autosave.cancel();
       setHydratedWorkflowId(null);
