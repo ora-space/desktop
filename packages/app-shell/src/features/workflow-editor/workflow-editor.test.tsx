@@ -1977,6 +1977,89 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("remaps Start variable references to the target workflow Start when cutting and pasting across workflows", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state, "cut-source", "剪切来源");
+    seedIterationShowcase(state, "cut-target", "剪切目标");
+
+    for (const [workflowId, startId] of [
+      ["cut-source", "start-source"],
+      ["cut-target", "start-target"],
+    ] as const) {
+      const entry = state.workflows.find(
+        ({ workflow }) => workflow.id === workflowId,
+      )!;
+      const graph = parseWorkflowGraph(entry.draft.graph);
+      for (const node of graph.nodes) {
+        if (node.id === "start") {
+          node.id = startId;
+        }
+      }
+      for (const edge of graph.edges) {
+        if (edge.source === "start") {
+          edge.source = startId;
+        }
+      }
+      if (workflowId === "cut-source") {
+        const member = graph.nodes.find(({ id }) => id === "member")!;
+        graph.nodes.push({
+          ...member,
+          id: "cut-agent",
+          parentId: undefined,
+          position: { x: 140, y: 40 },
+          data: {
+            ...member.data,
+            title: "待剪切节点",
+            agentConfig: {
+              schemaVersion: 3,
+              executor: { agentCli: "codex", modelId: "m" },
+              roleId: "",
+              skills: [],
+              mcps: [],
+              prompt: "读取 {{#start-source.条目#}}",
+            },
+          },
+        });
+      }
+      entry.draft.graph = serializeWorkflowGraph(graph);
+    }
+
+    renderEditor(undefined, state, undefined, false);
+
+    const cutAgentLabel = "Agent节点: 待剪切节点";
+    const cutAgent = await screen.findByLabelText(cutAgentLabel);
+    fireEvent.contextMenu(cutAgent.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^剪切/ }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText(cutAgentLabel)).not.toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByText("剪切目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("剪切目标"),
+    );
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(cutAgentLabel)).toBeInTheDocument();
+
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "cut-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      const pastedAgent = graph.nodes.find(
+        (node) => node.data.title === "待剪切节点",
+      );
+      expect(pastedAgent).toBeDefined();
+      expect(pastedAgent?.data.agentConfig?.prompt).toBe(
+        "读取 {{#start-target.条目#}}",
+      );
+    });
+  });
+
   it("restores each workflow from its React Flow viewport snapshot", async () => {
     const user = userEvent.setup();
     renderEditor();
