@@ -166,10 +166,13 @@ describe("materializeCopy", () => {
   });
 
   it("remaps templates in current and legacy condition comparisons", () => {
+    const unterminatedTail = " {{#agent-1.output\n{{#agent-1.other";
     const rule = {
       variableSelector: ["agent-1", "output"],
       operator: "equals",
-      value: "agent-1 {{#agent-1.output.cost#usd{net}#}} {{#external.output#}}",
+      value:
+        "agent-1 {{#agent-1.output.cost#usd{net}#}} {{#external.output#}}" +
+        unterminatedTail,
     };
     const copy = captureSelection(
       [
@@ -199,7 +202,8 @@ describe("materializeCopy", () => {
     const { nodes } = materializeCopy(copy, [], { x: 20, y: 20 }, false);
     const condition = nodes[1]?.data;
     const value =
-      "agent-1 {{#agent-2.output.cost#usd{net}#}} {{#external.output#}}";
+      "agent-1 {{#agent-2.output.cost#usd{net}#}} {{#external.output#}}" +
+      unterminatedTail;
     const expected = {
       ...rule,
       variableSelector: ["agent-2", "output"],

@@ -317,8 +317,12 @@ function remapNodeReferences(
 
   function remapTemplate(value: string): string {
     return value.replace(
-      /\{\{#(.*?)#\}\}/gs,
-      (token: string, selector: string) => {
+      // Consume an unterminated tail once instead of retrying at each opener.
+      /\{\{#(?:(.*?)#\}\}|.*$)/gs,
+      (token: string, selector: string | undefined) => {
+        if (selector === undefined) {
+          return token;
+        }
         // Match the runtime delimiter and split only the producer from the path.
         const separator = selector.indexOf(".");
         if (separator <= 0) {

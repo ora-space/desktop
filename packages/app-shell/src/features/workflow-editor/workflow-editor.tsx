@@ -577,7 +577,8 @@ function WorkflowEditorContent({
         const copiedIds = new Set(copy.nodes.map((node) => node.id));
         const lostRegion = copy.nodes.some((node) =>
           [node.parentId, node.data.containerId].some(
-            (id) => id !== undefined && removedIds.has(id) && !copiedIds.has(id),
+            (id) =>
+              id !== undefined && removedIds.has(id) && !copiedIds.has(id),
           ),
         );
         // Region IDs can be reused after deletion. A member-only copy belongs
