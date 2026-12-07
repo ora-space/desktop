@@ -81,7 +81,7 @@ reported instead of changed.
 
 Select several nodes with Shift-click or box selection in Pointer mode. Use the canvas menu or
 Ctrl/Cmd+X, Ctrl/Cmd+C and Ctrl/Cmd+V to cut, copy and paste. Cut and paste can each be undone in
-one step. Text fields keep their usual editing shortcuts.
+one step. Text fields keep their usual editing shortcuts. Canvas notes are excluded from cut and copy.
 
 A pasted group keeps its relative layout, internal connections and internal variable references,
 with fresh node and connection IDs. Reconnect links to the rest of the workflow as needed. A
