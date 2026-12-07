@@ -36,7 +36,7 @@ pub(super) fn recent_scheduled_occurrences(
                     .saturating_mul(interval_millis),
             );
             let previous = latest.saturating_sub(interval_millis);
-            if previous >= anchor_at {
+            if previous >= first {
                 vec![previous, latest]
             } else {
                 vec![latest]
@@ -145,5 +145,41 @@ fn weekday_cron_name(day: ScheduledTaskWeekday) -> &'static str {
         ScheduledTaskWeekday::Friday => "FRI",
         ScheduledTaskWeekday::Saturday => "SAT",
         ScheduledTaskWeekday::Sunday => "SUN",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recent_scheduled_occurrences;
+    use ora_domain::{
+        AgentRef, AuditFields, ProjectId, ScheduledTask, ScheduledTaskApproval,
+        ScheduledTaskExecutionLocation, ScheduledTaskId, ScheduledTaskSchedule,
+    };
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn first_hourly_occurrence_does_not_include_enable_anchor() {
+        let mut hourly = ScheduledTask::new(
+            ScheduledTaskId::new("scheduled-task-anchor"),
+            "Hourly anchor boundary",
+            /*enabled*/ true,
+            ScheduledTaskSchedule::every_hours(/*interval*/ 2).expect("hourly schedule"),
+            ScheduledTaskExecutionLocation::Local,
+            ProjectId::new("project-1"),
+            AgentRef::parse("ora/agent").expect("agent ref"),
+            Some("default".to_string()),
+            "Check anchor exclusion",
+            Some(ScheduledTaskApproval::full_auto_in_worktree(1_000)),
+            AuditFields::new(1_000, 1_000, /*is_deleted*/ false),
+        )
+        .expect("task");
+        hourly.reanchor_on_enable(1_000);
+
+        // At the first due point (`anchor + 2h`), only that first occurrence is returned;
+        // the enable-time anchor itself is not an occurrence and must not be marked missed.
+        assert_eq!(
+            recent_scheduled_occurrences(&hourly, 7_201_000, chrono_tz::UTC),
+            vec![7_201_000]
+        );
     }
 }
