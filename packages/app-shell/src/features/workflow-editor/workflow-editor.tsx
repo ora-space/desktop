@@ -548,6 +548,7 @@ function WorkflowEditorContent({
     (WorkflowSelectionCopy & { workflowId: string }) | null
   >(null);
   const cutPendingRef = useRef(false);
+  const deleteConfirmationPendingRef = useRef(false);
   const dragStartWorkflowRef = useRef<DemoWorkflow | null>(null);
   /** Names the iteration frame whose manual resize owns the open history transaction. */
   const iterationResizeRef = useRef<string | null>(null);
@@ -1357,7 +1358,8 @@ function WorkflowEditorContent({
           (event.target instanceof Element &&
             event.target.closest('[role="dialog"], [role="alertdialog"]') !==
               null) ||
-          (key === "c" && window.getSelection()?.isCollapsed === false)
+          ((key === "c" || key === "x") &&
+            window.getSelection()?.isCollapsed === false)
         ) {
           return;
         }
@@ -2461,7 +2463,11 @@ function WorkflowEditorContent({
     edges: Edge[];
   }): Promise<boolean | { nodes: WorkflowCanvasNode[]; edges: Edge[] }> {
     const current = workflowRef.current ?? workflow;
-    if (current === null || previewedVersion !== null) {
+    if (
+      current === null ||
+      previewedVersion !== null ||
+      deleteConfirmationPendingRef.current
+    ) {
       return false;
     }
     const requestedNodeIds = new Set(nodes.map((node) => node.id));
@@ -2480,11 +2486,14 @@ function WorkflowEditorContent({
       (node) => cascade.nodeIds.has(node.id) && !requestedNodeIds.has(node.id),
     );
     if (cascade.memberCount > 0) {
+      deleteConfirmationPendingRef.current = true;
       const confirmed = await new Promise<boolean>((resolve) => {
         setIterationDeleteConfirmation({
           memberCount: cascade.memberCount,
           resolve,
         });
+      }).finally(() => {
+        deleteConfirmationPendingRef.current = false;
       });
       if (
         !confirmed ||

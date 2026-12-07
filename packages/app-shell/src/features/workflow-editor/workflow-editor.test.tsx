@@ -413,10 +413,14 @@ function stubNodeWrapperOffsetSize(): () => void {
 }
 
 /** Seeds a dedicated iteration showcase workflow the editor can open directly. */
-function seedIterationShowcase(state: FixtureState): void {
+function seedIterationShowcase(
+  state: FixtureState,
+  id = "iteration-showcase",
+  name = "迭代示例",
+): void {
   const showcase: DemoWorkflow = {
-    id: "iteration-showcase",
-    name: "迭代示例",
+    id,
+    name,
     description: "验证迭代区域的编辑交互。",
     updatedAt: "2026-09-16T10:00:00+08:00",
     viewport: { x: 32, y: 32, zoom: 1 },
@@ -1575,7 +1579,7 @@ describe("WorkflowEditor", () => {
     });
   });
 
-  it("pastes a copied node without disturbing text-field copy", async () => {
+  it("pastes a node copied with a keyboard shortcut", async () => {
     const user = userEvent.setup();
     renderEditor();
     await user.click(
@@ -1589,12 +1593,65 @@ describe("WorkflowEditor", () => {
     await waitFor(() => {
       expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(2);
     });
+  });
 
-    const prompt = await screen.findByLabelText("自定义 Prompt");
-    fireEvent.keyDown(prompt, { key: "c", ctrlKey: true });
-    fireEvent.keyDown(prompt, { key: "x", ctrlKey: true });
-    fireEvent.keyDown(prompt, { key: "v", ctrlKey: true });
-    expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(2);
+  it.each(["c", "x", "v"])(
+    "leaves Ctrl+%s to the focused text control",
+    async (key) => {
+      const user = userEvent.setup();
+      renderEditor();
+      const agent = await screen.findByLabelText("Agent节点: 理解改动");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      await user.keyboard("{Control>}c{/Control}");
+
+      const prompt = await screen.findByLabelText("自定义 Prompt");
+      const name = screen.getByLabelText("工作流名称");
+      expect(name.tagName).toBe("INPUT");
+      for (const field of [prompt, name]) {
+        expect(fireEvent.keyDown(field, { key, ctrlKey: true })).toBe(true);
+        expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(1);
+      }
+    },
+  );
+
+  it("leaves canvas clipboard shortcuts inactive inside a dialog", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    await user.click(agent);
+    await user.keyboard("{Control>}c{/Control}");
+    await user.click(screen.getByRole("button", { name: "全局变量" }));
+    const dialog = await screen.findByRole("dialog");
+
+    for (const key of ["c", "x", "v", "d"]) {
+      expect(fireEvent.keyDown(dialog, { key, ctrlKey: true })).toBe(true);
+    }
+    expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(1);
+  });
+
+  it("keeps the published preview read-only when the canvas clipboard is populated", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    await user.click(agent);
+    await user.keyboard("{Control>}c{/Control}");
+    await user.click(screen.getByLabelText("版本历史"));
+    await user.click(screen.getByRole("button", { name: /已发布版本/ }));
+    await screen.findByText(/预览 .* · 只读/);
+
+    const canvas = screen.getByLabelText("工作流画布");
+    expect(fireEvent.keyDown(canvas, { key: "v", ctrlKey: true })).toBe(true);
+    expect(screen.getAllByLabelText("Agent节点: 理解改动")).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "返回草稿" }));
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findAllByLabelText("Agent节点: 理解改动")).toHaveLength(
+      2,
+    );
   });
 
   it("copies a multi-selection from the menu and pastes independent connected groups", async () => {
@@ -1701,9 +1758,11 @@ describe("WorkflowEditor", () => {
       .closest(".react-flow__node")!;
     fireEvent.contextMenu(member);
     await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    await user.click(frame);
     fireEvent.contextMenu(frame);
     await user.click(await screen.findByRole("menuitem", { name: /^剪切/ }));
     const confirmation = await screen.findByRole("alertdialog");
+    await user.keyboard("{Delete}");
     await user.click(
       within(confirmation).getByRole("button", { name: "取消" }),
     );
@@ -1734,6 +1793,68 @@ describe("WorkflowEditor", () => {
       "iter",
     );
     expect(screen.getAllByLabelText("Agent节点: 评审成员")).toHaveLength(2);
+  });
+
+  it("pastes a copied region with its members into another workflow but rejects a member alone", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    seedIterationShowcase(state, "iteration-target", "粘贴目标");
+    renderEditor(undefined, state, undefined, false);
+
+    const memberLabel = "Agent节点: 评审成员";
+    const frameLabel = "评审迭代: 迭代";
+    const member = await screen.findByLabelText(memberLabel);
+    fireEvent.contextMenu(member.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    await user.click(screen.getByText("粘贴目标").closest("button")!);
+    const targetName = screen.getByLabelText("工作流名称");
+    await waitFor(() => expect(targetName).toHaveValue("粘贴目标"));
+    expect(
+      fireEvent.keyDown(screen.getByLabelText("工作流画布"), {
+        key: "v",
+        ctrlKey: true,
+      }),
+    ).toBe(true);
+    expect(screen.getAllByLabelText(memberLabel)).toHaveLength(1);
+
+    await user.click(screen.getByText("迭代示例").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("迭代示例"),
+    );
+    const frame = screen.getByLabelText(frameLabel);
+    fireEvent.contextMenu(frame.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+    await user.click(screen.getByText("粘贴目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("粘贴目标"),
+    );
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findAllByLabelText(frameLabel)).toHaveLength(2);
+    expect(screen.getAllByLabelText(memberLabel)).toHaveLength(2);
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "iteration-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+        edges: WorkflowDefinitionEdge[];
+      };
+      const pastedFrame = graph.nodes.find(
+        (node) => node.data.kind === "iteration" && node.id !== "iter",
+      );
+      const pastedMember = graph.nodes.find(
+        (node) => node.data.kind === "agent" && node.id !== "member",
+      );
+      expect(pastedFrame).toBeDefined();
+      expect(pastedMember?.parentId).toBe(pastedFrame?.id);
+      expect(graph.edges).toContainEqual(
+        expect.objectContaining({
+          source: pastedFrame?.id,
+          target: pastedMember?.id,
+        }),
+      );
+    });
   });
 
   it("restores each workflow from its React Flow viewport snapshot", async () => {
