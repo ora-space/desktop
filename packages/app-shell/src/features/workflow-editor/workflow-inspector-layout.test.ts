@@ -9,9 +9,12 @@ import {
   MIN_WORKFLOW_INSPECTOR_WIDTH,
   isPointInCanvasResizeGuard,
   isPointInInspectorEdgeBuffer,
+  resolveCommittedInspectorWidth,
   resolveInspectorEdgeBufferPx,
   resolveWorkflowCanvasMinWidth,
+  resolveWorkflowInspectorOpacity,
   resolveWorkflowInspectorWidth,
+  settleWorkflowInspectorResize,
 } from "./workflow-inspector-layout";
 
 describe("workflow-inspector-layout", () => {
@@ -88,5 +91,85 @@ describe("workflow-inspector-layout", () => {
     const unmeasured = { left: 0, right: 0, width: 0 };
     expect(isPointInCanvasResizeGuard(0, unmeasured)).toBe(false);
     expect(isPointInInspectorEdgeBuffer(0, unmeasured, true)).toBe(false);
+  });
+
+  it("keeps clamped expanded inspectors fully opaque and fades only during drag or collapse", () => {
+    // Stable expanded inspector clamped below MIN_WORKFLOW_INSPECTOR_WIDTH stays fully visible.
+    expect(
+      resolveWorkflowInspectorOpacity({
+        visualWidth: 200,
+        collapsed: false,
+        fading: false,
+      }),
+    ).toBe(1);
+    expect(
+      resolveWorkflowInspectorOpacity({
+        visualWidth: 100,
+        collapsed: false,
+        fading: false,
+      }),
+    ).toBe(1);
+
+    // Collapsed inspector is hidden.
+    expect(
+      resolveWorkflowInspectorOpacity({
+        visualWidth: 0,
+        collapsed: true,
+        fading: false,
+      }),
+    ).toBe(0);
+
+    // Active drag or collapse animation fades between 240px and 120px.
+    expect(
+      resolveWorkflowInspectorOpacity({
+        visualWidth: 240,
+        collapsed: false,
+        fading: true,
+      }),
+    ).toBe(1);
+    expect(
+      resolveWorkflowInspectorOpacity({
+        visualWidth: 180,
+        collapsed: false,
+        fading: true,
+      }),
+    ).toBe(0.5);
+    expect(
+      resolveWorkflowInspectorOpacity({
+        visualWidth: 120,
+        collapsed: false,
+        fading: true,
+      }),
+    ).toBe(0);
+  });
+
+  it("converts committed layout percentages and settles user resizes without clobbering preference", () => {
+    expect(resolveCommittedInspectorWidth(50, 960)).toBe(480);
+    expect(resolveCommittedInspectorWidth(undefined, 960)).toBeNull();
+    expect(resolveCommittedInspectorWidth(50, 0)).toBeNull();
+
+    // Valid widths update preference and cap at MAX_WORKFLOW_INSPECTOR_WIDTH.
+    expect(settleWorkflowInspectorResize(440, 520)).toEqual({
+      preferredWidth: 520,
+      snapToWidth: null,
+    });
+    expect(settleWorkflowInspectorResize(440, 800)).toEqual({
+      preferredWidth: MAX_WORKFLOW_INSPECTOR_WIDTH,
+      snapToWidth: null,
+    });
+
+    // Undersized drags snap back to minimum or collapse without overwriting preference.
+    expect(settleWorkflowInspectorResize(520, 200)).toEqual({
+      preferredWidth: 520,
+      snapToWidth: MIN_WORKFLOW_INSPECTOR_WIDTH,
+    });
+    expect(settleWorkflowInspectorResize(520, 150)).toEqual({
+      preferredWidth: 520,
+      snapToWidth: 0,
+    });
+    expect(settleWorkflowInspectorResize(520, 0)).toEqual({
+      preferredWidth: 520,
+      snapToWidth: null,
+    });
   });
 });

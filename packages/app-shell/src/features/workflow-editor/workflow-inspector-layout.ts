@@ -71,6 +71,79 @@ export function resolveWorkflowInspectorWidth(
 }
 
 /**
+ * Computes inspector content opacity. Stable expanded layouts (including when
+ * clamped below MIN_WORKFLOW_INSPECTOR_WIDTH on narrow viewports) stay fully
+ * opaque; fade only applies while the user drags toward collapse or during a
+ * collapse animation.
+ */
+export function resolveWorkflowInspectorOpacity(options: {
+  visualWidth: number;
+  collapsed: boolean;
+  fading: boolean;
+}): number {
+  if (options.collapsed) {
+    return 0;
+  }
+  if (!options.fading) {
+    return 1;
+  }
+  return Math.max(
+    0,
+    Math.min(
+      1,
+      (options.visualWidth - WORKFLOW_INSPECTOR_FADE_START) /
+        (MIN_WORKFLOW_INSPECTOR_WIDTH - WORKFLOW_INSPECTOR_FADE_START),
+    ),
+  );
+}
+
+/** Converts a committed panel layout percentage into pixels when container width is known. */
+export function resolveCommittedInspectorWidth(
+  layoutPercentage: number | undefined,
+  containerWidth: number,
+): number | null {
+  if (
+    typeof layoutPercentage !== "number" ||
+    !Number.isFinite(layoutPercentage) ||
+    layoutPercentage < 0 ||
+    containerWidth <= 0
+  ) {
+    return null;
+  }
+  return Math.round((layoutPercentage / 100) * containerWidth);
+}
+
+/**
+ * Settles a user-initiated inspector resize: widths at or above the usable
+ * minimum update the stored preference, while undersized widths snap either
+ * shut or back to the minimum without overwriting the preference.
+ */
+export function settleWorkflowInspectorResize(
+  preferredWidth: number,
+  measuredWidth: number,
+): { preferredWidth: number; snapToWidth: number | null } {
+  if (measuredWidth >= MIN_WORKFLOW_INSPECTOR_WIDTH) {
+    return {
+      preferredWidth: Math.min(
+        MAX_WORKFLOW_INSPECTOR_WIDTH,
+        Math.round(measuredWidth),
+      ),
+      snapToWidth: null,
+    };
+  }
+  if (measuredWidth <= 0) {
+    return { preferredWidth, snapToWidth: null };
+  }
+  return {
+    preferredWidth,
+    snapToWidth:
+      measuredWidth < WORKFLOW_INSPECTOR_COLLAPSE_THRESHOLD
+        ? 0
+        : MIN_WORKFLOW_INSPECTOR_WIDTH,
+  };
+}
+
+/**
  * Returns the width of the right-edge blank-canvas buffer adjacent to an open
  * inspector, bounded proportionally so narrow/zoomed canvases stay clickable.
  */

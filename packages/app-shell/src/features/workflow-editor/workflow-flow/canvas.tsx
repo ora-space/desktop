@@ -277,7 +277,6 @@ function WorkflowCanvasInner({
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLDivElement>(null);
   const inspectorOpen = inspectorAvailable && !inspectorCollapsed;
-  const paneClickOriginRef = useRef<"allowed" | "blocked" | null>(null);
   const [interactionMode, setInteractionMode] =
     useState<CanvasInteractionMode>("pointer");
   const [selectionMenu, setSelectionMenu] = useState<{
@@ -955,20 +954,6 @@ function WorkflowCanvasInner({
     onAddNode(kind, snapNodePosition(nodePositionAt(flowPoint)));
   }
 
-  // A drag that starts inside the inspector (e.g. text selection) or on the
-  // resize handle and releases over the canvas must not collapse the inspector.
-  useEffect(() => {
-    const handleWindowPointerDown = (event: PointerEvent): void => {
-      if (!isBlankCanvasPaneTarget(event.target)) {
-        paneClickOriginRef.current = "blocked";
-      }
-    };
-    window.addEventListener("pointerdown", handleWindowPointerDown, true);
-    return () => {
-      window.removeEventListener("pointerdown", handleWindowPointerDown, true);
-    };
-  }, []);
-
   /**
    * Blocks pan starts in the thin horizontal strip where resizable panel
    * handles overlap the canvas, and absorbs blank-pane presses inside the
@@ -979,20 +964,14 @@ function WorkflowCanvasInner({
   ): void {
     const bounds = event.currentTarget.getBoundingClientRect();
     const blankPane = isBlankCanvasPaneTarget(event.target);
-    if (isPointInCanvasResizeGuard(event.clientX, bounds)) {
-      paneClickOriginRef.current = "blocked";
-      event.stopPropagation();
-      return;
-    }
     if (
-      blankPane &&
-      isPointInInspectorEdgeBuffer(event.clientX, bounds, inspectorOpen)
+      isPointInCanvasResizeGuard(event.clientX, bounds) ||
+      (blankPane &&
+        isPointInInspectorEdgeBuffer(event.clientX, bounds, inspectorOpen))
     ) {
-      paneClickOriginRef.current = "blocked";
       event.stopPropagation();
       return;
     }
-    paneClickOriginRef.current = blankPane ? "allowed" : "blocked";
     if (
       event.button === 0 &&
       blankPane &&
@@ -1005,10 +984,9 @@ function WorkflowCanvasInner({
   }
 
   /**
-   * Guards blank-pane clicks inside the open inspector's left-edge buffer (and
-   * drags originating outside the blank canvas), and otherwise syncs React
-   * Flow's `multiSelectionActive` flag to the click event's actual modifier
-   * state right before node/edge click handlers read it.
+   * Guards blank-pane clicks inside the open inspector's left-edge buffer, and
+   * otherwise syncs React Flow's `multiSelectionActive` flag to the click
+   * event's actual modifier state right before node/edge click handlers read it.
    * `@xyflow/react`'s `useKeyPress` clears `multiSelectionActive` on any `keyup`
    * while a modifier is still held (for example after `Ctrl+C` while keeping
    * `Ctrl` down), which would otherwise replace the selection on the next click.
@@ -1016,19 +994,12 @@ function WorkflowCanvasInner({
   function handleCanvasClickCapture(
     event: ReactMouseEvent<HTMLDivElement>,
   ): void {
-    if (isBlankCanvasPaneTarget(event.target)) {
-      const origin = paneClickOriginRef.current;
-      paneClickOriginRef.current = null;
-      if (inspectorOpen) {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        if (
-          origin === "blocked" ||
-          isPointInInspectorEdgeBuffer(event.clientX, bounds, true)
-        ) {
-          event.stopPropagation();
-          event.preventDefault();
-          return;
-        }
+    if (isBlankCanvasPaneTarget(event.target) && inspectorOpen) {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (isPointInInspectorEdgeBuffer(event.clientX, bounds, true)) {
+        event.stopPropagation();
+        event.preventDefault();
+        return;
       }
     }
 

@@ -1448,7 +1448,7 @@ describe("WorkflowEditor", () => {
     expect(start).not.toHaveClass("selected");
   });
 
-  it("keeps node configuration open when a pointer gesture starts in the inspector and releases on the canvas", async () => {
+  it("guards right-edge buffer clicks in hand mode without swallowing left-edge blank clicks", async () => {
     const user = userEvent.setup();
     renderEditor();
     const canvas = await screen.findByLabelText("工作流画布");
@@ -1465,30 +1465,350 @@ describe("WorkflowEditor", () => {
     const flowNode = startNode.closest(".react-flow__node") ?? startNode;
 
     await user.click(flowNode);
-    const collapseButton = screen.getByRole("button", { name: "收起节点配置" });
-    const pane = document.querySelector<HTMLElement>(".react-flow__pane");
-    expect(pane).not.toBeNull();
-
-    // Simulate dragging from inside the inspector out onto the blank canvas.
-    fireEvent.pointerDown(collapseButton, {
-      button: 0,
-      clientX: 840,
-      clientY: 120,
-      pointerId: 1,
-      bubbles: true,
-    });
-    fireEvent.pointerUp(pane!, {
-      button: 0,
-      clientX: 400,
-      clientY: 120,
-      pointerId: 1,
-      bubbles: true,
-    });
-    fireEvent.click(pane!, { button: 0, clientX: 400, clientY: 120 });
-
     expect(
       screen.getByRole("button", { name: "收起节点配置" }),
     ).toBeInTheDocument();
+    expect(flowNode).toHaveClass("selected");
+
+    // Switch to hand mode where React Flow clears selection via pane `onClick`.
+    await user.click(screen.getByRole("button", { name: "手型模式" }));
+    const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
+
+    // Right-edge buffer blank clicks keep both inspector and selection in hand mode.
+    for (const clientX of [794, 774]) {
+      fireEvent.pointerDown(pane, {
+        button: 0,
+        clientX,
+        clientY: 200,
+        pointerId: 1,
+        bubbles: true,
+      });
+      fireEvent.pointerUp(pane, {
+        button: 0,
+        clientX,
+        clientY: 200,
+        pointerId: 1,
+        bubbles: true,
+      });
+      fireEvent.click(pane, {
+        button: 0,
+        clientX,
+        clientY: 200,
+        bubbles: true,
+      });
+      expect(
+        screen.getByRole("button", { name: "收起节点配置" }),
+      ).toBeInTheDocument();
+      expect(flowNode).toHaveClass("selected");
+    }
+
+    // Left-edge blank click (inside the 12px left resize guard) still collapses inspector in hand mode.
+    fireEvent.pointerDown(pane, {
+      button: 0,
+      clientX: 6,
+      clientY: 200,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.pointerUp(pane, {
+      button: 0,
+      clientX: 6,
+      clientY: 200,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.click(pane, {
+      button: 0,
+      clientX: 6,
+      clientY: 200,
+      bubbles: true,
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "收起节点配置" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(flowNode).not.toHaveClass("selected");
+  });
+
+  it("clamps and restores inspector width on viewport resize, remembers keyboard resizes, resets on double-click, and cleans up listeners", async () => {
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    const originalMatchMedia = window.matchMedia;
+    const observed = new Map<Element, Set<ResizeObserverCallback>>();
+    const disconnectSpy = vi.fn();
+    let containerWidth = 960;
+
+    const makeRect = (width: number, left = 0): DOMRect =>
+      ({
+        x: left,
+        y: 0,
+        top: 0,
+        left,
+        right: left + width,
+        bottom: 600,
+        width,
+        height: 600,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const notifyResize = (target: Element, width: number): void => {
+      const callbacks = observed.get(target);
+      if (callbacks === undefined) {
+        return;
+      }
+      const rect = makeRect(width);
+      for (const callback of callbacks) {
+        callback(
+          [
+            {
+              target,
+              contentRect: rect,
+              borderBoxSize: [],
+              contentBoxSize: [],
+              devicePixelContentBoxSize: [],
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      }
+    };
+
+    window.matchMedia = (query: string): MediaQueryList =>
+      ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList;
+
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        let callbacks = observed.get(target);
+        if (callbacks === undefined) {
+          callbacks = new Set();
+          observed.set(target, callbacks);
+        }
+        callbacks.add(this.callback);
+        const bounds = target.getBoundingClientRect();
+        const width =
+          bounds.width ||
+          (target instanceof HTMLElement ? target.clientWidth : 0);
+        if (width > 0) {
+          this.callback(
+            [
+              {
+                target,
+                contentRect: makeRect(width),
+                borderBoxSize: [],
+                contentBoxSize: [],
+                devicePixelContentBoxSize: [],
+              } as unknown as ResizeObserverEntry,
+            ],
+            this,
+          );
+        }
+      }
+      unobserve(target: Element) {
+        observed.get(target)?.delete(this.callback);
+      }
+      disconnect() {
+        for (const callbacks of observed.values()) {
+          callbacks.delete(this.callback);
+        }
+        disconnectSpy();
+      }
+    } as unknown as typeof ResizeObserver;
+
+    const addListenerSpy = vi.spyOn(window, "addEventListener");
+    const removeListenerSpy = vi.spyOn(window, "removeEventListener");
+
+    try {
+      const rendered = renderEditor();
+      const startNode = await screen.findByLabelText("开始节点: 开始");
+      const flowNode = startNode.closest(".react-flow__node") ?? startNode;
+      const canvasPanel = document.getElementById("workflow-canvas")!;
+      const inspectorPanel = document.getElementById("workflow-inspector")!;
+      const group = inspectorPanel.parentElement!;
+      const layoutContainer = group.parentElement!;
+      const separator = screen.getByRole("separator", {
+        name: "调整节点配置宽度；双击恢复默认宽度",
+      });
+
+      const panelPx = (panel: HTMLElement): number => {
+        const canvasGrow = Number.parseFloat(
+          canvasPanel.style.flexGrow || "100",
+        );
+        const inspectorGrow = Number.parseFloat(
+          inspectorPanel.style.flexGrow || "0",
+        );
+        const total = canvasGrow + inspectorGrow;
+        if (total <= 0) {
+          return panel === canvasPanel ? containerWidth : 0;
+        }
+        const grow = panel === canvasPanel ? canvasGrow : inspectorGrow;
+        return Math.round((grow / total) * containerWidth);
+      };
+
+      for (const el of [layoutContainer, group]) {
+        vi.spyOn(el, "getBoundingClientRect").mockImplementation(() =>
+          makeRect(containerWidth),
+        );
+        Object.defineProperty(el, "offsetWidth", {
+          configurable: true,
+          get: () => containerWidth,
+        });
+        Object.defineProperty(el, "clientWidth", {
+          configurable: true,
+          get: () => containerWidth,
+        });
+      }
+      vi.spyOn(separator, "getBoundingClientRect").mockImplementation(() =>
+        makeRect(1, panelPx(canvasPanel)),
+      );
+      Object.defineProperty(separator, "offsetLeft", {
+        configurable: true,
+        get: () => panelPx(canvasPanel),
+      });
+      Object.defineProperty(separator, "offsetWidth", {
+        configurable: true,
+        get: () => 0,
+      });
+      Object.defineProperty(separator, "clientWidth", {
+        configurable: true,
+        get: () => 0,
+      });
+      vi.spyOn(canvasPanel, "getBoundingClientRect").mockImplementation(() =>
+        makeRect(panelPx(canvasPanel), 0),
+      );
+      vi.spyOn(inspectorPanel, "getBoundingClientRect").mockImplementation(() =>
+        makeRect(panelPx(inspectorPanel), panelPx(canvasPanel) + 1),
+      );
+      for (const panel of [canvasPanel, inspectorPanel]) {
+        Object.defineProperty(panel, "offsetWidth", {
+          configurable: true,
+          get: () => panelPx(panel),
+        });
+        Object.defineProperty(panel, "clientWidth", {
+          configurable: true,
+          get: () => panelPx(panel),
+        });
+      }
+      Object.defineProperty(canvasPanel, "offsetLeft", {
+        configurable: true,
+        get: () => 0,
+      });
+      Object.defineProperty(inspectorPanel, "offsetLeft", {
+        configurable: true,
+        get: () => panelPx(canvasPanel) + 1,
+      });
+
+      const syncPanelObservers = (nextWidth: number): void => {
+        containerWidth = nextWidth;
+        act(() => {
+          notifyResize(layoutContainer, nextWidth);
+          notifyResize(group, nextWidth);
+        });
+        act(() => {
+          notifyResize(canvasPanel, panelPx(canvasPanel));
+          notifyResize(inspectorPanel, panelPx(inspectorPanel));
+        });
+      };
+
+      const currentInspectorPx = (): number => panelPx(inspectorPanel);
+
+      // Measure initial 960px layout and open the inspector -> expands to 440px default.
+      syncPanelObservers(960);
+      fireEvent.click(flowNode);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(438);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(442);
+      });
+      act(() => {
+        notifyResize(canvasPanel, panelPx(canvasPanel));
+        notifyResize(inspectorPanel, panelPx(inspectorPanel));
+      });
+
+      // Shrink to 580px: canvas minSize drops to 261 before inspector clamps to 319px.
+      syncPanelObservers(580);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(317);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(321);
+      });
+
+      // Shrink further to 400px: inspector clamps to 200px (< 240px) but stays fully opaque.
+      syncPanelObservers(400);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(198);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(202);
+      });
+      const inspectorContent =
+        inspectorPanel.querySelector<HTMLElement>("[aria-hidden]")!;
+      expect(inspectorContent.style.opacity).toBe("1");
+
+      // Expand back to 960px: preferred width (440px) was preserved and restores.
+      syncPanelObservers(960);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(438);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(442);
+      });
+
+      // Keyboard resize widens the inspector and must be remembered across viewport resizes.
+      act(() => {
+        separator.focus();
+      });
+      fireEvent.keyDown(separator, { key: "ArrowLeft" });
+      act(() => {
+        notifyResize(inspectorPanel, currentInspectorPx());
+      });
+      const keyboardResizedPx = currentInspectorPx();
+      expect(keyboardResizedPx).toBeGreaterThan(442);
+
+      // Clamp on narrow, then widen again -> restores keyboard-resized width, not 440px.
+      syncPanelObservers(580);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeLessThanOrEqual(321);
+      });
+      syncPanelObservers(960);
+      await waitFor(() => {
+        expect(
+          Math.abs(currentInspectorPx() - keyboardResizedPx),
+        ).toBeLessThanOrEqual(2);
+      });
+
+      // Double-click separator resets inspector back to default 440px (not 640px).
+      fireEvent.doubleClick(separator);
+      act(() => {
+        notifyResize(inspectorPanel, currentInspectorPx());
+      });
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(438);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(442);
+      });
+
+      // Pointer drag cleans up BOTH pointerup and pointercancel listeners on release.
+      addListenerSpy.mockClear();
+      removeListenerSpy.mockClear();
+      fireEvent.pointerDown(separator, { button: 0, pointerId: 1 });
+      fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+      const removedEvents = removeListenerSpy.mock.calls.map(([type]) => type);
+      expect(removedEvents).toContain("pointerup");
+      expect(removedEvents).toContain("pointercancel");
+
+      // Unmounting disconnects the ResizeObserver.
+      rendered.unmount();
+      expect(disconnectSpy).toHaveBeenCalled();
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver;
+      window.matchMedia = originalMatchMedia;
+      addListenerSpy.mockRestore();
+      removeListenerSpy.mockRestore();
+    }
   });
 
   it("reserves a visible trailing action column while the workflow library narrows", async () => {
