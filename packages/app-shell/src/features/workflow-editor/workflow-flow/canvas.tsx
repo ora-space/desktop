@@ -79,6 +79,10 @@ import {
   iterationExpandedSize,
   projectIterationEdges,
 } from "../workflow-iteration-graph";
+import {
+  isPointInCanvasResizeGuard,
+  isPointInInspectorEdgeBuffer,
+} from "../workflow-inspector-layout";
 import { WorkflowIterationActionsProvider } from "./iteration-actions";
 import {
   WorkflowEdgeHoverBridge,
@@ -140,6 +144,14 @@ const WORKFLOW_MULTI_SELECT_KEY_CODES = ["Shift", "Control", "Meta"];
 const WORKFLOW_NO_KEY_CODES: string[] = [];
 const WORKFLOW_PAN_ON_DRAG_POINTER = [1];
 const WORKFLOW_PAN_ON_DRAG_HAND = [0, 1];
+
+/** Reports whether a DOM event target is the blank React Flow canvas pane. */
+function isBlankCanvasPaneTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.matches(".react-flow__pane, .react-flow__nodesselection-rect")
+  );
+}
 
 /**
  * Caches iteration presentation `data` across canvas projections. Module-scoped
@@ -264,6 +276,7 @@ function WorkflowCanvasInner({
 }: WorkflowCanvasProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const inspectorOpen = inspectorAvailable && !inspectorCollapsed;
   const [interactionMode, setInteractionMode] =
     useState<CanvasInteractionMode>("pointer");
   const [selectionMenu, setSelectionMenu] = useState<{
@@ -943,26 +956,26 @@ function WorkflowCanvasInner({
 
   /**
    * Blocks pan starts in the thin horizontal strip where resizable panel
-   * handles overlap the canvas so a near-miss resize never becomes a pan.
+   * handles overlap the canvas, and absorbs blank-pane presses inside the
+   * open inspector's left-edge buffer so near-miss clicks never collapse it.
    */
   function handleCanvasPointerDown(
     event: ReactPointerEvent<HTMLDivElement>,
   ): void {
     const bounds = event.currentTarget.getBoundingClientRect();
-    const nearestHorizontalEdge = Math.min(
-      event.clientX - bounds.left,
-      bounds.right - event.clientX,
-    );
-    if (bounds.width > 24 && nearestHorizontalEdge <= 12) {
+    const blankPane = isBlankCanvasPaneTarget(event.target);
+    if (
+      isPointInCanvasResizeGuard(event.clientX, bounds) ||
+      (blankPane &&
+        isPointInInspectorEdgeBuffer(event.clientX, bounds, inspectorOpen))
+    ) {
       event.stopPropagation();
       return;
     }
     if (
       event.button === 0 &&
-      event.target instanceof HTMLElement &&
-      event.target.matches(
-        ".react-flow__pane, .react-flow__nodesselection-rect",
-      )
+      blankPane &&
+      event.target instanceof HTMLElement
     ) {
       event.target.closest<HTMLElement>("[data-workflow-graph]")?.focus({
         preventScroll: true,
@@ -971,8 +984,9 @@ function WorkflowCanvasInner({
   }
 
   /**
-   * Syncs React Flow's `multiSelectionActive` flag to the click event's actual
-   * modifier state right before node/edge click handlers read it.
+   * Guards blank-pane clicks inside the open inspector's left-edge buffer, and
+   * otherwise syncs React Flow's `multiSelectionActive` flag to the click
+   * event's actual modifier state right before node/edge click handlers read it.
    * `@xyflow/react`'s `useKeyPress` clears `multiSelectionActive` on any `keyup`
    * while a modifier is still held (for example after `Ctrl+C` while keeping
    * `Ctrl` down), which would otherwise replace the selection on the next click.
@@ -980,6 +994,15 @@ function WorkflowCanvasInner({
   function handleCanvasClickCapture(
     event: ReactMouseEvent<HTMLDivElement>,
   ): void {
+    if (isBlankCanvasPaneTarget(event.target) && inspectorOpen) {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (isPointInInspectorEdgeBuffer(event.clientX, bounds, true)) {
+        event.stopPropagation();
+        event.preventDefault();
+        return;
+      }
+    }
+
     const multiSelect =
       !readOnly && (event.ctrlKey || event.metaKey || event.shiftKey);
     const previous = store.getState().multiSelectionActive;
