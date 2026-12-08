@@ -179,14 +179,17 @@ import {
   animatePanelWidth as animateWorkflowPanel,
   cancelPanelWidthAnimation as cancelWorkflowPanelAnimation,
 } from "../../lib/panel-motion";
+import {
+  DEFAULT_WORKFLOW_INSPECTOR_WIDTH,
+  MAX_WORKFLOW_INSPECTOR_WIDTH,
+  MIN_WORKFLOW_INSPECTOR_WIDTH,
+  WORKFLOW_INSPECTOR_COLLAPSE_THRESHOLD,
+  WORKFLOW_INSPECTOR_FADE_START,
+  resolveWorkflowCanvasMinWidth,
+  resolveWorkflowInspectorWidth,
+} from "./workflow-inspector-layout";
 
-const DEFAULT_WORKFLOW_INSPECTOR_WIDTH = 320;
-const MIN_WORKFLOW_INSPECTOR_WIDTH = 240;
-const MAX_WORKFLOW_INSPECTOR_WIDTH = 480;
-const WORKFLOW_INSPECTOR_COLLAPSE_THRESHOLD = 180;
-const WORKFLOW_INSPECTOR_FADE_START = 120;
 const WORKFLOW_PANEL_SETTLE_DURATION = 180;
-const MIN_WORKFLOW_CANVAS_WIDTH = 360;
 
 interface WorkflowMutationOptions {
   persist?: boolean;
@@ -539,8 +542,12 @@ function WorkflowEditorContent({
   const [globalVariablesDialogOpen, setGlobalVariablesDialogOpen] =
     useState(false);
   const [publishVersionName, setPublishVersionName] = useState("");
+  const editorLayoutRef = useRef<HTMLDivElement | null>(null);
+  const editorLayoutWidthRef = useRef(0);
+  const [editorLayoutWidth, setEditorLayoutWidth] = useState(0);
   const inspectorPanelRef = useRef<ResizablePanelHandle | null>(null);
   const inspectorAnimationRef = useRef<number | null>(null);
+  const userResizingInspectorRef = useRef(false);
   /** Bumps on every persistable edit so in-flight writes can detect they are stale. */
   const editGenerationRef = useRef(0);
   const workflowRef = useRef<DemoWorkflow | null>(null);
@@ -564,6 +571,8 @@ function WorkflowEditorContent({
   const initialInspectorWidth = DEFAULT_WORKFLOW_INSPECTOR_WIDTH;
   const inspectorWidthRef = useRef(initialInspectorWidth);
   const inspectorCurrentWidthRef = useRef(0);
+  const inspectorCollapsedRef = useRef(true);
+  const inspectorAvailableRef = useRef(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(true);
   const [inspectorVisualWidth, setInspectorVisualWidth] = useState(0);
   const [iterationDeleteConfirmation, setIterationDeleteConfirmation] =
@@ -949,6 +958,9 @@ function WorkflowEditorContent({
     [previewedVersion, workflow],
   );
   const inspectorAvailable = selectedNode !== null;
+  useEffect(() => {
+    inspectorAvailableRef.current = inspectorAvailable;
+  }, [inspectorAvailable]);
   const variableCatalog = useMemo(
     () =>
       workflow === null
@@ -1005,8 +1017,63 @@ function WorkflowEditorContent({
   /** Opens the contextual inspector when a node has configuration context. */
   const expandInspector = useCallback((): void => {
     setInspectorCollapsed(false);
-    animateInspectorTo(inspectorWidthRef.current);
+    inspectorCollapsedRef.current = false;
+    const containerWidth =
+      editorLayoutRef.current?.getBoundingClientRect().width ||
+      editorLayoutWidthRef.current;
+    const targetWidth = resolveWorkflowInspectorWidth(
+      inspectorWidthRef.current,
+      containerWidth,
+    );
+    animateInspectorTo(targetWidth);
   }, [animateInspectorTo]);
+
+  // Keeps the open inspector responsive when the window or sidebar resizes or zooms,
+  // clamping on narrow viewports and restoring the preferred width when space returns.
+  useEffect(() => {
+    const container = editorLayoutRef.current;
+    if (container === null || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const syncLayoutWidth = (nextWidth: number): void => {
+      if (nextWidth <= 0) {
+        return;
+      }
+      editorLayoutWidthRef.current = nextWidth;
+      setEditorLayoutWidth((prev) =>
+        Math.abs(prev - nextWidth) < 1 ? prev : nextWidth,
+      );
+      if (
+        !inspectorAvailableRef.current ||
+        inspectorCollapsedRef.current ||
+        userResizingInspectorRef.current
+      ) {
+        return;
+      }
+      const targetWidth = resolveWorkflowInspectorWidth(
+        inspectorWidthRef.current,
+        nextWidth,
+      );
+      if (
+        targetWidth > 0 &&
+        Math.abs(inspectorCurrentWidthRef.current - targetWidth) >= 1
+      ) {
+        cancelWorkflowPanelAnimation(inspectorAnimationRef);
+        try {
+          inspectorPanelRef.current?.resize(targetWidth);
+        } catch {
+          // Ignore resize attempts while the panel group is unmounting.
+        }
+      }
+    };
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? container.clientWidth;
+      syncLayoutWidth(width);
+    });
+    observer.observe(container);
+    syncLayoutWidth(container.getBoundingClientRect().width);
+    return () => observer.disconnect();
+  }, []);
 
   // Opening the inspector when a node gains context (and collapsing it when it
   // loses context) is an imperative panel animation, keyed on selection only.
@@ -1038,7 +1105,11 @@ function WorkflowEditorContent({
   /** Snaps an undersized inspector only after release, never while it tracks the pointer. */
   function settleInspectorAfterUserResize(): void {
     const width = inspectorCurrentWidthRef.current;
-    if (width <= 0 || width >= MIN_WORKFLOW_INSPECTOR_WIDTH) {
+    if (width >= MIN_WORKFLOW_INSPECTOR_WIDTH) {
+      inspectorWidthRef.current = width;
+      return;
+    }
+    if (width <= 0) {
       return;
     }
     animateInspectorTo(
@@ -2994,19 +3065,20 @@ function WorkflowEditorContent({
           {managerError}
         </p>
       )}
-      <div className="min-h-0 flex-1">
+      <div ref={editorLayoutRef} className="min-h-0 flex-1">
         <ResizablePanelGroup
           orientation="horizontal"
           resizeTargetMinimumSize={{ coarse: 28, fine: 12 }}
           onLayoutChanged={(_layout, meta) => {
             if (meta.isUserInteraction) {
+              userResizingInspectorRef.current = false;
               settleInspectorAfterUserResize();
             }
           }}
         >
           <ResizablePanel
             id="workflow-canvas"
-            minSize={MIN_WORKFLOW_CANVAS_WIDTH}
+            minSize={resolveWorkflowCanvasMinWidth(editorLayoutWidth)}
           >
             {displayedWorkflow !== null ? (
               <WorkflowMembershipProvider unusedNodeIds={excludedNodeIds}>
@@ -3151,13 +3223,29 @@ function WorkflowEditorContent({
             aria-label={t("settings.workflow.resizeConfiguration")}
             title={t("settings.workflow.resizeConfiguration")}
             className="z-20 after:w-3 transition-colors hover:bg-ring focus-visible:bg-ring"
-            onPointerDown={() =>
-              cancelWorkflowPanelAnimation(inspectorAnimationRef)
-            }
+            onPointerDown={() => {
+              userResizingInspectorRef.current = true;
+              cancelWorkflowPanelAnimation(inspectorAnimationRef);
+              const clearResizeFlag = (): void => {
+                userResizingInspectorRef.current = false;
+              };
+              window.addEventListener("pointerup", clearResizeFlag, {
+                once: true,
+              });
+              window.addEventListener("pointercancel", clearResizeFlag, {
+                once: true,
+              });
+            }}
             onDoubleClick={() => {
               inspectorWidthRef.current = DEFAULT_WORKFLOW_INSPECTOR_WIDTH;
+              const containerWidth =
+                editorLayoutRef.current?.getBoundingClientRect().width ||
+                editorLayoutWidthRef.current;
               inspectorPanelRef.current?.resize(
-                DEFAULT_WORKFLOW_INSPECTOR_WIDTH,
+                resolveWorkflowInspectorWidth(
+                  DEFAULT_WORKFLOW_INSPECTOR_WIDTH,
+                  containerWidth,
+                ),
               );
             }}
           />
@@ -3173,9 +3261,13 @@ function WorkflowEditorContent({
             onResize={(size) => {
               const collapsed = size.inPixels < 1;
               inspectorCurrentWidthRef.current = size.inPixels;
+              inspectorCollapsedRef.current = collapsed;
               setInspectorVisualWidth(size.inPixels);
               setInspectorCollapsed(collapsed);
-              if (size.inPixels >= MIN_WORKFLOW_INSPECTOR_WIDTH) {
+              if (
+                userResizingInspectorRef.current &&
+                size.inPixels >= MIN_WORKFLOW_INSPECTOR_WIDTH
+              ) {
                 inspectorWidthRef.current = size.inPixels;
               }
             }}
