@@ -201,15 +201,19 @@ function configuredParameters(
     appendParameter(
       parameters,
       t("settings.workflow.field.maxIterations"),
-      data.loopConfig?.maxIterations.toString(),
+      data.loopConfig?.maxIterations?.toString(),
     );
-    const carriedVariable = data.loopConfig?.variables[0];
+    const carriedVariable = Array.isArray(data.loopConfig?.variables)
+      ? data.loopConfig.variables[0]
+      : undefined;
     appendParameter(
       parameters,
       t("settings.workflow.field.loopInitialValue"),
-      carriedVariable?.initial.kind === "constant"
+      carriedVariable?.initial?.kind === "constant"
         ? String(carriedVariable.initial.value ?? "")
-        : carriedVariable?.initial.selector.join("."),
+        : Array.isArray(carriedVariable?.initial?.selector)
+          ? carriedVariable.initial.selector.join(".")
+          : undefined,
     );
     return parameters;
   }

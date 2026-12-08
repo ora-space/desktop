@@ -32,7 +32,12 @@ describe("Loop end conditions", () => {
         additionalProperties: false,
       },
     };
-    const unrelated = { ...agent, id: "unrelated", parentId: undefined };
+    const unrelated = {
+      ...agent,
+      id: "unrelated",
+      parentId: undefined,
+      data: { ...agent.data, containerId: undefined },
+    };
     let latest = loop;
     function Harness() {
       const [current, setCurrent] =
@@ -147,5 +152,115 @@ describe("Loop end conditions", () => {
     await user.click(screen.getByRole("button", { name: "移除条件" }));
     expect(latest.data.loopConfig?.until.conditions).toEqual([]);
     expect(screen.queryByLabelText("变量 1")).not.toBeInTheDocument();
+  });
+
+  it("tolerates malformed loop variables and resolves child members by containerId", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const user = userEvent.setup();
+    const group = createMockWorkflowLoopGroup({
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "zh-CN",
+    });
+    const loop = group.nodes[0]!;
+    const agent = group.nodes.find((node) => node.data.kind === "agent")!;
+    // Member identified only by containerId (without parentId) must still be visible.
+    const containerOnlyMember: Node<WorkflowNodeData, "workflow"> = {
+      ...agent,
+      id: "container-only-agent",
+      parentId: undefined,
+      data: { ...agent.data, containerId: loop.id },
+    };
+
+    const malformedCases: unknown[] = [
+      { maxIterations: 3, until: { logic: "and", conditions: [] } },
+      {
+        maxIterations: 3,
+        variables: { bad: true },
+        until: { logic: "and", conditions: [] },
+      },
+      {
+        maxIterations: 3,
+        variables: [
+          null,
+          {
+            name: "broken",
+            valueType: 123,
+            initial: { kind: "constant", value: "x" },
+          },
+        ],
+        until: {
+          logic: "and",
+          conditions: [
+            {
+              variableSelector: [loop.id, "broken"],
+              operator: "equals",
+              value: "x",
+            },
+          ],
+        },
+      },
+    ];
+
+    for (const malformedConfig of malformedCases) {
+      const brokenLoop: Node<WorkflowNodeData, "workflow"> = {
+        ...loop,
+        data: {
+          ...loop.data,
+          loopConfig: malformedConfig as WorkflowNodeData["loopConfig"],
+        },
+      };
+      const { unmount } = render(
+        <AppI18nProvider>
+          <WorkflowInspector
+            node={brokenLoop}
+            graphNodes={[brokenLoop, containerOnlyMember]}
+            variableCatalog={[]}
+            capabilities={createMockWorkflowCapabilities("zh-CN")}
+            onUpdate={() => undefined}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </AppI18nProvider>,
+      );
+      expect(
+        screen.getByRole("region", { name: "结束条件" }),
+      ).toBeInTheDocument();
+      unmount();
+    }
+
+    // Verify containerId-only child appears in the condition selector.
+    const cleanLoop: Node<WorkflowNodeData, "workflow"> = {
+      ...loop,
+      data: {
+        ...loop.data,
+        loopConfig: {
+          ...loop.data.loopConfig!,
+          until: {
+            logic: "and",
+            conditions: [{ variableSelector: [], operator: "" }],
+          },
+        },
+      },
+    };
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          node={cleanLoop}
+          graphNodes={[cleanLoop, containerOnlyMember]}
+          variableCatalog={[]}
+          capabilities={createMockWorkflowCapabilities("zh-CN")}
+          onUpdate={() => undefined}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+    await user.click(screen.getByLabelText("变量 1"));
+    expect(
+      await screen.findByRole("option", {
+        name: "container-only-agent.output",
+      }),
+    ).toBeInTheDocument();
   });
 });
