@@ -125,6 +125,8 @@ pub enum GraphError {
     InvalidCondition { node_id: String, reason: String },
     #[error("node {node_id} has an invalid aggregator config: {reason}")]
     InvalidAggregator { node_id: String, reason: String },
+    #[error("node {node_id} has an invalid output config: {reason}")]
+    InvalidOutput { node_id: String, reason: String },
     #[error("node {node_id} has an invalid iteration config: {reason}")]
     InvalidIteration { node_id: String, reason: String },
     #[error("node {node_id} has an invalid retry config: {reason}")]
@@ -239,19 +241,36 @@ struct WireEdge {
     source_handle: Option<String>,
 }
 
-/// Compiles `data.outputs` into an output config, skipping bindings with a missing name or an
-/// unparseable selector; an empty result means the node keeps the legacy concatenated output.
-fn into_output_config(wire: Vec<WireOutputBinding>) -> Option<OutputConfig> {
-    let outputs: Vec<OutputBinding> = wire
-        .into_iter()
-        .filter_map(|binding| {
-            Some(OutputBinding {
-                name: binding.name?,
-                variable_selector: VariableSelector::try_from_parts(&binding.variable_selector)?,
-            })
-        })
-        .collect();
-    (!outputs.is_empty()).then_some(OutputConfig { outputs })
+/// Compiles `data.outputs` into an output config. Named bindings must carry a valid variable
+/// selector so cleared or incomplete bindings fail validation instead of being dropped silently;
+/// blank-named bindings with a valid selector keep their legacy key, while blank-named bindings
+/// without a valid selector are skipped and an output node with no configured bindings emits an
+/// empty string at runtime.
+fn into_output_config(
+    node_id: &str,
+    wire: Vec<WireOutputBinding>,
+) -> Result<Option<OutputConfig>, GraphError> {
+    let mut outputs = Vec::new();
+    for binding in wire {
+        let Some(name) = binding.name else {
+            continue;
+        };
+        let Some(variable_selector) = VariableSelector::try_from_parts(&binding.variable_selector)
+        else {
+            if name.trim().is_empty() {
+                continue;
+            }
+            return Err(GraphError::InvalidOutput {
+                node_id: node_id.to_string(),
+                reason: format!("output binding '{name}' has no valid variable selector"),
+            });
+        };
+        outputs.push(OutputBinding {
+            name,
+            variable_selector,
+        });
+    }
+    Ok((!outputs.is_empty()).then_some(OutputConfig { outputs }))
 }
 
 /// Validates top-level global declarations and restores required runtime-owned variables.
@@ -395,7 +414,7 @@ impl WorkflowGraph {
                         _ => None,
                     },
                     output_config: match node_type {
-                        NodeType::Output => into_output_config(data.outputs),
+                        NodeType::Output => into_output_config(&id, data.outputs)?,
                         _ => None,
                     },
                     iteration_config: match node_type {

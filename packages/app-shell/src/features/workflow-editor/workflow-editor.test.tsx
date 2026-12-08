@@ -2173,6 +2173,32 @@ describe("WorkflowEditor", () => {
     const state = createFixtureState();
     seedIterationShowcase(state);
     seedIterationShowcase(state, "iteration-target", "粘贴目标");
+    for (const { draft } of state.workflows) {
+      const graph = parseWorkflowGraph(draft.graph);
+      const member = graph.nodes.find(({ id }) => id === "member")!;
+      const frame = graph.nodes.find(({ id }) => id === "iter")!;
+      frame.data.iterationConfig!.iteratorSelector = [
+        "upstream",
+        "structured_output",
+        "items",
+      ];
+      member.data.agentConfig = {
+        schemaVersion: 3,
+        executor: { agentCli: "codex", modelId: "m" },
+        roleId: "",
+        skills: [],
+        mcps: [],
+        prompt: "用 {{#upstream.output#}} 和 {{#start.条目#}}",
+      };
+      graph.nodes.push({
+        ...member,
+        id: "upstream",
+        parentId: undefined,
+        position: { x: 140, y: 40 },
+        data: { ...member.data, title: "外部节点" },
+      });
+      draft.graph = serializeWorkflowGraph(graph);
+    }
     renderEditor(undefined, state, undefined, false);
 
     const memberLabel = "Agent节点: 评审成员";
@@ -2224,15 +2250,236 @@ describe("WorkflowEditor", () => {
         (node) => node.data.kind === "iteration" && node.id !== "iter",
       );
       const pastedMember = graph.nodes.find(
-        (node) => node.data.kind === "agent" && node.id !== "member",
+        (node) => node.data.title === "评审成员" && node.id !== "member",
       );
       expect(pastedFrame).toBeDefined();
       expect(pastedMember?.parentId).toBe(pastedFrame?.id);
+      expect(pastedFrame?.data.iterationConfig).toMatchObject({
+        iteratorSelector: [],
+        collectSelector: [pastedMember?.id, "输出"],
+      });
+      expect(pastedMember?.data.agentConfig?.prompt).toBe(
+        "用 {{#.output#}} 和 {{#start.条目#}}",
+      );
       expect(graph.edges).toContainEqual(
         expect.objectContaining({
           source: pastedFrame?.id,
           target: pastedMember?.id,
         }),
+      );
+    });
+  });
+
+  it("remaps Start variable references to the target workflow Start when cutting and pasting across workflows", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state, "cut-source", "剪切来源");
+    seedIterationShowcase(state, "cut-target", "剪切目标");
+
+    for (const [workflowId, startId] of [
+      ["cut-source", "start-source"],
+      ["cut-target", "start-target"],
+    ] as const) {
+      const entry = state.workflows.find(
+        ({ workflow }) => workflow.id === workflowId,
+      )!;
+      const graph = parseWorkflowGraph(entry.draft.graph);
+      for (const node of graph.nodes) {
+        if (node.id === "start") {
+          node.id = startId;
+        }
+      }
+      for (const edge of graph.edges) {
+        if (edge.source === "start") {
+          edge.source = startId;
+        }
+      }
+      if (workflowId === "cut-source") {
+        graph.globalVariables = [
+          ...(graph.globalVariables ?? []),
+          {
+            name: "start-source.topic",
+            valueType: "string",
+            value: "source-only",
+          },
+        ];
+        const member = graph.nodes.find(({ id }) => id === "member")!;
+        graph.nodes.push({
+          ...member,
+          id: "cut-agent",
+          parentId: undefined,
+          position: { x: 140, y: 40 },
+          data: {
+            ...member.data,
+            title: "待剪切节点",
+            agentConfig: {
+              schemaVersion: 3,
+              executor: { agentCli: "codex", modelId: "m" },
+              roleId: "",
+              skills: [],
+              mcps: [],
+              prompt:
+                "读取 {{#start-source.条目#}} 与 {{#start-source.topic#}}",
+            },
+          },
+        });
+      }
+      entry.draft.graph = serializeWorkflowGraph(graph);
+    }
+
+    renderEditor(undefined, state, undefined, false);
+
+    const cutAgentLabel = "Agent节点: 待剪切节点";
+    const cutAgent = await screen.findByLabelText(cutAgentLabel);
+    fireEvent.contextMenu(cutAgent.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^剪切/ }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText(cutAgentLabel)).not.toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByText("剪切目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("剪切目标"),
+    );
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(cutAgentLabel)).toBeInTheDocument();
+
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "cut-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      const pastedAgent = graph.nodes.find(
+        (node) => node.data.title === "待剪切节点",
+      );
+      expect(pastedAgent).toBeDefined();
+      expect(pastedAgent?.data.agentConfig?.prompt).toBe(
+        "读取 {{#start-target.条目#}} 与 {{#.topic#}}",
+      );
+    });
+  });
+
+  it("saves cleared output bindings as empty variableSelector in the target draft on cross-workflow paste", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state, "out-source", "输出草稿来源");
+    seedIterationShowcase(state, "out-target", "输出草稿目标");
+
+    const sourceEntry = state.workflows.find(
+      ({ workflow }) => workflow.id === "out-source",
+    )!;
+    const sourceGraph = parseWorkflowGraph(sourceEntry.draft.graph);
+    sourceGraph.nodes.push({
+      id: "cross-output",
+      type: "workflow",
+      position: { x: 160, y: 40 },
+      data: {
+        kind: "output",
+        title: "跨流输出节点",
+        description: "",
+        outputs: [{ name: "summary", variableSelector: ["member", "output"] }],
+      },
+    });
+    sourceEntry.draft.graph = serializeWorkflowGraph(sourceGraph);
+
+    renderEditor(undefined, state, undefined, false);
+
+    const outputLabel = "输出节点: 跨流输出节点";
+    const outputNode = await screen.findByLabelText(outputLabel);
+    fireEvent.contextMenu(outputNode.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+
+    await user.click(screen.getByText("输出草稿目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("输出草稿目标"),
+    );
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(outputLabel)).toBeInTheDocument();
+
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "out-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      const pastedOutput = graph.nodes.find(
+        (node) => node.data.title === "跨流输出节点",
+      );
+      expect(pastedOutput).toBeDefined();
+      expect(pastedOutput?.data.outputs).toEqual([
+        { name: "summary", variableSelector: [] },
+      ]);
+    });
+  });
+
+  it("clears custom global references sharing the source Start ID on cross-workflow paste", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state, "global-source", "全局来源");
+    seedIterationShowcase(state, "global-target", "全局目标");
+
+    const sourceEntry = state.workflows.find(
+      ({ workflow }) => workflow.id === "global-source",
+    )!;
+    const sourceGraph = parseWorkflowGraph(sourceEntry.draft.graph);
+    const sourceMember = sourceGraph.nodes.find(({ id }) => id === "member")!;
+    sourceGraph.globalVariables = [
+      ...(sourceGraph.globalVariables ?? []),
+      { name: "start.topic", valueType: "string", value: "source-only" },
+    ];
+    sourceGraph.nodes.push({
+      ...sourceMember,
+      id: "global-agent",
+      parentId: undefined,
+      position: { x: 140, y: 40 },
+      data: {
+        ...sourceMember.data,
+        title: "引用自定义全局",
+        agentConfig: {
+          schemaVersion: 3,
+          executor: { agentCli: "codex", modelId: "m" },
+          roleId: "",
+          skills: [],
+          mcps: [],
+          prompt: "全局 {{#start.topic#}} 与入口 {{#start.条目#}}",
+        },
+      },
+    });
+    sourceEntry.draft.graph = serializeWorkflowGraph(sourceGraph);
+
+    renderEditor(undefined, state, undefined, false);
+
+    const agentLabel = "Agent节点: 引用自定义全局";
+    const agent = await screen.findByLabelText(agentLabel);
+    fireEvent.contextMenu(agent.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+
+    await user.click(screen.getByText("全局目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("全局目标"),
+    );
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(agentLabel)).toBeInTheDocument();
+
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "global-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      const pastedAgent = graph.nodes.find(
+        (node) => node.data.title === "引用自定义全局",
+      );
+      expect(pastedAgent).toBeDefined();
+      expect(pastedAgent?.data.agentConfig?.prompt).toBe(
+        "全局 {{#.topic#}} 与入口 {{#start.条目#}}",
       );
     });
   });

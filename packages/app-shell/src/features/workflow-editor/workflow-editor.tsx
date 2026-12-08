@@ -99,12 +99,12 @@ import { WorkflowCanvas } from "./workflow-canvas";
 import { WorkflowScrollSelectedNode } from "./workflow-flow/controls";
 import {
   captureSelection,
-  hasWorkflowRootStart,
   isCuttableWorkflowNode,
   isTextEntryTarget,
   materializeCopy,
   selectionFitsWorkflow,
   selectionPasteOffset,
+  workflowRootStartId,
   type WorkflowSelectionCopy,
 } from "./workflow-flow/duplicate-selection";
 import {
@@ -1257,6 +1257,7 @@ function WorkflowEditorContent({
           current.nodes,
           current.edges,
           nodes.map((node) => node.id),
+          current.globalVariables,
         );
         cutPendingRef.current = true;
         // Use the actual deletion result, including cascaded children. Canceling
@@ -1266,6 +1267,7 @@ function WorkflowEditorContent({
             if (deletedNodes.length > 0) {
               const ids = new Set(deletedNodes.map((node) => node.id));
               setClipboard({
+                ...captured,
                 workflowId: current.id,
                 nodes: captured.nodes.filter((node) => ids.has(node.id)),
                 edges: captured.edges.filter(
@@ -1290,6 +1292,7 @@ function WorkflowEditorContent({
           current.nodes,
           current.edges,
           selectedIds,
+          current.globalVariables,
         );
         if (captured.nodes.length === 0) {
           return false;
@@ -1300,20 +1303,24 @@ function WorkflowEditorContent({
       const source =
         mode === "paste"
           ? clipboard
-          : captureSelection(current.nodes, current.edges, selectedIds);
+          : captureSelection(
+              current.nodes,
+              current.edges,
+              selectedIds,
+              current.globalVariables,
+            );
       if (source === null || source.nodes.length === 0) {
         return false;
       }
+      const sameWorkflow =
+        mode === "duplicate" || clipboard?.workflowId === current.id;
       if (
         mode === "paste" &&
-        !selectionFitsWorkflow(
-          source,
-          current.nodes,
-          clipboard?.workflowId === current.id,
-        )
+        !selectionFitsWorkflow(source, current.nodes, sameWorkflow)
       ) {
         return false;
       }
+      const targetStartId = workflowRootStartId(current.nodes);
       const created = materializeCopy(
         source,
         [
@@ -1325,7 +1332,8 @@ function WorkflowEditorContent({
           ...current.nodes,
           ...(current.annotations ?? []),
         ]),
-        hasWorkflowRootStart(current.nodes),
+        targetStartId !== undefined,
+        sameWorkflow ? undefined : { targetStartId },
       );
       if (created.nodes.length === 0) {
         return false;

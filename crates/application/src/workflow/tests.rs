@@ -343,6 +343,84 @@ fn publish_keeps_invalid_configuration_on_a_spare_node() {
     assert_eq!(response.snapshot.graph, graph);
 }
 
+/// A reachable Output node whose named binding was cleared (for example after a cross-workflow
+/// paste) cannot be published until the binding is re-selected.
+#[test]
+fn publish_rejects_reachable_output_with_cleared_binding() {
+    let graph = r#"{"nodes":[
+        {"id":"start","data":{"kind":"start"}},
+        {"id":"out","data":{"kind":"output","outputs":[{"name":"summary","variableSelector":[]}]}}
+    ],"edges":[{"source":"start","target":"out"}]}"#;
+    let handler = PublishWorkflowHandler::new(
+        Arc::new(PublishRepository::new(draft_with_graph(graph), Vec::new())),
+        FixedWorkflowIdGenerator,
+        FixedClock(42),
+    );
+
+    let error = handler
+        .handle(ora_contracts::PublishWorkflowRequest {
+            workflow_id: "workflow-1".to_string(),
+            version: Some("v1".to_string()),
+        })
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        ApplicationError::WorkflowRunGraphParse(GraphError::InvalidOutput {
+            node_id: "out".to_string(),
+            reason: "output binding 'summary' has no valid variable selector".to_string(),
+        })
+    );
+}
+
+/// An Output node with no configured bindings keeps the legacy publish behavior.
+#[test]
+fn publish_allows_output_without_configured_bindings() {
+    let graph = r#"{"nodes":[
+        {"id":"start","data":{"kind":"start"}},
+        {"id":"out","data":{"kind":"output","outputs":[]}}
+    ],"edges":[{"source":"start","target":"out"}]}"#;
+    let handler = PublishWorkflowHandler::new(
+        Arc::new(PublishRepository::new(draft_with_graph(graph), Vec::new())),
+        FixedWorkflowIdGenerator,
+        FixedClock(42),
+    );
+
+    let response = handler
+        .handle(ora_contracts::PublishWorkflowRequest {
+            workflow_id: "workflow-1".to_string(),
+            version: Some("v1".to_string()),
+        })
+        .unwrap();
+
+    assert_eq!(response.snapshot.graph, graph);
+}
+
+/// An unreachable Output node with a cleared binding stays as a spare node and does not block
+/// publish.
+#[test]
+fn publish_keeps_unbound_field_on_spare_output_node() {
+    let graph = r#"{"nodes":[
+        {"id":"start","data":{"kind":"start"}},
+        {"id":"out","data":{"kind":"output"}},
+        {"id":"spare-out","data":{"kind":"output","outputs":[{"name":"summary","variableSelector":[]}]}}
+    ],"edges":[{"source":"start","target":"out"}]}"#;
+    let handler = PublishWorkflowHandler::new(
+        Arc::new(PublishRepository::new(draft_with_graph(graph), Vec::new())),
+        FixedWorkflowIdGenerator,
+        FixedClock(42),
+    );
+
+    let response = handler
+        .handle(ora_contracts::PublishWorkflowRequest {
+            workflow_id: "workflow-1".to_string(),
+            version: Some("v1".to_string()),
+        })
+        .unwrap();
+
+    assert_eq!(response.snapshot.graph, graph);
+}
+
 /// Produces deterministic identifiers for publish-handler tests.
 #[derive(Clone, Copy, Debug)]
 struct FixedWorkflowIdGenerator;

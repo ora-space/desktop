@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, Node } from "@xyflow/react";
+import { invalidComparisonField, validReferences } from "@ora/workflow-mock";
 import type { WorkflowNodeData } from "@ora/workflow-mock";
 import {
   captureSelection,
@@ -84,6 +85,215 @@ describe("captureSelection", () => {
 });
 
 describe("materializeCopy", () => {
+  it("clears cross-workflow references and leaves them invalid even with a matching node ID", () => {
+    const external = node("agent-1", "agent");
+    const copied = node("agent-2", "agent", { selected: true });
+    const start = node("source-start", "start");
+    const value =
+      "{{#agent-1.output#}} {{#agent-2.output#}} {{#source-start.topic#}} {{#sys.workflow_id#}}";
+    const rule = {
+      variableSelector: [external.id, "output"],
+      operator: "equals",
+      value,
+    };
+    const consumer = node("condition-1", "condition", {
+      selected: true,
+      data: {
+        cases: [{ id: "if", conditions: [rule] }],
+        conditionBranches: [
+          {
+            conditions: [
+              { variable: " agent-1 . output ", operator: "equals", value },
+            ],
+          },
+        ],
+      },
+    });
+    const copy = captureSelection([start, external, copied, consumer], []);
+    const occupied = [external.id, "target-start"];
+    const offset = { x: 20, y: 20 };
+    const same = materializeCopy(copy, occupied, offset, true);
+    expect(same.nodes[1]?.data.cases?.[0]?.conditions[0]).toEqual({
+      ...rule,
+      value: value.replace("agent-2", "agent-3"),
+    });
+
+    const cross = materializeCopy(copy, occupied, offset, true, {
+      targetStartId: "target-start",
+    });
+    const data = cross.nodes[1]!.data;
+    const crossValue =
+      "{{#.output#}} {{#agent-3.output#}} {{#target-start.topic#}} {{#sys.workflow_id#}}";
+    const comparison = data.cases![0]!.conditions[0]!;
+    expect(comparison).toEqual({
+      ...rule,
+      variableSelector: [],
+      value: crossValue,
+    });
+    expect(data.conditionBranches?.[0]?.conditions[0]).toEqual({
+      variable: "",
+      operator: "equals",
+      value: crossValue,
+    });
+    const catalog = [
+      ["agent-1", "output"],
+      ["agent-3", "output"],
+      ["target-start", "topic"],
+      ["sys", "workflow_id"],
+    ].map((selector) => ({
+      selector,
+      sourceNodeId: selector[0]!,
+      variableName: selector[1]!,
+      valueType: "string" as const,
+    }));
+    expect(invalidComparisonField(comparison, catalog, [])).toBe("variable");
+    expect(validReferences(crossValue, catalog)).toBe(false);
+    expect(
+      validReferences(crossValue.replace("{{#.output#}} ", ""), catalog),
+    ).toBe(true);
+  });
+
+  it("clears custom global variables that share the source Start ID prefix instead of remapping to target Start", () => {
+    const start = node("start", "start");
+    const consumer = node("condition-1", "condition", {
+      selected: true,
+      data: {
+        cases: [
+          {
+            id: "if",
+            conditions: [
+              {
+                variableSelector: ["start", "topic"],
+                operator: "equals",
+                value:
+                  "{{#start.topic#}} {{#start.config.key#}} {{#start.input#}} {{#sys.workflow_id#}}",
+              },
+              {
+                variableSelector: ["start", "config", "key"],
+                operator: "equals",
+                value: "ok",
+              },
+              {
+                variableSelector: ["start", "input"],
+                operator: "equals",
+                value: "ok",
+              },
+            ],
+          },
+        ],
+        conditionBranches: [
+          {
+            conditions: [
+              {
+                variable: " start . topic ",
+                operator: "equals",
+                value: "{{#start.topic#}}",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const copy = captureSelection([start, consumer], [], undefined, [
+      { name: "start.topic", valueType: "string", value: "news" },
+      { name: "start.config", valueType: "object", value: { key: "v" } },
+      { name: "start.input.leaf", valueType: "string", value: "shadowed" },
+    ]);
+    const same = materializeCopy(copy, ["start"], { x: 20, y: 20 }, true);
+    expect(same.nodes[0]?.data.cases?.[0]?.conditions[0]).toEqual({
+      variableSelector: ["start", "topic"],
+      operator: "equals",
+      value:
+        "{{#start.topic#}} {{#start.config.key#}} {{#start.input#}} {{#sys.workflow_id#}}",
+    });
+
+    const cross = materializeCopy(
+      copy,
+      ["target-start"],
+      { x: 20, y: 20 },
+      true,
+      { targetStartId: "target-start" },
+    );
+    const conditions = cross.nodes[0]!.data.cases![0]!.conditions;
+    expect(conditions[0]).toEqual({
+      variableSelector: [],
+      operator: "equals",
+      value:
+        "{{#.topic#}} {{#.config.key#}} {{#target-start.input#}} {{#sys.workflow_id#}}",
+    });
+    expect(conditions[1]?.variableSelector).toEqual([]);
+    expect(conditions[2]?.variableSelector).toEqual(["target-start", "input"]);
+    expect(cross.nodes[0]!.data.conditionBranches?.[0]?.conditions[0]).toEqual({
+      variable: "",
+      operator: "equals",
+      value: "{{#.topic#}}",
+    });
+  });
+
+  it("matches source globals by runtime root key instead of deeper nested names", () => {
+    const start = node("start", "start");
+    const agent = node("agent-1", "agent", {
+      selected: true,
+      data: {
+        agentConfig: {
+          schemaVersion: 3,
+          executor: { agentCli: "codex", modelId: "m" },
+          roleId: "",
+          skills: [],
+          mcps: [],
+          prompt: "{{#start.config.key#}} {{#start.payload.key#}}",
+        },
+      },
+    });
+    const copy = captureSelection([start, agent], [], undefined, [
+      { name: "start.config", valueType: "object", value: { key: "global" } },
+      { name: "start.payload.key", valueType: "string", value: "deep-only" },
+    ]);
+    const cross = materializeCopy(
+      copy,
+      ["target-start"],
+      { x: 20, y: 20 },
+      true,
+      { targetStartId: "target-start" },
+    );
+    expect(cross.nodes[0]?.data.agentConfig?.prompt).toBe(
+      "{{#.config.key#}} {{#target-start.payload.key#}}",
+    );
+  });
+
+  it("clears external output bindings while keeping copied and Start bindings on cross-workflow paste", () => {
+    const start = node("source-start", "start");
+    const external = node("agent-1", "agent");
+    const copied = node("agent-2", "agent", { selected: true });
+    const output = node("output-1", "output", {
+      selected: true,
+      data: {
+        outputs: [
+          { name: "foreign", variableSelector: [external.id, "output"] },
+          { name: "local", variableSelector: [copied.id, "output"] },
+          { name: "entry", variableSelector: [start.id, "topic"] },
+        ],
+      },
+    });
+    const copy = captureSelection([start, external, copied, output], []);
+    const cross = materializeCopy(
+      copy,
+      [external.id, "target-start"],
+      { x: 20, y: 20 },
+      true,
+      { targetStartId: "target-start" },
+    );
+    const pastedCopied = cross.nodes.find(({ data }) => data.kind === "agent")!;
+    const pastedOutput = cross.nodes.find(
+      ({ data }) => data.kind === "output",
+    )!;
+    expect(pastedOutput.data.outputs).toEqual([
+      { name: "foreign", variableSelector: [] },
+      { name: "local", variableSelector: [pastedCopied.id, "output"] },
+      { name: "entry", variableSelector: ["target-start", "topic"] },
+    ]);
+  });
+
   it("remaps only the selector root and keeps ordinary values and handle IDs", () => {
     const original = [
       node("agent-1", "agent", { selected: true }),

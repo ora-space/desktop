@@ -840,6 +840,102 @@ fn output_without_bindings_has_no_output_config() {
     assert_eq!(graph.node("out").unwrap().output_config, None);
 }
 
+/// An output node with an empty `outputs` array keeps the legacy concatenated output.
+#[test]
+fn output_with_empty_bindings_list_has_no_output_config() {
+    let graph = parse(json!({
+        "nodes": [{ "id": "out", "data": { "kind": "output", "outputs": [] } }],
+        "edges": []
+    }))
+    .unwrap();
+    assert_eq!(graph.node("out").unwrap().output_config, None);
+}
+
+/// A named output binding whose selector was cleared fails validation instead of dropping silently.
+#[test]
+fn rejects_named_output_binding_with_empty_selector() {
+    let error = parse(json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output", "outputs": [
+                { "name": "summary", "variableSelector": [] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }))
+    .unwrap_err();
+    assert_eq!(
+        error,
+        GraphError::InvalidOutput {
+            node_id: "out".into(),
+            reason: "output binding 'summary' has no valid variable selector".into(),
+        }
+    );
+}
+
+/// A blank-named output binding with a valid selector keeps its legacy key instead of dropping.
+#[test]
+fn preserves_blank_named_output_binding_with_valid_selector() {
+    let graph = parse(json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output", "outputs": [
+                { "name": "", "variableSelector": ["start", "input"] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }))
+    .unwrap();
+    let config = graph.node("out").unwrap().output_config.as_ref().unwrap();
+    assert_eq!(config.outputs.len(), 1);
+    assert_eq!(config.outputs[0].name, "");
+    assert_eq!(
+        config.outputs[0].variable_selector.qualified(),
+        "start.input"
+    );
+}
+
+/// A blank-named output binding without a valid selector is skipped instead of failing validation.
+#[test]
+fn skips_blank_named_output_binding_without_valid_selector() {
+    let graph = parse(json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output", "outputs": [
+                { "name": "   ", "variableSelector": [] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(graph.node("out").unwrap().output_config, None);
+}
+
+/// An unreachable spare output node with a cleared binding is excluded from execution validation.
+#[test]
+fn unreachable_output_with_unbound_field_is_ignored() {
+    let graph = parse(json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output" } },
+            { "id": "spare-out", "data": { "kind": "output", "outputs": [
+                { "name": "summary", "variableSelector": [] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(graph.node("spare-out"), None);
+}
+
 // ── Topology ──
 
 #[test]

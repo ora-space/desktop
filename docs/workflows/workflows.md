@@ -91,6 +91,16 @@ region. Activating a historical version clears a selection from that workflow if
 region outside the selection. Start stays in place during a cut (showing a toast notice), and
 pasting keeps the single Start required per scope.
 
+Within the same workflow, references to nodes outside the selection are preserved. When pasting
+into another workflow, Start references point to the destination's Start, and built-in system
+variables carry over. References to other nodes outside the selection and to workflow-defined
+globals are cleared even if the destination has a matching ID or name. Rebind the empty selectors
+and template references flagged by validation before running. On reachable Output nodes, any
+binding with a non-blank name must have a valid selector (the first two segments non-empty) or
+publish and run creation fail with `workflow_run_graph_parse`; blank-named bindings without a valid
+selector are skipped, and an Output with no configured bindings emits an empty string at
+runtime.
+
 ## Node kinds
 
 | Kind               | Role                                                                                             |
@@ -99,7 +109,7 @@ pasting keeps the single Start required per scope.
 | `agent`            | Prompts an agent session, see [Workflow runs](workflow-runs.md#agent-nodes)                      |
 | `condition`        | IF / ELSE IF / ELSE branching on typed comparisons                                               |
 | `aggregator`       | Passes the first assigned of several branch outputs through as one variable                      |
-| `output`           | Builds the run's result object                                                                   |
+| `output`           | Builds the run's result object; reachable named bindings require a valid variable selector       |
 | `loop`, `loopExit` | Feedback containers and their explicit exit, see [Loops and iterations](loops-and-iterations.md) |
 | `iteration`        | Foreach container over an array                                                                  |
 
