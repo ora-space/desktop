@@ -101,16 +101,18 @@ export function resolveWorkflowInspectorOpacity(options: {
 export function resolveCommittedInspectorWidth(
   layoutPercentage: number | undefined,
   containerWidth: number,
+  separatorWidth = 0,
 ): number | null {
+  const availableWidth = containerWidth - Math.max(0, separatorWidth);
   if (
     typeof layoutPercentage !== "number" ||
     !Number.isFinite(layoutPercentage) ||
     layoutPercentage < 0 ||
-    containerWidth <= 0
+    availableWidth <= 0
   ) {
     return null;
   }
-  return Math.round((layoutPercentage / 100) * containerWidth);
+  return Math.round((layoutPercentage / 100) * availableWidth);
 }
 
 /**

@@ -553,7 +553,6 @@ function WorkflowEditorContent({
   const inspectorPanelRef = useRef<ResizablePanelHandle | null>(null);
   const inspectorAnimationRef = useRef<number | null>(null);
   const userResizingInspectorRef = useRef(false);
-  const pendingUserResizeSettleRef = useRef(false);
   const cleanupPointerResizeListenersRef = useRef<(() => void) | null>(null);
   /** Bumps on every persistable edit so in-flight writes can detect they are stale. */
   const editGenerationRef = useRef(0);
@@ -1019,7 +1018,6 @@ function WorkflowEditorContent({
   /** Moves the inspector to a stable width with the shared panel motion behavior. */
   const animateInspectorTo = useCallback(
     (targetWidth: number, onComplete?: () => void): void => {
-      pendingUserResizeSettleRef.current = false;
       setInspectorFading(targetWidth === 0);
       animateWorkflowPanel({
         animationRef: inspectorAnimationRef,
@@ -1038,7 +1036,6 @@ function WorkflowEditorContent({
 
   /** Opens the contextual inspector when a node has configuration context. */
   const expandInspector = useCallback((): void => {
-    pendingUserResizeSettleRef.current = false;
     setInspectorCollapsed(false);
     setInspectorFading(false);
     inspectorCollapsedRef.current = false;
@@ -3120,26 +3117,23 @@ function WorkflowEditorContent({
             const wasPointerResizing = userResizingInspectorRef.current;
             endUserPointerResize();
             if (wasPointerResizing) {
-              pendingUserResizeSettleRef.current = false;
               settleInspectorAfterUserResize(inspectorCurrentWidthRef.current);
               return;
             }
             // Keyboard resizes commit `onLayoutChanged` synchronously before
-            // `ResizeObserver` delivers the new pixel width via `onResize`.
-            // Record the committed estimate immediately and refine on `onResize`.
-            pendingUserResizeSettleRef.current = true;
+            // `ResizeObserver` delivers the new pixel width via `onResize`,
+            // so settle directly from the committed layout percentage.
+            const separatorWidth =
+              editorLayoutRef.current
+                ?.querySelector<HTMLElement>("[role='separator']")
+                ?.getBoundingClientRect().width ?? 0;
             const committedWidth = resolveCommittedInspectorWidth(
               layout["workflow-inspector"],
               editorLayoutWidthRef.current,
+              separatorWidth,
             );
-            if (
-              committedWidth !== null &&
-              committedWidth >= MIN_WORKFLOW_INSPECTOR_WIDTH
-            ) {
-              inspectorWidthRef.current = Math.min(
-                MAX_WORKFLOW_INSPECTOR_WIDTH,
-                committedWidth,
-              );
+            if (committedWidth !== null) {
+              settleInspectorAfterUserResize(committedWidth);
             }
           }}
         >
@@ -3290,7 +3284,6 @@ function WorkflowEditorContent({
             onPointerDown={() => {
               cleanupPointerResizeListenersRef.current?.();
               userResizingInspectorRef.current = true;
-              pendingUserResizeSettleRef.current = false;
               setInspectorFading(true);
               cancelWorkflowPanelAnimation(inspectorAnimationRef);
               const clearResizeFlag = (): void => {
@@ -3304,7 +3297,6 @@ function WorkflowEditorContent({
               };
             }}
             onDoubleClick={() => {
-              pendingUserResizeSettleRef.current = false;
               setInspectorFading(false);
               cancelWorkflowPanelAnimation(inspectorAnimationRef);
               inspectorWidthRef.current = DEFAULT_WORKFLOW_INSPECTOR_WIDTH;
@@ -3334,11 +3326,6 @@ function WorkflowEditorContent({
               inspectorCollapsedRef.current = collapsed;
               setInspectorVisualWidth(size.inPixels);
               setInspectorCollapsed(collapsed);
-              if (pendingUserResizeSettleRef.current) {
-                pendingUserResizeSettleRef.current = false;
-                settleInspectorAfterUserResize(size.inPixels);
-                return;
-              }
               if (
                 userResizingInspectorRef.current &&
                 size.inPixels >= MIN_WORKFLOW_INSPECTOR_WIDTH

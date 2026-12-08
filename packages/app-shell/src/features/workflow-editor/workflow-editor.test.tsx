@@ -1502,6 +1502,20 @@ describe("WorkflowEditor", () => {
       expect(flowNode).toHaveClass("selected");
     }
 
+    // Release an inspector drag outside the edge buffer without synthesizing a pane click.
+    const collapseButton = screen.getByRole("button", { name: "收起节点配置" });
+    await user.pointer([
+      {
+        keys: "[MouseLeft>]",
+        target: collapseButton,
+        coords: { clientX: 840, clientY: 120 },
+      },
+      { target: pane, coords: { clientX: 400, clientY: 120 } },
+      { keys: "[/MouseLeft]", target: pane },
+    ]);
+    expect(collapseButton).toBeInTheDocument();
+    expect(flowNode).toHaveClass("selected");
+
     // Left-edge blank click (inside the 12px left resize guard) still collapses inspector in hand mode.
     fireEvent.pointerDown(pane, {
       button: 0,
@@ -1536,7 +1550,7 @@ describe("WorkflowEditor", () => {
     const OriginalResizeObserver = globalThis.ResizeObserver;
     const originalMatchMedia = window.matchMedia;
     const observed = new Map<Element, Set<ResizeObserverCallback>>();
-    const disconnectSpy = vi.fn();
+    const disconnectedTargets = new Set<Element>();
     let containerWidth = 960;
 
     const makeRect = (width: number, left = 0): DOMRect =>
@@ -1564,7 +1578,7 @@ describe("WorkflowEditor", () => {
             {
               target,
               contentRect: rect,
-              borderBoxSize: [],
+              borderBoxSize: [{ inlineSize: width, blockSize: 600 }],
               contentBoxSize: [],
               devicePixelContentBoxSize: [],
             } as unknown as ResizeObserverEntry,
@@ -1587,8 +1601,10 @@ describe("WorkflowEditor", () => {
       }) as MediaQueryList;
 
     globalThis.ResizeObserver = class {
+      private readonly targets = new Set<Element>();
       constructor(private readonly callback: ResizeObserverCallback) {}
       observe(target: Element) {
+        this.targets.add(target);
         let callbacks = observed.get(target);
         if (callbacks === undefined) {
           callbacks = new Set();
@@ -1605,7 +1621,7 @@ describe("WorkflowEditor", () => {
               {
                 target,
                 contentRect: makeRect(width),
-                borderBoxSize: [],
+                borderBoxSize: [{ inlineSize: width, blockSize: 600 }],
                 contentBoxSize: [],
                 devicePixelContentBoxSize: [],
               } as unknown as ResizeObserverEntry,
@@ -1615,13 +1631,15 @@ describe("WorkflowEditor", () => {
         }
       }
       unobserve(target: Element) {
+        this.targets.delete(target);
         observed.get(target)?.delete(this.callback);
       }
       disconnect() {
-        for (const callbacks of observed.values()) {
-          callbacks.delete(this.callback);
+        for (const target of this.targets) {
+          disconnectedTargets.add(target);
+          observed.get(target)?.delete(this.callback);
         }
-        disconnectSpy();
+        this.targets.clear();
       }
     } as unknown as typeof ResizeObserver;
 
@@ -1734,6 +1752,23 @@ describe("WorkflowEditor", () => {
         notifyResize(inspectorPanel, panelPx(inspectorPanel));
       });
 
+      // Shrink to 700px: inspector clamps to 385px (>= 240px) without overwriting the 440px preference.
+      syncPanelObservers(700);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(383);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(387);
+      });
+      act(() => {
+        notifyResize(canvasPanel, panelPx(canvasPanel));
+        notifyResize(inspectorPanel, panelPx(inspectorPanel));
+      });
+      // Expand back to 960px: preferred width (440px) must restore instead of sticking at 385px.
+      syncPanelObservers(960);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(438);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(442);
+      });
+
       // Shrink to 580px: canvas minSize drops to 261 before inspector clamps to 319px.
       syncPanelObservers(580);
       await waitFor(() => {
@@ -1752,6 +1787,28 @@ describe("WorkflowEditor", () => {
       expect(inspectorContent.style.opacity).toBe("1");
 
       // Expand back to 960px: preferred width (440px) was preserved and restores.
+      syncPanelObservers(960);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(438);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(442);
+      });
+
+      // Opposite arrow keys before any measurement must not leave stale settle state
+      // that would later treat a viewport clamp (960 -> 700 -> 960) as a user preference.
+      act(() => {
+        separator.focus();
+      });
+      fireEvent.keyDown(separator, { key: "ArrowLeft" });
+      fireEvent.keyDown(separator, { key: "ArrowRight" });
+      syncPanelObservers(700);
+      await waitFor(() => {
+        expect(currentInspectorPx()).toBeGreaterThanOrEqual(383);
+        expect(currentInspectorPx()).toBeLessThanOrEqual(387);
+      });
+      act(() => {
+        notifyResize(canvasPanel, panelPx(canvasPanel));
+        notifyResize(inspectorPanel, panelPx(inspectorPanel));
+      });
       syncPanelObservers(960);
       await waitFor(() => {
         expect(currentInspectorPx()).toBeGreaterThanOrEqual(438);
@@ -1800,9 +1857,9 @@ describe("WorkflowEditor", () => {
       expect(removedEvents).toContain("pointerup");
       expect(removedEvents).toContain("pointercancel");
 
-      // Unmounting disconnects the ResizeObserver.
+      // Unmounting disconnects the editor layout container's ResizeObserver.
       rendered.unmount();
-      expect(disconnectSpy).toHaveBeenCalled();
+      expect(disconnectedTargets.has(layoutContainer)).toBe(true);
     } finally {
       globalThis.ResizeObserver = OriginalResizeObserver;
       window.matchMedia = originalMatchMedia;

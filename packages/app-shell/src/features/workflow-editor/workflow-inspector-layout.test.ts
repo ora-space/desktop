@@ -145,8 +145,11 @@ describe("workflow-inspector-layout", () => {
 
   it("converts committed layout percentages and settles user resizes without clobbering preference", () => {
     expect(resolveCommittedInspectorWidth(50, 960)).toBe(480);
+    expect(resolveCommittedInspectorWidth(50, 960, 1)).toBe(480);
+    expect(resolveCommittedInspectorWidth(50, 961, 1)).toBe(480);
     expect(resolveCommittedInspectorWidth(undefined, 960)).toBeNull();
     expect(resolveCommittedInspectorWidth(50, 0)).toBeNull();
+    expect(resolveCommittedInspectorWidth(50, 1, 1)).toBeNull();
 
     // Valid widths update preference and cap at MAX_WORKFLOW_INSPECTOR_WIDTH.
     expect(settleWorkflowInspectorResize(440, 520)).toEqual({
