@@ -197,6 +197,7 @@ describe("materializeCopy", () => {
     const copy = captureSelection([start, consumer], [], undefined, [
       { name: "start.topic", valueType: "string", value: "news" },
       { name: "start.config", valueType: "object", value: { key: "v" } },
+      { name: "start.input.leaf", valueType: "string", value: "shadowed" },
     ]);
     const same = materializeCopy(copy, ["start"], { x: 20, y: 20 }, true);
     expect(same.nodes[0]?.data.cases?.[0]?.conditions[0]).toEqual({
@@ -227,6 +228,37 @@ describe("materializeCopy", () => {
       operator: "equals",
       value: "{{#.topic#}}",
     });
+  });
+
+  it("matches source globals by runtime root key instead of deeper nested names", () => {
+    const start = node("start", "start");
+    const agent = node("agent-1", "agent", {
+      selected: true,
+      data: {
+        agentConfig: {
+          schemaVersion: 3,
+          executor: { agentCli: "codex", modelId: "m" },
+          roleId: "",
+          skills: [],
+          mcps: [],
+          prompt: "{{#start.config.key#}} {{#start.payload.key#}}",
+        },
+      },
+    });
+    const copy = captureSelection([start, agent], [], undefined, [
+      { name: "start.config", valueType: "object", value: { key: "global" } },
+      { name: "start.payload.key", valueType: "string", value: "deep-only" },
+    ]);
+    const cross = materializeCopy(
+      copy,
+      ["target-start"],
+      { x: 20, y: 20 },
+      true,
+      { targetStartId: "target-start" },
+    );
+    expect(cross.nodes[0]?.data.agentConfig?.prompt).toBe(
+      "{{#.config.key#}} {{#target-start.payload.key#}}",
+    );
   });
 
   it("clears external output bindings while keeping copied and Start bindings on cross-workflow paste", () => {

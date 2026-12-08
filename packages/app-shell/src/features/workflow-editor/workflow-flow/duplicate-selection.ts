@@ -211,28 +211,18 @@ export function materializeCopy(
     });
   return { nodes: createdNodes, edges: createdEdges };
 
-  function matchesGlobal(
-    qualified: string,
-    names: ReadonlySet<string>,
-  ): boolean {
-    for (const name of names) {
-      if (qualified === name || qualified.startsWith(`${name}.`)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function resolveProducer(id: string, path: readonly string[]): string {
     if (id === "") return id;
-    const qualified = path.length > 0 ? `${id}.${path.join(".")}` : id;
-    // Classify built-in vs custom workflow globals by full qualified name before
-    // checking node IDs or Start mapping, so a custom global sharing the source
-    // Start ID (e.g. `start.topic`) is never remapped onto the target Start.
-    if (matchesGlobal(qualified, BUILTIN_GLOBAL_VARIABLE_NAMES)) {
+    const [root] = path;
+    const qualified = root === undefined ? id : `${id}.${root}`;
+    // Match the variable pool's root key before resolving copied nodes or Start,
+    // so a custom global sharing the source Start ID (e.g. `start.topic`) is
+    // never remapped onto the target Start while a deeper global name does not
+    // shadow an unrelated Start input with the same root key.
+    if (BUILTIN_GLOBAL_VARIABLE_NAMES.has(qualified)) {
       return id;
     }
-    if (matchesGlobal(qualified, sourceGlobalNames)) {
+    if (sourceGlobalNames.has(qualified)) {
       return crossWorkflow === undefined ? id : "";
     }
     const mapped = idMap.get(id);

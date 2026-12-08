@@ -261,111 +261,121 @@ function WorkflowNodeInspector({
                 htmlFor="workflow-output-bindings"
               >
                 <div className="space-y-2">
-                  {outputBindings.map((binding, bindingIndex) => (
-                    <div
-                      className="flex items-start gap-1.5"
-                      key={bindingIndex}
-                    >
-                      <div className="min-w-0 flex-1 space-y-1.5 rounded-lg bg-muted/70 p-2">
-                        <Input
-                          value={binding.name}
-                          aria-label={t(
-                            "settings.workflow.field.outputBindingName",
-                            { index: bindingIndex + 1 },
-                          )}
-                          placeholder={t(
-                            "settings.workflow.field.outputBindingNamePlaceholder",
-                          )}
-                          className="h-8 w-full bg-background"
-                          onChange={(event) =>
-                            updateOutputBinding(bindingIndex, {
-                              name: event.target.value,
-                            })
-                          }
-                        />
-                        <Select
-                          value={binding.variableSelector.join(".")}
-                          onValueChange={(value) => {
-                            if (value !== null) {
-                              updateOutputBinding(bindingIndex, {
-                                variableSelector: value
-                                  .split(".")
-                                  .map((part) => part.trim())
-                                  .filter((part) => part !== ""),
-                              });
-                            }
-                          }}
-                        >
-                          <SelectTrigger
-                            className="h-8 w-full bg-background"
+                  {outputBindings.map((binding, bindingIndex) => {
+                    const selectorInvalid =
+                      binding.name.trim() !== "" &&
+                      (binding.variableSelector.length < 2 ||
+                        binding.variableSelector[0] === "" ||
+                        binding.variableSelector[1] === "");
+                    return (
+                      <div
+                        className="flex items-start gap-1.5"
+                        key={bindingIndex}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1.5 rounded-lg bg-muted/70 p-2">
+                          <Input
+                            value={binding.name}
                             aria-label={t(
-                              "settings.workflow.field.outputBindingSelector",
+                              "settings.workflow.field.outputBindingName",
                               { index: bindingIndex + 1 },
                             )}
+                            placeholder={t(
+                              "settings.workflow.field.outputBindingNamePlaceholder",
+                            )}
+                            className="h-8 w-full bg-background"
+                            onChange={(event) =>
+                              updateOutputBinding(bindingIndex, {
+                                name: event.target.value,
+                              })
+                            }
+                          />
+                          <Select
+                            value={binding.variableSelector.join(".")}
+                            onValueChange={(value) => {
+                              if (value !== null) {
+                                updateOutputBinding(bindingIndex, {
+                                  variableSelector: value
+                                    .split(".")
+                                    .map((part) => part.trim())
+                                    .filter((part) => part !== ""),
+                                });
+                              }
+                            }}
                           >
-                            <SelectValue placeholder="node.variable.path">
-                              {(() => {
-                                const selector =
-                                  binding.variableSelector.join(".");
-                                const variable = variableCatalog.find(
-                                  (candidate) =>
-                                    candidate.selector.join(".") === selector,
-                                );
-                                if (variable === undefined) {
-                                  return selector;
-                                }
-                                return (
-                                  <WorkflowVariableDisplay
-                                    variable={variable}
-                                    nodeName={
-                                      variable.sourceNodeTitle ??
-                                      (variable.scope === "global"
-                                        ? t("settings.workflow.globalVariables")
-                                        : variable.sourceNodeId)
-                                    }
-                                  />
-                                );
-                              })()}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent
-                            alignItemWithTrigger={false}
-                            align="start"
-                            className="w-70 min-w-70 max-w-70"
-                          >
-                            <WorkflowVariableSelectGroups
-                              variables={variableCatalog}
-                              globalVariablesLabel={t(
-                                "settings.workflow.globalVariables",
+                            <SelectTrigger
+                              className="h-8 w-full bg-background"
+                              aria-invalid={selectorInvalid}
+                              aria-label={t(
+                                "settings.workflow.field.outputBindingSelector",
+                                { index: bindingIndex + 1 },
                               )}
-                            />
-                          </SelectContent>
-                        </Select>
+                            >
+                              <SelectValue placeholder="node.variable.path">
+                                {(() => {
+                                  const selector =
+                                    binding.variableSelector.join(".");
+                                  const variable = variableCatalog.find(
+                                    (candidate) =>
+                                      candidate.selector.join(".") === selector,
+                                  );
+                                  if (variable === undefined) {
+                                    return selector;
+                                  }
+                                  return (
+                                    <WorkflowVariableDisplay
+                                      variable={variable}
+                                      nodeName={
+                                        variable.sourceNodeTitle ??
+                                        (variable.scope === "global"
+                                          ? t(
+                                              "settings.workflow.globalVariables",
+                                            )
+                                          : variable.sourceNodeId)
+                                      }
+                                    />
+                                  );
+                                })()}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectContent
+                              alignItemWithTrigger={false}
+                              align="start"
+                              className="w-70 min-w-70 max-w-70"
+                            >
+                              <WorkflowVariableSelectGroups
+                                variables={variableCatalog}
+                                globalVariablesLabel={t(
+                                  "settings.workflow.globalVariables",
+                                )}
+                              />
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {outputBindings.length > 1 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            className="mt-1 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={t(
+                              "settings.workflow.field.outputBindingRemove",
+                              { index: bindingIndex + 1 },
+                            )}
+                            onClick={() =>
+                              updateOutputBindings(
+                                outputBindings.filter(
+                                  (_, candidateIndex) =>
+                                    candidateIndex !== bindingIndex,
+                                ),
+                              )
+                            }
+                          >
+                            <IconTrash className="size-3.5" />
+                          </Button>
+                        )}
                       </div>
-                      {outputBindings.length > 1 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          className="mt-1 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                          aria-label={t(
-                            "settings.workflow.field.outputBindingRemove",
-                            { index: bindingIndex + 1 },
-                          )}
-                          onClick={() =>
-                            updateOutputBindings(
-                              outputBindings.filter(
-                                (_, candidateIndex) =>
-                                  candidateIndex !== bindingIndex,
-                              ),
-                            )
-                          }
-                        >
-                          <IconTrash className="size-3.5" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                   <Button
                     type="button"
                     variant="ghost"

@@ -2002,6 +2002,14 @@ describe("WorkflowEditor", () => {
         }
       }
       if (workflowId === "cut-source") {
+        graph.globalVariables = [
+          ...(graph.globalVariables ?? []),
+          {
+            name: "start-source.topic",
+            valueType: "string",
+            value: "source-only",
+          },
+        ];
         const member = graph.nodes.find(({ id }) => id === "member")!;
         graph.nodes.push({
           ...member,
@@ -2017,7 +2025,8 @@ describe("WorkflowEditor", () => {
               roleId: "",
               skills: [],
               mcps: [],
-              prompt: "读取 {{#start-source.条目#}}",
+              prompt:
+                "读取 {{#start-source.条目#}} 与 {{#start-source.topic#}}",
             },
           },
         });
@@ -2055,8 +2064,63 @@ describe("WorkflowEditor", () => {
       );
       expect(pastedAgent).toBeDefined();
       expect(pastedAgent?.data.agentConfig?.prompt).toBe(
-        "读取 {{#start-target.条目#}}",
+        "读取 {{#start-target.条目#}} 与 {{#.topic#}}",
       );
+    });
+  });
+
+  it("saves cleared output bindings as empty variableSelector in the target draft on cross-workflow paste", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state, "out-source", "输出草稿来源");
+    seedIterationShowcase(state, "out-target", "输出草稿目标");
+
+    const sourceEntry = state.workflows.find(
+      ({ workflow }) => workflow.id === "out-source",
+    )!;
+    const sourceGraph = parseWorkflowGraph(sourceEntry.draft.graph);
+    sourceGraph.nodes.push({
+      id: "cross-output",
+      type: "workflow",
+      position: { x: 160, y: 40 },
+      data: {
+        kind: "output",
+        title: "跨流输出节点",
+        description: "",
+        outputs: [{ name: "summary", variableSelector: ["member", "output"] }],
+      },
+    });
+    sourceEntry.draft.graph = serializeWorkflowGraph(sourceGraph);
+
+    renderEditor(undefined, state, undefined, false);
+
+    const outputLabel = "输出节点: 跨流输出节点";
+    const outputNode = await screen.findByLabelText(outputLabel);
+    fireEvent.contextMenu(outputNode.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+
+    await user.click(screen.getByText("输出草稿目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("输出草稿目标"),
+    );
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(outputLabel)).toBeInTheDocument();
+
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "out-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      const pastedOutput = graph.nodes.find(
+        (node) => node.data.title === "跨流输出节点",
+      );
+      expect(pastedOutput).toBeDefined();
+      expect(pastedOutput?.data.outputs).toEqual([
+        { name: "summary", variableSelector: [] },
+      ]);
     });
   });
 

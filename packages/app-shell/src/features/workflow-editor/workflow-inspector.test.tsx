@@ -675,6 +675,62 @@ describe("WorkflowInspector kind-specific layouts", () => {
 
     await user.click(screen.getByRole("button", { name: "添加结果" }));
     expect(screen.getByLabelText("结果名 2")).toHaveValue("result-2");
+    expect(screen.getByLabelText("结果变量 1")).toHaveAttribute(
+      "aria-invalid",
+      "false",
+    );
+    expect(screen.getByLabelText("结果变量 2")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+  });
+
+  it("marks output binding selectors invalid using the backend rule", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const outputNode: Node<WorkflowNodeData, "workflow"> = {
+      id: "output-1",
+      type: "workflow",
+      position: { x: 0, y: 0 },
+      data: {
+        kind: "output",
+        title: "输出",
+        description: "",
+        outputs: [
+          { name: "valid", variableSelector: ["writer", "text"] },
+          { name: "empty", variableSelector: [] },
+          { name: "single", variableSelector: ["writer"] },
+          { name: "blankPart", variableSelector: ["writer", ""] },
+          { name: "   ", variableSelector: [] },
+        ],
+      },
+    };
+    render(
+      <StatefulInspectorHarness
+        node={outputNode}
+        capabilities={createMockWorkflowCapabilities("zh-CN")}
+      />,
+    );
+
+    expect(screen.getByLabelText("结果变量 1")).toHaveAttribute(
+      "aria-invalid",
+      "false",
+    );
+    expect(screen.getByLabelText("结果变量 2")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(screen.getByLabelText("结果变量 3")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(screen.getByLabelText("结果变量 4")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(screen.getByLabelText("结果变量 5")).toHaveAttribute(
+      "aria-invalid",
+      "false",
+    );
   });
 
   it("renders a start panel with input variables and an initial prompt", async () => {
