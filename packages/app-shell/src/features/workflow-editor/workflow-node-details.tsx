@@ -1101,7 +1101,7 @@ function LoopNodeDetails({
                           value: event.target.value,
                         },
                       },
-                      ...rawVariables.slice(1),
+                      ...validVariables.slice(1),
                     ],
                   },
                 },
