@@ -211,3 +211,23 @@
     display: none;
   }
 }
+
+[data-workflow-bottom-bar] {
+  container-type: inline-size;
+  container-name: workflow-bottom-bar;
+}
+
+/* Show the catalog title only when the bottom bar itself has enough room, not by window width. */
+@container workflow-bottom-bar (min-width: 720px) {
+  [data-workflow-node-catalog-title] {
+    display: flex;
+  }
+}
+
+/* When side panels narrow the canvas below 480px bar width, move the catalog to its own upper row so buttons remain reachable without overlapping history or zoom controls. */
+@container workflow-bottom-bar (max-width: 479px) {
+  [data-workflow-bottom-bar-catalog] {
+    order: -1;
+    flex: 1 0 100%;
+  }
+}
