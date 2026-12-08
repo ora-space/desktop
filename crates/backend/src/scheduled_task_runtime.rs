@@ -19,7 +19,7 @@ use ora_domain::{
     ScheduledTaskSchedule, SessionId, TaskId, parse_scheduled_run_verdict,
 };
 use ora_history::{final_assistant_message, read_session_history};
-use ora_logging::ora_warn;
+use ora_logging::{ora_debug, ora_warn};
 use ora_scheduler::{BoxFuture, CronHandle, DelayHandle, Job, Scheduler};
 
 use crate::app_event::AppEventPublisher;
@@ -253,7 +253,7 @@ impl ScheduledTaskRuntime {
             .map(Some)
     }
 
-    pub(super) async fn trigger(self: Arc<Self>, task_id: ScheduledTaskId, scheduled_at: i64) {
+    async fn trigger(self: Arc<Self>, task_id: ScheduledTaskId, scheduled_at: i64) {
         let task = match self.tasks.find_scheduled_task(&task_id) {
             Ok(Some(task)) => task,
             Ok(None) => return,
@@ -305,7 +305,23 @@ impl ScheduledTaskRuntime {
                         },
                     ));
             }
-            Ok(_) => {}
+            Ok(ScheduledOccurrenceResolution::ExistingRun(run)) => {
+                ora_debug!(
+                    task_id = %task_id,
+                    scheduled_at,
+                    run_id = %run.id,
+                    "scheduled task occurrence replay skipped existing run"
+                );
+            }
+            Ok(ScheduledOccurrenceResolution::ExistingMissed(missed)) => {
+                ora_debug!(
+                    task_id = %task_id,
+                    scheduled_at,
+                    reason = ?missed.reason,
+                    "scheduled task occurrence replay skipped existing miss"
+                );
+            }
+            Ok(ScheduledOccurrenceResolution::NotDue) => {}
             Err(error) => {
                 ora_warn!(task_id = %task_id, error = %error, "scheduled task occurrence admission failed")
             }
@@ -1213,3 +1229,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "scheduled_task_runtime_replay_tests.rs"]
+mod replay_tests;
