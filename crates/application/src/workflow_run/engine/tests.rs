@@ -840,6 +840,60 @@ fn output_without_bindings_has_no_output_config() {
     assert_eq!(graph.node("out").unwrap().output_config, None);
 }
 
+/// An output node with an empty `outputs` array keeps the legacy concatenated output.
+#[test]
+fn output_with_empty_bindings_list_has_no_output_config() {
+    let graph = parse(json!({
+        "nodes": [{ "id": "out", "data": { "kind": "output", "outputs": [] } }],
+        "edges": []
+    }))
+    .unwrap();
+    assert_eq!(graph.node("out").unwrap().output_config, None);
+}
+
+/// A named output binding whose selector was cleared fails validation instead of dropping silently.
+#[test]
+fn rejects_named_output_binding_with_empty_selector() {
+    let error = parse(json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output", "outputs": [
+                { "name": "summary", "variableSelector": [] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }))
+    .unwrap_err();
+    assert_eq!(
+        error,
+        GraphError::InvalidOutput {
+            node_id: "out".into(),
+            reason: "output binding 'summary' has no valid variable selector".into(),
+        }
+    );
+}
+
+/// An unreachable spare output node with a cleared binding is excluded from execution validation.
+#[test]
+fn unreachable_output_with_unbound_field_is_ignored() {
+    let graph = parse(json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output" } },
+            { "id": "spare-out", "data": { "kind": "output", "outputs": [
+                { "name": "summary", "variableSelector": [] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(graph.node("spare-out"), None);
+}
+
 // ── Topology ──
 
 #[test]
