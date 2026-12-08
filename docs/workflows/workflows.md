@@ -79,7 +79,7 @@ reported instead of changed.
 
 ## Canvas clipboard
 
-Select several nodes with Shift-click or box selection in Pointer mode. Use the canvas menu or
+Select several nodes with Shift-, Ctrl-, or Cmd-click, or box selection in Pointer mode. Use the canvas menu or
 Ctrl/Cmd+X, Ctrl/Cmd+C and Ctrl/Cmd+V to cut, copy and paste. Cut and paste can each be undone in
 one step. Focus the canvas or a node to cut with the keyboard. In a text field, Ctrl/Cmd+Z undoes
 text edits. Canvas notes are excluded from cut and copy.
@@ -88,8 +88,8 @@ A pasted group keeps its relative layout, internal connections and internal vari
 with fresh node and connection IDs. Reconnect links to the rest of the workflow as needed. A
 selected Loop or Iteration includes its members. To paste a member on its own, use its original
 region. Activating a historical version clears a selection from that workflow if it depends on a
-region outside the selection. Start stays in place during a cut, and pasting keeps the single Start
-required per scope.
+region outside the selection. Start stays in place during a cut (showing a toast notice), and
+pasting keeps the single Start required per scope.
 
 ## Node kinds
 

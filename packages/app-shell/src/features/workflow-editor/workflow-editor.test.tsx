@@ -1797,8 +1797,75 @@ describe("WorkflowEditor", () => {
     }
   });
 
+  it("supports Ctrl/Meta+click multi-selection even after Ctrl+C while holding Ctrl, and docks bottom controls in a responsive bar", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    const condition = screen
+      .getByLabelText("条件分支节点: 质量门禁")
+      .closest(".react-flow__node")!;
+    const start = document.querySelector<HTMLElement>(
+      '.react-flow__node[data-id="start"]',
+    )!;
+
+    // Select agent, press Ctrl+C while keeping Ctrl held (which triggers a `keyup`
+    // on `c` that clears React Flow's `useKeyPress` state), then Ctrl+click condition.
+    await user.click(agent);
+    await user.keyboard("{Control>}c");
+    await user.click(condition);
+    await user.keyboard("{/Control}");
+
+    expect(agent).toHaveClass("selected");
+    expect(condition).toHaveClass("selected");
+
+    // A plain click on an unselected node replaces the selection (multiSelectionActive is not stuck).
+    await user.click(start);
+    expect(start).toHaveClass("selected");
+    expect(agent).not.toHaveClass("selected");
+    expect(condition).not.toHaveClass("selected");
+
+    // Meta+click also accumulates selection.
+    await user.keyboard("{Meta>}");
+    await user.click(agent);
+    await user.keyboard("{/Meta}");
+
+    expect(start).toHaveClass("selected");
+    expect(agent).toHaveClass("selected");
+    expect(condition).not.toHaveClass("selected");
+
+    // A plain click after Meta+click replaces the selection too.
+    await user.click(condition);
+    expect(condition).toHaveClass("selected");
+    expect(start).not.toHaveClass("selected");
+    expect(agent).not.toHaveClass("selected");
+
+    const bottomBar = document.querySelector<HTMLElement>(
+      "[data-workflow-bottom-bar]",
+    );
+    expect(bottomBar).not.toBeNull();
+    expect(bottomBar).toHaveClass("flex-wrap");
+    expect(
+      bottomBar!.querySelector("[data-workflow-bottom-bar-catalog]"),
+    ).not.toBeNull();
+    const catalogTitle = bottomBar!.querySelector(
+      "[data-workflow-node-catalog-title]",
+    );
+    expect(catalogTitle).not.toBeNull();
+    expect(catalogTitle).not.toHaveClass("xl:flex");
+    const viewportControls = within(bottomBar!).getByRole("toolbar", {
+      name: "画布视图控制",
+    });
+    expect(viewportControls).not.toHaveClass("absolute");
+    expect(
+      within(bottomBar!).getByRole("toolbar", { name: "添加工作流节点" }),
+    ).toBeInTheDocument();
+  });
+
   it("cuts a multi-selection while keeping Start, then pastes and undoes each edit", async () => {
     const user = userEvent.setup();
+    const toastSpy = vi.spyOn(toast, "message");
     renderEditor();
     const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
       ".react-flow__node",
@@ -1819,6 +1886,8 @@ describe("WorkflowEditor", () => {
     await waitFor(() => expect(agent).not.toBeInTheDocument());
     expect(condition).not.toBeInTheDocument();
     expect(start).toBeInTheDocument();
+    expect(toastSpy).toHaveBeenCalledWith("开始节点不可剪切，已保留");
+    toastSpy.mockRestore();
 
     const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
     fireEvent.contextMenu(pane);

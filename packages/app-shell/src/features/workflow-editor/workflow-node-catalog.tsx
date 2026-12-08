@@ -224,7 +224,10 @@ export function WorkflowNodeCatalog({
       onWheel={handleWheel}
       role="toolbar"
     >
-      <div className="hidden shrink-0 items-center gap-1.5 border-r border-border px-2 xl:flex">
+      <div
+        data-workflow-node-catalog-title=""
+        className="hidden shrink-0 items-center gap-1.5 border-r border-border px-2"
+      >
         <IconAdjustmentsAlt className="size-3.5 text-muted-foreground" />
         <span className="text-[10px] font-semibold">
           {t("settings.workflow.nodes")}

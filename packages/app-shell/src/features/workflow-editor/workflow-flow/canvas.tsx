@@ -16,6 +16,7 @@ import {
   MarkerType,
   ReactFlow,
   useReactFlow,
+  useStoreApi,
   ViewportPortal,
   type Connection,
   type DefaultEdgeOptions,
@@ -135,6 +136,7 @@ const WORKFLOW_ANNOTATION_WIDTH = 240;
 const WORKFLOW_ANNOTATION_HEIGHT = 140;
 // Hoisted so React Flow's memoized internals are not invalidated every render.
 const WORKFLOW_DELETE_KEY_CODES = ["Backspace", "Delete"];
+const WORKFLOW_MULTI_SELECT_KEY_CODES = ["Shift", "Control", "Meta"];
 const WORKFLOW_NO_KEY_CODES: string[] = [];
 const WORKFLOW_PAN_ON_DRAG_POINTER = [1];
 const WORKFLOW_PAN_ON_DRAG_HAND = [0, 1];
@@ -288,6 +290,7 @@ function WorkflowCanvasInner({
     getInternalNode,
     getViewport,
   } = useReactFlow<WorkflowCanvasNode, Edge>();
+  const store = useStoreApi();
   // Collapsed iteration frames hide their region members: the members stay in the
   // graph (the frozen structure is authoritative); only the canvas presentation folds.
   const collapsedIterations = useMemo(() => {
@@ -615,7 +618,10 @@ function WorkflowCanvasInner({
         );
         if (
           graph &&
-          (event.shiftKey || !graph.contains(document.activeElement))
+          (event.shiftKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            !graph.contains(document.activeElement))
         ) {
           graph.focus({ preventScroll: true });
         }
@@ -964,6 +970,30 @@ function WorkflowCanvasInner({
     }
   }
 
+  /**
+   * Syncs React Flow's `multiSelectionActive` flag to the click event's actual
+   * modifier state right before node/edge click handlers read it.
+   * `@xyflow/react`'s `useKeyPress` clears `multiSelectionActive` on any `keyup`
+   * while a modifier is still held (for example after `Ctrl+C` while keeping
+   * `Ctrl` down), which would otherwise replace the selection on the next click.
+   */
+  function handleCanvasClickCapture(
+    event: ReactMouseEvent<HTMLDivElement>,
+  ): void {
+    const multiSelect =
+      !readOnly && (event.ctrlKey || event.metaKey || event.shiftKey);
+    const previous = store.getState().multiSelectionActive;
+    if (previous === multiSelect) {
+      return;
+    }
+    store.setState({ multiSelectionActive: multiSelect });
+    queueMicrotask(() => {
+      if (store.getState().multiSelectionActive === multiSelect) {
+        store.setState({ multiSelectionActive: previous });
+      }
+    });
+  }
+
   return (
     <div className="relative min-h-0 min-w-0 flex-1">
       <div
@@ -972,6 +1002,7 @@ function WorkflowCanvasInner({
         aria-label={t("settings.workflow.canvas")}
         data-workflow-edge-count={edges.length}
         data-workflow-node-count={nodes.length}
+        onClickCapture={handleCanvasClickCapture}
         onPointerDownCapture={handleCanvasPointerDown}
         onPointerMoveCapture={updateConnectionCandidate}
       >
@@ -1015,7 +1046,9 @@ function WorkflowCanvasInner({
                         : WORKFLOW_DELETE_KEY_CODES
                     }
                     multiSelectionKeyCode={
-                      readOnly ? WORKFLOW_NO_KEY_CODES : "Shift"
+                      readOnly
+                        ? WORKFLOW_NO_KEY_CODES
+                        : WORKFLOW_MULTI_SELECT_KEY_CODES
                     }
                     snapGrid={WORKFLOW_SNAP_GRID}
                     snapToGrid
@@ -1097,7 +1130,6 @@ function WorkflowCanvasInner({
             />
           </div>
         </div>
-        <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} />
         <WorkflowCanvasTools
           mode={interactionMode}
           readOnly={readOnly}
@@ -1106,7 +1138,14 @@ function WorkflowCanvasInner({
           onAddAnnotation={addAnnotationAtViewportCenter}
           onOrganize={organizeAndFrameNodes}
         />
-        <div className="absolute bottom-3 left-3 z-40">
+      </div>
+
+      {/* Keep history, add-node catalog, and viewport controls in one bottom container outside the canvas capture root; narrow bars wrap the catalog onto its own row via container query so buttons stay reachable without overlap. */}
+      <div
+        data-workflow-bottom-bar=""
+        className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex flex-wrap items-end justify-between gap-2"
+      >
+        <div className="pointer-events-auto shrink-0">
           <WorkflowHistoryControls
             canUndo={canUndo}
             canRedo={canRedo}
@@ -1121,21 +1160,26 @@ function WorkflowCanvasInner({
             onClear={onClearHistory}
           />
         </div>
-      </div>
-
-      {!readOnly && (
-        <div
-          data-workflow-controls
-          className="absolute bottom-3 left-1/2 z-30 w-fit max-w-[calc(100%-6rem)] -translate-x-1/2"
-        >
-          <WorkflowNodeCatalog
-            capabilities={capabilities}
-            hasStartNode={nodes.some((node) => node.data.kind === "start")}
-            onAdd={addNodeAtViewportCenter}
-            onDrop={dropNodeAtClientPosition}
-          />
+        {!readOnly && (
+          <div
+            data-workflow-controls
+            data-workflow-bottom-bar-catalog=""
+            className="flex min-w-0 flex-1 justify-center"
+          >
+            <div className="pointer-events-auto min-w-0 max-w-full">
+              <WorkflowNodeCatalog
+                capabilities={capabilities}
+                hasStartNode={nodes.some((node) => node.data.kind === "start")}
+                onAdd={addNodeAtViewportCenter}
+                onDrop={dropNodeAtClientPosition}
+              />
+            </div>
+          </div>
+        )}
+        <div className="pointer-events-auto shrink-0">
+          <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} inline />
         </div>
-      )}
+      </div>
       {selectionMenu !== null && !readOnly && (
         <WorkflowSelectionMenu
           point={selectionMenu}
