@@ -1250,6 +1250,7 @@ function WorkflowEditorContent({
           current.nodes,
           current.edges,
           nodes.map((node) => node.id),
+          current.globalVariables,
         );
         cutPendingRef.current = true;
         // Use the actual deletion result, including cascaded children. Canceling
@@ -1281,6 +1282,7 @@ function WorkflowEditorContent({
           current.nodes,
           current.edges,
           selectedIds,
+          current.globalVariables,
         );
         if (captured.nodes.length === 0) {
           return false;
@@ -1291,7 +1293,12 @@ function WorkflowEditorContent({
       const source =
         mode === "paste"
           ? clipboard
-          : captureSelection(current.nodes, current.edges, selectedIds);
+          : captureSelection(
+              current.nodes,
+              current.edges,
+              selectedIds,
+              current.globalVariables,
+            );
       if (source === null || source.nodes.length === 0) {
         return false;
       }

@@ -153,6 +153,115 @@ describe("materializeCopy", () => {
     ).toBe(true);
   });
 
+  it("clears custom global variables that share the source Start ID prefix instead of remapping to target Start", () => {
+    const start = node("start", "start");
+    const consumer = node("condition-1", "condition", {
+      selected: true,
+      data: {
+        cases: [
+          {
+            id: "if",
+            conditions: [
+              {
+                variableSelector: ["start", "topic"],
+                operator: "equals",
+                value:
+                  "{{#start.topic#}} {{#start.config.key#}} {{#start.input#}} {{#sys.workflow_id#}}",
+              },
+              {
+                variableSelector: ["start", "config", "key"],
+                operator: "equals",
+                value: "ok",
+              },
+              {
+                variableSelector: ["start", "input"],
+                operator: "equals",
+                value: "ok",
+              },
+            ],
+          },
+        ],
+        conditionBranches: [
+          {
+            conditions: [
+              {
+                variable: " start . topic ",
+                operator: "equals",
+                value: "{{#start.topic#}}",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const copy = captureSelection([start, consumer], [], undefined, [
+      { name: "start.topic", valueType: "string", value: "news" },
+      { name: "start.config", valueType: "object", value: { key: "v" } },
+    ]);
+    const same = materializeCopy(copy, ["start"], { x: 20, y: 20 }, true);
+    expect(same.nodes[0]?.data.cases?.[0]?.conditions[0]).toEqual({
+      variableSelector: ["start", "topic"],
+      operator: "equals",
+      value:
+        "{{#start.topic#}} {{#start.config.key#}} {{#start.input#}} {{#sys.workflow_id#}}",
+    });
+
+    const cross = materializeCopy(
+      copy,
+      ["target-start"],
+      { x: 20, y: 20 },
+      true,
+      { targetStartId: "target-start" },
+    );
+    const conditions = cross.nodes[0]!.data.cases![0]!.conditions;
+    expect(conditions[0]).toEqual({
+      variableSelector: [],
+      operator: "equals",
+      value:
+        "{{#.topic#}} {{#.config.key#}} {{#target-start.input#}} {{#sys.workflow_id#}}",
+    });
+    expect(conditions[1]?.variableSelector).toEqual([]);
+    expect(conditions[2]?.variableSelector).toEqual(["target-start", "input"]);
+    expect(cross.nodes[0]!.data.conditionBranches?.[0]?.conditions[0]).toEqual({
+      variable: "",
+      operator: "equals",
+      value: "{{#.topic#}}",
+    });
+  });
+
+  it("clears external output bindings while keeping copied and Start bindings on cross-workflow paste", () => {
+    const start = node("source-start", "start");
+    const external = node("agent-1", "agent");
+    const copied = node("agent-2", "agent", { selected: true });
+    const output = node("output-1", "output", {
+      selected: true,
+      data: {
+        outputs: [
+          { name: "foreign", variableSelector: [external.id, "output"] },
+          { name: "local", variableSelector: [copied.id, "output"] },
+          { name: "entry", variableSelector: [start.id, "topic"] },
+        ],
+      },
+    });
+    const copy = captureSelection([start, external, copied, output], []);
+    const cross = materializeCopy(
+      copy,
+      [external.id, "target-start"],
+      { x: 20, y: 20 },
+      true,
+      { targetStartId: "target-start" },
+    );
+    const pastedCopied = cross.nodes.find(({ data }) => data.kind === "agent")!;
+    const pastedOutput = cross.nodes.find(
+      ({ data }) => data.kind === "output",
+    )!;
+    expect(pastedOutput.data.outputs).toEqual([
+      { name: "foreign", variableSelector: [] },
+      { name: "local", variableSelector: [pastedCopied.id, "output"] },
+      { name: "entry", variableSelector: ["target-start", "topic"] },
+    ]);
+  });
+
   it("remaps only the selector root and keeps ordinary values and handle IDs", () => {
     const original = [
       node("agent-1", "agent", { selected: true }),

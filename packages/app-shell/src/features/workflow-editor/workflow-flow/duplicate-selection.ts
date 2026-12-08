@@ -1,12 +1,18 @@
 import type { Edge, Node } from "@xyflow/react";
 import {
   DEFAULT_WORKFLOW_GLOBAL_VARIABLES,
+  normalizeWorkflowGlobalVariables,
   type WorkflowConditionComparison,
+  type WorkflowGlobalVariable,
   type WorkflowNodeData,
 } from "@ora/workflow-mock";
 import { WORKFLOW_SNAP_GRID } from "./layout";
 
 export const WORKFLOW_DUPLICATE_STEP = WORKFLOW_SNAP_GRID[0];
+
+const BUILTIN_GLOBAL_VARIABLE_NAMES = new Set(
+  DEFAULT_WORKFLOW_GLOBAL_VARIABLES.map((variable) => variable.name),
+);
 
 export type WorkflowCopyNode = Node<WorkflowNodeData, "workflow">;
 
@@ -16,6 +22,8 @@ export interface WorkflowSelectionCopy {
   edges: Edge[];
   /** Source workflow entry, which may be outside the selection. */
   rootStartId?: string;
+  /** Qualified global variable names declared in the source workflow. */
+  globalVariableNames?: string[];
 }
 
 export function isCuttableWorkflowNode(node: WorkflowCopyNode): boolean {
@@ -63,16 +71,21 @@ export function captureSelection(
   nodes: readonly WorkflowCopyNode[],
   edges: readonly Edge[],
   selected = nodes.filter((node) => node.selected).map((node) => node.id),
+  globalVariables: readonly WorkflowGlobalVariable[] = [],
 ): WorkflowSelectionCopy {
   const included = expandSelection(nodes, selected);
   const copiedNodes = nodes.filter((node) => included.has(node.id));
   const copiedEdges = edges.filter(
     (edge) => included.has(edge.source) && included.has(edge.target),
   );
+  const globalVariableNames = normalizeWorkflowGlobalVariables(globalVariables)
+    .map((variable) => variable.name.trim())
+    .filter((name) => name !== "");
   return {
     nodes: copiedNodes.map((node) => cloneNode(node, false)),
     edges: copiedEdges.map((edge) => cloneEdge(edge)),
     rootStartId: workflowRootStartId(nodes),
+    globalVariableNames,
   };
 }
 
@@ -169,6 +182,11 @@ export function materializeCopy(
     idMap.set(node.id, id);
     taken.add(id);
   }
+  const sourceGlobalNames = new Set(
+    (copy.globalVariableNames ?? [])
+      .map((name) => name.trim())
+      .filter((name) => name !== ""),
+  );
   const createdNodes = ordered.map((node) => {
     const parentId = node.parentId;
     const parentCopied = parentId !== undefined && idMap.has(parentId);
@@ -193,17 +211,35 @@ export function materializeCopy(
     });
   return { nodes: createdNodes, edges: createdEdges };
 
-  function resolveProducer(id: string, variable: string | undefined): string {
+  function matchesGlobal(
+    qualified: string,
+    names: ReadonlySet<string>,
+  ): boolean {
+    for (const name of names) {
+      if (qualified === name || qualified.startsWith(`${name}.`)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function resolveProducer(id: string, path: readonly string[]): string {
+    if (id === "") return id;
+    const qualified = path.length > 0 ? `${id}.${path.join(".")}` : id;
+    // Classify built-in vs custom workflow globals by full qualified name before
+    // checking node IDs or Start mapping, so a custom global sharing the source
+    // Start ID (e.g. `start.topic`) is never remapped onto the target Start.
+    if (matchesGlobal(qualified, BUILTIN_GLOBAL_VARIABLE_NAMES)) {
+      return id;
+    }
+    if (matchesGlobal(qualified, sourceGlobalNames)) {
+      return crossWorkflow === undefined ? id : "";
+    }
     const mapped = idMap.get(id);
     if (mapped !== undefined) return mapped;
-    if (crossWorkflow === undefined || id === "") return id;
+    if (crossWorkflow === undefined) return id;
     if (id === copy.rootStartId) return crossWorkflow.targetStartId ?? "";
-    // System declarations have the same meaning in every workflow.
-    return DEFAULT_WORKFLOW_GLOBAL_VARIABLES.some(
-      ({ name }) => name === `${id}.${variable}`,
-    )
-      ? id
-      : "";
+    return "";
   }
 }
 
@@ -324,13 +360,13 @@ function cloneEdge(edge: Edge): Edge {
 function remapNodeReferences(
   data: WorkflowNodeData,
   idMap: ReadonlyMap<string, string>,
-  resolveProducer: (id: string, variable: string | undefined) => string,
+  resolveProducer: (id: string, path: readonly string[]) => string,
 ): void {
   function remapSelector(selector: string[]): string[] {
     if (!Array.isArray(selector)) return selector;
     const [id, ...path] = selector;
     if (id === undefined) return selector;
-    const mapped = resolveProducer(id, path[0]);
+    const mapped = resolveProducer(id, path);
     if (mapped === id) return selector;
     return mapped === "" ? [] : [mapped, ...path];
   }
@@ -350,7 +386,7 @@ function remapNodeReferences(
         }
         const id = selector.slice(0, separator);
         const path = selector.slice(separator + 1);
-        const mapped = resolveProducer(id, path.split(".", 1)[0]);
+        const mapped = resolveProducer(id, path.split("."));
         // An empty producer keeps the token visible and fails existing validation.
         return `{{#${mapped}.${path}#}}`;
       },
@@ -392,10 +428,11 @@ function remapNodeReferences(
       const root = parts[index];
       if (root !== undefined) {
         const id = root.trim();
-        const variable = parts
+        const path = parts
           .slice(index + 1)
-          .find((part) => part.trim() !== "");
-        const mapped = resolveProducer(id, variable?.trim());
+          .map((part) => part.trim())
+          .filter((part) => part !== "");
+        const mapped = resolveProducer(id, path);
         parts[index] = root.replace(id, () => mapped);
         condition.variable = mapped === "" ? "" : parts.join(".");
       }

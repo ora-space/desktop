@@ -2060,6 +2060,73 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("clears custom global references sharing the source Start ID on cross-workflow paste", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state, "global-source", "全局来源");
+    seedIterationShowcase(state, "global-target", "全局目标");
+
+    const sourceEntry = state.workflows.find(
+      ({ workflow }) => workflow.id === "global-source",
+    )!;
+    const sourceGraph = parseWorkflowGraph(sourceEntry.draft.graph);
+    const sourceMember = sourceGraph.nodes.find(({ id }) => id === "member")!;
+    sourceGraph.globalVariables = [
+      ...(sourceGraph.globalVariables ?? []),
+      { name: "start.topic", valueType: "string", value: "source-only" },
+    ];
+    sourceGraph.nodes.push({
+      ...sourceMember,
+      id: "global-agent",
+      parentId: undefined,
+      position: { x: 140, y: 40 },
+      data: {
+        ...sourceMember.data,
+        title: "引用自定义全局",
+        agentConfig: {
+          schemaVersion: 3,
+          executor: { agentCli: "codex", modelId: "m" },
+          roleId: "",
+          skills: [],
+          mcps: [],
+          prompt: "全局 {{#start.topic#}} 与入口 {{#start.条目#}}",
+        },
+      },
+    });
+    sourceEntry.draft.graph = serializeWorkflowGraph(sourceGraph);
+
+    renderEditor(undefined, state, undefined, false);
+
+    const agentLabel = "Agent节点: 引用自定义全局";
+    const agent = await screen.findByLabelText(agentLabel);
+    fireEvent.contextMenu(agent.closest(".react-flow__node")!);
+    await user.click(await screen.findByRole("menuitem", { name: /^复制/ }));
+
+    await user.click(screen.getByText("全局目标").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("全局目标"),
+    );
+
+    await user.keyboard("{Control>}v{/Control}");
+    expect(await screen.findByLabelText(agentLabel)).toBeInTheDocument();
+
+    await waitFor(() => {
+      const draft = state.workflows.find(
+        ({ workflow }) => workflow.id === "global-target",
+      )!.draft;
+      const graph = JSON.parse(draft.graph) as {
+        nodes: WorkflowDefinitionNode[];
+      };
+      const pastedAgent = graph.nodes.find(
+        (node) => node.data.title === "引用自定义全局",
+      );
+      expect(pastedAgent).toBeDefined();
+      expect(pastedAgent?.data.agentConfig?.prompt).toBe(
+        "全局 {{#.topic#}} 与入口 {{#start.条目#}}",
+      );
+    });
+  });
+
   it("restores each workflow from its React Flow viewport snapshot", async () => {
     const user = userEvent.setup();
     renderEditor();
