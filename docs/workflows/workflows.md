@@ -93,7 +93,11 @@ Within the same workflow, references to nodes outside the selection are preserve
 into another workflow, Start references point to the destination's Start, and built-in system
 variables carry over. References to other nodes outside the selection and to workflow-defined
 globals are cleared even if the destination has a matching ID or name. Rebind the empty selectors
-and template references flagged by validation before running.
+and template references flagged by validation before running. On reachable Output nodes, any
+binding with a non-blank name must have a valid selector (at least two non-empty segments) or
+publish and run creation fail with `workflow_run_graph_parse`; blank-named bindings without a valid
+selector are skipped, and an Output with no configured bindings keeps the legacy concatenated
+output.
 
 ## Node kinds
 
@@ -103,7 +107,7 @@ and template references flagged by validation before running.
 | `agent`            | Prompts an agent session, see [Workflow runs](workflow-runs.md#agent-nodes)                      |
 | `condition`        | IF / ELSE IF / ELSE branching on typed comparisons                                               |
 | `aggregator`       | Passes the first assigned of several branch outputs through as one variable                      |
-| `output`           | Builds the run's result object                                                                   |
+| `output`           | Builds the run's result object; reachable named bindings require a valid variable selector       |
 | `loop`, `loopExit` | Feedback containers and their explicit exit, see [Loops and iterations](loops-and-iterations.md) |
 | `iteration`        | Foreach container over an array                                                                  |
 
