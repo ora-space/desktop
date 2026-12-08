@@ -1024,7 +1024,16 @@ function LoopNodeDetails({
   const { t } = useTranslation();
   const loopConfig = node.data.loopConfig;
   const childNodes = graphNodes.filter(
-    (candidate) => candidate.parentId === node.id,
+    (candidate) => candidate.data.containerId === node.id,
+  );
+  const rawVariables = Array.isArray(loopConfig?.variables)
+    ? loopConfig.variables
+    : [];
+  const validVariables = rawVariables.filter(
+    (variable): variable is NonNullable<typeof variable> =>
+      variable != null &&
+      typeof variable.name === "string" &&
+      variable.name.trim() !== "",
   );
   const conditionCatalog: WorkflowVariableCatalogEntry[] = [
     ...variableCatalog.filter((entry) => entry.sourceNodeId !== node.id),
@@ -1036,13 +1045,14 @@ function LoopNodeDetails({
         )?.data.title,
       }),
     ),
-    ...(loopConfig?.variables ?? []).map((variable) => ({
+    ...validVariables.map((variable) => ({
       selector: [node.id, variable.name],
       sourceNodeId: node.id,
       sourceNodeTitle: node.data.title,
       scope: "node" as const,
       variableName: variable.name,
-      valueType: variable.valueType,
+      valueType:
+        typeof variable.valueType === "string" ? variable.valueType : "any",
     })),
   ].filter(
     (entry, index, entries) =>
@@ -1051,9 +1061,11 @@ function LoopNodeDetails({
           candidate.selector.join(".") === entry.selector.join("."),
       ) === index,
   );
-  const carriedVariable = loopConfig?.variables[0];
+  const carriedVariable = validVariables.find(
+    (variable) => variable === rawVariables[0],
+  );
   const initialValue =
-    carriedVariable?.initial.kind === "constant"
+    carriedVariable?.initial?.kind === "constant"
       ? String(carriedVariable.initial.value ?? "")
       : "";
   return (
@@ -1091,7 +1103,7 @@ function LoopNodeDetails({
                           value: event.target.value,
                         },
                       },
-                      ...loopConfig.variables.slice(1),
+                      ...rawVariables.slice(1),
                     ],
                   },
                 },
@@ -1108,8 +1120,26 @@ function LoopNodeDetails({
               {t("settings.workflow.loop.until")}
             </h3>
             <WorkflowConditionRules
-              conditions={loopConfig.until.conditions}
-              logic={loopConfig.until.logic}
+              conditions={
+                Array.isArray(loopConfig.until?.conditions)
+                  ? loopConfig.until.conditions.map((comparison) => {
+                      const selector = comparison?.variableSelector;
+                      return {
+                        variableSelector:
+                          Array.isArray(selector) &&
+                          selector.every((part) => typeof part === "string")
+                            ? selector
+                            : [],
+                        operator:
+                          typeof comparison?.operator === "string"
+                            ? comparison.operator
+                            : "",
+                        value: comparison?.value,
+                      };
+                    })
+                  : []
+              }
+              logic={loopConfig.until?.logic === "or" ? "or" : "and"}
               onChange={(until) =>
                 onUpdate({
                   ...node,
