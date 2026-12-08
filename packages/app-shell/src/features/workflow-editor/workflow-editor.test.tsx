@@ -1797,8 +1797,40 @@ describe("WorkflowEditor", () => {
     }
   });
 
+  it("supports Ctrl+click multi-selection and docks bottom controls in one non-overlapping bar", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    const condition = screen
+      .getByLabelText("条件分支节点: 质量门禁")
+      .closest(".react-flow__node")!;
+
+    await user.click(agent);
+    await user.keyboard("{Control>}");
+    await user.click(condition);
+    await user.keyboard("{/Control}");
+
+    expect(agent).toHaveClass("selected");
+    expect(condition).toHaveClass("selected");
+
+    const bottomBar = document.querySelector<HTMLElement>(
+      "[data-workflow-bottom-bar]",
+    );
+    expect(bottomBar).not.toBeNull();
+    const viewportControls = within(bottomBar!).getByRole("toolbar", {
+      name: "画布视图控制",
+    });
+    expect(viewportControls).not.toHaveClass("absolute");
+    expect(
+      within(bottomBar!).getByRole("toolbar", { name: "添加工作流节点" }),
+    ).toBeInTheDocument();
+  });
+
   it("cuts a multi-selection while keeping Start, then pastes and undoes each edit", async () => {
     const user = userEvent.setup();
+    const toastSpy = vi.spyOn(toast, "message");
     renderEditor();
     const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
       ".react-flow__node",
@@ -1819,6 +1851,8 @@ describe("WorkflowEditor", () => {
     await waitFor(() => expect(agent).not.toBeInTheDocument());
     expect(condition).not.toBeInTheDocument();
     expect(start).toBeInTheDocument();
+    expect(toastSpy).toHaveBeenCalledWith("开始节点不可剪切，已保留");
+    toastSpy.mockRestore();
 
     const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
     fireEvent.contextMenu(pane);

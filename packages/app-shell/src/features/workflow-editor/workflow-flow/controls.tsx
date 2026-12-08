@@ -22,6 +22,8 @@ import { unionScreenBox, viewportDeltaToCenter } from "./scroll-geometry";
 
 interface WorkflowCanvasControlsProps {
   defaultViewport: { x: number; y: number; zoom: number };
+  /** When true, renders in normal flow inside a shared bottom bar instead of absolute bottom-right. */
+  inline?: boolean;
 }
 
 interface WorkflowCanvasInspectorRestoreProps {
@@ -144,9 +146,10 @@ export function WorkflowScrollSelectedNode({
   );
 }
 
-/** Renders a compact Dify-style zoom group anchored to the canvas bottom-right. */
+/** Renders a compact Dify-style zoom group anchored to the canvas bottom-right or inline in the bottom bar. */
 export function WorkflowCanvasControls({
   defaultViewport,
+  inline = false,
 }: WorkflowCanvasControlsProps) {
   const { t } = useTranslation();
   const { fitView, setViewport, zoomTo } = useReactFlow();
@@ -156,7 +159,11 @@ export function WorkflowCanvasControls({
     <div
       data-workflow-controls
       data-workflow-viewport-controls
-      className="pointer-events-auto absolute bottom-3 right-3 z-40 flex w-fit items-center gap-0.5 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
+      className={
+        inline
+          ? "pointer-events-auto flex w-fit items-center gap-0.5 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
+          : "pointer-events-auto absolute bottom-3 right-3 z-40 flex w-fit items-center gap-0.5 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
+      }
       aria-label={t("settings.workflow.canvasControls")}
       aria-orientation="horizontal"
       role="toolbar"

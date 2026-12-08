@@ -361,6 +361,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.iteration.addNode": "向迭代区域添加节点",
     "settings.workflow.iteration.useInternalAdd":
       "节点不能跨区域拖动，请使用迭代区域内的添加节点入口。",
+    "settings.workflow.cutSkippedStart": "开始节点不可剪切，已保留",
     "settings.workflow.iteration.noSupportedNodes":
       "当前没有可用于迭代区域的节点",
     "settings.workflow.insertOnEdge": "在连线上插入节点",
@@ -1010,6 +1011,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.iteration.addNode": "Add a node to the iteration region",
     "settings.workflow.iteration.useInternalAdd":
       "Nodes cannot move across region boundaries. Use the add-node entry inside the iteration region.",
+    "settings.workflow.cutSkippedStart":
+      "Start node cannot be cut and was kept",
     "settings.workflow.iteration.noSupportedNodes":
       "No node types are available in iteration regions",
     "settings.workflow.insertOnEdge": "Insert a node on this edge",

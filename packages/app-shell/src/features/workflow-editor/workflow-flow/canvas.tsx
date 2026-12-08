@@ -135,6 +135,7 @@ const WORKFLOW_ANNOTATION_WIDTH = 240;
 const WORKFLOW_ANNOTATION_HEIGHT = 140;
 // Hoisted so React Flow's memoized internals are not invalidated every render.
 const WORKFLOW_DELETE_KEY_CODES = ["Backspace", "Delete"];
+const WORKFLOW_MULTI_SELECT_KEY_CODES = ["Shift", "Control", "Meta"];
 const WORKFLOW_NO_KEY_CODES: string[] = [];
 const WORKFLOW_PAN_ON_DRAG_POINTER = [1];
 const WORKFLOW_PAN_ON_DRAG_HAND = [0, 1];
@@ -1015,7 +1016,9 @@ function WorkflowCanvasInner({
                         : WORKFLOW_DELETE_KEY_CODES
                     }
                     multiSelectionKeyCode={
-                      readOnly ? WORKFLOW_NO_KEY_CODES : "Shift"
+                      readOnly
+                        ? WORKFLOW_NO_KEY_CODES
+                        : WORKFLOW_MULTI_SELECT_KEY_CODES
                     }
                     snapGrid={WORKFLOW_SNAP_GRID}
                     snapToGrid
@@ -1097,7 +1100,6 @@ function WorkflowCanvasInner({
             />
           </div>
         </div>
-        <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} />
         <WorkflowCanvasTools
           mode={interactionMode}
           readOnly={readOnly}
@@ -1106,7 +1108,14 @@ function WorkflowCanvasInner({
           onAddAnnotation={addAnnotationAtViewportCenter}
           onOrganize={organizeAndFrameNodes}
         />
-        <div className="absolute bottom-3 left-3 z-40">
+      </div>
+
+      {/* Keep history, add-node catalog, and viewport controls in one bottom row outside the canvas capture root so narrow canvases never stack them. */}
+      <div
+        data-workflow-bottom-bar=""
+        className="pointer-events-none absolute inset-x-3 bottom-3 z-40 flex items-end justify-between gap-2"
+      >
+        <div className="pointer-events-auto shrink-0">
           <WorkflowHistoryControls
             canUndo={canUndo}
             canRedo={canRedo}
@@ -1121,21 +1130,25 @@ function WorkflowCanvasInner({
             onClear={onClearHistory}
           />
         </div>
-      </div>
-
-      {!readOnly && (
-        <div
-          data-workflow-controls
-          className="absolute bottom-3 left-1/2 z-30 w-fit max-w-[calc(100%-6rem)] -translate-x-1/2"
-        >
-          <WorkflowNodeCatalog
-            capabilities={capabilities}
-            hasStartNode={nodes.some((node) => node.data.kind === "start")}
-            onAdd={addNodeAtViewportCenter}
-            onDrop={dropNodeAtClientPosition}
-          />
+        {!readOnly && (
+          <div
+            data-workflow-controls
+            className="flex min-w-0 flex-1 justify-center"
+          >
+            <div className="pointer-events-auto max-w-full overflow-x-auto">
+              <WorkflowNodeCatalog
+                capabilities={capabilities}
+                hasStartNode={nodes.some((node) => node.data.kind === "start")}
+                onAdd={addNodeAtViewportCenter}
+                onDrop={dropNodeAtClientPosition}
+              />
+            </div>
+          </div>
+        )}
+        <div className="pointer-events-auto shrink-0">
+          <WorkflowCanvasControls defaultViewport={DEFAULT_VIEWPORT} inline />
         </div>
-      )}
+      </div>
       {selectionMenu !== null && !readOnly && (
         <WorkflowSelectionMenu
           point={selectionMenu}

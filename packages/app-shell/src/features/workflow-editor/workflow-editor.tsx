@@ -1240,12 +1240,17 @@ function WorkflowEditorContent({
       }
       if (mode === "cut") {
         const selected = new Set(selectedIds);
-        const nodes = current.nodes.filter(
-          (node) =>
-            isCuttableWorkflowNode(node) &&
-            (selectedIds === undefined ? node.selected : selected.has(node.id)),
+        const targetedNodes = current.nodes.filter((node) =>
+          selectedIds === undefined ? node.selected : selected.has(node.id),
         );
+        const skippedStart = targetedNodes.some(
+          (node) => !isCuttableWorkflowNode(node) && node.data.kind === "start",
+        );
+        const nodes = targetedNodes.filter(isCuttableWorkflowNode);
         if (nodes.length === 0) {
+          if (skippedStart) {
+            toast.message(t("settings.workflow.cutSkippedStart"));
+          }
           return false;
         }
         const captured = captureSelection(
@@ -1267,6 +1272,9 @@ function WorkflowEditorContent({
                   (edge) => ids.has(edge.source) && ids.has(edge.target),
                 ),
               });
+              if (skippedStart) {
+                toast.message(t("settings.workflow.cutSkippedStart"));
+              }
             }
           })
           .catch((cause: unknown) => {
