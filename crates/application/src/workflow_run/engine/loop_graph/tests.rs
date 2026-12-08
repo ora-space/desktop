@@ -327,3 +327,81 @@ fn qualification_generator_obeys_execution_graph_contract() {
         }
     });
 }
+
+/// Outer aggregators can select a Loop's named outputs during parse and resolve their values.
+#[test]
+fn outer_aggregator_resolves_loop_named_output() {
+    let mut value = snapshot();
+    value["nodes"].as_array_mut().unwrap().push(json!({
+        "id": "agg",
+        "data": {
+            "kind": "aggregator",
+            "aggregatorConfig": { "variables": [["loop", "result"]] }
+        }
+    }));
+    value["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source": "loop", "target": "agg"}));
+
+    let graph = WorkflowGraph::parse(&value.to_string()).unwrap();
+    let mut pool = super::super::variable_pool::WorkflowVariablePool::from_graph(&graph);
+    assert_eq!(pool.catalog.get("loop.result").unwrap().value_type, "any");
+    assert_eq!(pool.catalog.get("agg.output").unwrap().value_type, "any");
+
+    pool.set("loop.result", "loop", json!("final-answer"))
+        .unwrap();
+    let config = graph
+        .node("agg")
+        .unwrap()
+        .aggregator_config
+        .as_ref()
+        .unwrap();
+    assert_eq!(config.select_output(&pool).unwrap(), json!("final-answer"));
+}
+
+/// A Loop named output literally called `output` retains its base `string` declaration type.
+#[test]
+fn loop_named_output_called_output_keeps_string_type() {
+    let mut value = snapshot();
+    value["nodes"][1]["data"]["loopConfig"]["outputs"] =
+        json!([{"name": "output", "variableSelector": ["writer", "output"]}]);
+    value["nodes"].as_array_mut().unwrap().extend([
+        json!({
+            "id": "other",
+            "data": {"kind": "agent", "agentConfig": {
+                "executor": {"agentCli": "claude", "modelId": "model"}, "prompt": "Other"
+            }}
+        }),
+        json!({
+            "id": "agg",
+            "data": {
+                "kind": "aggregator",
+                "aggregatorConfig": { "variables": [["loop", "output"], ["other", "output"]] }
+            }
+        }),
+    ]);
+    value["edges"].as_array_mut().unwrap().extend([
+        json!({"source": "start", "target": "other"}),
+        json!({"source": "loop", "target": "agg"}),
+        json!({"source": "other", "target": "agg"}),
+    ]);
+
+    let graph = WorkflowGraph::parse(&value.to_string()).unwrap();
+    let pool = super::super::variable_pool::WorkflowVariablePool::from_graph(&graph);
+    assert_eq!(
+        pool.catalog.get("loop.output").unwrap().value_type,
+        "string"
+    );
+    assert_eq!(pool.catalog.get("agg.output").unwrap().value_type, "string");
+
+    // Mixing `loop.output` (string) with a numeric global must still be rejected as a type mismatch.
+    value["globalVariables"] = json!([{"name": "env.count", "valueType": "number", "value": 1}]);
+    value["nodes"][5]["data"]["aggregatorConfig"]["variables"] =
+        json!([["loop", "output"], ["env", "count"]]);
+    let error = WorkflowGraph::parse(&value.to_string()).unwrap_err();
+    assert!(
+        matches!(error, GraphError::InvalidAggregator { ref node_id, .. } if node_id == "agg"),
+        "expected aggregator type mismatch, got {error:?}"
+    );
+}

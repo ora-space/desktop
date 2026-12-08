@@ -306,6 +306,16 @@ fn into_global_variables(
 impl WorkflowGraph {
     /// Parses one scope after container membership and cross-scope edges have been validated.
     pub(super) fn parse_flat(source: &str) -> Result<Self, GraphError> {
+        let graph = Self::parse_flat_without_derived_validation(source)?;
+        variable_pool::validate_derived_declarations(&graph)?;
+        Ok(graph)
+    }
+
+    /// Parses one scope without running derived-declaration validation yet.
+    ///
+    /// Scoped graphs call this for the root scope so Loop bodies can be attached before
+    /// `validate_derived_declarations` resolves outer references to Loop named outputs.
+    pub(super) fn parse_flat_without_derived_validation(source: &str) -> Result<Self, GraphError> {
         let envelope: ReactFlowEnvelope =
             serde_json::from_str(source).map_err(|_| GraphError::InvalidJson)?;
         let wire_nodes = envelope.nodes.ok_or(GraphError::MissingNodes)?;
@@ -477,7 +487,6 @@ impl WorkflowGraph {
             region_by_member: HashMap::new(),
         };
         graph.derive_and_validate_regions(containment, &edges)?;
-        variable_pool::validate_derived_declarations(&graph)?;
         Ok(graph)
     }
 

@@ -174,7 +174,7 @@ pub(super) fn parse_scoped_graph(source: &str) -> Result<WorkflowGraph, GraphErr
         .or_else(|| envelope.get("global_variables"))
         .cloned()
         .unwrap_or_else(|| json!([]));
-    let mut root = WorkflowGraph::parse_flat(
+    let mut root = WorkflowGraph::parse_flat_without_derived_validation(
         &json!({
             "nodes": scoped_nodes.remove(&None).unwrap_or_default(),
             "edges": scoped_edges.remove(&None).unwrap_or_default(),
@@ -201,6 +201,7 @@ pub(super) fn parse_scoped_graph(source: &str) -> Result<WorkflowGraph, GraphErr
         }
         root.loops.insert(id, (config, body));
     }
+    super::variable_pool::validate_derived_declarations(&root)?;
     super::loop_bindings::validate(&root)?;
     Ok(root)
 }

@@ -277,10 +277,9 @@ function namedEntries<T extends { name: string }>(
 }
 
 /**
- * The type the runtime declares for a Loop's named output: `any`, except that a Loop declares
- * `output` as a string like other producing nodes before its named outputs. The parse-time
- * check does not declare named outputs yet, so an Aggregator outside the Loop is still refused
- * for any name other than `output` (ora-space/circus#1502).
+ * The type the runtime and parse-time validator declare for a Loop's named output: `any`,
+ * except that a Loop declares `output` as a string like other producing nodes before its
+ * named outputs.
  */
 function loopOutputType(name: string): WorkflowVariableValueType {
   return name === "output" ? "string" : "any";

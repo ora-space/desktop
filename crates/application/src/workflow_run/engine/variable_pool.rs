@@ -528,6 +528,11 @@ pub(super) fn validate_derived_declarations(
     }
     for node in graph.nodes() {
         declare_base_node_variables(&mut pool, node);
+        if let Some((config, _)) = graph.loop_body(&node.id) {
+            for output in &config.outputs {
+                pool.declare(&format!("{}.{}", node.id, output.name), "any", &node.id);
+            }
+        }
     }
     declare_derived_variables(&mut pool, graph).map_err(|(node_id, error)| match error {
         DerivedDeclarationError::Iteration(iteration) => {
