@@ -244,8 +244,8 @@ struct WireEdge {
 /// Compiles `data.outputs` into an output config. Named bindings must carry a valid variable
 /// selector so cleared or incomplete bindings fail validation instead of being dropped silently;
 /// blank-named bindings with a valid selector keep their legacy key, while blank-named bindings
-/// without a valid selector are skipped and an output node with no configured bindings keeps the
-/// legacy concatenated output.
+/// without a valid selector are skipped and an output node with no configured bindings emits an
+/// empty string at runtime.
 fn into_output_config(
     node_id: &str,
     wire: Vec<WireOutputBinding>,

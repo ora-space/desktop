@@ -263,7 +263,7 @@ function WorkflowNodeInspector({
                 <div className="space-y-2">
                   {outputBindings.map((binding, bindingIndex) => {
                     const selectorInvalid =
-                      binding.name.trim() !== "" &&
+                      (binding.name?.trim() ?? "") !== "" &&
                       (binding.variableSelector.length < 2 ||
                         binding.variableSelector[0] === "" ||
                         binding.variableSelector[1] === "");

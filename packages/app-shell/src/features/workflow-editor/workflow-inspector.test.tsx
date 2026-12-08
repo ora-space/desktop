@@ -13,6 +13,7 @@ import {
   createMockWorkflowCapabilities,
   resolveConditionCases,
   type WorkflowNodeData,
+  type WorkflowOutputBinding,
   type WorkflowVariableCatalogEntry,
 } from "@ora/workflow-mock";
 import { appI18n } from "../../i18n/i18n-instance";
@@ -728,6 +729,45 @@ describe("WorkflowInspector kind-specific layouts", () => {
       "true",
     );
     expect(screen.getByLabelText("结果变量 5")).toHaveAttribute(
+      "aria-invalid",
+      "false",
+    );
+  });
+
+  it("checks output binding selector boundaries and tolerates a missing name", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const outputNode: Node<WorkflowNodeData, "workflow"> = {
+      id: "output-1",
+      type: "workflow",
+      position: { x: 0, y: 0 },
+      data: {
+        kind: "output",
+        title: "输出",
+        description: "",
+        outputs: [
+          { name: "emptyRoot", variableSelector: ["", "text"] },
+          { name: "extraBlank", variableSelector: ["writer", "text", ""] },
+          // Imported graphs may omit `name`; the backend skips such bindings.
+          { variableSelector: [] } as unknown as WorkflowOutputBinding,
+        ],
+      },
+    };
+    render(
+      <StatefulInspectorHarness
+        node={outputNode}
+        capabilities={createMockWorkflowCapabilities("zh-CN")}
+      />,
+    );
+
+    expect(screen.getByLabelText("结果变量 1")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(screen.getByLabelText("结果变量 2")).toHaveAttribute(
+      "aria-invalid",
+      "false",
+    );
+    expect(screen.getByLabelText("结果变量 3")).toHaveAttribute(
       "aria-invalid",
       "false",
     );

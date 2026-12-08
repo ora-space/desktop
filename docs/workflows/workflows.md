@@ -94,10 +94,10 @@ into another workflow, Start references point to the destination's Start, and bu
 variables carry over. References to other nodes outside the selection and to workflow-defined
 globals are cleared even if the destination has a matching ID or name. Rebind the empty selectors
 and template references flagged by validation before running. On reachable Output nodes, any
-binding with a non-blank name must have a valid selector (at least two non-empty segments) or
+binding with a non-blank name must have a valid selector (the first two segments non-empty) or
 publish and run creation fail with `workflow_run_graph_parse`; blank-named bindings without a valid
-selector are skipped, and an Output with no configured bindings keeps the legacy concatenated
-output.
+selector are skipped, and an Output with no configured bindings emits an empty string at
+runtime.
 
 ## Node kinds
 
