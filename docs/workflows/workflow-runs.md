@@ -222,9 +222,9 @@ commit in the same transaction as the node's status transition. The kickoff inst
 - Condition nodes expose no variables and persist no output; their selected branch is private
   scheduler state (`conditionDecisions`) that survives restarts. They are scope-transparent:
   downstream nodes see the variables of the Condition's direct predecessors.
-- For each node the editor offers workflow globals plus variables of every upstream ancestor.
-  Structured-output field paths appear in the same
-  catalog, so selectors never rely on free text.
+- For each node the editor offers workflow globals and outputs from both direct and indirect
+  predecessors, subject to the scope rules for [Loops and Iterations](loops-and-iterations.md).
+  Structured-output field paths appear in the same catalog, so selectors never rely on free text.
 - Custom globals need an explicit dotted name and a type-correct initial value; system globals are
   runtime-owned.
 - Each terminal Output builds its own result object; result names must be unique within that node.
