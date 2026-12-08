@@ -34,6 +34,8 @@ const MINUTE_MILLIS: i64 = 60_000;
 const HOUR_MILLIS: i64 = 60 * MINUTE_MILLIS;
 
 const CHILD_PHASE_ENV: &str = "ORA_TEST_SCHEDULED_REPLAY_PHASE";
+const PARENT_PID_ENV: &str = "ORA_TEST_SCHEDULED_PARENT_PID";
+const PHASE_COMPLETE_PREFIX: &str = "PHASE-COMPLETE ";
 const APP_DATA_ENV: &str = "ORA_TEST_SCHEDULED_APP_DATA";
 const HOME_DIR_ENV: &str = "ORA_TEST_SCHEDULED_HOME_DIR";
 const REPO_PATH_ENV: &str = "ORA_TEST_SCHEDULED_REPO_PATH";
@@ -198,17 +200,32 @@ fn run_child_phase(test_fn: &str, phase: &str, envs: &[(&str, &str)]) {
     let mut command = Command::new(std::env::current_exe().expect("locate current test binary"));
     command
         .args(["--exact", filter, "--nocapture"])
-        .env(CHILD_PHASE_ENV, phase);
+        .env(CHILD_PHASE_ENV, phase)
+        .env(PARENT_PID_ENV, std::process::id().to_string());
     for (key, value) in envs {
         command.env(key, value);
     }
     let output = command.output().expect("spawn child test phase");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let completion_marker = format!("{PHASE_COMPLETE_PREFIX}{phase}");
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
+        output.status.success()
+            && stdout.contains("1 passed")
+            && stdout.contains(&completion_marker),
         "child phase `{phase}` failed (status: {:?})\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
         output.status
+    );
+}
+
+fn assert_child_process_isolated(phase: &str) {
+    let parent_pid: u32 = required_env_string(PARENT_PID_ENV)
+        .parse()
+        .expect("parse parent pid");
+    assert_ne!(
+        std::process::id(),
+        parent_pid,
+        "child phase `{phase}` must run in a separate OS process from parent pid {parent_pid}"
     );
 }
 
@@ -611,11 +628,13 @@ fn replay_phase_reopen_and_replay() {
 #[test]
 fn replay_in_same_runtime_and_after_backend_reopen_does_not_reexecute_occurrence() {
     if let Ok(phase) = std::env::var(CHILD_PHASE_ENV) {
+        assert_child_process_isolated(&phase);
         match phase.as_str() {
             "initial_and_in_process_replay" => replay_phase_initial_and_in_process(),
             "reopen_and_replay" => replay_phase_reopen_and_replay(),
             other => panic!("unknown replay test phase `{other}`"),
         }
+        println!("{PHASE_COMPLETE_PREFIX}{phase}");
         return;
     }
 
@@ -700,8 +719,11 @@ fn offline_phase_seed() {
 
 /// Phase 2 / 3 of the offline-recovery test: open `Backend` in a fresh OS process and assert
 /// startup recovery records only the single latest expired `app_not_running` miss without
-/// executing any expired occurrence or creating worktrees.
-fn offline_phase_reopen_and_verify() {
+/// executing any expired occurrence or creating worktrees. Persists the full history from
+/// `first_reopen` next to `app_data` and asserts `second_reopen` returns the exact same history
+/// (including `observed_at` and entry identity).
+fn offline_phase_reopen_and_verify(phase: &str) {
+    let phase = phase.to_string();
     run_integration(|recorder| async move {
         let app_data = required_env_path(APP_DATA_ENV);
         let home = required_env_path(HOME_DIR_ENV);
@@ -730,6 +752,24 @@ fn offline_phase_reopen_and_verify() {
             }
             other => panic!("expected a single bounded offline miss, got {other:?}"),
         }
+        let first_history_path = app_data.with_file_name("first-offline-recovery-history.json");
+        match phase.as_str() {
+            "first_reopen" => {
+                std::fs::write(
+                    &first_history_path,
+                    serde_json::to_vec(&history).expect("serialize first recovery history"),
+                )
+                .expect("save first recovery history");
+            }
+            "second_reopen" => {
+                let first_history: Vec<ScheduledTaskHistoryEntry> = serde_json::from_slice(
+                    &std::fs::read(&first_history_path).expect("read first recovery history"),
+                )
+                .expect("deserialize first recovery history");
+                assert_eq!(history, first_history);
+            }
+            other => panic!("unknown offline-recovery reopen phase `{other}`"),
+        }
         assert_eq!(
             recovered
                 .tasks()
@@ -745,11 +785,13 @@ fn offline_phase_reopen_and_verify() {
 #[test]
 fn offline_recovery_on_backend_reopen_records_only_latest_expired_missed_without_executing() {
     if let Ok(phase) = std::env::var(CHILD_PHASE_ENV) {
+        assert_child_process_isolated(&phase);
         match phase.as_str() {
             "seed" => offline_phase_seed(),
-            "first_reopen" | "second_reopen" => offline_phase_reopen_and_verify(),
+            "first_reopen" | "second_reopen" => offline_phase_reopen_and_verify(&phase),
             other => panic!("unknown offline-recovery test phase `{other}`"),
         }
+        println!("{PHASE_COMPLETE_PREFIX}{phase}");
         return;
     }
 
