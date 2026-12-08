@@ -226,8 +226,144 @@ describe("Loop end conditions", () => {
       expect(
         screen.getByRole("region", { name: "结束条件" }),
       ).toBeInTheDocument();
+      expect(
+        screen.getByLabelText(
+          appI18n.t("settings.workflow.field.loopInitialValue"),
+        ),
+      ).toBeDisabled();
       unmount();
     }
+
+    // Malformed until conditions (e.g. [null]) and invalid logic must normalize to editable rules with "and".
+    let normalizedUntilLoop: Node<WorkflowNodeData, "workflow"> = {
+      ...loop,
+      data: {
+        ...loop.data,
+        loopConfig: {
+          ...loop.data.loopConfig!,
+          until: {
+            logic: "xor" as "and",
+            conditions: [
+              null as unknown as WorkflowNodeData["loopConfig"] extends {
+                until: { conditions: (infer C)[] };
+              }
+                ? C
+                : never,
+              {
+                variableSelector: [
+                  agent.id,
+                  123 as unknown as string,
+                  "output",
+                ],
+                operator: 42 as unknown as string,
+              },
+            ],
+          },
+        },
+      },
+    };
+    function MalformedUntilHarness() {
+      const [current, setCurrent] = useState(normalizedUntilLoop);
+      return (
+        <AppI18nProvider>
+          <WorkflowInspector
+            node={current}
+            graphNodes={[current, containerOnlyMember]}
+            variableCatalog={[]}
+            capabilities={createMockWorkflowCapabilities("zh-CN")}
+            onUpdate={(next) => {
+              normalizedUntilLoop = next;
+              setCurrent(next);
+            }}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </AppI18nProvider>
+      );
+    }
+    const malformedUntilRender = render(<MalformedUntilHarness />);
+    expect(screen.getByLabelText("结束条件组合方式 · 1")).toHaveTextContent(
+      "AND",
+    );
+    await user.click(screen.getByLabelText("变量 1"));
+    await user.click(
+      await screen.findByRole("option", {
+        name: "container-only-agent.output",
+      }),
+    );
+    expect(normalizedUntilLoop.data.loopConfig?.until).toEqual({
+      logic: "and",
+      conditions: [
+        {
+          variableSelector: ["container-only-agent", "output"],
+          operator: "",
+          value: undefined,
+        },
+        {
+          variableSelector: [agent.id, "output"],
+          operator: "",
+          value: undefined,
+        },
+      ],
+    });
+    malformedUntilRender.unmount();
+
+    // Editing the first carried variable must preserve subsequent incomplete variables in place.
+    const firstVariable = loop.data.loopConfig!.variables[0]!;
+    const incompleteSecondVariable = {
+      ...firstVariable,
+      name: "",
+      initial: { kind: "constant" as const, value: "draft-second" },
+    };
+    let preservedVarsLoop: Node<WorkflowNodeData, "workflow"> = {
+      ...loop,
+      data: {
+        ...loop.data,
+        loopConfig: {
+          ...loop.data.loopConfig!,
+          variables: [
+            {
+              ...firstVariable,
+              initial: { kind: "constant", value: "a" },
+            },
+            incompleteSecondVariable,
+          ],
+        },
+      },
+    };
+    function PreservedVarsHarness() {
+      const [current, setCurrent] = useState(preservedVarsLoop);
+      return (
+        <AppI18nProvider>
+          <WorkflowInspector
+            node={current}
+            graphNodes={[current, containerOnlyMember]}
+            variableCatalog={[]}
+            capabilities={createMockWorkflowCapabilities("zh-CN")}
+            onUpdate={(next) => {
+              preservedVarsLoop = next;
+              setCurrent(next);
+            }}
+            onDelete={() => undefined}
+            onCloseNode={() => undefined}
+          />
+        </AppI18nProvider>
+      );
+    }
+    const preservedVarsRender = render(<PreservedVarsHarness />);
+    const initialInput = screen.getByLabelText(
+      appI18n.t("settings.workflow.field.loopInitialValue"),
+    );
+    expect(initialInput).toBeEnabled();
+    await user.type(initialInput, "b");
+    expect(preservedVarsLoop.data.loopConfig?.variables).toEqual([
+      {
+        ...firstVariable,
+        initial: { kind: "constant", value: "ab" },
+      },
+      incompleteSecondVariable,
+    ]);
+    preservedVarsRender.unmount();
 
     // Verify containerId-only child appears in the condition selector.
     const cleanLoop: Node<WorkflowNodeData, "workflow"> = {

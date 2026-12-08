@@ -1061,7 +1061,9 @@ function LoopNodeDetails({
           candidate.selector.join(".") === entry.selector.join("."),
       ) === index,
   );
-  const carriedVariable = validVariables[0];
+  const carriedVariable = validVariables.find(
+    (variable) => variable === rawVariables[0],
+  );
   const initialValue =
     carriedVariable?.initial?.kind === "constant"
       ? String(carriedVariable.initial.value ?? "")
@@ -1101,7 +1103,7 @@ function LoopNodeDetails({
                           value: event.target.value,
                         },
                       },
-                      ...validVariables.slice(1),
+                      ...rawVariables.slice(1),
                     ],
                   },
                 },
@@ -1120,10 +1122,23 @@ function LoopNodeDetails({
             <WorkflowConditionRules
               conditions={
                 Array.isArray(loopConfig.until?.conditions)
-                  ? loopConfig.until.conditions
+                  ? loopConfig.until.conditions.map((comparison) => ({
+                      variableSelector: Array.isArray(
+                        comparison?.variableSelector,
+                      )
+                        ? comparison.variableSelector.filter(
+                            (part) => typeof part === "string",
+                          )
+                        : [],
+                      operator:
+                        typeof comparison?.operator === "string"
+                          ? comparison.operator
+                          : "",
+                      value: comparison?.value,
+                    }))
                   : []
               }
-              logic={loopConfig.until?.logic ?? "and"}
+              logic={loopConfig.until?.logic === "or" ? "or" : "and"}
               onChange={(until) =>
                 onUpdate({
                   ...node,
