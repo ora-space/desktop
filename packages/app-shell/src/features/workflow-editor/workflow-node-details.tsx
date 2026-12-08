@@ -1122,20 +1122,21 @@ function LoopNodeDetails({
             <WorkflowConditionRules
               conditions={
                 Array.isArray(loopConfig.until?.conditions)
-                  ? loopConfig.until.conditions.map((comparison) => ({
-                      variableSelector: Array.isArray(
-                        comparison?.variableSelector,
-                      )
-                        ? comparison.variableSelector.filter(
-                            (part) => typeof part === "string",
-                          )
-                        : [],
-                      operator:
-                        typeof comparison?.operator === "string"
-                          ? comparison.operator
-                          : "",
-                      value: comparison?.value,
-                    }))
+                  ? loopConfig.until.conditions.map((comparison) => {
+                      const selector = comparison?.variableSelector;
+                      return {
+                        variableSelector:
+                          Array.isArray(selector) &&
+                          selector.every((part) => typeof part === "string")
+                            ? selector
+                            : [],
+                        operator:
+                          typeof comparison?.operator === "string"
+                            ? comparison.operator
+                            : "",
+                        value: comparison?.value,
+                      };
+                    })
                   : []
               }
               logic={loopConfig.until?.logic === "or" ? "or" : "and"}

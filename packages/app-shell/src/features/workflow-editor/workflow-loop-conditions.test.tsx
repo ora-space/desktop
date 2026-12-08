@@ -300,7 +300,7 @@ describe("Loop end conditions", () => {
           value: undefined,
         },
         {
-          variableSelector: [agent.id, "output"],
+          variableSelector: [],
           operator: "",
           value: undefined,
         },
