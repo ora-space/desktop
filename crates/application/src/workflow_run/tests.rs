@@ -374,3 +374,66 @@ fn creates_run_directly_in_workspace() {
         Some(&serde_json::Value::String("Inspect".to_string()))
     );
 }
+
+#[test]
+fn create_workflow_run_rejects_published_snapshot_with_unbound_named_output() {
+    const GRAPH: &str = r#"{
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            { "id": "out", "data": { "kind": "output", "outputs": [
+                { "name": "summary", "variableSelector": [] }
+            ] } }
+        ],
+        "edges": [
+            { "source": "start", "target": "out" }
+        ]
+    }"#;
+    let workflow_id = WorkflowId::new("workflow-1");
+    let snapshot_id = WorkflowSnapshotId::new("snapshot-1");
+    let workflow = Workflow::new(
+        workflow_id.clone(),
+        Namespace::local(),
+        "Release check",
+        Some(snapshot_id.clone()),
+        AuditFields::new(1, 1, false),
+    )
+    .unwrap();
+    let snapshot = WorkflowSnapshot::new(snapshot_id, workflow_id, "v1", GRAPH, 1, None, false);
+    let workspace = Workspace::new(
+        WorkspaceId::new("workspace-1"),
+        ProjectId::new("project-1"),
+        WorkspaceKind::Main,
+        WorkspaceLocation::local_filesystem("/tmp/project"),
+        WorkspaceLifecycle::Active,
+        AuditFields::new(1, 1, false),
+    );
+    let repository = Arc::new(RecordingRunRepository::default());
+    let handler = super::CreateWorkflowRunHandler::new(
+        Arc::new(FixedWorkflowRepository { workflow, snapshot }),
+        Arc::new(FixedWorkspaceRepository { workspace }),
+        repository.clone(),
+        FixedRunIdGenerator,
+        NoopWorkspaceInitializer,
+        FixedClock,
+    );
+
+    let error = handler
+        .handle(CreateWorkflowRunRequest {
+            workspace_id: "workspace-1".to_string(),
+            workflow_id: "workflow-1".to_string(),
+            locale: WorkflowRunLocale::EnUs,
+            snapshot_id: None,
+            kickoff_input: None,
+            name: None,
+            inject_last_failure: None,
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        crate::ApplicationError::WorkflowRunGraphParse(super::engine::GraphError::InvalidOutput {
+            node_id: "out".to_string(),
+            reason: "output binding 'summary' has no valid variable selector".to_string(),
+        })
+    );
+    assert!(repository.created.lock().unwrap().is_empty());
+}

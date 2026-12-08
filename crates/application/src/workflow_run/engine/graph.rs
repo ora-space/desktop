@@ -243,21 +243,28 @@ struct WireEdge {
 
 /// Compiles `data.outputs` into an output config. Named bindings must carry a valid variable
 /// selector so cleared or incomplete bindings fail validation instead of being dropped silently;
-/// an output node with no configured bindings keeps the legacy concatenated output.
+/// blank-named bindings with a valid selector keep their legacy key, while blank-named bindings
+/// without a valid selector are skipped and an output node with no configured bindings keeps the
+/// legacy concatenated output.
 fn into_output_config(
     node_id: &str,
     wire: Vec<WireOutputBinding>,
 ) -> Result<Option<OutputConfig>, GraphError> {
     let mut outputs = Vec::new();
     for binding in wire {
-        let Some(name) = binding.name.filter(|name| !name.trim().is_empty()) else {
+        let Some(name) = binding.name else {
             continue;
         };
-        let variable_selector = VariableSelector::try_from_parts(&binding.variable_selector)
-            .ok_or_else(|| GraphError::InvalidOutput {
+        let Some(variable_selector) = VariableSelector::try_from_parts(&binding.variable_selector)
+        else {
+            if name.trim().is_empty() {
+                continue;
+            }
+            return Err(GraphError::InvalidOutput {
                 node_id: node_id.to_string(),
                 reason: format!("output binding '{name}' has no valid variable selector"),
-            })?;
+            });
+        };
         outputs.push(OutputBinding {
             name,
             variable_selector,
