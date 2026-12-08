@@ -1274,6 +1274,223 @@ describe("WorkflowEditor", () => {
     });
   });
 
+  it("keeps node configuration open when clicking inside the inspector left-edge buffer", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const canvas = await screen.findByLabelText("工作流画布");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      ...canvas.getBoundingClientRect(),
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 600,
+      right: 800,
+      bottom: 600,
+    });
+    const startNode = await screen.findByLabelText("开始节点: 开始");
+    const flowNode = startNode.closest(".react-flow__node") ?? startNode;
+
+    await user.click(flowNode);
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+
+    const pane = document.querySelector<HTMLElement>(".react-flow__pane");
+    expect(pane).not.toBeNull();
+
+    // Click inside the 12px resize guard and inside the 32px inspector edge buffer.
+    for (const clientX of [794, 774]) {
+      await user.pointer({
+        target: pane!,
+        keys: "[MouseLeft]",
+        coords: { clientX, clientY: 200 },
+      });
+      expect(
+        screen.getByRole("button", { name: "收起节点配置" }),
+      ).toBeInTheDocument();
+      expect(flowNode).toHaveClass("selected");
+    }
+
+    // Clicking outside the right-edge buffer still collapses the inspector and clears selection.
+    await user.pointer({
+      target: pane!,
+      keys: "[MouseLeft]",
+      coords: { clientX: 700, clientY: 200 },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "收起节点配置" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(flowNode).not.toHaveClass("selected");
+  });
+
+  it("accumulates Ctrl/Meta+click node selection near the right edge and preserves selection on buffer blank clicks", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const canvas = await screen.findByLabelText("工作流画布");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      ...canvas.getBoundingClientRect(),
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 600,
+      right: 800,
+      bottom: 600,
+    });
+    const agent = (await screen.findByLabelText("Agent节点: 理解改动")).closest(
+      ".react-flow__node",
+    )!;
+    const condition = screen
+      .getByLabelText("条件分支节点: 质量门禁")
+      .closest(".react-flow__node")!;
+    const start = document.querySelector<HTMLElement>(
+      '.react-flow__node[data-id="start"]',
+    )!;
+    const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
+
+    await user.click(agent);
+    expect(agent).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+
+    // Ctrl+click a node sitting inside the right-edge buffer (including after Ctrl+C keyup)
+    // still accumulates selection.
+    await user.keyboard("{Control>}c");
+    fireEvent.pointerDown(condition, {
+      button: 0,
+      clientX: 794,
+      clientY: 200,
+      ctrlKey: true,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.pointerUp(condition, {
+      button: 0,
+      clientX: 794,
+      clientY: 200,
+      ctrlKey: true,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.click(condition, {
+      button: 0,
+      clientX: 794,
+      clientY: 200,
+      ctrlKey: true,
+      bubbles: true,
+    });
+    await user.keyboard("{/Control}");
+
+    expect(agent).toHaveClass("selected");
+    expect(condition).toHaveClass("selected");
+
+    // Meta+click a node inside the 32px buffer also accumulates selection.
+    fireEvent.pointerDown(start, {
+      button: 0,
+      clientX: 774,
+      clientY: 200,
+      metaKey: true,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.pointerUp(start, {
+      button: 0,
+      clientX: 774,
+      clientY: 200,
+      metaKey: true,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.click(start, {
+      button: 0,
+      clientX: 774,
+      clientY: 200,
+      metaKey: true,
+      bubbles: true,
+    });
+
+    expect(agent).toHaveClass("selected");
+    expect(condition).toHaveClass("selected");
+    expect(start).toHaveClass("selected");
+
+    // Plain blank-canvas clicks inside the buffer keep both the inspector open and the selection intact.
+    for (const clientX of [794, 774]) {
+      await user.pointer({
+        target: pane,
+        keys: "[MouseLeft]",
+        coords: { clientX, clientY: 200 },
+      });
+      expect(
+        screen.getByRole("button", { name: "收起节点配置" }),
+      ).toBeInTheDocument();
+      expect(agent).toHaveClass("selected");
+      expect(condition).toHaveClass("selected");
+      expect(start).toHaveClass("selected");
+    }
+
+    // A plain blank-canvas click outside the buffer collapses the inspector and clears selection.
+    await user.pointer({
+      target: pane,
+      keys: "[MouseLeft]",
+      coords: { clientX: 700, clientY: 200 },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "收起节点配置" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(agent).not.toHaveClass("selected");
+    expect(condition).not.toHaveClass("selected");
+    expect(start).not.toHaveClass("selected");
+  });
+
+  it("keeps node configuration open when a pointer gesture starts in the inspector and releases on the canvas", async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const canvas = await screen.findByLabelText("工作流画布");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      ...canvas.getBoundingClientRect(),
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 600,
+      right: 800,
+      bottom: 600,
+    });
+    const startNode = await screen.findByLabelText("开始节点: 开始");
+    const flowNode = startNode.closest(".react-flow__node") ?? startNode;
+
+    await user.click(flowNode);
+    const collapseButton = screen.getByRole("button", { name: "收起节点配置" });
+    const pane = document.querySelector<HTMLElement>(".react-flow__pane");
+    expect(pane).not.toBeNull();
+
+    // Simulate dragging from inside the inspector out onto the blank canvas.
+    fireEvent.pointerDown(collapseButton, {
+      button: 0,
+      clientX: 840,
+      clientY: 120,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.pointerUp(pane!, {
+      button: 0,
+      clientX: 400,
+      clientY: 120,
+      pointerId: 1,
+      bubbles: true,
+    });
+    fireEvent.click(pane!, { button: 0, clientX: 400, clientY: 120 });
+
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+  });
+
   it("reserves a visible trailing action column while the workflow library narrows", async () => {
     renderEditor();
     const actionButton = await screen.findByRole("button", {
