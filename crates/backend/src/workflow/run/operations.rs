@@ -128,6 +128,7 @@ impl WorkflowRuns {
         &self,
         request: PreviewWorkflowDebugRequest,
     ) -> Result<WorkflowDebugPreview, BackendError> {
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.preview(request)
     }
 
@@ -136,6 +137,7 @@ impl WorkflowRuns {
         &self,
         request: CommitWorkflowDebugRequest,
     ) -> Result<WorkflowDebugOperation, BackendError> {
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.commit(request).await
     }
 
@@ -258,8 +260,9 @@ impl WorkflowRuns {
             Some(CancelFenceState::StopFailed(reason)) => {
                 Err(ApplicationError::WorkflowRunStartFailed {
                     message: format!(
-                        "workflow run `{run_id}` cannot restart or resume because cancelled \
-                         script teardown was not confirmed: {reason}"
+                        "workflow run `{run_id}` cannot restart, resume, or debug because \
+                         cancelled script teardown was not confirmed ({reason}); check for and \
+                         end any leftover script processes, then restart Desktop"
                     ),
                 }
                 .into())

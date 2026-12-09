@@ -4,6 +4,8 @@ mod backend;
 mod tests;
 
 pub use adapter::{AdapterError, probe_interpreter, resolve_workspace_file};
+#[cfg(test)]
+pub use backend::RawProcessOutput;
 pub use backend::{
     LocalProcessBackend, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
     resolve_working_dir,
@@ -29,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub(crate) struct ScriptAttemptRegistry {
     active: Mutex<HashMap<WorkflowNodeRunId, ActiveScriptAttempt>>,
+    #[cfg(test)]
+    backend_override: Mutex<Option<Arc<dyn ScriptExecutionBackend>>>,
 }
 
 struct ActiveScriptAttempt {
@@ -60,7 +64,9 @@ impl ScriptAttemptGuard {
 
 impl Drop for ScriptAttemptGuard {
     fn drop(&mut self) {
-        let outcome = self.outcome.take().unwrap_or(Ok(()));
+        let outcome = self.outcome.take().unwrap_or_else(|| {
+            Err("script attempt driver exited without confirming process tree teardown".to_string())
+        });
         let _ = self.done_tx.send(Some(outcome));
         self.registry
             .active
@@ -71,6 +77,24 @@ impl Drop for ScriptAttemptGuard {
 }
 
 impl ScriptAttemptRegistry {
+    /// Overrides the [`ScriptExecutionBackend`] used by `WorkflowRunNodeExecutor` in tests.
+    #[cfg(test)]
+    pub(crate) fn set_backend_override(&self, backend: Option<Arc<dyn ScriptExecutionBackend>>) {
+        *self
+            .backend_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = backend;
+    }
+
+    /// Returns the test-injected [`ScriptExecutionBackend`] override, if any.
+    #[cfg(test)]
+    pub(crate) fn backend_override(&self) -> Option<Arc<dyn ScriptExecutionBackend>> {
+        self.backend_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Registers one attempt synchronously before spawning so no stop request can miss it.
     pub(crate) fn register(self: &Arc<Self>, node_run_id: WorkflowNodeRunId) -> ScriptAttemptGuard {
         let cancel = CancellationToken::new();
@@ -459,6 +483,7 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
 
 /// Executes one dispatched Script workflow node in the background and reports its terminal
 /// state back through `callback` on the blocking pool.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn drive_script_node(
     agent_runtime: &AgentRuntimeManager,
     callback: &Arc<dyn WorkflowRunCallback>,
@@ -466,9 +491,11 @@ pub(super) async fn drive_script_node(
     node: &WorkflowGraphNode,
     context: &ExecutionContext,
     variable_pool: &WorkflowVariablePool,
+    backend: &dyn ScriptExecutionBackend,
     attempt_guard: ScriptAttemptGuard,
 ) {
     let Some(config) = node.script_config.as_ref() else {
+        attempt_guard.finish(Ok(()));
         report_script_failure(
             callback,
             &context.run.id,
@@ -485,6 +512,7 @@ pub(super) async fn drive_script_node(
     let inputs = match resolve_script_inputs(config, variable_pool) {
         Ok(inputs) => inputs,
         Err(failure) => {
+            attempt_guard.finish(Ok(()));
             report_script_failure(
                 callback,
                 &context.run.id,
@@ -499,6 +527,7 @@ pub(super) async fn drive_script_node(
     let workspace_root = match agent_runtime.workspace_cwd(&context.workspace.id) {
         Ok(root) => root,
         Err(err) => {
+            attempt_guard.finish(Ok(()));
             report_script_failure(
                 callback,
                 &context.run.id,
@@ -517,10 +546,9 @@ pub(super) async fn drive_script_node(
     };
     let before =
         super::worktree::capture_completion_baseline(&workspace_root, /*completion*/ None);
-    let backend = LocalProcessBackend;
     let cancel = attempt_guard.cancel_token();
 
-    match execute_script_once(config, &inputs, &workspace_root, &backend, cancel.clone()).await {
+    match execute_script_once(config, &inputs, &workspace_root, backend, cancel.clone()).await {
         Ok(success) => {
             attempt_guard.finish(Ok(()));
             if cancel.is_cancelled() {

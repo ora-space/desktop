@@ -37,6 +37,7 @@ pub enum NodeFailureKind {
     ScriptOutputSchemaMismatch,
     ScriptInvalidConfig,
     ScriptStopUnconfirmed,
+    ScriptOriginBlocked,
 }
 
 impl NodeFailureKind {
@@ -70,7 +71,8 @@ impl NodeFailureKind {
             | Self::ScriptFileNotFound
             | Self::ScriptOutputSchemaMismatch
             | Self::ScriptInvalidConfig
-            | Self::ScriptStopUnconfirmed => false,
+            | Self::ScriptStopUnconfirmed
+            | Self::ScriptOriginBlocked => false,
         }
     }
 
@@ -104,7 +106,8 @@ impl NodeFailureKind {
             | Self::ScriptFileNotFound
             | Self::ScriptOutputSchemaMismatch
             | Self::ScriptInvalidConfig
-            | Self::ScriptStopUnconfirmed => false,
+            | Self::ScriptStopUnconfirmed
+            | Self::ScriptOriginBlocked => false,
         }
     }
 
@@ -140,7 +143,8 @@ impl NodeFailureKind {
             | Self::ScriptFileNotFound
             | Self::ScriptOutputSchemaMismatch
             | Self::ScriptInvalidConfig
-            | Self::ScriptStopUnconfirmed => false,
+            | Self::ScriptStopUnconfirmed
+            | Self::ScriptOriginBlocked => false,
         }
     }
 
@@ -173,6 +177,7 @@ impl NodeFailureKind {
             Self::ScriptOutputSchemaMismatch => "script_output_schema_mismatch",
             Self::ScriptInvalidConfig => "script_invalid_config",
             Self::ScriptStopUnconfirmed => "script_stop_unconfirmed",
+            Self::ScriptOriginBlocked => "script_origin_blocked",
         }
     }
 }

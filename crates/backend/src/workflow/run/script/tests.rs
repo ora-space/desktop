@@ -461,35 +461,54 @@ function main() {
 
 #[tokio::test]
 async fn pre_cancelled_token_skips_spawning_interpreter() {
-    require_node();
+    use super::{ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend};
+
     let dir = tempfile::tempdir().expect("tempdir");
-    let marker = dir.path().join("should_not_exist.txt");
-    let marker_json = serde_json::to_string(&marker.to_string_lossy().into_owned()).unwrap();
-    let config = base_config(
-        ScriptRuntime::JavaScript,
-        ScriptSource::Inline {
-            code: format!(
-                "const fs = require('fs'); function main() {{ fs.writeFileSync({marker_json}, 'ran'); return {{}}; }}"
-            ),
-        },
-    );
     let cancel = CancellationToken::new();
     cancel.cancel();
 
-    let err = execute_script_once(
-        &config,
-        &Map::new(),
-        dir.path(),
-        &LocalProcessBackend,
-        cancel,
-    )
-    .await
-    .expect_err("pre-cancelled token must return Cancelled");
-    assert!(err.cancelled);
+    // Use a nonexistent program path so any attempt to spawn fails with `SpawnOrIo`.
+    // Returning `Cancelled` proves `LocalProcessBackend::execute` returned before spawning.
+    let request = ScriptBackendRequest {
+        invocation: super::adapter::PreparedInvocation {
+            program: std::path::PathBuf::from("ora-nonexistent-interpreter-must-not-spawn"),
+            args: Vec::new(),
+            extra_env: BTreeMap::new(),
+            output_file: dir.path().join("output.json"),
+        },
+        cwd: dir.path().to_path_buf(),
+        explicit_env: BTreeMap::new(),
+        timeout: Duration::from_secs(5),
+    };
+
+    let err = LocalProcessBackend
+        .execute(request, cancel)
+        .await
+        .expect_err("pre-cancelled token must return Cancelled before spawning");
     assert!(
-        !marker.exists(),
-        "interpreter must not spawn when cancellation arrived before spawn"
+        matches!(err, ScriptBackendError::Cancelled),
+        "expected Cancelled before spawn, got: {err:?}"
     );
+}
+
+#[tokio::test]
+async fn script_attempt_guard_drop_without_finish_reports_error() {
+    let registry = Arc::new(ScriptAttemptRegistry::default());
+    let attempt_id = ora_domain::WorkflowNodeRunId::new("dropped-guard-attempt");
+    let guard = registry.register(attempt_id.clone());
+    let cancel = guard.cancel_token();
+    let driver = tokio::spawn(async move {
+        cancel.cancelled().await;
+        // Drop without calling `finish(...)`, simulating a panic or abnormal driver exit.
+        drop(guard);
+    });
+
+    let err = registry
+        .stop_and_wait(&attempt_id)
+        .await
+        .expect_err("guard dropped without explicit finish must default to Err");
+    assert!(err.contains("without confirming process tree teardown"));
+    driver.await.expect("driver joined");
 }
 
 #[tokio::test]
@@ -575,15 +594,19 @@ async function main() {{
     let workspace = dir.path().to_path_buf();
 
     let task = tokio::spawn(async move {
-        let _guard = guard;
-        execute_script_once(
+        let result = execute_script_once(
             &config,
             &Map::new(),
             &workspace,
             &LocalProcessBackend,
             cancel,
         )
-        .await
+        .await;
+        match &result {
+            Err(err) if err.stop_unconfirmed => guard.finish(Err(err.message.clone())),
+            _ => guard.finish(Ok(())),
+        }
+        result
     });
 
     // Wait until the script has actually started and written its marker file.
@@ -639,14 +662,19 @@ async fn exiting_script_kills_background_descendants_and_does_not_hang_on_open_p
             code: format!(
                 r#"
 const {{ spawn }} = require('child_process');
+const fs = require('fs');
 async function main() {{
+  const target = {heartbeat_json};
   const child = spawn(
     process.execPath,
-    ['-e', 'const fs=require("fs"); setInterval(()=>fs.writeFileSync(' + JSON.stringify({heartbeat_json}) + ', String(Date.now())), 50); setTimeout(()=>{{}}, 30000);'],
+    ['-e', 'const fs=require("fs"); const p=' + JSON.stringify(target) + '; fs.writeFileSync(p, String(Date.now())); setInterval(()=>fs.writeFileSync(p, String(Date.now())), 50); setTimeout(()=>{{}}, 30000);'],
     {{ stdio: 'inherit' }}
   );
   child.unref();
-  await new Promise((r) => setTimeout(r, 150));
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(target) && Date.now() < deadline) {{
+    await new Promise((r) => setTimeout(r, 25));
+  }}
   return {{ done: true }};
 }}
 "#
@@ -676,9 +704,13 @@ async function main() {{
         started.elapsed()
     );
 
-    // Wait briefly and verify the background descendant is no longer alive/writing.
+    // Wait briefly and verify the background descendant actually wrote once and then stopped.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let first = std::fs::read_to_string(&heartbeat).unwrap_or_default();
+    assert!(
+        !first.is_empty(),
+        "background descendant must have written its heartbeat before parent exit"
+    );
     tokio::time::sleep(Duration::from_millis(250)).await;
     let second = std::fs::read_to_string(&heartbeat).unwrap_or_default();
     assert_eq!(
@@ -771,14 +803,19 @@ async fn windows_script_spawning_child_immediately_is_cleaned_up_by_job_object()
             code: format!(
                 r#"
 const {{ spawn }} = require('child_process');
+const fs = require('fs');
+const target = {heartbeat_json};
 const child = spawn(
   process.execPath,
-  ['-e', 'const fs=require("fs"); setInterval(()=>fs.writeFileSync(' + JSON.stringify({heartbeat_json}) + ', String(Date.now())), 40); setTimeout(()=>{{}}, 20000);'],
+  ['-e', 'const fs=require("fs"); const p=' + JSON.stringify(target) + '; fs.writeFileSync(p, String(Date.now())); setInterval(()=>fs.writeFileSync(p, String(Date.now())), 40); setTimeout(()=>{{}}, 20000);'],
   {{ stdio: 'ignore' }}
 );
 child.unref();
 async function main() {{
-  await new Promise((r) => setTimeout(r, 200));
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(target) && Date.now() < deadline) {{
+    await new Promise((r) => setTimeout(r, 25));
+  }}
   return {{}};
 }}
 "#
@@ -799,6 +836,10 @@ async function main() {{
 
     tokio::time::sleep(Duration::from_millis(120)).await;
     let first = std::fs::read_to_string(&heartbeat).unwrap_or_default();
+    assert!(
+        !first.is_empty(),
+        "immediate child on Windows must have written its heartbeat before parent exit"
+    );
     tokio::time::sleep(Duration::from_millis(250)).await;
     let second = std::fs::read_to_string(&heartbeat).unwrap_or_default();
     assert_eq!(

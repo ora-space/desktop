@@ -609,10 +609,10 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
     fn fail_run(
         &self,
         run_id: &WorkflowRunId,
-        error: &str,
+        failure: &NodeFailure,
         now: i64,
     ) -> Result<bool, RepositoryError> {
-        finish::fail_run(&self.pool, run_id, error, now)
+        finish::fail_run(&self.pool, run_id, failure, now)
     }
 
     fn cancel_run(

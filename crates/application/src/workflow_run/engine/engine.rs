@@ -406,7 +406,7 @@ where
             // so `continue`-strategy composites cannot absorb rejections, no sibling nodes are
             // dispatched, and dispatch never recurses.
             if let Some(failure) = self.check_run_dispatch_gate(&graph, &context) {
-                if self.repository.fail_run(run_id, &failure.message, now)? {
+                if self.repository.fail_run(run_id, &failure, now)? {
                     self.run_events.publish_run_invalidated(run_id);
                 }
                 return Ok(());

@@ -25,6 +25,7 @@ export const NODE_FAILURE_KINDS = [
   "script_output_schema_mismatch",
   "script_invalid_config",
   "script_stop_unconfirmed",
+  "script_origin_blocked",
 ] as const;
 
 /**

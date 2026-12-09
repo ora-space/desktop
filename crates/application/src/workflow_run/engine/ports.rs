@@ -678,12 +678,12 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         now: i64,
     ) -> Result<(), RepositoryError>;
 
-    /// Fails an active run atomically with an explicit run-level reason and fails any still-running
-    /// node rows, used for run-level policy refusals (such as the script origin gate).
+    /// Fails an active run atomically with an explicit structured run-level failure, fails any
+    /// non-terminal node rows with its `error_detail`, and settles active execution scopes.
     fn fail_run(
         &self,
         _run_id: &WorkflowRunId,
-        _error: &str,
+        _failure: &NodeFailure,
         _now: i64,
     ) -> Result<bool, RepositoryError> {
         Ok(false)

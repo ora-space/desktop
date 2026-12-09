@@ -462,7 +462,7 @@ where
     ) -> Result<(), Box<NodeFailure>> {
         self.gate.check_dispatch(context, node).map_err(|message| {
             Box::new(NodeFailure::new(
-                NodeFailureKind::ScriptInvalidConfig,
+                NodeFailureKind::ScriptOriginBlocked,
                 message,
             ))
         })

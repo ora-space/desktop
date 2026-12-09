@@ -618,6 +618,10 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.script_stop_unconfirmed": "脚本进程树停止未确认",
     "workflowRun.errorHint.script_stop_unconfirmed":
       "无法确认脚本及其子进程已完全退出，已阻止自动重试；请检查本机残留进程后再手动处理",
+    "workflowRun.errorKind.script_origin_blocked":
+      "已阻止运行非本地来源的脚本工作流",
+    "workflowRun.errorHint.script_origin_blocked":
+      "当前阶段仅允许本地新建的工作流运行脚本节点；请将脚本节点放到本地新建的工作流中运行",
     "workflowRun.errorAttempt": "第 {{count}} 次尝试",
     "workflowRun.errorNotResumableHint":
       "这类失败通常源于工作流本身，直接续跑很可能再次失败；建议修改工作流后重新运行。",
@@ -1346,6 +1350,10 @@ export const workflowRunTranslations = {
       "Script process tree stop unconfirmed",
     "workflowRun.errorHint.script_stop_unconfirmed":
       "Ora could not confirm that the script and its child processes exited; automatic retry was halted so overlapping work cannot run",
+    "workflowRun.errorKind.script_origin_blocked":
+      "Script execution blocked for non-local workflow",
+    "workflowRun.errorHint.script_origin_blocked":
+      "Script nodes only run in locally created workflows until first-run confirmation lands; move the script node into a newly created local workflow",
     "workflowRun.errorAttempt": "Attempt {{count}}",
     "workflowRun.errorNotResumableHint":
       "This kind of failure usually comes from the workflow itself; resuming as-is will likely fail again. Edit the workflow and run it again.",
