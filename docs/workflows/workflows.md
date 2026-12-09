@@ -107,6 +107,7 @@ runtime.
 | ------------------ | ------------------------------------------------------------------------------------------------ |
 | `start`            | The entry; declares typed Start inputs and the default run instruction                           |
 | `agent`            | Prompts an agent session, see [Workflow runs](workflow-runs.md#agent-nodes)                      |
+| `script`           | Runs a local Python, JavaScript, Bash, or PowerShell script (inline or workspace file)           |
 | `condition`        | IF / ELSE IF / ELSE branching on typed comparisons                                               |
 | `aggregator`       | Passes the first assigned of several branch outputs through as one variable                      |
 | `output`           | Builds the run's result object; reachable named bindings require a valid variable selector       |
@@ -117,6 +118,10 @@ The editor catalog also contains `tool`, `junction`, `human` and `subflow`. The 
 execute them: a reachable one fails publish or run start.
 
 Executable Loop graphs use `schemaVersion: 2`; flat snapshots keep their original decoder behavior.
+
+### Script nodes
+
+`data.scriptConfig` configures a local script attempt (`runtime`: `"python" | "javascript" | "bash" | "powershell"`, `source`: inline `code` or workspace-relative `workspaceFile`, `inputs`, `outputs`, `timeoutMs`, `workingDir`, `env`, and opt-in `retry`, disabled by default). Each attempt runs in the run's resolved workspace directory with a minimal host environment allowlist, passes resolved inputs via `ORA_INPUTS_FILE`, and reads declared structured outputs strictly from `ORA_OUTPUT_FILE` (with no `stdout` JSON fallback). On every attempt exit (success, failure, timeout, or cancellation), the host terminates the entire process group / Windows Job and confirms tree exit while draining pipes under the attempt deadline. Workflows carry a host-written, non-editable `origin` (`local`, `file_import`, `package_import`, `marketplace`, `unknown`); copies and published snapshots inherit it, and the engine refuses script runs at run level for all non-`local` origins until explicit first-run confirmation is supported. Workflows that existed before upgrading to script-node support are backfilled to `unknown` and remain fail-closed; create a new local workflow to use script nodes.
 
 ### Variable aggregator
 

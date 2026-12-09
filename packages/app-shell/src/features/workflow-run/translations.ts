@@ -593,6 +593,31 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.condition_evaluation": "条件无法判断",
     "workflowRun.errorHint.condition_evaluation":
       "条件引用的变量缺失或无效，修正后发布新版本",
+    "workflowRun.errorKind.script_non_zero_exit": "脚本退出码非零",
+    "workflowRun.errorHint.script_non_zero_exit":
+      "查看标准错误输出并修正脚本逻辑，或调整节点重试策略",
+    "workflowRun.errorKind.script_timeout": "脚本执行超时",
+    "workflowRun.errorHint.script_timeout":
+      "优化脚本耗时或调大节点超时时间后重试",
+    "workflowRun.errorKind.script_runtime_error": "脚本运行环境异常",
+    "workflowRun.errorHint.script_runtime_error":
+      "本地子进程启动或 I/O 异常，可直接重试",
+    "workflowRun.errorKind.script_interpreter_not_found": "未找到脚本解释器",
+    "workflowRun.errorHint.script_interpreter_not_found":
+      "请在本机安装对应解释器并确保其位于 PATH 中",
+    "workflowRun.errorKind.script_file_not_found": "脚本文件或工作目录不存在",
+    "workflowRun.errorHint.script_file_not_found":
+      "检查工作区相对路径配置，确保文件存在且未越界",
+    "workflowRun.errorKind.script_output_schema_mismatch":
+      "脚本输出不符合 Schema",
+    "workflowRun.errorHint.script_output_schema_mismatch":
+      "检查脚本返回的 JSON 字段名称与类型是否与节点输出声明一致",
+    "workflowRun.errorKind.script_invalid_config": "脚本节点配置无效",
+    "workflowRun.errorHint.script_invalid_config":
+      "检查节点输入映射与脚本配置，修正后发布新版本",
+    "workflowRun.errorKind.script_stop_unconfirmed": "脚本进程树停止未确认",
+    "workflowRun.errorHint.script_stop_unconfirmed":
+      "无法确认脚本及其子进程已完全退出，已阻止自动重试；请检查本机残留进程后再手动处理",
     "workflowRun.errorAttempt": "第 {{count}} 次尝试",
     "workflowRun.errorNotResumableHint":
       "这类失败通常源于工作流本身，直接续跑很可能再次失败；建议修改工作流后重新运行。",
@@ -1292,6 +1317,35 @@ export const workflowRunTranslations = {
       "Condition could not be evaluated",
     "workflowRun.errorHint.condition_evaluation":
       "A variable used by the condition is missing or invalid; fix it and publish a new version",
+    "workflowRun.errorKind.script_non_zero_exit": "Script exited with error",
+    "workflowRun.errorHint.script_non_zero_exit":
+      "Inspect stderr and fix the script, or adjust node retry settings",
+    "workflowRun.errorKind.script_timeout": "Script execution timed out",
+    "workflowRun.errorHint.script_timeout":
+      "Optimize the script or raise the node timeout before retrying",
+    "workflowRun.errorKind.script_runtime_error": "Script runtime error",
+    "workflowRun.errorHint.script_runtime_error":
+      "Local process spawn or I/O failed transiently; retry the run",
+    "workflowRun.errorKind.script_interpreter_not_found":
+      "Script interpreter not found",
+    "workflowRun.errorHint.script_interpreter_not_found":
+      "Install the required interpreter locally and ensure it is on PATH",
+    "workflowRun.errorKind.script_file_not_found":
+      "Script file or working directory missing",
+    "workflowRun.errorHint.script_file_not_found":
+      "Verify the workspace-relative path exists and stays inside the workspace",
+    "workflowRun.errorKind.script_output_schema_mismatch":
+      "Script output violates schema",
+    "workflowRun.errorHint.script_output_schema_mismatch":
+      "Ensure the returned JSON object matches the declared output field names and types",
+    "workflowRun.errorKind.script_invalid_config":
+      "Script configuration invalid",
+    "workflowRun.errorHint.script_invalid_config":
+      "Fix the script node inputs or configuration and publish a new version",
+    "workflowRun.errorKind.script_stop_unconfirmed":
+      "Script process tree stop unconfirmed",
+    "workflowRun.errorHint.script_stop_unconfirmed":
+      "Ora could not confirm that the script and its child processes exited; automatic retry was halted so overlapping work cannot run",
     "workflowRun.errorAttempt": "Attempt {{count}}",
     "workflowRun.errorNotResumableHint":
       "This kind of failure usually comes from the workflow itself; resuming as-is will likely fail again. Edit the workflow and run it again.",

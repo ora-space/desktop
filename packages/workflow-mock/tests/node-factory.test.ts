@@ -214,6 +214,14 @@ describe("createMockWorkflowNode", () => {
           supportedScopes: ["workflow", "iteration", "loop"],
         },
         {
+          kind: "script",
+          label: "脚本运行",
+          description:
+            "在工作区运行 Python、JavaScript、Bash 或 PowerShell 脚本",
+          configFields: ["script"],
+          supportedScopes: ["workflow", "iteration", "loop"],
+        },
+        {
           kind: "condition",
           label: "条件分支",
           description: "根据规则选择路径",

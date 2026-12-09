@@ -5,14 +5,14 @@ import {
 } from "../src/capabilities";
 
 describe("workflow node scopes", () => {
-  it("allows only Agent, Condition, and Aggregator inside an iteration region", () => {
+  it("allows Agent, Script, Condition, and Aggregator inside an iteration region", () => {
     const capabilities = createMockWorkflowCapabilities("en-US");
 
     expect(
       capabilities.nodeTypes
         .filter((nodeType) => supportsWorkflowNodeScope(nodeType, "iteration"))
         .map((nodeType) => nodeType.kind),
-    ).toEqual(["agent", "condition", "aggregator"]);
+    ).toEqual(["agent", "script", "condition", "aggregator"]);
   });
 
   it("keeps exit nodes inside loops while preserving the outer catalog", () => {
@@ -25,6 +25,7 @@ describe("workflow node scopes", () => {
     ).toEqual([
       "start",
       "agent",
+      "script",
       "condition",
       "aggregator",
       "iteration",
@@ -35,6 +36,6 @@ describe("workflow node scopes", () => {
       capabilities.nodeTypes
         .filter((nodeType) => supportsWorkflowNodeScope(nodeType, "loop"))
         .map((nodeType) => nodeType.kind),
-    ).toEqual(["agent", "condition", "output", "loopExit"]);
+    ).toEqual(["agent", "script", "condition", "output", "loopExit"]);
   });
 });

@@ -3761,7 +3761,7 @@ describe("WorkflowEditor", () => {
         (await screen.findAllByRole("menuitem")).map(
           (item) => item.textContent,
         ),
-      ).toEqual(["Agent", "条件分支", "输出", "退出循环"]);
+      ).toEqual(["Agent", "脚本运行", "条件分支", "输出", "退出循环"]);
       await user.click(screen.getByRole("menuitem", { name: label }));
       await waitFor(
         () => {

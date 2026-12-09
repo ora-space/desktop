@@ -705,14 +705,15 @@ function RunActInspectorPanel({
                 mono
               />
             ))}
-          {data.kind === "output" && state.output?.summary !== undefined && (
-            <ReadOnlyField
-              label={t("workflowRun.inspector.output")}
-              value={formatWorkflowNodeOutput(state.output.summary)}
-              mono
-              multiline
-            />
-          )}
+          {(data.kind === "output" || data.kind === "script") &&
+            state.output?.summary !== undefined && (
+              <ReadOnlyField
+                label={t("workflowRun.inspector.output")}
+                value={formatWorkflowNodeOutput(state.output.summary)}
+                mono
+                multiline
+              />
+            )}
           {timingRange !== null && (
             <p className="text-[10px] tabular-nums text-muted-foreground/80">
               {timingRange}

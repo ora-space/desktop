@@ -46,6 +46,7 @@ import {
 } from "./workflow-condition-rules";
 import { WorkflowVariableSelectGroups } from "./workflow-variable-list";
 import { WorkflowStartVariables } from "./workflow-start-variables";
+import { ScriptNodeDetails } from "./script-node-details";
 
 const NODE_DESCRIPTION_MAX_LENGTH = 30;
 interface WorkflowNodeDetailsLayoutProps {
@@ -166,6 +167,19 @@ export function WorkflowNodeDetailsLayout({
           {...{ node, nodeType, onUpdate, onClose, variableCatalog }}
           graphNodes={graphNodes ?? [node]}
           globalVariables={globalVariables ?? []}
+        />
+      );
+    case "script":
+      return (
+        <ScriptNodeDetails
+          node={node}
+          header={
+            <WorkflowNodeDetailsHeader
+              {...{ node, nodeType, onUpdate, onClose }}
+            />
+          }
+          onUpdate={onUpdate}
+          variableCatalog={variableCatalog}
         />
       );
     case "subflow":

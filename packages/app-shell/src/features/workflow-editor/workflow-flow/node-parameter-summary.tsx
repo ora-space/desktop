@@ -113,6 +113,30 @@ function configuredParameters(
   locale: "zh-CN" | "en-US",
 ): NodeParameter[] {
   const parameters: NodeParameter[] = [];
+  if (data.kind === "script" && data.scriptConfig != null) {
+    const config = data.scriptConfig;
+    const sourceLabel =
+      config.source.kind === "workspaceFile"
+        ? config.source.path || "-"
+        : locale === "zh-CN"
+          ? "内联脚本"
+          : "Inline script";
+    parameters.push({
+      label: locale === "zh-CN" ? "运行环境" : "Runtime",
+      values: [`${config.runtime} · ${sourceLabel}`],
+    });
+    if (config.outputs.length > 0) {
+      parameters.push({
+        label: locale === "zh-CN" ? "输出变量" : "Outputs",
+        values: [
+          config.outputs
+            .map((field) => `${field.name}: ${field.valueType}`)
+            .join(", "),
+        ],
+      });
+    }
+    return parameters;
+  }
   if (data.kind === "agent" && data.agentConfig != null) {
     const config = normalizeWorkflowAgentConfig(data.agentConfig);
     const enabledSkills = config.skills

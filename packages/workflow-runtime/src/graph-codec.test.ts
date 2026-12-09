@@ -288,6 +288,7 @@ describe("graph node sanitization", () => {
       "loop",
       "loopExit",
       "iteration",
+      "script",
       "subflow",
       "output",
     ];

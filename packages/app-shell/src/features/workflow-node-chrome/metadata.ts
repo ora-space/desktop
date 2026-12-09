@@ -6,6 +6,7 @@ import {
   IconBinaryTree,
   IconBolt,
   IconBraces,
+  IconCode,
   IconGitMerge,
   IconHierarchy2,
   IconPlayerPlay,
@@ -72,6 +73,11 @@ const WORKFLOW_NODE_METADATA: Record<WorkflowNodeKind, WorkflowNodeMetadata> = {
     kind: "iteration",
     icon: IconStack2,
     tone: "bg-violet-500/12 text-violet-700 dark:text-violet-400",
+  },
+  script: {
+    kind: "script",
+    icon: IconCode,
+    tone: "bg-teal-500/12 text-teal-700 dark:text-teal-400",
   },
   subflow: {
     kind: "subflow",

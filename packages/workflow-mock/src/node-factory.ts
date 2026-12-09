@@ -67,6 +67,7 @@ function createMockNodeExecutionData(
   | "maxAttempts"
   | "exitCondition"
   | "iterationConfig"
+  | "scriptConfig"
 > {
   const capabilities = createMockWorkflowCapabilities(locale);
   switch (kind) {
@@ -94,6 +95,20 @@ function createMockNodeExecutionData(
         agentConfig: structuredClone(
           agentConfig ?? capabilities.defaultAgentConfig,
         ),
+      };
+    case "script":
+      return {
+        scriptConfig: {
+          runtime: "python",
+          source: {
+            kind: "inline",
+            code: 'def main(inputs):\n    return {"result": str(inputs)}\n',
+          },
+          inputs: [],
+          outputs: [{ name: "result", valueType: "string" }],
+          timeoutMs: 60_000,
+          retry: { enabled: false, maxRetries: 2, initialDelaySeconds: 5 },
+        },
       };
     case "condition":
       return {

@@ -46,6 +46,10 @@ export function workflowHandlers(state: WorkflowMemoryState) {
     createWorkflow: async (req) => {
       const now = nextTimestamp();
       const id = nextId("wf", state.workflows.length);
+      const sourceRecord =
+        req.sourceWorkflowId != null
+          ? requireWorkflowRecord(state, req.sourceWorkflowId)
+          : null;
       const workflow: Workflow = {
         id,
         namespace: "local",
@@ -58,7 +62,7 @@ export function workflowHandlers(state: WorkflowMemoryState) {
         id: nextId("snap", 0),
         workflowId: id,
         version: "draft",
-        graph: req.graph ?? "{}",
+        graph: req.graph ?? sourceRecord?.draft.graph ?? "{}",
         createdAt: now,
         updatedAt: now,
       };

@@ -216,7 +216,11 @@ export function useCopyWorkflow() {
         input.copyName,
         library.workflows.map((workflow) => workflow.name),
       );
-      return client.workflow.create({ name, graph: source.draft.graph });
+      return client.workflow.create({
+        name,
+        graph: null,
+        sourceWorkflowId: input.workflowId,
+      });
     },
     onSuccess: (result) => {
       queryClient.setQueryData<WorkflowSummary[]>(

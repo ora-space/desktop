@@ -119,11 +119,12 @@ describe("WorkflowNodeCatalog", () => {
       </AppI18nProvider>,
     );
 
-    expect(capabilities.nodeTypes).toHaveLength(8);
+    expect(capabilities.nodeTypes).toHaveLength(9);
     expect(screen.queryByRole("button", { name: "Exit loop" })).toBeNull();
     expect(within(screen.getByRole("toolbar")).getAllByRole("button")).toEqual([
       screen.getByRole("button", { name: "Start" }),
       screen.getByRole("button", { name: "Agent" }),
+      screen.getByRole("button", { name: "Script" }),
       screen.getByRole("button", { name: "Condition" }),
       screen.getByRole("button", { name: "Variable Aggregator" }),
       screen.getByRole("button", { name: /Iteration|迭代/ }),
