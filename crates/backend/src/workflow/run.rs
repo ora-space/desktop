@@ -54,6 +54,9 @@ mod rollback;
 mod rollback_content_tests;
 #[cfg(test)]
 mod rollback_tests;
+pub(crate) mod script;
+#[cfg(test)]
+mod script_engine_tests;
 mod snapshot_switch;
 #[cfg(test)]
 mod snapshot_switch_tests;

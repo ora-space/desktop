@@ -402,6 +402,12 @@ function remapNodeReferences(
   if (typeof agent?.prompt === "string") {
     agent.prompt = remapTemplate(agent.prompt);
   }
+  const script = data.scriptConfig;
+  if (script?.inputs != null) {
+    for (const input of script.inputs) {
+      input.variableSelector = remapSelector(input.variableSelector);
+    }
+  }
   for (const key of ["cases", "conditionCases"] as const) {
     const cases = data[key];
     if (cases != null) {

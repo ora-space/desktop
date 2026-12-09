@@ -410,6 +410,7 @@ fn execution_context_with(graph_json: &str) -> ExecutionContext {
             AuditFields::new(1, 1, false),
         ),
         graph_json: graph_json.to_string(),
+        workflow_origin: ora_domain::WorkflowOrigin::Local,
     }
 }
 

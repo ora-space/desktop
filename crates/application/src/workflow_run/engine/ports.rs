@@ -6,7 +6,7 @@ use crate::RepositoryError;
 use crate::workflow_run::engine::graph::WorkflowGraph;
 use ora_domain::{
     SessionId, WorkflowExecutionScope, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowRun, WorkflowRunId, WorkflowScopeId, WorkflowSnapshotId, Workspace,
+    WorkflowOrigin, WorkflowRun, WorkflowRunId, WorkflowScopeId, WorkflowSnapshotId, Workspace,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -84,6 +84,63 @@ pub struct ExecutionContext {
     pub root_scope_id: WorkflowScopeId,
     pub workspace: Workspace,
     pub graph_json: String,
+    /// Host-owned provenance of the workflow/snapshot being executed.
+    pub workflow_origin: WorkflowOrigin,
+}
+
+/// Application-layer policy gate consulted on the engine's script dispatch path.
+///
+/// Every scheduling path (`start`, `restart`, `resume_from_failure`, debug recompute, retries,
+/// and composite/loop rounds) passes through this port before a script attempt is dispatched.
+pub trait ScriptExecutionGate: Send + Sync {
+    /// Returns `Ok(())` if `node` may execute in `context`, or `Err(reason)` to fail closed.
+    fn check_dispatch(
+        &self,
+        context: &ExecutionContext,
+        node: &crate::workflow_run::engine::graph::WorkflowGraphNode,
+    ) -> Result<(), String>;
+}
+
+/// Default Phase 1 script gate: permits `WorkflowOrigin::Local` and blocks all non-local origins
+/// (`file_import`, `package_import`, `marketplace`, `unknown`) until first-run confirmation exists.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OriginScriptExecutionGate;
+
+/// Builds the user-facing refusal reason when a non-local workflow attempts to run script nodes.
+pub fn script_origin_blocked_message(
+    workflow_id: &ora_domain::WorkflowId,
+    origin: WorkflowOrigin,
+) -> String {
+    if origin == WorkflowOrigin::Unknown {
+        format!(
+            "workflow `{workflow_id}` (origin `unknown`, created before upgrade or with unknown \
+             provenance) contains script node(s) and is blocked until first-run script \
+             confirmation is supported; create a new local workflow to use script nodes"
+        )
+    } else {
+        format!(
+            "workflow `{workflow_id}` (origin `{}`) contains script node(s) and is blocked until \
+             first-run script confirmation is supported; create a new local workflow to use script \
+             nodes",
+            origin.as_str(),
+        )
+    }
+}
+
+impl ScriptExecutionGate for OriginScriptExecutionGate {
+    fn check_dispatch(
+        &self,
+        context: &ExecutionContext,
+        _node: &crate::workflow_run::engine::graph::WorkflowGraphNode,
+    ) -> Result<(), String> {
+        if context.workflow_origin.is_local() {
+            return Ok(());
+        }
+        Err(script_origin_blocked_message(
+            &context.run.workflow_id,
+            context.workflow_origin,
+        ))
+    }
 }
 
 /// Initial durable facts for one newly-created Loop round.
@@ -620,6 +677,17 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         output: Option<String>,
         now: i64,
     ) -> Result<(), RepositoryError>;
+
+    /// Fails an active run atomically with an explicit structured run-level failure, fails any
+    /// non-terminal node rows with its `error_detail`, and settles active execution scopes.
+    fn fail_run(
+        &self,
+        _run_id: &WorkflowRunId,
+        _failure: &NodeFailure,
+        _now: i64,
+    ) -> Result<bool, RepositoryError> {
+        Ok(false)
+    }
 
     /// Cancels a running run: the run and its non-terminal node runs become `Cancelled` and
     /// `current_nodes` is cleared.

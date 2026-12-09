@@ -163,14 +163,17 @@ where
                     .and_then(|g| g.loop_body(&loop_node_run.node_id))
                     .map_or(body, |(_, b)| b);
                 let node = body.node(&node.id).unwrap_or(node);
-                runtime.dispatch(
+                if !engine.dispatch_async_node(
+                    runtime,
                     &node_run.id,
                     node,
                     context,
                     body,
                     &scope.id,
                     &state.variable_pool,
-                );
+                )? {
+                    return Ok(LoopScheduleOutcome::Waiting);
+                }
             }
         }
         return Ok(LoopScheduleOutcome::Progressed);

@@ -10,7 +10,7 @@ use ora_domain::{
     SessionId, SessionStatus, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
     WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus, WorkflowSnapshotId,
 };
-use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 mod ai_diagnosis;
 mod bind;
@@ -244,20 +244,14 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
                         None => return Ok(None),
                     }
                 };
-                let graph_json = {
-                    let mut statement = connection.prepare(
-                        "SELECT graph FROM workflow_snapshots WHERE id = ?1 AND is_deleted = 0",
-                    )?;
-                    require_row(
-                        &mut statement.query(params![run.snapshot_id.as_ref()])?,
-                        |row| Ok(row.get::<_, String>(0)?),
-                    )?
-                };
+                let (graph_json, workflow_origin) =
+                    scoped_node::load_snapshot_graph_and_origin(connection, &run.snapshot_id)?;
                 Ok(Some(ExecutionContext {
                     root_scope_id: super::workflow_scope::current_root_scope(connection, &run.id)?,
                     run,
                     workspace,
                     graph_json,
+                    workflow_origin,
                 }))
             })
             .map_err(engine_repository_error_from_database)
@@ -612,6 +606,15 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         finish::finish_run(&self.pool, run_id, output, now)
     }
 
+    fn fail_run(
+        &self,
+        run_id: &WorkflowRunId,
+        failure: &NodeFailure,
+        now: i64,
+    ) -> Result<bool, RepositoryError> {
+        finish::fail_run(&self.pool, run_id, failure, now)
+    }
+
     fn cancel_run(
         &self,
         run_id: &WorkflowRunId,
@@ -824,17 +827,6 @@ fn insert_node_run(
         ],
     )?;
     Ok(())
-}
-
-/// Loads the single row the execution context requires, treating absence as corruption.
-fn require_row<T>(
-    rows: &mut rusqlite::Rows<'_>,
-    map: impl FnOnce(&Row<'_>) -> Result<T, crate::DatabaseError>,
-) -> Result<T, crate::DatabaseError> {
-    match rows.next()?.map(map).transpose()? {
-        Some(value) => Ok(value),
-        None => Err(crate::DatabaseError::IncompleteWorkflowRunContext),
-    }
 }
 
 /// Converts database failures into application-port errors.

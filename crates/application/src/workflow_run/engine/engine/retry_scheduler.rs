@@ -231,14 +231,15 @@ where
             && let Some(RegisteredNodeRuntime::Async(runtime)) =
                 self.runtimes.runtime(node.node_type)
         {
-            runtime.dispatch(
+            let _ = self.dispatch_async_node(
+                runtime,
                 &node_run.id,
                 node,
                 &context,
                 scope_graph,
                 &node_run.scope_id,
                 &pool,
-            );
+            )?;
             return Ok(true);
         }
         Ok(false)

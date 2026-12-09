@@ -48,6 +48,12 @@ export const workflowRunTranslations = {
       "节点「{{nodeTitle}}」需要的 MCP {{mcpId}} 不可用，请安装或修复该 MCP 插件后重试。",
     "errors.workflow_role_not_found": "未找到该工作流角色。",
     "errors.workflow_run_start_failed": "启动工作流运行失败。",
+    "errors.workflow_script_origin_blocked":
+      "外部导入或非本地来源的工作流包含脚本节点，当前出于安全策略禁止运行。请新建本地工作流后再执行。",
+    "errors.workflow_run_cancel_teardown_pending":
+      "上次取消的脚本进程仍在停止中，请等待清理完成后重试。",
+    "errors.workflow_run_cancel_teardown_unconfirmed":
+      "无法确认上次取消的脚本进程树已全部退出，暂时无法重启、续跑或调试。请检查并结束残留脚本进程后重启 Desktop。",
     "errors.workflow_run_not_restartable": "该工作流运行无法重新启动。",
     "errors.workflow_run_not_resumable": "该工作流运行当前无法从失败处继续。",
     "errors.workflow_snapshot_incompatible_with_resume":
@@ -593,6 +599,35 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.condition_evaluation": "条件无法判断",
     "workflowRun.errorHint.condition_evaluation":
       "条件引用的变量缺失或无效，修正后发布新版本",
+    "workflowRun.errorKind.script_non_zero_exit": "脚本退出码非零",
+    "workflowRun.errorHint.script_non_zero_exit":
+      "查看标准错误输出并修正脚本逻辑，或调整节点重试策略",
+    "workflowRun.errorKind.script_timeout": "脚本执行超时",
+    "workflowRun.errorHint.script_timeout":
+      "优化脚本耗时或调大节点超时时间后重试",
+    "workflowRun.errorKind.script_runtime_error": "脚本运行环境异常",
+    "workflowRun.errorHint.script_runtime_error":
+      "本地子进程启动或 I/O 异常，可直接重试",
+    "workflowRun.errorKind.script_interpreter_not_found": "未找到脚本解释器",
+    "workflowRun.errorHint.script_interpreter_not_found":
+      "请在本机安装对应解释器并确保其位于 PATH 中",
+    "workflowRun.errorKind.script_file_not_found": "脚本文件或工作目录不存在",
+    "workflowRun.errorHint.script_file_not_found":
+      "检查工作区相对路径配置，确保文件存在且未越界",
+    "workflowRun.errorKind.script_output_schema_mismatch":
+      "脚本输出不符合 Schema",
+    "workflowRun.errorHint.script_output_schema_mismatch":
+      "检查脚本返回的 JSON 字段名称与类型是否与节点输出声明一致",
+    "workflowRun.errorKind.script_invalid_config": "脚本节点配置无效",
+    "workflowRun.errorHint.script_invalid_config":
+      "检查节点输入映射与脚本配置，修正后发布新版本",
+    "workflowRun.errorKind.script_stop_unconfirmed": "脚本进程树停止未确认",
+    "workflowRun.errorHint.script_stop_unconfirmed":
+      "无法确认脚本及其子进程已完全退出，已阻止自动重试；请检查本机残留进程后再手动处理",
+    "workflowRun.errorKind.script_origin_blocked":
+      "已阻止运行非本地来源的脚本工作流",
+    "workflowRun.errorHint.script_origin_blocked":
+      "当前阶段仅允许本地新建的工作流运行脚本节点；请将脚本节点放到本地新建的工作流中运行",
     "workflowRun.errorAttempt": "第 {{count}} 次尝试",
     "workflowRun.errorNotResumableHint":
       "这类失败通常源于工作流本身，直接续跑很可能再次失败；建议修改工作流后重新运行。",
@@ -686,6 +721,12 @@ export const workflowRunTranslations = {
       "The MCP {{mcpId}} required by node '{{nodeTitle}}' is unavailable. Install or repair the MCP plugin, then retry.",
     "errors.workflow_role_not_found": "Workflow role not found.",
     "errors.workflow_run_start_failed": "Failed to start the workflow run.",
+    "errors.workflow_script_origin_blocked":
+      "This workflow contains script nodes from an imported or non-local source and cannot be run for security reasons. Create a local workflow to run scripts.",
+    "errors.workflow_run_cancel_teardown_pending":
+      "Cancelled script attempts are still stopping. Wait for teardown to finish and try again.",
+    "errors.workflow_run_cancel_teardown_unconfirmed":
+      "Could not confirm that cancelled script processes exited, so restart, resume, and debug are blocked. Check for and end any leftover script processes, then restart Desktop.",
     "errors.workflow_run_not_restartable":
       "The workflow run cannot be restarted.",
     "errors.workflow_run_not_resumable":
@@ -1292,6 +1333,39 @@ export const workflowRunTranslations = {
       "Condition could not be evaluated",
     "workflowRun.errorHint.condition_evaluation":
       "A variable used by the condition is missing or invalid; fix it and publish a new version",
+    "workflowRun.errorKind.script_non_zero_exit": "Script exited with error",
+    "workflowRun.errorHint.script_non_zero_exit":
+      "Inspect stderr and fix the script, or adjust node retry settings",
+    "workflowRun.errorKind.script_timeout": "Script execution timed out",
+    "workflowRun.errorHint.script_timeout":
+      "Optimize the script or raise the node timeout before retrying",
+    "workflowRun.errorKind.script_runtime_error": "Script runtime error",
+    "workflowRun.errorHint.script_runtime_error":
+      "Local process spawn or I/O failed transiently; retry the run",
+    "workflowRun.errorKind.script_interpreter_not_found":
+      "Script interpreter not found",
+    "workflowRun.errorHint.script_interpreter_not_found":
+      "Install the required interpreter locally and ensure it is on PATH",
+    "workflowRun.errorKind.script_file_not_found":
+      "Script file or working directory missing",
+    "workflowRun.errorHint.script_file_not_found":
+      "Verify the workspace-relative path exists and stays inside the workspace",
+    "workflowRun.errorKind.script_output_schema_mismatch":
+      "Script output violates schema",
+    "workflowRun.errorHint.script_output_schema_mismatch":
+      "Ensure the returned JSON object matches the declared output field names and types",
+    "workflowRun.errorKind.script_invalid_config":
+      "Script configuration invalid",
+    "workflowRun.errorHint.script_invalid_config":
+      "Fix the script node inputs or configuration and publish a new version",
+    "workflowRun.errorKind.script_stop_unconfirmed":
+      "Script process tree stop unconfirmed",
+    "workflowRun.errorHint.script_stop_unconfirmed":
+      "Ora could not confirm that the script and its child processes exited; automatic retry was halted so overlapping work cannot run",
+    "workflowRun.errorKind.script_origin_blocked":
+      "Script execution blocked for non-local workflow",
+    "workflowRun.errorHint.script_origin_blocked":
+      "Script nodes only run in locally created workflows until first-run confirmation lands; move the script node into a newly created local workflow",
     "workflowRun.errorAttempt": "Attempt {{count}}",
     "workflowRun.errorNotResumableHint":
       "This kind of failure usually comes from the workflow itself; resuming as-is will likely fail again. Edit the workflow and run it again.",

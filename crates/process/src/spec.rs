@@ -37,6 +37,7 @@ pub struct ProcessSpec {
     stdout: ProcessStdio,
     stderr: ProcessStdio,
     kill_on_drop: bool,
+    kill_tree_on_exit: bool,
     reaper_registration: ReaperRegistration,
     #[cfg(unix)]
     inherited_descriptor: Option<InheritedDescriptor>,
@@ -82,6 +83,7 @@ impl ProcessSpec {
             stdout: ProcessStdio::Piped,
             stderr: ProcessStdio::Piped,
             kill_on_drop: true,
+            kill_tree_on_exit: false,
             reaper_registration: ReaperRegistration::Register,
             #[cfg(unix)]
             inherited_descriptor: None,
@@ -169,6 +171,13 @@ impl ProcessSpec {
         self
     }
 
+    /// Terminates any remaining descendants in the process tree whenever the direct child exits,
+    /// so background processes cannot outlive a one-shot script or task attempt.
+    pub fn kill_tree_on_exit(mut self) -> Self {
+        self.kill_tree_on_exit = true;
+        self
+    }
+
     /// Skips process-global reaper registration for a bounded, one-shot child process.
     ///
     /// The process remains locally managed and can still be waited on or killed tree-wide. Use
@@ -231,6 +240,11 @@ impl ProcessSpec {
     /// Returns whether the child process should be killed when the handle is dropped.
     pub fn should_kill_on_drop(&self) -> bool {
         self.kill_on_drop
+    }
+
+    /// Returns whether normal direct-child exit should also terminate remaining descendants.
+    pub fn should_kill_tree_on_exit(&self) -> bool {
+        self.kill_tree_on_exit
     }
 
     /// Returns the typed reaper policy used by the production lifecycle implementation.

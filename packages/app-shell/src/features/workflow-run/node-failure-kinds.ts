@@ -17,6 +17,15 @@ export const NODE_FAILURE_KINDS = [
   "interrupted_by_restart",
   "multiple_outputs",
   "condition_evaluation",
+  "script_non_zero_exit",
+  "script_timeout",
+  "script_runtime_error",
+  "script_interpreter_not_found",
+  "script_file_not_found",
+  "script_output_schema_mismatch",
+  "script_invalid_config",
+  "script_stop_unconfirmed",
+  "script_origin_blocked",
 ] as const;
 
 /**

@@ -257,6 +257,7 @@ impl WorkflowHarness {
             .create(CreateWorkflowRequest {
                 name: format!("Scenario {}", self.workflow_seq),
                 graph: Some(graph.to_string()),
+                source_workflow_id: None,
             })?
             .workflow;
         self.backend.workflows().publish(PublishWorkflowRequest {

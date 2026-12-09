@@ -113,6 +113,67 @@ pub(super) fn ensure_dependencies_available(
             dependencies.resolve_graph(&graph)?;
         }
     }
+    if graph_contains_script_node(&graph) && !context.workflow_origin.is_local() {
+        return Err(ApplicationError::WorkflowScriptOriginBlocked {
+            message: ora_application::script_origin_blocked_message(
+                &context.run.workflow_id,
+                context.workflow_origin,
+            ),
+        }
+        .into());
+    }
+    if let ora_domain::WorkspaceLocation::LocalFilesystem {
+        path: workspace_path,
+    } = &context.workspace.location
+    {
+        validate_script_prerequisites(&graph, Path::new(workspace_path))?;
+    }
+    Ok(())
+}
+
+/// Returns whether `graph` (including any nested Loop body) contains at least one `script` node.
+fn graph_contains_script_node(graph: &WorkflowGraph) -> bool {
+    graph.nodes().any(|node| {
+        node.node_type == NodeType::Script
+            || graph
+                .loop_body(&node.id)
+                .is_some_and(|(_, body)| graph_contains_script_node(body))
+    })
+}
+
+/// Verifies that every Script node in `graph` has an executable host interpreter.
+///
+/// Missing `workspaceFile` targets are logged as a non-blocking hint during preflight because an
+/// upstream node may generate the script file before dispatch; dispatch performs the authoritative
+/// file existence and workspace-boundary check.
+fn validate_script_prerequisites(
+    graph: &WorkflowGraph,
+    workspace_root: &Path,
+) -> Result<(), BackendError> {
+    for node in graph.nodes() {
+        if node.node_type == NodeType::Script
+            && let Some(config) = node.script_config.as_ref()
+        {
+            super::script::probe_interpreter(config.runtime).map_err(|err| {
+                ApplicationError::WorkflowRunStartFailed {
+                    message: format!("script node `{}` precheck failed: {err}", node.id),
+                }
+            })?;
+            if let ora_application::ScriptSource::WorkspaceFile { path, .. } = &config.source
+                && let Err(err) = super::script::resolve_workspace_file(workspace_root, path)
+            {
+                ora_logging::ora_warn!(
+                    node_id = %node.id,
+                    path = %path,
+                    error = %err,
+                    "script node workspaceFile does not exist yet at preflight; will re-verify at dispatch"
+                );
+            }
+        }
+        if let Some((_, body)) = graph.loop_body(&node.id) {
+            validate_script_prerequisites(body, workspace_root)?;
+        }
+    }
     Ok(())
 }
 

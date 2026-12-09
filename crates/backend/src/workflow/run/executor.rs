@@ -79,6 +79,10 @@ pub struct WorkflowRunNodeExecutor {
     transitions: Arc<WorkflowRunTransitions>,
     /// Per-attempt tokens and accepted completion signals shared with the MCP server.
     agent_signals: Arc<AgentSignalStore>,
+    /// Active script attempts shared with run cancel, loop-exit drain, and debug quiescence.
+    script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    /// Execution backend for Script nodes; defaults to `LocalProcessBackend`, injectable in tests.
+    script_backend: Arc<dyn super::script::ScriptExecutionBackend>,
     loop_exit_tasks: Arc<loop_exit::LoopExitTasks>,
     /// One-shot E2E control for abandoning a node's real owning prompt stream.
     #[cfg(feature = "test-support")]
@@ -100,6 +104,7 @@ impl WorkflowRunNodeExecutor {
         baselines_root: PathBuf,
         transitions: Arc<WorkflowRunTransitions>,
         agent_signals: Arc<AgentSignalStore>,
+        script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     ) -> Self {
         Self {
             agent_runtime,
@@ -112,6 +117,8 @@ impl WorkflowRunNodeExecutor {
             baselines_root,
             transitions,
             agent_signals,
+            script_attempts,
+            script_backend: Arc::new(super::script::LocalProcessBackend),
             loop_exit_tasks: Arc::default(),
             #[cfg(feature = "test-support")]
             owner_stream_drop: Arc::default(),
@@ -158,6 +165,31 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         let scope_id = scope_id.clone();
         let variable_pool = variable_pool.clone();
         let driver = self.loop_exit_tasks.register(node_run_id.clone());
+        if node.node_type == ora_application::NodeType::Script {
+            let attempt_guard = self.script_attempts.register(node_run_id.clone());
+            #[cfg(test)]
+            let script_backend = self
+                .script_attempts
+                .backend_override()
+                .unwrap_or_else(|| self.script_backend.clone());
+            #[cfg(not(test))]
+            let script_backend = self.script_backend.clone();
+            tokio::spawn(async move {
+                let _driver = driver;
+                super::script::drive_script_node(
+                    &agent_runtime,
+                    &callback,
+                    &node_run_id,
+                    &node,
+                    &context,
+                    &variable_pool,
+                    script_backend.as_ref(),
+                    attempt_guard,
+                )
+                .await;
+            });
+            return;
+        }
         tokio::spawn(async move {
             let _driver = driver;
             match drive_agent_node(

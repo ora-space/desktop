@@ -62,6 +62,7 @@ impl Published {
             .create(CreateWorkflowRequest {
                 name: "Retry".to_string(),
                 graph: Some(graph),
+                source_workflow_id: None,
             })?
             .workflow;
         backend.workflows().publish(PublishWorkflowRequest {

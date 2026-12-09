@@ -621,6 +621,68 @@ describe("materializeCopy", () => {
     expect(created.nodes.map((item) => item.data.kind)).toEqual(["agent"]);
     expect(created.edges).toEqual([]);
   });
+
+  it("remaps scriptConfig.inputs within a duplicated group and clears foreign selectors on cross-workflow paste", () => {
+    const scriptNode = node("script-1", "script", {
+      selected: true,
+      data: {
+        kind: "script",
+        scriptConfig: {
+          runtime: "javascript",
+          source: { kind: "inline", code: "function main() { return {}; }" },
+          inputs: [
+            { name: "fromCopied", variableSelector: ["agent-1", "output"] },
+            { name: "fromStart", variableSelector: ["start", "brief"] },
+            {
+              name: "fromOutside",
+              variableSelector: ["agent-outside", "text"],
+            },
+          ],
+          outputs: [],
+          timeoutMs: 15000,
+          retry: { enabled: false, maxRetries: 0, initialDelaySeconds: 1 },
+        },
+      },
+    });
+    const copy = captureSelection(
+      [
+        node("start", "start"),
+        node("agent-outside", "agent"),
+        node("agent-1", "agent", { selected: true }),
+        scriptNode,
+      ],
+      [{ id: "e1", source: "agent-1", target: "script-1" }],
+    );
+
+    const sameWorkflow = materializeCopy(
+      copy,
+      ["start", "agent-outside", "agent-1", "script-1"],
+      { x: 20, y: 20 },
+      false,
+    );
+    const sameScript = sameWorkflow.nodes.find((n) => n.data.kind === "script");
+    expect(sameScript?.data.scriptConfig?.inputs).toEqual([
+      { name: "fromCopied", variableSelector: ["agent-2", "output"] },
+      { name: "fromStart", variableSelector: ["start", "brief"] },
+      { name: "fromOutside", variableSelector: ["agent-outside", "text"] },
+    ]);
+
+    const crossWorkflow = materializeCopy(
+      copy,
+      ["target-start"],
+      { x: 20, y: 20 },
+      false,
+      { targetStartId: "target-start" },
+    );
+    const crossScript = crossWorkflow.nodes.find(
+      (n) => n.data.kind === "script",
+    );
+    expect(crossScript?.data.scriptConfig?.inputs).toEqual([
+      { name: "fromCopied", variableSelector: ["agent-2", "output"] },
+      { name: "fromStart", variableSelector: ["target-start", "brief"] },
+      { name: "fromOutside", variableSelector: [] },
+    ]);
+  });
 });
 
 describe("isTextEntryTarget", () => {

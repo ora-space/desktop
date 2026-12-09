@@ -5,6 +5,7 @@ import type { WorkflowNodeKind } from "@ora/workflow-mock";
 export const WORKFLOW_CANVAS_NODE_KINDS = new Set<WorkflowNodeKind>([
   "start",
   "agent",
+  "script",
   "condition",
   "aggregator",
   "loop",

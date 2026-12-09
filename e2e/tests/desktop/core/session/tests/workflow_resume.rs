@@ -104,6 +104,7 @@ fn resume_from_failure_retries_the_structured_node_after_injected_context() -> T
             .create(CreateWorkflowRequest {
                 name: "Resume linear".to_string(),
                 graph: Some(structured_second_node_graph()),
+                source_workflow_id: None,
             })?
             .workflow;
         backend.workflows().publish(PublishWorkflowRequest {
@@ -245,6 +246,7 @@ fn resume_from_failure_restarts_a_loop_round_with_injected_context() -> TestResu
             .create(CreateWorkflowRequest {
                 name: "Resume loop".to_string(),
                 graph: Some(loop_with_structured_writer_graph()),
+                source_workflow_id: None,
             })?
             .workflow;
         backend.workflows().publish(PublishWorkflowRequest {

@@ -143,12 +143,15 @@ fn decide_sweep(
 ) -> Result<SweepDecision, RepositoryError> {
     let node_runs = repository.list_node_runs(run_id)?;
     let exiting_loops = pending_loop_exits(repository, &node_runs)?;
+    let retry_waiting_loops = loops_only_waiting_for_script_retries(repository, &node_runs)?;
     let running: Vec<&WorkflowNodeRun> = node_runs
         .iter()
         .filter(|node_run| {
             node_run.status == WorkflowNodeStatus::Running
                 && !exiting_loops.contains(&node_run.id)
+                && !retry_waiting_loops.contains(&node_run.id)
                 && !protected.contains(&node_run.id)
+                && !is_scheduled_script_retry_wait(node_run)
         })
         .collect();
     // No `Running` row means the run was parked awaiting input (or already terminal): the
@@ -212,6 +215,50 @@ pub(super) fn pending_loop_exits(
         }
     }
     Ok(ids)
+}
+
+/// Loops whose active round has no in-flight work other than scheduled script retry waits must
+/// survive Desktop restart so reconcile re-arms their backoff timers (ADR D5.3).
+pub(super) fn loops_only_waiting_for_script_retries(
+    repository: &SqliteWorkflowRunEngineRepository,
+    nodes: &[WorkflowNodeRun],
+) -> Result<std::collections::HashSet<WorkflowNodeRunId>, RepositoryError> {
+    let mut ids = std::collections::HashSet::new();
+    for node in nodes
+        .iter()
+        .filter(|node| node.node_type == "loop" && node.status == WorkflowNodeStatus::Running)
+    {
+        let Some(scope) = repository.find_active_loop_round(&node.id)? else {
+            continue;
+        };
+        let scope_nodes = repository.list_node_runs_in_scope(&scope.id)?;
+        let running_children: Vec<_> = scope_nodes
+            .iter()
+            .filter(|child| child.status == WorkflowNodeStatus::Running)
+            .collect();
+        if !running_children.is_empty()
+            && running_children
+                .iter()
+                .all(|child| is_scheduled_script_retry_wait(child))
+        {
+            ids.insert(node.id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// Whether a `Running` row is a script retry already scheduled before restart (previous attempt
+/// ended; backoff timer is waiting to dispatch). Unlike an in-flight script process, a scheduled
+/// script retry survives Desktop restart and is re-armed/woken during reconcile.
+pub(super) fn is_scheduled_script_retry_wait(node_run: &WorkflowNodeRun) -> bool {
+    node_run.node_type == "script"
+        && node_run.status == WorkflowNodeStatus::Running
+        && node_run.started_at.is_none()
+        && node_run
+            .payload
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .is_some_and(|v| v[ora_application::RETRY_WAIT_KEY].is_object())
 }
 
 /// Whether one row belongs to a composite runtime (the row's node resolves to a composite kind).

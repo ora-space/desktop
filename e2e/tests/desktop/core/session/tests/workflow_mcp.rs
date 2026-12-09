@@ -153,7 +153,11 @@ fn workflow_mcp_allowlists_survive_restore_rebuild_and_refresh() -> TestResult {
             let output = std::process::Command::new("git").args(args).current_dir(setup.root().join("workspace")).output()?;
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         }
-        let workflow = backend.workflows().create(CreateWorkflowRequest { name: "MCP workflow".into(), graph: Some(graph()) })?;
+        let workflow = backend.workflows().create(CreateWorkflowRequest {
+            name: "MCP workflow".into(),
+            graph: Some(graph()),
+            source_workflow_id: None,
+        })?;
         backend.workflows().publish(PublishWorkflowRequest { workflow_id: workflow.workflow.id.clone(), version: Some("v1".into()) })?;
         let run = backend.workflow_runs().create(CreateWorkflowRunRequest {
             workspace_id: workspace_id.clone(), workflow_id: workflow.workflow.id.clone(), locale: WorkflowRunLocale::EnUs,
@@ -404,6 +408,7 @@ fn publish_graph(backend: &Backend, name: &str, graph: &Value) -> Result<String,
     let workflow = backend.workflows().create(CreateWorkflowRequest {
         name: name.into(),
         graph: Some(graph.to_string()),
+        source_workflow_id: None,
     })?;
     backend.workflows().publish(PublishWorkflowRequest {
         workflow_id: workflow.workflow.id.clone(),

@@ -25,6 +25,8 @@ pub enum NodeType {
     /// The foreach composite runtime: drives its region once per array element
     /// (ADR "iteration composite runtime" D1).
     Iteration,
+    /// Runs a user-defined local script (Python, JavaScript, Bash, or PowerShell) asynchronously.
+    Script,
 }
 
 /// Returned when a wire node-type string has no registered variant.
@@ -46,6 +48,7 @@ impl NodeType {
             Self::Loop => "loop",
             Self::LoopExit => "loopExit",
             Self::Iteration => "iteration",
+            Self::Script => "script",
         }
     }
 
@@ -64,6 +67,7 @@ impl NodeType {
                 | Self::Loop
                 | Self::LoopExit
                 | Self::Iteration
+                | Self::Script
         )
     }
 
@@ -92,6 +96,7 @@ impl FromStr for NodeType {
             "loop" => Ok(Self::Loop),
             "loopExit" => Ok(Self::LoopExit),
             "iteration" => Ok(Self::Iteration),
+            "script" => Ok(Self::Script),
             _ => Err(UnknownNodeType(value.to_string())),
         }
     }

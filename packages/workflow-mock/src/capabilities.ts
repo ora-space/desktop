@@ -28,7 +28,8 @@ export type WorkflowConfigField =
   | "maxIterations"
   | "maxIterationsBehavior"
   | "loopInitialValue"
-  | "iteration";
+  | "iteration"
+  | "script";
 
 export interface WorkflowAgentModel {
   agentCli: string;
@@ -145,6 +146,7 @@ export function createMockWorkflowCapabilities(
   const nodeTypes: WorkflowNodeType[] = [
     createMockWorkflowNodeType("start", locale),
     createMockWorkflowNodeType("agent", locale),
+    createMockWorkflowNodeType("script", locale),
     createMockWorkflowNodeType("condition", locale),
     createMockWorkflowNodeType("aggregator", locale),
     createMockWorkflowNodeType("iteration", locale),
@@ -280,6 +282,17 @@ export function createMockWorkflowNodeType(
             ? "交给模型自主执行"
             : "Delegate autonomous work to a model",
         configFields: ["agent"],
+        supportedScopes: ["workflow", "iteration", "loop"],
+      };
+    case "script":
+      return {
+        kind,
+        label: locale === "zh-CN" ? "脚本运行" : "Script",
+        description:
+          locale === "zh-CN"
+            ? "在工作区运行 Python、JavaScript、Bash 或 PowerShell 脚本"
+            : "Run Python, JavaScript, Bash, or PowerShell scripts in the workspace",
+        configFields: ["script"],
         supportedScopes: ["workflow", "iteration", "loop"],
       };
     case "condition":

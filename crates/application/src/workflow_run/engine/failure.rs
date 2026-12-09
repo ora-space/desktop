@@ -29,6 +29,15 @@ pub enum NodeFailureKind {
     MultipleOutputs,
     ConditionEvaluation,
     AggregatorNoMatch,
+    ScriptNonZeroExit,
+    ScriptTimeout,
+    ScriptRuntimeError,
+    ScriptInterpreterNotFound,
+    ScriptFileNotFound,
+    ScriptOutputSchemaMismatch,
+    ScriptInvalidConfig,
+    ScriptStopUnconfirmed,
+    ScriptOriginBlocked,
 }
 
 impl NodeFailureKind {
@@ -44,7 +53,10 @@ impl NodeFailureKind {
             | Self::SessionBindingRejected
             | Self::InterruptedByRestart
             | Self::Repository
-            | Self::BaselinePersist => true,
+            | Self::BaselinePersist
+            | Self::ScriptNonZeroExit
+            | Self::ScriptTimeout
+            | Self::ScriptRuntimeError => true,
             Self::StructuredOutput
             | Self::AgentRefusal
             | Self::PromptTemplate
@@ -54,7 +66,13 @@ impl NodeFailureKind {
             | Self::UnknownStopReason
             | Self::MultipleOutputs
             | Self::ConditionEvaluation
-            | Self::AggregatorNoMatch => false,
+            | Self::AggregatorNoMatch
+            | Self::ScriptInterpreterNotFound
+            | Self::ScriptFileNotFound
+            | Self::ScriptOutputSchemaMismatch
+            | Self::ScriptInvalidConfig
+            | Self::ScriptStopUnconfirmed
+            | Self::ScriptOriginBlocked => false,
         }
     }
 
@@ -80,7 +98,16 @@ impl NodeFailureKind {
             | Self::Session
             | Self::InterruptedByRestart
             | Self::ConditionEvaluation
-            | Self::AggregatorNoMatch => false,
+            | Self::AggregatorNoMatch
+            | Self::ScriptNonZeroExit
+            | Self::ScriptTimeout
+            | Self::ScriptRuntimeError
+            | Self::ScriptInterpreterNotFound
+            | Self::ScriptFileNotFound
+            | Self::ScriptOutputSchemaMismatch
+            | Self::ScriptInvalidConfig
+            | Self::ScriptStopUnconfirmed
+            | Self::ScriptOriginBlocked => false,
         }
     }
 
@@ -96,7 +123,10 @@ impl NodeFailureKind {
             | Self::SessionBindingRejected
             | Self::StructuredOutput
             | Self::AgentRefusal
-            | Self::UnknownStopReason => true,
+            | Self::UnknownStopReason
+            | Self::ScriptNonZeroExit
+            | Self::ScriptTimeout
+            | Self::ScriptRuntimeError => true,
             Self::PromptTemplate
             | Self::MissingAgentRef
             | Self::InvalidRunPayload
@@ -108,7 +138,13 @@ impl NodeFailureKind {
             | Self::MissingAgentConfig
             | Self::Repository
             | Self::BaselinePersist
-            | Self::InterruptedByRestart => false,
+            | Self::InterruptedByRestart
+            | Self::ScriptInterpreterNotFound
+            | Self::ScriptFileNotFound
+            | Self::ScriptOutputSchemaMismatch
+            | Self::ScriptInvalidConfig
+            | Self::ScriptStopUnconfirmed
+            | Self::ScriptOriginBlocked => false,
         }
     }
 
@@ -133,6 +169,15 @@ impl NodeFailureKind {
             Self::MultipleOutputs => "multiple_outputs",
             Self::ConditionEvaluation => "condition_evaluation",
             Self::AggregatorNoMatch => "aggregator_no_match",
+            Self::ScriptNonZeroExit => "script_non_zero_exit",
+            Self::ScriptTimeout => "script_timeout",
+            Self::ScriptRuntimeError => "script_runtime_error",
+            Self::ScriptInterpreterNotFound => "script_interpreter_not_found",
+            Self::ScriptFileNotFound => "script_file_not_found",
+            Self::ScriptOutputSchemaMismatch => "script_output_schema_mismatch",
+            Self::ScriptInvalidConfig => "script_invalid_config",
+            Self::ScriptStopUnconfirmed => "script_stop_unconfirmed",
+            Self::ScriptOriginBlocked => "script_origin_blocked",
         }
     }
 }
@@ -198,7 +243,8 @@ impl NodeFailure {
             | NodeType::Tool
             | NodeType::Iteration
             | NodeType::Loop
-            | NodeType::LoopExit => NodeFailureKind::InvalidRunPayload,
+            | NodeType::LoopExit
+            | NodeType::Script => NodeFailureKind::InvalidRunPayload,
         };
         let mut failure = Self::new(kind, message);
         if kind == NodeFailureKind::ConditionEvaluation {
@@ -321,6 +367,19 @@ mod tests {
             NodeFailureKind::AggregatorNoMatch.inject_into_prompt(),
             false
         );
+        for script_kind in [
+            NodeFailureKind::ScriptNonZeroExit,
+            NodeFailureKind::ScriptTimeout,
+            NodeFailureKind::ScriptRuntimeError,
+            NodeFailureKind::ScriptInterpreterNotFound,
+            NodeFailureKind::ScriptFileNotFound,
+            NodeFailureKind::ScriptOutputSchemaMismatch,
+            NodeFailureKind::ScriptInvalidConfig,
+            NodeFailureKind::ScriptStopUnconfirmed,
+            NodeFailureKind::ScriptOriginBlocked,
+        ] {
+            assert_eq!(script_kind.inject_into_prompt(), false);
+        }
     }
 
     /// Exactly the six session-class and agent-answer kinds retry automatically; the other
@@ -380,6 +439,15 @@ mod tests {
             NodeFailureKind::MultipleOutputs,
             NodeFailureKind::ConditionEvaluation,
             NodeFailureKind::AggregatorNoMatch,
+            NodeFailureKind::ScriptNonZeroExit,
+            NodeFailureKind::ScriptTimeout,
+            NodeFailureKind::ScriptRuntimeError,
+            NodeFailureKind::ScriptInterpreterNotFound,
+            NodeFailureKind::ScriptFileNotFound,
+            NodeFailureKind::ScriptOutputSchemaMismatch,
+            NodeFailureKind::ScriptInvalidConfig,
+            NodeFailureKind::ScriptStopUnconfirmed,
+            NodeFailureKind::ScriptOriginBlocked,
         ] {
             let name = kind.as_str();
             assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{name}\""));

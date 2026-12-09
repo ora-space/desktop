@@ -256,6 +256,21 @@ pub(super) fn update_run_execution_state(
                 )?;
             }
         }
+        "script" => {
+            if let Some(serde_json::Value::Object(entries)) = structured_output {
+                for (key, value) in entries {
+                    let selector = format!("{node_id}.{key}");
+                    if payload.variable_pool.catalog.contains_key(&selector) {
+                        changed |= write_pool_variable(
+                            &mut payload.variable_pool,
+                            &selector,
+                            node_id,
+                            value.clone(),
+                        )?;
+                    }
+                }
+            }
+        }
         "aggregator" => {
             if let Some(output) = output {
                 // The runtime serializes the selected pool value as JSON into the output

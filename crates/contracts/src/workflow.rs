@@ -60,6 +60,10 @@ pub struct WorkflowVersion {
 pub struct CreateWorkflowRequest {
     pub name: String,
     pub graph: Option<String>,
+    /// When copying an existing workflow, identifies the source whose draft and provenance are inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_workflow_id: Option<String>,
 }
 
 /// Returns the created workflow and its initial draft snapshot.

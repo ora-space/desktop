@@ -189,6 +189,7 @@ impl Harness {
                         AuditFields::new(1, 1, false),
                     ),
                     graph_json: graph_json.to_string(),
+                    workflow_origin: ora_domain::WorkflowOrigin::Local,
                 },
                 node_runs: Vec::new(),
                 started_ready: Vec::new(),

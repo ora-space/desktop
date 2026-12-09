@@ -8,10 +8,13 @@
 mod control;
 mod iteration;
 
+use crate::workflow_run::engine::failure::{NodeFailure, NodeFailureKind};
 use crate::workflow_run::engine::graph::{WorkflowGraph, WorkflowGraphNode};
 use crate::workflow_run::engine::iteration::RoundOutcome;
 use crate::workflow_run::engine::node_type::NodeType;
-use crate::workflow_run::engine::ports::ExecutionContext;
+use crate::workflow_run::engine::ports::{
+    ExecutionContext, OriginScriptExecutionGate, ScriptExecutionGate,
+};
 use crate::workflow_run::engine::retry::AgentRetryPolicy;
 use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
 use control::{AggregatorRuntime, ConditionRuntime, LoopExitRuntime, OutputRuntime, StartRuntime};
@@ -80,6 +83,18 @@ pub trait SwiftNodeRuntime: NodeRuntime {
 /// [`WorkflowRunCallback`](crate::workflow_run::engine::WorkflowRunCallback), which re-enters
 /// the engine under the same per-run serial gate as every other state transition.
 pub trait AsyncNodeRuntime: NodeRuntime {
+    /// Policy gate consulted before dispatching a node-run to its background executor.
+    ///
+    /// Returning `Err(failure)` fails the node-run closed in the engine without invoking the
+    /// executor.
+    fn check_dispatch(
+        &self,
+        _node: &WorkflowGraphNode,
+        _context: &ExecutionContext,
+    ) -> Result<(), Box<NodeFailure>> {
+        Ok(())
+    }
+
     /// Starts background driving of one node-run the wave just started.
     fn dispatch(
         &self,
@@ -313,9 +328,20 @@ where
         NodeType::Output,
         RegisteredNodeRuntime::Swift(Arc::new(OutputRuntime)),
     );
+    let shared_executor: Arc<dyn super::engine::NodeExecutor> = Arc::new(agent_executor);
     runtimes.register(
         NodeType::Agent,
-        RegisteredNodeRuntime::Async(Arc::new(AgentNodeRuntime::new(agent_executor))),
+        RegisteredNodeRuntime::Async(Arc::new(AgentNodeRuntime::new(
+            crate::workflow_run::engine::node_executor::SharedNodeExecutor(shared_executor.clone()),
+        ))),
+    );
+    let script_gate: Arc<dyn ScriptExecutionGate> = Arc::new(OriginScriptExecutionGate);
+    runtimes.register(
+        NodeType::Script,
+        RegisteredNodeRuntime::Async(Arc::new(ScriptNodeRuntime::new(
+            crate::workflow_run::engine::node_executor::SharedNodeExecutor(shared_executor),
+            script_gate,
+        ))),
     );
     runtimes.register(
         NodeType::Iteration,
@@ -388,6 +414,79 @@ where
     }
 }
 
+/// The Script node runtime: dispatches each started script node-run to the shared node executor.
+struct ScriptNodeRuntime<E> {
+    executor: E,
+    gate: Arc<dyn ScriptExecutionGate>,
+}
+
+impl<E> ScriptNodeRuntime<E> {
+    /// Wraps one executor and execution gate as the Script runtime.
+    fn new(executor: E, gate: Arc<dyn ScriptExecutionGate>) -> Self {
+        Self { executor, gate }
+    }
+}
+
+impl<E> NodeRuntime for ScriptNodeRuntime<E>
+where
+    E: super::engine::NodeExecutor,
+{
+    /// Records the script runtime and source label as the node-run's scalar input summary.
+    fn start_input(&self, node: &WorkflowGraphNode, _context: &ExecutionContext) -> Option<String> {
+        node.script_config
+            .as_ref()
+            .map(|config| match &config.source {
+                super::script::ScriptSource::Inline { code } => {
+                    format!("{}:inline({} bytes)", config.runtime.as_str(), code.len())
+                }
+                super::script::ScriptSource::WorkspaceFile { path, .. } => {
+                    format!("{}:file({path})", config.runtime.as_str())
+                }
+            })
+    }
+
+    /// A completed Script node contributes run output at the same fallback rank as Agent.
+    fn run_output_rank(&self) -> Option<u32> {
+        Some(1)
+    }
+}
+
+impl<E> AsyncNodeRuntime for ScriptNodeRuntime<E>
+where
+    E: super::engine::NodeExecutor,
+{
+    fn check_dispatch(
+        &self,
+        node: &WorkflowGraphNode,
+        context: &ExecutionContext,
+    ) -> Result<(), Box<NodeFailure>> {
+        self.gate.check_dispatch(context, node).map_err(|message| {
+            Box::new(NodeFailure::new(
+                NodeFailureKind::ScriptOriginBlocked,
+                message,
+            ))
+        })
+    }
+
+    fn dispatch(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+        node: &WorkflowGraphNode,
+        context: &ExecutionContext,
+        graph: &WorkflowGraph,
+        scope_id: &ora_domain::WorkflowScopeId,
+        pool: &WorkflowVariablePool,
+    ) {
+        self.executor
+            .dispatch(node_run_id, node, graph, context, scope_id, pool);
+    }
+
+    /// Script nodes declare their own automatic retry policy (`scriptConfig.retry`).
+    fn retry_policy(&self, node: &WorkflowGraphNode) -> Option<AgentRetryPolicy> {
+        node.script_config.as_ref().map(|config| config.retry)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +546,7 @@ mod tests {
                 AuditFields::new(1, 1, false),
             ),
             graph_json: String::new(),
+            workflow_origin: ora_domain::WorkflowOrigin::Local,
         }
     }
 

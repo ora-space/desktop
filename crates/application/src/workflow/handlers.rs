@@ -11,7 +11,8 @@ use ora_contracts::{
     UpdateWorkflowRequest, UpdateWorkflowResponse,
 };
 use ora_domain::{
-    AuditFields, Namespace, Workflow, WorkflowId, WorkflowSnapshot, WorkflowSnapshotId,
+    AuditFields, Namespace, Workflow, WorkflowId, WorkflowOrigin, WorkflowSnapshot,
+    WorkflowSnapshotId,
 };
 
 use crate::workflow::mapper::{
@@ -58,16 +59,55 @@ where
     ClockSource: Clock,
 {
     /// Creates a workflow and its initial draft, returning both.
+    ///
+    /// Provenance (`origin`) is strictly host-derived:
+    /// - copying an existing workflow (`source_workflow_id`) copies its persisted draft and
+    ///   inherits its `origin`;
+    /// - providing an external `graph` JSON without a source workflow records `FileImport`;
+    /// - creating a blank workflow (`graph: None`) records `Local`.
     pub fn handle(
         &self,
         request: CreateWorkflowRequest,
     ) -> Result<CreateWorkflowResponse, ApplicationError> {
+        let (graph, origin) = if let Some(source_id) = request.source_workflow_id.as_deref() {
+            let source_workflow_id = WorkflowId::new(source_id);
+            let source = self
+                .repository
+                .get_workflow_detail(&source_workflow_id)
+                .map_err(ApplicationError::from_workflow_repository_error)?
+                .ok_or_else(|| ApplicationError::WorkflowNotFound {
+                    workflow_id: source_workflow_id.to_string(),
+                })?;
+            (source.draft.graph, source.workflow.origin)
+        } else if let Some(graph) = request.graph {
+            (graph, WorkflowOrigin::FileImport)
+        } else {
+            (DEFAULT_GRAPH.to_string(), WorkflowOrigin::Local)
+        };
+        self.create_with_origin(request.name, graph, origin)
+    }
+
+    /// Creates a workflow with an explicit host-owned provenance (used by package import).
+    pub(crate) fn handle_with_origin(
+        &self,
+        name: String,
+        graph: String,
+        origin: WorkflowOrigin,
+    ) -> Result<CreateWorkflowResponse, ApplicationError> {
+        self.create_with_origin(name, graph, origin)
+    }
+
+    fn create_with_origin(
+        &self,
+        raw_name: String,
+        graph: String,
+        origin: WorkflowOrigin,
+    ) -> Result<CreateWorkflowResponse, ApplicationError> {
         let now = self.clock.now_timestamp_millis();
         let workflow_id = self.id_generator.generate_workflow_id();
         let snapshot_id = self.id_generator.generate_snapshot_id();
-        let graph = request.graph.unwrap_or_else(|| DEFAULT_GRAPH.to_string());
         let namespace = Namespace::local();
-        let name = request.name.trim().to_string();
+        let name = raw_name.trim().to_string();
         reject_conflicting_workflow_name(&self.repository, &namespace, &name, None)?;
 
         let workflow = Workflow::new(
@@ -77,6 +117,7 @@ where
             /*published_snapshot_id*/ None,
             AuditFields::new(now, now, /*is_deleted*/ false),
         )
+        .map(|workflow| workflow.with_origin(origin))
         .map_err(ApplicationError::from_workflow_domain_error)?;
 
         let draft = WorkflowSnapshot::new(
@@ -204,6 +245,7 @@ where
                 /*is_deleted*/ false,
             ),
         )
+        .map(|workflow| workflow.with_origin(existing.origin))
         .map_err(ApplicationError::from_workflow_domain_error)?;
 
         reject_conflicting_workflow_name(

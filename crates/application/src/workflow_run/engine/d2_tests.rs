@@ -467,6 +467,7 @@ fn execution_context(status: WorkflowRunStatus) -> ExecutionContext {
             AuditFields::new(1, 1, false),
         ),
         graph_json: GRAPH.to_string(),
+        workflow_origin: ora_domain::WorkflowOrigin::Local,
     }
 }
 

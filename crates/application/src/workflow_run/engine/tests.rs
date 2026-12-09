@@ -327,6 +327,7 @@ fn parses_agent_config_into_the_model() {
         aggregator_config: None,
         output_config: None,
         iteration_config: None,
+        script_config: None,
     };
     assert_eq!(*graph.node("a").unwrap(), expected);
 }

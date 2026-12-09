@@ -607,6 +607,21 @@ fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'sta
         (WorkflowRunLocale::ZhCn, NodeFailureKind::AggregatorNoMatch) => {
             "变量聚合器没有已产出的候选变量"
         }
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptNonZeroExit) => "脚本退出码非零",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptTimeout) => "脚本执行超时",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptRuntimeError) => "脚本运行环境异常",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptInterpreterNotFound) => "未找到脚本解释器",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptFileNotFound) => {
+            "脚本文件或工作目录不存在"
+        }
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptOutputSchemaMismatch) => {
+            "脚本输出不符合声明的 Schema"
+        }
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptInvalidConfig) => "脚本节点配置无效",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptStopUnconfirmed) => "脚本进程树停止未确认",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptOriginBlocked) => {
+            "已阻止运行非本地来源的脚本工作流"
+        }
         (WorkflowRunLocale::EnUs, NodeFailureKind::MissingAgentRef) => "Node names no agent",
         (WorkflowRunLocale::EnUs, NodeFailureKind::WorkflowModelNotFound) => "Model not available",
         (WorkflowRunLocale::EnUs, NodeFailureKind::MissingAgentConfig) => {
@@ -642,6 +657,29 @@ fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'sta
         }
         (WorkflowRunLocale::EnUs, NodeFailureKind::AggregatorNoMatch) => {
             "Variable aggregator found no produced candidate"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptNonZeroExit) => {
+            "Script exited with non-zero status"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptTimeout) => "Script execution timed out",
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptRuntimeError) => "Script runtime failure",
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptInterpreterNotFound) => {
+            "Script interpreter not found"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptFileNotFound) => {
+            "Script file or working directory not found"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptOutputSchemaMismatch) => {
+            "Script output violates declared schema"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptInvalidConfig) => {
+            "Script node configuration is invalid"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptStopUnconfirmed) => {
+            "Script process tree termination could not be confirmed"
+        }
+        (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptOriginBlocked) => {
+            "Script execution blocked for non-local workflow"
         }
     }
 }
@@ -736,6 +774,7 @@ mod tests {
             aggregator_config: None,
             output_config: None,
             iteration_config: None,
+            script_config: None,
         };
         let raw_texts = block_texts(assemble_workflow_prompt(WorkflowPromptRequest {
             node: &node,
@@ -855,6 +894,7 @@ mod tests {
             aggregator_config: None,
             output_config: None,
             iteration_config: None,
+            script_config: None,
         };
         let texts = block_texts(assemble_workflow_prompt(WorkflowPromptRequest {
             node: &node,
@@ -953,6 +993,7 @@ mod tests {
             aggregator_config: None,
             output_config: None,
             iteration_config: None,
+            script_config: None,
         };
         let previous = PreviousFailure {
             attempt: 2,
@@ -1029,6 +1070,7 @@ mod tests {
             aggregator_config: None,
             output_config: None,
             iteration_config: None,
+            script_config: None,
         };
         let texts = block_texts(assemble_workflow_prompt(WorkflowPromptRequest {
             node: &node,

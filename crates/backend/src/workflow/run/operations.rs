@@ -49,6 +49,74 @@ pub(crate) struct WorkflowRunSetup {
     pub owner_stream_drop: Arc<OwnerStreamDropControl>,
     /// Per-attempt tokens and accepted agent completion signals shared with the MCP server.
     pub agent_signals: Arc<AgentSignalStore>,
+    /// Active script attempts shared with the node executor for run cancel and debug stop.
+    pub script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+}
+
+/// Per-run teardown fence held while `cancel` stops pinned script attempts outside the run lock.
+#[derive(Debug, Clone)]
+enum CancelFenceState {
+    Stopping,
+    StopFailed(String),
+}
+
+/// Shared cancel-teardown fence checked under the per-run gate by scheduling and debug-commit
+/// entry points so a concurrent cancel cannot race with claim, restart, or resume.
+#[derive(Debug, Clone, Default)]
+pub(super) struct RunCancelFences {
+    states: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFenceState>>>,
+}
+
+impl RunCancelFences {
+    /// Rejects scheduling or debug operations while a cancel teardown is pending or unconfirmed.
+    pub(super) fn ensure_open(&self, run_id: &str) -> Result<(), BackendError> {
+        let state = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(run_id)
+            .cloned();
+        match state {
+            None => Ok(()),
+            Some(CancelFenceState::Stopping) => {
+                Err(ApplicationError::WorkflowRunCancelTeardownPending {
+                    run_id: run_id.to_string(),
+                }
+                .into())
+            }
+            Some(CancelFenceState::StopFailed(reason)) => {
+                Err(ApplicationError::WorkflowRunCancelTeardownUnconfirmed {
+                    run_id: run_id.to_string(),
+                    reason,
+                }
+                .into())
+            }
+        }
+    }
+
+    /// Marks `run_id` as actively stopping cancelled attempts.
+    pub(super) fn mark_stopping(&self, run_id: &str) {
+        self.states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(run_id.to_string(), CancelFenceState::Stopping);
+    }
+
+    /// Releases the fence on clean teardown or latches `StopFailed` when teardown is unconfirmed.
+    fn finish(&self, run_id: &str, failure: Option<String>) {
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match failure {
+            None => {
+                states.remove(run_id);
+            }
+            Some(reason) => {
+                states.insert(run_id.to_string(), CancelFenceState::StopFailed(reason));
+            }
+        }
+    }
 }
 
 /// Executes complete workflow-run use cases against one shared scheduling/runtime instance.
@@ -76,6 +144,8 @@ pub struct WorkflowRuns {
     /// Consumed by session prompt/cleanup in the next step of #1070.
     #[allow(dead_code)]
     agent_signals: Arc<AgentSignalStore>,
+    script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    cancel_fences: RunCancelFences,
 }
 
 impl WorkflowRuns {
@@ -117,10 +187,14 @@ impl WorkflowRuns {
         &self,
         request: PreviewWorkflowDebugRequest,
     ) -> Result<WorkflowDebugPreview, BackendError> {
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.preview(request)
     }
 
     /// Confirms a debug preview and carries it through quiescence to the new dispatch.
+    ///
+    /// The cancel-teardown fence is checked inside `WorkflowDebugCoordinator::commit`'s run gate
+    /// so a concurrent `cancel` cannot slip between the fence check and `store.claim`.
     pub async fn debug_commit(
         &self,
         request: CommitWorkflowDebugRequest,
@@ -130,6 +204,7 @@ impl WorkflowRuns {
 
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
     pub(crate) fn new(setup: WorkflowRunSetup) -> Self {
+        let cancel_fences = RunCancelFences::default();
         let debug = WorkflowDebugCoordinator::new(
             setup.pool.clone(),
             setup.run_locks.clone(),
@@ -137,7 +212,9 @@ impl WorkflowRuns {
             setup.raw_engine,
             setup.transitions.clone(),
             setup.clock,
-        );
+        )
+        .with_script_attempts(setup.script_attempts.clone())
+        .with_cancel_fences(cancel_fences.clone());
         Self {
             records: WorkflowRunApi::new(
                 setup.pool.clone(),
@@ -158,6 +235,8 @@ impl WorkflowRuns {
             #[cfg(feature = "test-support")]
             owner_stream_drop: setup.owner_stream_drop,
             agent_signals: setup.agent_signals,
+            script_attempts: setup.script_attempts,
+            cancel_fences,
         }
     }
 
@@ -185,6 +264,26 @@ impl WorkflowRuns {
         self.agent_signals.clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn script_attempts_for_test(&self) -> &Arc<super::script::ScriptAttemptRegistry> {
+        &self.script_attempts
+    }
+
+    #[cfg(test)]
+    pub(super) fn pool_for_test(&self) -> &RepositoryPool {
+        &self.pool
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_locks_for_test(&self) -> &Arc<KeyedResourceLocks> {
+        &self.run_locks
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_fences_for_test(&self) -> &RunCancelFences {
+        &self.cancel_fences
+    }
+
     /// Grants Sessions only the admission/cleanup capability sharing this run's coordination.
     pub(crate) fn session_turns(self: &Arc<Self>) -> WorkflowSessionTurns {
         WorkflowSessionTurns::new(
@@ -208,8 +307,15 @@ impl WorkflowRuns {
         request: StartWorkflowRunRequest,
     ) -> Result<StartWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.precheck_dependencies(&request.run_id, StartOperation::Start)?;
         self.engine.start(request).map_err(BackendError::from)
+    }
+
+    /// Rejects scheduling operations while a previous cancel is still stopping pinned script
+    /// attempts or failed to confirm that a cancelled script process tree exited.
+    fn ensure_no_cancel_fence(&self, run_id: &str) -> Result<(), BackendError> {
+        self.cancel_fences.ensure_open(run_id)
     }
 
     /// Groups the live sources a dependency precheck resolves against.
@@ -243,52 +349,62 @@ impl WorkflowRuns {
         let engine = self.engine.clone();
         let run_locks = self.run_locks.clone();
         let pool = self.pool.clone();
-        let (response, was_running) = spawn_repository_work(move || {
-            // Serialize the `Cancelled` transition against every other mutation for the run; the
-            // async session cleanup below runs outside the gate.
+        let cancel_fences = self.cancel_fences.clone();
+        let (response, pinned_nodes) = spawn_repository_work(move || {
+            // Serialize the `Cancelled` transition against every other mutation for the run, pin
+            // the attempts to stop, and raise the cancel teardown fence while holding the gate so
+            // no restart or resume can slip in and soft-delete the old attempts before they stop.
             let _gate = run_locks.acquire_exclusive(request.run_id.clone());
-            let was_running = SqliteWorkflowRunEngineRepository::new(pool)
-                .find_execution_context(&ora_domain::WorkflowRunId::new(&request.run_id))
+            let repository = SqliteWorkflowRunEngineRepository::new(pool);
+            let run_id_inner = ora_domain::WorkflowRunId::new(&request.run_id);
+            let was_running = repository
+                .find_execution_context(&run_id_inner)
                 .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
                 .is_some_and(|ctx| ctx.run.status == ora_domain::WorkflowRunStatus::Running);
-            Ok((
-                engine.cancel(request).map_err(BackendError::from)?,
-                was_running,
-            ))
+            let response = engine.cancel(request).map_err(BackendError::from)?;
+            let pinned_nodes = if was_running {
+                let nodes = repository
+                    .list_node_runs(&run_id_inner)
+                    .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
+                cancel_fences.mark_stopping(run_id_inner.as_ref());
+                Some(nodes)
+            } else {
+                None
+            };
+            Ok((response, pinned_nodes))
         })
         .await?;
-        if was_running {
-            self.stop_workflow_run_sessions(&run_id).await;
+        if let Some(node_runs) = pinned_nodes {
+            self.stop_pinned_workflow_run_attempts(&run_id, node_runs)
+                .await;
         }
         Ok(response)
     }
 
-    /// Stops every agent session started for one run's node runs.
-    ///
-    /// Best-effort cleanup of an already-cancelled run: a session that cannot be stopped is logged
-    /// rather than failing the cancel request, and sessions whose rows were deleted since attach
-    /// surface as a warn because `stop_session` can no longer resolve them.
-    async fn stop_workflow_run_sessions(&self, run_id: &ora_domain::WorkflowRunId) {
-        let pool = self.pool.clone();
-        let run_id_for_query = run_id.clone();
-        let node_runs = match spawn_repository_work(move || {
-            SqliteWorkflowRunEngineRepository::new(pool)
-                .list_node_runs(&run_id_for_query)
-                .map_err(|source| {
-                    BackendError::from(ApplicationError::WorkflowRunRepository { source })
-                })
-        })
-        .await
-        {
-            Ok(node_runs) => node_runs,
-            Err(error) => {
-                ora_warn!(run_id = %run_id, error = %error, "cancel: failed to list node runs for session cleanup");
-                return;
-            }
-        };
+    /// Stops every agent session and script process tree pinned during the cancel transaction,
+    /// releasing the cancel fence only once every pinned script tree exit is confirmed.
+    async fn stop_pinned_workflow_run_attempts(
+        &self,
+        run_id: &ora_domain::WorkflowRunId,
+        node_runs: Vec<ora_domain::WorkflowNodeRun>,
+    ) {
+        let mut script_stop_failure: Option<String> = None;
         for node_run in node_runs {
             // The run is cancelled, so no token from any of its nodes may stay callable.
             self.agent_signals.revoke_node(node_run.id.as_ref());
+            if node_run.node_type == "script"
+                && let Err(error) = self.script_attempts.stop_and_wait(&node_run.id).await
+            {
+                ora_warn!(
+                    run_id = %run_id,
+                    node_run_id = %node_run.id,
+                    error = %error,
+                    "cancel: failed to confirm script process tree exit; keeping cancel fence closed"
+                );
+                if script_stop_failure.is_none() {
+                    script_stop_failure = Some(error);
+                }
+            }
             let Some(session_id) = node_run.session_id else {
                 continue;
             };
@@ -307,6 +423,8 @@ impl WorkflowRuns {
                 );
             }
         }
+        self.cancel_fences
+            .finish(run_id.as_ref(), script_stop_failure);
     }
 
     /// Completes one awaiting interactive workflow node as a human request.
@@ -571,6 +689,7 @@ impl WorkflowRuns {
         request: RestartWorkflowRunRequest,
     ) -> Result<RestartWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
         self.precheck_dependencies(&request.run_id, StartOperation::Restart)?;
         self.engine
@@ -585,6 +704,7 @@ impl WorkflowRuns {
     ) -> Result<ResumeWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         // Rollback may restore files before the repository writes the new run state.
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
         super::rollback::resume_from_failure(
             self.dependency_sources(),

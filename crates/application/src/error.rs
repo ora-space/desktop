@@ -270,6 +270,16 @@ pub enum ApplicationError {
     WorkflowRoleNotFound { role_id: String },
     #[error("workflow run start failed: {message}")]
     WorkflowRunStartFailed { message: String },
+    #[error("{message}")]
+    WorkflowScriptOriginBlocked { message: String },
+    #[error(
+        "workflow run `{run_id}` is still stopping cancelled attempts; retry after teardown completes"
+    )]
+    WorkflowRunCancelTeardownPending { run_id: String },
+    #[error(
+        "workflow run `{run_id}` cannot restart, resume, or debug because cancelled script teardown was not confirmed ({reason}); check for and end any leftover script processes, then restart Desktop"
+    )]
+    WorkflowRunCancelTeardownUnconfirmed { run_id: String, reason: String },
     #[error("workflow run cannot be restarted while running")]
     WorkflowRunNotRestartable,
     #[error("workflow run cannot be resumed from failure")]
@@ -771,6 +781,24 @@ impl PartialEq for ApplicationError {
                 WorkflowRunStartFailed { message: left },
                 WorkflowRunStartFailed { message: right },
             ) => left == right,
+            (
+                WorkflowScriptOriginBlocked { message: left },
+                WorkflowScriptOriginBlocked { message: right },
+            ) => left == right,
+            (
+                WorkflowRunCancelTeardownPending { run_id: left },
+                WorkflowRunCancelTeardownPending { run_id: right },
+            ) => left == right,
+            (
+                WorkflowRunCancelTeardownUnconfirmed {
+                    run_id: left_id,
+                    reason: left_reason,
+                },
+                WorkflowRunCancelTeardownUnconfirmed {
+                    run_id: right_id,
+                    reason: right_reason,
+                },
+            ) => left_id == right_id && left_reason == right_reason,
             (
                 WorkflowVersionAlreadyExists {
                     workflow_id: left_wf,

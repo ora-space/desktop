@@ -305,6 +305,21 @@ fn update_scope_execution_state(
                 )?;
             }
         }
+        "script" => {
+            if let Some(serde_json::Value::Object(entries)) = completion.structured_output {
+                for (key, value) in entries {
+                    let selector = format!("{}.{key}", completion.node_id);
+                    if state.variable_pool.catalog.contains_key(&selector) {
+                        changed |= write_pool_variable(
+                            &mut state.variable_pool,
+                            &selector,
+                            completion.node_id,
+                            value.clone(),
+                        )?;
+                    }
+                }
+            }
+        }
         "aggregator" => {
             if let Some(output) = completion.output {
                 // The runtime serializes the selected pool value as JSON into the output
@@ -328,4 +343,48 @@ fn update_scope_execution_state(
         )?;
     }
     Ok(())
+}
+
+/// Loads the frozen snapshot graph and fail-closed effective workflow provenance for a run.
+///
+/// Pre-0031 downgraded databases lack the `origin` column; those fail closed to
+/// [`ora_domain::WorkflowOrigin::Unknown`] so archive/downgrade tests and migrations stay valid.
+pub(super) fn load_snapshot_graph_and_origin(
+    connection: &rusqlite::Connection,
+    snapshot_id: &ora_domain::WorkflowSnapshotId,
+) -> Result<(String, ora_domain::WorkflowOrigin), crate::DatabaseError> {
+    if connection
+        .prepare("SELECT origin FROM workflow_snapshots LIMIT 0")
+        .is_err()
+    {
+        let mut statement = connection
+            .prepare("SELECT graph FROM workflow_snapshots WHERE id = ?1 AND is_deleted = 0")?;
+        let mut rows = statement.query(params![snapshot_id.as_ref()])?;
+        let Some(row) = rows.next()? else {
+            return Err(crate::DatabaseError::IncompleteWorkflowRunContext);
+        };
+        return Ok((
+            row.get::<_, String>(0)?,
+            ora_domain::WorkflowOrigin::Unknown,
+        ));
+    }
+    let mut statement = connection.prepare(
+        "SELECT ws.graph, ws.origin, w.origin FROM workflow_snapshots ws
+         LEFT JOIN workflows w ON w.id = ws.workflow_id
+         WHERE ws.id = ?1 AND ws.is_deleted = 0",
+    )?;
+    let mut rows = statement.query(params![snapshot_id.as_ref()])?;
+    let Some(row) = rows.next()? else {
+        return Err(crate::DatabaseError::IncompleteWorkflowRunContext);
+    };
+    let snap = ora_domain::WorkflowOrigin::parse_or_unknown(&row.get::<_, String>(1)?);
+    let wf = row
+        .get::<_, Option<String>>(2)?
+        .map_or(ora_domain::WorkflowOrigin::Unknown, |raw| {
+            ora_domain::WorkflowOrigin::parse_or_unknown(&raw)
+        });
+    Ok((
+        row.get::<_, String>(0)?,
+        ora_domain::WorkflowOrigin::combine_fail_closed(snap, wf),
+    ))
 }

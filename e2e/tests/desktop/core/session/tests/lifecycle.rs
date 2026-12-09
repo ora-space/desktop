@@ -525,6 +525,7 @@ fn start_interactive_workflow(
         .create(CreateWorkflowRequest {
             name: format!("Held workflow: {prompt}"),
             graph: Some(graph.to_string()),
+            source_workflow_id: None,
         })?
         .workflow;
     backend.workflows().publish(PublishWorkflowRequest {

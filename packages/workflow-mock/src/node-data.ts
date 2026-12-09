@@ -13,6 +13,7 @@ export const WORKFLOW_NODE_KINDS = [
   "loop",
   "loopExit",
   "iteration",
+  "script",
   "subflow",
   "output",
 ] as const;
@@ -365,6 +366,40 @@ export interface WorkflowAggregatorConfig {
   variables: string[][];
 }
 
+/** Semantic runtime executed by a Script workflow node. */
+export type WorkflowScriptRuntime =
+  "python" | "javascript" | "bash" | "powershell";
+
+/** Where a Script node obtains its executable source code. */
+export type WorkflowScriptSource =
+  | { kind: "inline"; code: string }
+  | { kind: "workspaceFile"; path: string; args?: string[] };
+
+/** One named input passed from the workflow variable pool into a Script node. */
+export interface WorkflowScriptInputBinding {
+  name: string;
+  variableSelector: string[];
+}
+
+/** One declared business output variable extracted from the script's JSON result. */
+export interface WorkflowScriptOutputField {
+  name: string;
+  valueType: WorkflowVariableValueType;
+}
+
+/** Executable configuration of a Script node (`data.scriptConfig`). */
+export interface WorkflowScriptConfig {
+  runtime: WorkflowScriptRuntime;
+  source: WorkflowScriptSource;
+  inputs: WorkflowScriptInputBinding[];
+  outputs: WorkflowScriptOutputField[];
+  timeoutMs?: number;
+  workingDir?: string;
+  env?: Record<string, string>;
+  retry?: WorkflowAgentRetryPolicy;
+  executionProfile?: Record<string, unknown>;
+}
+
 /** Uses React Flow's `Node.data` extension point for executable workflow data. */
 export interface WorkflowNodeData extends Record<string, unknown> {
   kind: WorkflowNodeKind;
@@ -403,6 +438,8 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   exitCondition?: string;
   /** Iteration node: foreach composite configuration (backend `data.iterationConfig`). */
   iterationConfig?: WorkflowIterationConfig;
+  /** Script node: local script execution configuration (backend `data.scriptConfig`). */
+  scriptConfig?: WorkflowScriptConfig;
   /** Iteration frame: presentation-only collapsed state; region members stay in the graph. */
   collapsed?: boolean;
   /** Iteration frame: derived member count for the collapsed summary badge. */

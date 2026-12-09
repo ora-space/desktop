@@ -46,19 +46,24 @@
 
 ## 节点种类
 
-| 种类               | 作用                                                                |
-| ------------------ | ------------------------------------------------------------------- |
-| `start`            | 入口；声明类型化的 Start 输入和默认的运行指令                       |
-| `agent`            | 驱动一个 Agent 会话，见[工作流运行](workflow-runs.zh.md#agent-节点) |
-| `condition`        | 基于类型化比较的 IF / ELSE IF / ELSE 分支                           |
-| `aggregator`       | 把多个分支输出中第一个已赋值的作为一个变量传出                      |
-| `output`           | 构建运行的结果对象；可达的命名绑定必须有有效的变量选择器            |
-| `loop`、`loopExit` | 反馈容器及其显式退出，见[循环与迭代](loops-and-iterations.zh.md)    |
-| `iteration`        | 遍历数组的 foreach 容器                                             |
+| 种类               | 作用                                                                     |
+| ------------------ | ------------------------------------------------------------------------ |
+| `start`            | 入口；声明类型化的 Start 输入和默认的运行指令                            |
+| `agent`            | 驱动一个 Agent 会话，见[工作流运行](workflow-runs.zh.md#agent-节点)      |
+| `script`           | 执行本机 Python、JavaScript、Bash 或 PowerShell 脚本（内联或工作区文件） |
+| `condition`        | 基于类型化比较的 IF / ELSE IF / ELSE 分支                                |
+| `aggregator`       | 把多个分支输出中第一个已赋值的作为一个变量传出                           |
+| `output`           | 构建运行的结果对象；可达的命名绑定必须有有效的变量选择器                 |
+| `loop`、`loopExit` | 反馈容器及其显式退出，见[循环与迭代](loops-and-iterations.zh.md)         |
+| `iteration`        | 遍历数组的 foreach 容器                                                  |
 
 编辑器目录中还有 `tool`、`junction`、`human` 和 `subflow`。运行引擎不执行它们：可达的这类节点会让发布或运行启动失败。
 
 可执行的 Loop 图使用 `schemaVersion: 2`；扁平快照保持原来的解码行为。
+
+### 脚本节点（`script`）
+
+`data.scriptConfig` 配置一次本机脚本执行（`runtime`：`"python" | "javascript" | "bash" | "powershell"`；`source`：内联 `inline` 或工作区相对路径 `workspaceFile`；`inputs` 输入映射、`outputs` 声明式输出、`timeoutMs` 超时、`workingDir` 工作子目录、`env` 显式环境变量，以及默认关闭的自动重试 `retry`）。每次尝试在解析后的工作区目录中以最小环境变量白名单运行，通过 `ORA_INPUTS_FILE` 传入已解析输入，并严格只从 `ORA_OUTPUT_FILE` 读取声明的结构化输出（不做 `stdout` JSON 回退）。无论正常结束、失败、超时还是取消，宿主都会终止整个进程组 / Windows Job、确认进程树退出并在尝试期限内排空管道。工作流带有宿主写入、用户不可编辑的 `origin`（`local`、`file_import`、`package_import`、`marketplace`、`unknown`），复制和发布快照继承来源；在显式首次运行确认落地前，引擎在运行级拒绝所有非 `local` 来源的脚本运行。升级前已有的工作流会被回填为 `unknown` 并继续按 fail-closed 拦截，如需使用脚本节点请在新建的本地工作流中创建。
 
 ### 变量聚合器
 

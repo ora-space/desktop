@@ -212,6 +212,18 @@ export function deriveWorkflowVariableCatalog(
         }
         break;
       }
+      case "script": {
+        entries.push(nodeVariable(node, "stdout", "string"));
+        entries.push(nodeVariable(node, "stderr", "string"));
+        entries.push(nodeVariable(node, "exitCode", "number"));
+        for (const output of node.data.scriptConfig?.outputs ?? []) {
+          const trimmed = output.name.trim();
+          if (trimmed !== "") {
+            entries.push(nodeVariable(node, trimmed, output.valueType));
+          }
+        }
+        break;
+      }
       case "aggregator":
       case "condition":
         break;

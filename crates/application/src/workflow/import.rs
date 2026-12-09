@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use ora_contracts::{CreateWorkflowRequest, ImportedWorkflowOutcome, PublishWorkflowRequest};
+use ora_contracts::{ImportedWorkflowOutcome, PublishWorkflowRequest};
+use ora_domain::WorkflowOrigin;
 use serde::Deserialize;
 
 use crate::Clock;
@@ -109,13 +110,14 @@ where
 
         let created = self
             .create
-            .handle(CreateWorkflowRequest {
-                name: parsed.name.clone(),
+            .handle_with_origin(
+                parsed.name.clone(),
                 // The stored graph is the document verbatim. The engine ignores the editor
                 // metadata written beside the graph, so no field needs projecting out first, and
                 // keeping the document intact means an exported file round-trips unchanged.
-                graph: Some(contents.clone()),
-            })
+                contents.clone(),
+                WorkflowOrigin::PackageImport,
+            )
             .map_err(|error| error.to_string())?;
 
         let version = derive_publish_version(
