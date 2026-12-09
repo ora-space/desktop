@@ -241,11 +241,13 @@ impl ProcessSpawner for TokioProcessSpawner {
         } else {
             (None, None)
         };
+        let kill_tree_on_exit = spec.should_kill_tree_on_exit();
         handle.spawn(run_process_lifecycle(
             child,
             tree,
             process_id,
             reaper_registration,
+            kill_tree_on_exit,
             kill_rx,
             drop_rx,
             exit_tx,
@@ -416,11 +418,13 @@ impl WaitFailure {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_process_lifecycle(
     mut child: Child,
     tree: ProcessTree,
     process_id: u32,
     reaper_registration: ReaperRegistration,
+    kill_tree_on_exit: bool,
     mut kill_rx: mpsc::UnboundedReceiver<KillRequest>,
     mut drop_rx: Option<oneshot::Receiver<()>>,
     exit_tx: watch::Sender<Option<ExitState>>,
@@ -432,8 +436,16 @@ async fn run_process_lifecycle(
             Some(drop_signal) => {
                 tokio::select! {
                     status = child.wait() => {
-                        unregister_exited_process(process_id, &status, reaper_registration);
-                        publish_exit(status, &exit_tx);
+                        let final_status = if kill_tree_on_exit {
+                            match terminate_and_drain_tree(&tree).await {
+                                Ok(()) => status,
+                                Err(tree_err) => Err(tree_err),
+                            }
+                        } else {
+                            status
+                        };
+                        unregister_exited_process(process_id, &final_status, reaper_registration);
+                        publish_exit(final_status, &exit_tx);
                         return;
                     }
                     request = kill_rx.recv(), if kill_rx_open => {
@@ -450,8 +462,16 @@ async fn run_process_lifecycle(
             None => {
                 tokio::select! {
                     status = child.wait() => {
-                        unregister_exited_process(process_id, &status, reaper_registration);
-                        publish_exit(status, &exit_tx);
+                        let final_status = if kill_tree_on_exit {
+                            match terminate_and_drain_tree(&tree).await {
+                                Ok(()) => status,
+                                Err(tree_err) => Err(tree_err),
+                            }
+                        } else {
+                            status
+                        };
+                        unregister_exited_process(process_id, &final_status, reaper_registration);
+                        publish_exit(final_status, &exit_tx);
                         return;
                     }
                     request = kill_rx.recv(), if kill_rx_open => {
@@ -460,6 +480,27 @@ async fn run_process_lifecycle(
                 }
             }
         }
+    }
+}
+
+/// Kills any remaining descendants in `tree` and waits for the OS to confirm the tree is empty.
+///
+/// Returns `Err` if termination fails, querying liveness fails, or descendants remain alive past
+/// the bounded grace period, so callers never treat an unconfirmed teardown as exited.
+async fn terminate_and_drain_tree(tree: &ProcessTree) -> io::Result<()> {
+    tree.kill()?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if !tree.has_live_members()? {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "process tree still has live descendants after termination grace period",
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 

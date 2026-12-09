@@ -138,6 +138,30 @@ impl ProcessTree {
             terminate_job(self.job)
         }
     }
+
+    /// Reports whether any process in this tree is still alive.
+    ///
+    /// Returns `Err` when the OS query itself fails so callers never mistake an unknown state
+    /// for a confirmed exit.
+    pub(crate) fn has_live_members(&self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            let pgid = u32::try_from(self.pgid).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid process group id")
+            })?;
+            process_group_exists(pgid)
+        }
+
+        #[cfg(windows)]
+        {
+            job_has_live_processes(self.job)
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(false)
+        }
+    }
 }
 
 impl ReaperTargets {
@@ -424,6 +448,29 @@ fn terminate_job(job: windows_sys::Win32::Foundation::HANDLE) -> io::Result<()> 
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn job_has_live_processes(job: windows_sys::Win32::Foundation::HANDLE) -> io::Result<bool> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+        QueryInformationJobObject,
+    };
+
+    let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            &mut info as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.ActiveProcesses > 0)
 }
 
 #[cfg(windows)]

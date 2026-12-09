@@ -14,7 +14,7 @@ workspace = true
 libc = { workspace = true }
 ora-logging = { workspace = true }
 ora-utils = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

@@ -143,6 +143,8 @@ pub(crate) struct WorkflowRunEngineAssembly {
     /// The commit-and-publish sink for node-run transitions committed outside the engine (the
     /// interactive chain), sharing the engine's invalidation mechanism.
     pub transitions: Arc<WorkflowRunTransitions>,
+    /// Active script execution attempts shared with run cancel, loop-exit drain, and debug stop.
+    pub script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     /// E2E-only control for abandoning one node's real owning prompt stream.
     #[cfg(feature = "test-support")]
     pub owner_stream_drop: Arc<OwnerStreamDropControl>,
@@ -200,6 +202,7 @@ pub(crate) fn build_workflow_run_engine(
     ));
     #[cfg(feature = "test-support")]
     let owner_stream_drop = Arc::new(OwnerStreamDropControl::default());
+    let script_attempts = Arc::new(super::script::ScriptAttemptRegistry::default());
     let executor = WorkflowRunNodeExecutor::new(
         agent_runtime,
         pool.clone(),
@@ -211,6 +214,7 @@ pub(crate) fn build_workflow_run_engine(
         baselines_root,
         transitions.clone(),
         agent_signals,
+        script_attempts.clone(),
     );
     #[cfg(feature = "test-support")]
     let executor = executor.with_test_owner_stream_drop(owner_stream_drop.clone());
@@ -236,6 +240,7 @@ pub(crate) fn build_workflow_run_engine(
         run_locks,
         engine,
         transitions,
+        script_attempts,
         #[cfg(feature = "test-support")]
         owner_stream_drop,
     }
@@ -306,6 +311,10 @@ pub(crate) fn reconcile_running_workflow_runs(
         // awaits its first dispatch: neither Loop row is generating work.
         let exiting_loops = match super::recovery::pending_loop_exits(&repository, &node_runs)
             .and_then(|mut ids| {
+                ids.extend(super::recovery::loops_only_waiting_for_script_retries(
+                    &repository,
+                    &node_runs,
+                )?);
                 ids.extend(
                     ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone())
                         .reopened_containers(run_id.as_ref())
@@ -319,9 +328,15 @@ pub(crate) fn reconcile_running_workflow_runs(
                 continue;
             }
         };
+        let scheduled_script_retries: Vec<_> = node_runs
+            .iter()
+            .filter(|node_run| super::recovery::is_scheduled_script_retry_wait(node_run))
+            .map(|node_run| node_run.id.clone())
+            .collect();
         if node_runs.iter().any(|node_run| {
             node_run.status == WorkflowNodeStatus::Running
                 && !exiting_loops.contains(&node_run.id)
+                && !super::recovery::is_scheduled_script_retry_wait(node_run)
                 && NodeType::from_str(&node_run.node_type)
                     .map(|node_type| !node_type.is_composite())
                     .unwrap_or(true)
@@ -330,6 +345,19 @@ pub(crate) fn reconcile_running_workflow_runs(
             // sweep; stay inert. A `Running` composite row is not generating — its runtime
             // re-plans from persisted facts, so the run resumes below (ADR "iteration
             // composite runtime" D2).
+            continue;
+        }
+        if !scheduled_script_retries.is_empty() {
+            for retry_id in scheduled_script_retries {
+                if let Err(error) = engine.wake_retry(&run_id, &retry_id) {
+                    ora_error!(
+                        run_id = %run_id,
+                        node_run_id = %retry_id,
+                        error = %error,
+                        "workflow run reconcile failed to wake scheduled script retry"
+                    );
+                }
+            }
             continue;
         }
         let invalid_pending: Vec<_> = node_runs

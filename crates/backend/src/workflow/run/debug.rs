@@ -55,6 +55,7 @@ pub(crate) struct WorkflowDebugCoordinator {
     pool: RepositoryPool,
     run_locks: Arc<KeyedResourceLocks>,
     stopper: Arc<dyn DebugSessionStopper>,
+    script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     engine: Arc<ConcreteWorkflowRunEngine>,
     transitions: Arc<WorkflowRunTransitions>,
     clock: SystemClock,
@@ -74,10 +75,20 @@ impl WorkflowDebugCoordinator {
             pool,
             run_locks,
             stopper,
+            script_attempts: Arc::default(),
             engine,
             transitions,
             clock,
         }
+    }
+
+    /// Attaches the shared script-attempt registry so debug commits stop live script trees.
+    pub(crate) fn with_script_attempts(
+        mut self,
+        script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    ) -> Self {
+        self.script_attempts = script_attempts;
+        self
     }
 
     /// Plans a read-only preview through the top-level strategy; no execution side effects.
@@ -171,6 +182,11 @@ impl WorkflowDebugCoordinator {
                     ) =>
                 {
                     Ok(())
+                }
+                // Script nodes have no Agent session; cancel their registered attempt and wait for
+                // the entire process tree to exit before lifting the debug fence.
+                Some(node) if node.node_type == "script" => {
+                    self.script_attempts.stop_and_wait(id).await
                 }
                 Some(node)
                     if node.started_at.is_none()

@@ -99,6 +99,9 @@ async fn drain(
             .filter(|node| node.status == WorkflowNodeStatus::Cancelled)
             .collect();
         for node in &cancelled {
+            if node.node_type == "script" {
+                executor.script_attempts.stop_and_wait(&node.id).await?;
+            }
             if let Some(session_id) = &node.session_id
                 && !stopped.contains(session_id)
             {

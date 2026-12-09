@@ -250,6 +250,7 @@ impl Backend {
         let run_locks = workflow_run_assembly.run_locks;
         let workflow_engine = workflow_run_assembly.engine;
         let workflow_transitions = workflow_run_assembly.transitions;
+        let script_attempts = workflow_run_assembly.script_attempts;
         #[cfg(feature = "test-support")]
         let owner_stream_drop = workflow_run_assembly.owner_stream_drop;
 
@@ -282,6 +283,7 @@ impl Backend {
             #[cfg(feature = "test-support")]
             owner_stream_drop,
             agent_signals,
+            script_attempts,
         }));
 
         let session = Arc::new(Sessions::new(
