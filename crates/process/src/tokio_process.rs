@@ -418,13 +418,56 @@ impl WaitFailure {
     }
 }
 
+trait ProcessTreeOps: Send + 'static {
+    fn kill(&self) -> io::Result<()>;
+    fn has_live_members(&self) -> io::Result<bool>;
+}
+
+impl ProcessTreeOps for ProcessTree {
+    fn kill(&self) -> io::Result<()> {
+        ProcessTree::kill(self)
+    }
+
+    fn has_live_members(&self) -> io::Result<bool> {
+        ProcessTree::has_live_members(self)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_process_lifecycle(
-    mut child: Child,
+    child: Child,
     tree: ProcessTree,
     process_id: u32,
     reaper_registration: ReaperRegistration,
     kill_tree_on_exit: bool,
+    kill_rx: mpsc::UnboundedReceiver<KillRequest>,
+    drop_rx: Option<oneshot::Receiver<()>>,
+    exit_tx: watch::Sender<Option<ExitState>>,
+) {
+    run_process_lifecycle_with(
+        child,
+        tree,
+        process_id,
+        reaper_registration,
+        kill_tree_on_exit,
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_millis(10),
+        kill_rx,
+        drop_rx,
+        exit_tx,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_process_lifecycle_with<T: ProcessTreeOps>(
+    mut child: Child,
+    tree: T,
+    process_id: u32,
+    reaper_registration: ReaperRegistration,
+    kill_tree_on_exit: bool,
+    drain_grace: std::time::Duration,
+    drain_poll_interval: std::time::Duration,
     mut kill_rx: mpsc::UnboundedReceiver<KillRequest>,
     mut drop_rx: Option<oneshot::Receiver<()>>,
     exit_tx: watch::Sender<Option<ExitState>>,
@@ -437,7 +480,14 @@ async fn run_process_lifecycle(
                 tokio::select! {
                     status = child.wait() => {
                         let final_status = if kill_tree_on_exit {
-                            match terminate_and_drain_tree(&tree).await {
+                            match terminate_and_drain_with(
+                                || tree.kill(),
+                                || tree.has_live_members(),
+                                drain_grace,
+                                drain_poll_interval,
+                            )
+                            .await
+                            {
                                 Ok(()) => status,
                                 Err(tree_err) => Err(tree_err),
                             }
@@ -463,7 +513,14 @@ async fn run_process_lifecycle(
                 tokio::select! {
                     status = child.wait() => {
                         let final_status = if kill_tree_on_exit {
-                            match terminate_and_drain_tree(&tree).await {
+                            match terminate_and_drain_with(
+                                || tree.kill(),
+                                || tree.has_live_members(),
+                                drain_grace,
+                                drain_poll_interval,
+                            )
+                            .await
+                            {
                                 Ok(()) => status,
                                 Err(tree_err) => Err(tree_err),
                             }
@@ -483,21 +540,7 @@ async fn run_process_lifecycle(
     }
 }
 
-/// Kills any remaining descendants in `tree` and waits for the OS to confirm the tree is empty.
-///
-/// Returns `Err` if termination fails, querying liveness fails, or descendants remain alive past
-/// the bounded grace period, so callers never treat an unconfirmed teardown as exited.
-async fn terminate_and_drain_tree(tree: &ProcessTree) -> io::Result<()> {
-    terminate_and_drain_with(
-        || tree.kill(),
-        || tree.has_live_members(),
-        std::time::Duration::from_secs(2),
-        std::time::Duration::from_millis(10),
-    )
-    .await
-}
-
-/// Core confirmation loop for [`terminate_and_drain_tree`] with injectable OS operations for tests.
+/// Core confirmation loop for tree teardown with injectable OS operations for tests.
 async fn terminate_and_drain_with<K, L>(
     kill: K,
     mut has_live_members: L,
@@ -537,7 +580,11 @@ fn unregister_exited_process(
     }
 }
 
-fn handle_kill_request(tree: &ProcessTree, request: Option<KillRequest>, kill_rx_open: &mut bool) {
+fn handle_kill_request<T: ProcessTreeOps>(
+    tree: &T,
+    request: Option<KillRequest>,
+    kill_rx_open: &mut bool,
+) {
     match request {
         Some(KillRequest { ack }) => {
             // Acknowledge with the tree-wide termination result. `start_kill` semantics: the OS
@@ -644,5 +691,67 @@ mod tests {
         .await;
         let err = result.expect_err("liveness query failure must surface");
         assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    struct AlwaysAliveTree;
+
+    impl super::ProcessTreeOps for AlwaysAliveTree {
+        fn kill(&self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn has_live_members(&self) -> io::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn lifecycle_surfaces_tree_drain_timeout_through_wait() {
+        use crate::ManagedProcess;
+        use std::sync::Mutex;
+        use tokio::sync::{mpsc, watch};
+
+        let mut command = if cfg!(windows) {
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args(["/C", "exit", "0"]);
+            cmd
+        } else {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.args(["-c", "exit 0"]);
+            cmd
+        };
+        let child = command.spawn().expect("spawn short-lived child");
+        let process_id = child.id().unwrap_or(0);
+        let (kill_tx, kill_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = watch::channel(None);
+
+        tokio::spawn(super::run_process_lifecycle_with(
+            child,
+            AlwaysAliveTree,
+            process_id,
+            super::ReaperRegistration::Skip,
+            /*kill_tree_on_exit*/ true,
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+            kill_rx,
+            /*drop_rx*/ None,
+            exit_tx,
+        ));
+
+        let process = super::TokioManagedProcess {
+            id: Some(process_id),
+            stdin: Mutex::new(None),
+            stdout: None,
+            stderr: None,
+            exit_rx,
+            kill_tx,
+            drop_tx: None,
+        };
+
+        let err = process
+            .wait()
+            .await
+            .expect_err("lifecycle must surface unconfirmed tree drain error via wait()");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 }

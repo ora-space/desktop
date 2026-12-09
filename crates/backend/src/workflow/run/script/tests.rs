@@ -509,6 +509,42 @@ async fn script_attempt_guard_drop_without_finish_reports_error() {
         .expect_err("guard dropped without explicit finish must default to Err");
     assert!(err.contains("without confirming process tree teardown"));
     driver.await.expect("driver joined");
+    assert!(
+        registry
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "dropping ScriptAttemptGuard must remove its entry from the registry"
+    );
+    registry
+        .stop_and_wait(&attempt_id)
+        .await
+        .expect("subsequent stop_and_wait on removed attempt must return Ok(())");
+}
+
+#[test]
+fn map_wait_exit_error_returns_non_retryable_tree_termination_unconfirmed() {
+    let io_err = std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "process tree still has live descendants after termination grace period",
+    );
+    let backend_err = super::backend::map_wait_exit_error(io_err);
+    assert!(
+        matches!(
+            &backend_err,
+            super::ScriptBackendError::TreeTerminationUnconfirmed(msg)
+                if msg.contains("process tree still has live descendants")
+        ),
+        "wait() error must map to TreeTerminationUnconfirmed, not SpawnOrIo: {backend_err:?}"
+    );
+    let failure = super::map_backend_error(backend_err);
+    assert_eq!(
+        failure.kind,
+        ora_application::NodeFailureKind::ScriptStopUnconfirmed
+    );
+    assert!(!failure.kind.auto_retry());
+    assert!(!failure.kind.resumable());
 }
 
 #[tokio::test]

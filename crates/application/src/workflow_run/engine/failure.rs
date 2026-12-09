@@ -367,6 +367,19 @@ mod tests {
             NodeFailureKind::AggregatorNoMatch.inject_into_prompt(),
             false
         );
+        for script_kind in [
+            NodeFailureKind::ScriptNonZeroExit,
+            NodeFailureKind::ScriptTimeout,
+            NodeFailureKind::ScriptRuntimeError,
+            NodeFailureKind::ScriptInterpreterNotFound,
+            NodeFailureKind::ScriptFileNotFound,
+            NodeFailureKind::ScriptOutputSchemaMismatch,
+            NodeFailureKind::ScriptInvalidConfig,
+            NodeFailureKind::ScriptStopUnconfirmed,
+            NodeFailureKind::ScriptOriginBlocked,
+        ] {
+            assert_eq!(script_kind.inject_into_prompt(), false);
+        }
     }
 
     /// Exactly the six session-class and agent-answer kinds retry automatically; the other
@@ -426,6 +439,15 @@ mod tests {
             NodeFailureKind::MultipleOutputs,
             NodeFailureKind::ConditionEvaluation,
             NodeFailureKind::AggregatorNoMatch,
+            NodeFailureKind::ScriptNonZeroExit,
+            NodeFailureKind::ScriptTimeout,
+            NodeFailureKind::ScriptRuntimeError,
+            NodeFailureKind::ScriptInterpreterNotFound,
+            NodeFailureKind::ScriptFileNotFound,
+            NodeFailureKind::ScriptOutputSchemaMismatch,
+            NodeFailureKind::ScriptInvalidConfig,
+            NodeFailureKind::ScriptStopUnconfirmed,
+            NodeFailureKind::ScriptOriginBlocked,
         ] {
             let name = kind.as_str();
             assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{name}\""));

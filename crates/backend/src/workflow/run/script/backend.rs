@@ -255,11 +255,7 @@ impl ScriptExecutionBackend for LocalProcessBackend {
                 status = process.wait() => status,
             };
 
-            let status = wait_result.map_err(|err| {
-                ScriptBackendError::TreeTerminationUnconfirmed(format!(
-                    "script process tree exit could not be confirmed: {err}"
-                ))
-            })?;
+            let status = wait_result.map_err(map_wait_exit_error)?;
 
             // Drain stdout/stderr under the same attempt deadline and cancellation token so a
             // lingering descriptor can never stall the node past its timeout.
@@ -297,6 +293,14 @@ impl ScriptExecutionBackend for LocalProcessBackend {
             })
         })
     }
+}
+
+/// Maps a `process.wait()` error onto a non-retryable teardown-unconfirmed failure so an
+/// unconfirmed process tree never degrades into a retryable `SpawnOrIo` error.
+pub(super) fn map_wait_exit_error(err: std::io::Error) -> ScriptBackendError {
+    ScriptBackendError::TreeTerminationUnconfirmed(format!(
+        "script process tree exit could not be confirmed: {err}"
+    ))
 }
 
 /// Drains stdout/stderr reader tasks within `grace`, aborting them if any descriptor lingers.
