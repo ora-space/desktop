@@ -1642,3 +1642,680 @@ fn dispatch_gate_blocks_retry_loop_and_composite_paths_when_origin_is_non_local(
         assert_eq!(after.status, WorkflowRunStatus::Failed);
     }
 }
+
+/// Run-level origin refusal writes structured `script_origin_blocked` `error_detail` onto
+/// non-terminal node rows (so the UI localizes it) and settles any active loop execution scopes.
+#[test]
+fn run_level_origin_refusal_records_script_origin_blocked_detail_and_settles_scopes() {
+    let (temp, pool) = bootstrap();
+    let loop_graph = r#"{
+        "schemaVersion": 2,
+        "nodes": [
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"lp","data":{
+                "kind":"loop",
+                "loopConfig":{"maxIterations":2,"maxIterationsBehavior":"succeed","variables":[],"until":{"logic":"and","conditions":[]},"outputs":[]}
+            }},
+            {"id":"l_start","data":{"kind":"start","containerId":"lp"}},
+            {"id":"s1","data":{
+                "kind":"script",
+                "containerId":"lp",
+                "scriptConfig":{
+                    "runtime":"javascript",
+                    "source":{"kind":"inline","code":"function main(){ return {}; }"},
+                    "outputs":[],
+                    "timeoutMs":5000,
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                }
+            }},
+            {"id":"l_exit","data":{"kind":"loopExit","containerId":"lp"}},
+            {"id":"out","data":{"kind":"output"}}
+        ],
+        "edges":[
+            {"source":"start","target":"lp"},
+            {"source":"l_start","target":"s1"},
+            {"source":"s1","target":"l_exit"},
+            {"source":"lp","target":"out"}
+        ]
+    }"#;
+    let run_id = seeded_pending_run(&temp, &pool, loop_graph);
+    let repo = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let executor = RecordingExecutor::default();
+    let engine = WorkflowRunEngine::new(
+        repo.clone(),
+        executor.clone(),
+        SeqGen::default(),
+        ClockAt(100),
+    );
+    // Start while Local so the loop scope opens and `s1` is started.
+    engine.start(&run_id).expect("start local loop run");
+    assert_eq!(executor.dispatches.lock().unwrap().len(), 1);
+    let conn = open_db(&temp);
+    let active_scopes_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM workflow_execution_scopes
+             WHERE run_id = ?1 AND parent_loop_node_run_id IS NOT NULL AND status IN (0, 1)",
+            rusqlite::params![run_id.as_ref()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(active_scopes_before, 1, "loop round scope must be active");
+
+    // Flip origin to non-local before the next scheduling pass (`resume`).
+    let run = SqliteWorkflowRunRepository::new(pool.clone())
+        .find_run(&run_id)
+        .unwrap()
+        .unwrap();
+    set_origin(&temp, &run.workflow_id, WorkflowOrigin::Marketplace);
+    engine.resume(&run_id).expect("resume hits run-level gate");
+
+    let run_after = SqliteWorkflowRunRepository::new(pool.clone())
+        .find_run(&run_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(run_after.status, WorkflowRunStatus::Failed);
+
+    // Every non-terminal node row must now be Failed with `error_detail.kind == script_origin_blocked`.
+    let nodes = repo.list_node_runs(&run_id).unwrap();
+    let failed_s1 = nodes
+        .iter()
+        .find(|n| n.node_id == "s1")
+        .expect("s1 row exists");
+    assert_eq!(failed_s1.status, WorkflowNodeStatus::Failed);
+    let payload: serde_json::Value =
+        serde_json::from_str(failed_s1.payload.as_deref().expect("s1 payload")).unwrap();
+    assert_eq!(
+        payload["error_detail"]["kind"],
+        json!("script_origin_blocked")
+    );
+    assert_eq!(payload["error_detail"]["resumable"], json!(false));
+    assert_eq!(payload["error_detail"]["auto_retryable"], json!(false));
+
+    // Active loop execution scope must be settled to Failed (not left active).
+    let active_scopes_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM workflow_execution_scopes
+             WHERE run_id = ?1 AND parent_loop_node_run_id IS NOT NULL AND status IN (0, 1)",
+            rusqlite::params![run_id.as_ref()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        active_scopes_after, 0,
+        "fail_run must settle active loop execution scopes"
+    );
+}
+
+/// Real `WorkflowRunNodeExecutor` + `drive_script_node` with a stub backend returning
+/// `TreeTerminationUnconfirmed` on a non-cancelled attempt: verifies `drive_script_node`'s
+/// `stop_unconfirmed` branch reports `ScriptStopUnconfirmed` and never auto-retries even when
+/// `retry.enabled = true`.
+#[test]
+fn real_executor_unconfirmed_stop_fails_with_script_stop_unconfirmed_and_never_auto_retries() {
+    run_test(async {
+        use crate::Backend;
+        use crate::test_backend::backend_paths;
+        use crate::workflow::run::script::{
+            ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
+        };
+        use crate::workflow::run::test_fixture::seeded_workflow;
+        use ora_contracts::{
+            CreateWorkflowRunRequest, GetWorkflowRunRequest, ListWorkflowNodeRunsRequest,
+            StartWorkflowRunRequest, WorkflowRunLocale,
+        };
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        struct UnconfirmedBackend {
+            calls: AtomicUsize,
+        }
+
+        impl ScriptExecutionBackend for UnconfirmedBackend {
+            fn execute<'a>(
+                &'a self,
+                _request: ScriptBackendRequest,
+                _cancel: tokio_util::sync::CancellationToken,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = Result<
+                                crate::workflow::run::script::RawProcessOutput,
+                                ScriptBackendError,
+                            >,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Err(ScriptBackendError::TreeTerminationUnconfirmed(
+                        "stubbed descendant refused to exit".to_string(),
+                    ))
+                })
+            }
+        }
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
+        let runs = backend.workflow_runs();
+        let stub = Arc::new(UnconfirmedBackend {
+            calls: AtomicUsize::new(0),
+        });
+        runs.script_attempts_for_test()
+            .set_backend_override(Some(stub.clone()));
+
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"s1","data":{
+                    "kind":"script",
+                    "scriptConfig":{
+                        "runtime":"javascript",
+                        "source":{"kind":"inline","code":"function main(){ return {}; }"},
+                        "outputs":[],
+                        "timeoutMs":5000,
+                        "retry":{"enabled":true,"maxRetries":3,"initialDelaySeconds":1}
+                    }
+                }},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"s1"},
+                {"source":"s1","target":"out"}
+            ]
+        })
+        .to_string();
+
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id.clone(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .expect("create run")
+            .run
+            .id;
+
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect("start run");
+
+        let started = Instant::now();
+        loop {
+            let status = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .expect("get run")
+                .run
+                .status;
+            if status == ora_contracts::WorkflowRunStatus::Failed {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "run must fail promptly with ScriptStopUnconfirmed"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        // Wait briefly to ensure no retry timer re-dispatches the attempt.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            stub.calls.load(Ordering::SeqCst),
+            1,
+            "ScriptStopUnconfirmed must never auto-retry"
+        );
+
+        let nodes = runs
+            .list_node_runs(ListWorkflowNodeRunsRequest {
+                run_id: run_id.clone(),
+            })
+            .expect("list nodes")
+            .nodes;
+        let s1 = nodes.iter().find(|n| n.node_id == "s1").expect("s1 row");
+        assert_eq!(s1.status, ora_contracts::WorkflowNodeStatus::Failed);
+        let payload: serde_json::Value =
+            serde_json::from_str(s1.payload.as_deref().expect("s1 payload")).unwrap();
+        assert_eq!(
+            payload["error_detail"]["kind"],
+            json!("script_stop_unconfirmed")
+        );
+        assert_eq!(payload["error_detail"]["resumable"], json!(false));
+        assert_eq!(payload["error_detail"]["auto_retryable"], json!(false));
+        assert_eq!(payload["error_detail"]["attempt"], json!(1));
+    });
+}
+
+/// Real `WorkflowRunNodeExecutor` + `WorkflowRuns::cancel` + `debug_preview`/`debug_commit`:
+/// holds teardown in the `Stopping` window via a stub backend, asserts `restart`, `resume`,
+/// `debug_preview`, and `debug_commit` are all refused while `Stopping`, then releases with
+/// `TreeTerminationUnconfirmed` through `drive_script_node` and asserts all four stay refused
+/// under `StopFailed` with actionable recovery instructions.
+#[test]
+fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_and_stop_failed() {
+    run_test(async {
+        use crate::Backend;
+        use crate::test_backend::backend_paths;
+        use crate::workflow::run::script::{
+            ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
+        };
+        use crate::workflow::run::test_fixture::seeded_workflow;
+        use ora_contracts::{
+            CancelWorkflowRunRequest, CommitWorkflowDebugRequest, CreateWorkflowRunRequest,
+            ListWorkflowNodeRunsRequest, PreviewWorkflowDebugRequest, RestartWorkflowRunRequest,
+            ResumeWorkflowRunRequest, StartWorkflowRunRequest, WorkflowDebugPatch,
+            WorkflowDebugSelection, WorkflowRunLocale,
+        };
+        use std::future::Future;
+        use std::pin::Pin;
+        use tokio::sync::Notify;
+
+        struct BlockingCancelBackend {
+            entered: Notify,
+            cancel_observed: Notify,
+            release: Notify,
+        }
+
+        impl ScriptExecutionBackend for BlockingCancelBackend {
+            fn execute<'a>(
+                &'a self,
+                _request: ScriptBackendRequest,
+                cancel: tokio_util::sync::CancellationToken,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = Result<
+                                crate::workflow::run::script::RawProcessOutput,
+                                ScriptBackendError,
+                            >,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async move {
+                    self.entered.notify_one();
+                    cancel.cancelled().await;
+                    self.cancel_observed.notify_one();
+                    self.release.notified().await;
+                    Err(ScriptBackendError::TreeTerminationUnconfirmed(
+                        "stubbed descendant refused to exit on cancel".to_string(),
+                    ))
+                })
+            }
+        }
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
+        let runs = backend.workflow_runs();
+        let stub = Arc::new(BlockingCancelBackend {
+            entered: Notify::new(),
+            cancel_observed: Notify::new(),
+            release: Notify::new(),
+        });
+        runs.script_attempts_for_test()
+            .set_backend_override(Some(stub.clone()));
+
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"cond","data":{
+                    "kind":"condition",
+                    "cases":[{
+                        "id":"c1",
+                        "logic":"and",
+                        "conditions":[{
+                            "variableSelector":["start","input"],
+                            "operator":"equals",
+                            "value":"never"
+                        }]
+                    }]
+                }},
+                {"id":"s1","data":{
+                    "kind":"script",
+                    "scriptConfig":{
+                        "runtime":"javascript",
+                        "source":{"kind":"inline","code":"function main(){ return {}; }"},
+                        "outputs":[],
+                        "timeoutMs":15000,
+                        "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                    }
+                }},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"cond"},
+                {"source":"cond","sourceHandle":"else","target":"s1"},
+                {"source":"cond","sourceHandle":"c1","target":"out"},
+                {"source":"s1","target":"out"}
+            ]
+        })
+        .to_string();
+
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id.clone(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: Some("v1".to_string()),
+                name: None,
+                inject_last_failure: None,
+            })
+            .expect("create run")
+            .run
+            .id;
+
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect("start run");
+        stub.entered.notified().await;
+
+        let nodes = runs
+            .list_node_runs(ListWorkflowNodeRunsRequest {
+                run_id: run_id.clone(),
+            })
+            .expect("list nodes")
+            .nodes;
+        let cond_row_id = nodes
+            .iter()
+            .find(|n| n.node_id == "cond")
+            .expect("cond row")
+            .id
+            .clone();
+
+        // Pre-create a valid debug preview BEFORE cancel so we can also prove `debug_commit`
+        // itself enforces the cancel fence (even with a previously issued preview_id).
+        let preview_before_cancel = runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(cond_row_id.clone()),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/cases/0/conditions/0/value".to_string(),
+                    value: json!("still-never"),
+                }],
+            })
+            .expect("preview before cancel");
+
+        let runs_for_cancel = runs.clone();
+        let cancel_run_id = run_id.clone();
+        let cancel_task = tokio::spawn(async move {
+            runs_for_cancel
+                .cancel(CancelWorkflowRunRequest {
+                    run_id: cancel_run_id,
+                })
+                .await
+        });
+
+        // Wait until `cancel()` has committed Cancelled, raised `Stopping`, and signalled the stub.
+        stub.cancel_observed.notified().await;
+
+        // While in the `Stopping` window, restart, resume, debug_preview, and debug_commit must all be refused.
+        let stopping_restart = runs
+            .restart(RestartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .expect_err("restart must be refused while Stopping");
+        assert!(
+            format!("{stopping_restart:?}").contains("still stopping"),
+            "unexpected Stopping restart error: {stopping_restart:?}"
+        );
+
+        let stopping_resume = runs
+            .resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run_id.clone(),
+                rollback: None,
+                snapshot_id: None,
+            })
+            .expect_err("resume must be refused while Stopping");
+        assert!(format!("{stopping_resume:?}").contains("still stopping"));
+
+        let stopping_preview = runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(cond_row_id.clone()),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/cases/0/conditions/0/value".to_string(),
+                    value: json!("v2"),
+                }],
+            })
+            .expect_err("debug_preview must be refused while Stopping");
+        assert!(format!("{stopping_preview:?}").contains("still stopping"));
+
+        let stopping_commit = runs
+            .debug_commit(CommitWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                preview_id: preview_before_cancel.preview_id.clone(),
+                request_id: "req-while-stopping".to_string(),
+            })
+            .await
+            .expect_err("debug_commit must be refused while Stopping");
+        assert!(format!("{stopping_commit:?}").contains("still stopping"));
+
+        // Release teardown with `TreeTerminationUnconfirmed` -> `drive_script_node` finishes the
+        // guard with `Err`, transitioning the cancel fence to `StopFailed`.
+        stub.release.notify_one();
+        cancel_task
+            .await
+            .expect("cancel task joined")
+            .expect("cancel returns Cancelled");
+
+        for (label, err) in [
+            (
+                "restart",
+                runs.restart(RestartWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .expect_err("restart must be refused under StopFailed"),
+            ),
+            (
+                "resume",
+                runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                    rollback: None,
+                    snapshot_id: None,
+                })
+                .expect_err("resume must be refused under StopFailed"),
+            ),
+            (
+                "debug_preview",
+                runs.debug_preview(PreviewWorkflowDebugRequest {
+                    run_id: run_id.clone(),
+                    selection: WorkflowDebugSelection::NodeRunId(cond_row_id),
+                    base_revision: 0,
+                    patch: vec![WorkflowDebugPatch::Replace {
+                        path: "/cases/0/conditions/0/value".to_string(),
+                        value: json!("v3"),
+                    }],
+                })
+                .expect_err("debug_preview must be refused under StopFailed"),
+            ),
+            (
+                "debug_commit",
+                runs.debug_commit(CommitWorkflowDebugRequest {
+                    run_id: run_id.clone(),
+                    preview_id: preview_before_cancel.preview_id,
+                    request_id: "req-after-stop-failed".to_string(),
+                })
+                .await
+                .expect_err("debug_commit must be refused under StopFailed"),
+            ),
+        ] {
+            let msg = format!("{err:?}");
+            assert!(
+                msg.contains("leftover script processes") && msg.contains("restart Desktop"),
+                "{label} StopFailed error must guide user to end leftover processes and restart Desktop, got: {msg}"
+            );
+        }
+    });
+}
+
+/// Real `WorkflowRunNodeExecutor` + `loop_exit.rs` with a stub backend returning
+/// `TreeTerminationUnconfirmed` when cancelled by `LoopExit`: verifies loop exit does NOT ignore
+/// the unconfirmed teardown error and fails the loop instead of succeeding.
+#[test]
+fn real_executor_loop_exit_fails_when_sibling_script_stop_is_unconfirmed() {
+    run_test(async {
+        use crate::Backend;
+        use crate::test_backend::backend_paths;
+        use crate::workflow::run::script::{
+            RawProcessOutput, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
+        };
+        use crate::workflow::run::test_fixture::seeded_workflow;
+        use ora_contracts::{
+            CreateWorkflowRunRequest, GetWorkflowRunRequest, StartWorkflowRunRequest,
+            WorkflowRunLocale,
+        };
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::time::{Duration, Instant};
+
+        struct LoopSiblingStub;
+
+        impl ScriptExecutionBackend for LoopSiblingStub {
+            fn execute<'a>(
+                &'a self,
+                request: ScriptBackendRequest,
+                cancel: tokio_util::sync::CancellationToken,
+            ) -> Pin<
+                Box<dyn Future<Output = Result<RawProcessOutput, ScriptBackendError>> + Send + 'a>,
+            > {
+                let is_slow = request.timeout == Duration::from_secs(20);
+                Box::pin(async move {
+                    if is_slow {
+                        // Slow sibling: wait for loop-exit cancel, then fail to confirm tree exit.
+                        cancel.cancelled().await;
+                        Err(ScriptBackendError::TreeTerminationUnconfirmed(
+                            "loop sibling process tree still alive".to_string(),
+                        ))
+                    } else {
+                        // Fast sibling: give slow sibling a moment to register, then complete.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let _ =
+                            std::fs::write(&request.invocation.output_file, r#"{"trigger":"go"}"#);
+                        Ok(RawProcessOutput {
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            stdout_truncated: false,
+                            stderr_truncated: false,
+                            exit_code: 0,
+                            duration_ms: 50,
+                        })
+                    }
+                })
+            }
+        }
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
+        let runs = backend.workflow_runs();
+        runs.script_attempts_for_test()
+            .set_backend_override(Some(Arc::new(LoopSiblingStub)));
+
+        let graph = json!({
+            "schemaVersion": 2,
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"lp","data":{
+                    "kind":"loop",
+                    "loopConfig":{
+                        "maxIterations":5,
+                        "maxIterationsBehavior":"succeed",
+                        "variables":[],
+                        "until":{"logic":"and","conditions":[]},
+                        "outputs":[]
+                    }
+                }},
+                {"id":"l_start","data":{"kind":"start","containerId":"lp"}},
+                {"id":"l_slow","data":{
+                    "kind":"script",
+                    "containerId":"lp",
+                    "scriptConfig":{
+                        "runtime":"javascript",
+                        "source":{"kind":"inline","code":"function main(){ return {}; }"},
+                        "outputs":[],
+                        "timeoutMs":20000,
+                        "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                    }
+                }},
+                {"id":"l_fast","data":{
+                    "kind":"script",
+                    "containerId":"lp",
+                    "scriptConfig":{
+                        "runtime":"javascript",
+                        "source":{"kind":"inline","code":"function main(){ return { trigger: 'go' }; }"},
+                        "outputs":[{"name":"trigger","valueType":"string"}],
+                        "timeoutMs":5000,
+                        "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                    }
+                }},
+                {"id":"l_exit","data":{"kind":"loopExit","containerId":"lp"}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"lp"},
+                {"source":"l_start","target":"l_slow"},
+                {"source":"l_start","target":"l_fast"},
+                {"source":"l_fast","target":"l_exit"},
+                {"source":"lp","target":"out"}
+            ]
+        })
+        .to_string();
+
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id.clone(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .expect("create loop run")
+            .run
+            .id;
+
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect("start loop run");
+
+        let started = Instant::now();
+        loop {
+            let status = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .expect("get run")
+                .run
+                .status;
+            if status == ora_contracts::WorkflowRunStatus::Failed {
+                break;
+            }
+            assert_ne!(
+                status,
+                ora_contracts::WorkflowRunStatus::Succeeded,
+                "loop exit must not succeed when sibling script stop is unconfirmed"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "loop exit must fail promptly on unconfirmed sibling stop"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    });
+}

@@ -488,10 +488,30 @@ async fn run_process_lifecycle(
 /// Returns `Err` if termination fails, querying liveness fails, or descendants remain alive past
 /// the bounded grace period, so callers never treat an unconfirmed teardown as exited.
 async fn terminate_and_drain_tree(tree: &ProcessTree) -> io::Result<()> {
-    tree.kill()?;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    terminate_and_drain_with(
+        || tree.kill(),
+        || tree.has_live_members(),
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_millis(10),
+    )
+    .await
+}
+
+/// Core confirmation loop for [`terminate_and_drain_tree`] with injectable OS operations for tests.
+async fn terminate_and_drain_with<K, L>(
+    kill: K,
+    mut has_live_members: L,
+    grace: std::time::Duration,
+    poll_interval: std::time::Duration,
+) -> io::Result<()>
+where
+    K: FnOnce() -> io::Result<()>,
+    L: FnMut() -> io::Result<bool>,
+{
+    kill()?;
+    let deadline = tokio::time::Instant::now() + grace;
     loop {
-        if !tree.has_live_members()? {
+        if !has_live_members()? {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
@@ -500,7 +520,7 @@ async fn terminate_and_drain_tree(tree: &ProcessTree) -> io::Result<()> {
                 "process tree still has live descendants after termination grace period",
             ));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(poll_interval).await;
     }
 }
 
@@ -554,5 +574,75 @@ fn lifecycle_closed_result(exit_rx: &watch::Receiver<Option<ExitState>>) -> io::
             io::ErrorKind::BrokenPipe,
             "process lifecycle task stopped before accepting kill request",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminate_and_drain_with;
+    use pretty_assertions::assert_eq;
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn terminate_and_drain_returns_ok_once_liveness_clears() {
+        let polls = AtomicUsize::new(0);
+        let result = terminate_and_drain_with(
+            || Ok(()),
+            || {
+                let count = polls.fetch_add(1, Ordering::SeqCst);
+                Ok(count < 2)
+            },
+            Duration::from_millis(200),
+            Duration::from_millis(1),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(polls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn terminate_and_drain_returns_timed_out_when_members_stay_alive() {
+        let result = terminate_and_drain_with(
+            || Ok(()),
+            || Ok(true),
+            Duration::from_millis(25),
+            Duration::from_millis(5),
+        )
+        .await;
+        let err = result.expect_err("persistent live members must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn terminate_and_drain_propagates_kill_error() {
+        let polls = AtomicUsize::new(0);
+        let result = terminate_and_drain_with(
+            || Err(io::Error::new(io::ErrorKind::PermissionDenied, "eperm")),
+            || {
+                polls.fetch_add(1, Ordering::SeqCst);
+                Ok(false)
+            },
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        )
+        .await;
+        let err = result.expect_err("kill failure must surface");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(polls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn terminate_and_drain_propagates_liveness_query_error() {
+        let result = terminate_and_drain_with(
+            || Ok(()),
+            || Err(io::Error::other("query failed")),
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        )
+        .await;
+        let err = result.expect_err("liveness query failure must surface");
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 }
