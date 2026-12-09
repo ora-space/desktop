@@ -97,14 +97,17 @@ where
                         {
                             let refreshed = self.execution_context(run_id)?;
                             let (pool, _) = execution_state_from(refreshed.run.payload.as_deref());
-                            runtime.dispatch(
+                            if !self.dispatch_async_node(
+                                runtime,
                                 &planned.id,
                                 started_node,
                                 &refreshed,
                                 graph,
                                 &refreshed.root_scope_id,
                                 &pool,
-                            );
+                            )? {
+                                return Ok(false);
+                            }
                         }
                     }
                 }

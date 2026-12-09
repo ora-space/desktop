@@ -72,6 +72,7 @@ fn start_run_graph(
         .create(CreateWorkflowRequest {
             name: "Agent completion".to_string(),
             graph: Some(graph.to_string()),
+            source_workflow_id: None,
         })?
         .workflow;
     backend.workflows().publish(PublishWorkflowRequest {

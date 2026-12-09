@@ -316,6 +316,20 @@ fn declare_base_node_variables(pool: &mut WorkflowVariablePool, node: &WorkflowG
                 );
             }
         }
+        NodeType::Script => {
+            pool.declare(&format!("{}.stdout", node.id), "string", &node.id);
+            pool.declare(&format!("{}.stderr", node.id), "string", &node.id);
+            pool.declare(&format!("{}.exitCode", node.id), "number", &node.id);
+            if let Some(config) = node.script_config.as_ref() {
+                for output in &config.outputs {
+                    pool.declare(
+                        &format!("{}.{}", node.id, output.name),
+                        &output.value_type,
+                        &node.id,
+                    );
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -508,16 +522,23 @@ fn declare_one_aggregator(
     Ok(())
 }
 
-/// Graph-parse-time validation of every iteration and aggregator node's selectors against the
-/// graph's derived variable declarations (iteration ADR D1; aggregator V1 contract: statically
-/// decidable at parse). Graphs without either kind short-circuit so per-wave parsing pays
-/// nothing.
+/// Graph-parse-time validation of every iteration, aggregator, and script node's selectors against
+/// the graph's derived variable declarations. Graphs without any of those kinds short-circuit so
+/// per-wave parsing pays nothing.
 pub(super) fn validate_derived_declarations(
     graph: &WorkflowGraph,
 ) -> Result<(), crate::workflow_run::engine::graph::GraphError> {
-    if !graph
-        .nodes()
-        .any(|node| node.node_type == NodeType::Iteration || node.node_type == NodeType::Aggregator)
+    let has_script_inputs = graph.execution_scopes().into_iter().any(|scope| {
+        scope.nodes().any(|node| {
+            node.script_config
+                .as_ref()
+                .is_some_and(|config| !config.inputs.is_empty())
+        })
+    });
+    if !has_script_inputs
+        && !graph.nodes().any(|node| {
+            node.node_type == NodeType::Iteration || node.node_type == NodeType::Aggregator
+        })
     {
         return Ok(());
     }
@@ -547,7 +568,79 @@ pub(super) fn validate_derived_declarations(
                 reason: aggregator.to_string(),
             }
         }
-    })
+    })?;
+    if has_script_inputs {
+        validate_script_input_declarations(graph, &pool)?;
+        for node in graph.nodes() {
+            if let Some((loop_config, body)) = graph.loop_body(&node.id) {
+                let mut loop_pool = pool.clone();
+                loop_pool.declare(&format!("{}.iteration", node.id), "number", &node.id);
+                for variable in &loop_config.variables {
+                    loop_pool.declare(
+                        &format!("{}.{}", node.id, variable.name),
+                        &variable.value_type,
+                        &node.id,
+                    );
+                }
+                for body_node in body.nodes() {
+                    declare_base_node_variables(&mut loop_pool, body_node);
+                }
+                let _ = declare_derived_variables(&mut loop_pool, body);
+                validate_script_input_declarations(body, &loop_pool)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates that every `script` node's `inputs` selector refers to a declared variable in `pool`
+/// and, when it names a node in `graph`, that producer is a static transitive predecessor.
+fn validate_script_input_declarations(
+    graph: &WorkflowGraph,
+    pool: &WorkflowVariablePool,
+) -> Result<(), crate::workflow_run::engine::graph::GraphError> {
+    for node in graph.nodes() {
+        let Some(config) = node.script_config.as_ref() else {
+            continue;
+        };
+        if config.inputs.is_empty() {
+            continue;
+        }
+        let predecessors: HashSet<&str> = graph
+            .transitive_predecessors(&node.id)
+            .iter()
+            .map(|pred| pred.id.as_str())
+            .collect();
+        for binding in &config.inputs {
+            let selector = &binding.variable_selector;
+            let qualified = selector.qualified();
+            if graph.node(&selector.node_id).is_some()
+                && !predecessors.contains(selector.node_id.as_str())
+            {
+                return Err(
+                    crate::workflow_run::engine::graph::GraphError::InvalidScript {
+                        node_id: node.id.clone(),
+                        reason: format!(
+                            "script input `{}` references non-predecessor node `{}` ({qualified})",
+                            binding.name, selector.node_id
+                        ),
+                    },
+                );
+            }
+            if !pool.catalog.contains_key(&qualified) {
+                return Err(
+                    crate::workflow_run::engine::graph::GraphError::InvalidScript {
+                        node_id: node.id.clone(),
+                        reason: format!(
+                            "script input `{}` references undeclared variable `{qualified}`",
+                            binding.name
+                        ),
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

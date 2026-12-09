@@ -74,7 +74,8 @@ pub use skill::{
 };
 pub use task::Task;
 pub use workflow::{
-    CreatedWorkflow, Workflow, WorkflowDetail, WorkflowSnapshot, WorkflowSummary, WorkflowVersion,
+    CreatedWorkflow, Workflow, WorkflowDetail, WorkflowOrigin, WorkflowSnapshot, WorkflowSummary,
+    WorkflowVersion,
 };
 pub use workflow_run::{
     WorkflowExecutionScope, WorkflowNodeRun, WorkflowNodeStatus, WorkflowRun, WorkflowRunDetail,

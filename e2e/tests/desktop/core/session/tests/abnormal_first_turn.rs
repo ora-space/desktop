@@ -55,6 +55,7 @@ fn start_run(
         .create(CreateWorkflowRequest {
             name: "Abnormal first turn".to_string(),
             graph: Some(single_agent_graph(config)),
+            source_workflow_id: None,
         })?
         .workflow;
     backend.workflows().publish(PublishWorkflowRequest {

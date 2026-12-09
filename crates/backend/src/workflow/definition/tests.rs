@@ -20,6 +20,7 @@ fn definitions_reopen_with_their_drafts_without_application_runtime() {
             .create(CreateWorkflowRequest {
                 name: "Review".to_string(),
                 graph: None,
+                source_workflow_id: None,
             })
             .expect("create workflow");
         let workflow_id = created.workflow.id.clone();

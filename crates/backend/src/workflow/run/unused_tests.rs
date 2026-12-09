@@ -43,6 +43,7 @@ fn unused_agents_are_excluded_from_preparation_execution_and_restart() {
             .create(ora_contracts::CreateWorkflowRequest {
                 name: "Spare graph".into(),
                 graph: Some(source.clone()),
+                source_workflow_id: None,
             })
             .unwrap();
         let published = definitions

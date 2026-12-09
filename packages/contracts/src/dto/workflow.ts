@@ -32,7 +32,14 @@ export type AnalyzeWorkflowResponse = {
 /**
  * Carries the fields required to create a workflow with an optional initial graph.
  */
-export type CreateWorkflowRequest = { name: string; graph: string | null };
+export type CreateWorkflowRequest = {
+  name: string;
+  graph: string | null;
+  /**
+   * When copying an existing workflow, identifies the source whose draft and provenance are inherited.
+   */
+  sourceWorkflowId?: string;
+};
 
 /**
  * Returns the created workflow and its initial draft snapshot.

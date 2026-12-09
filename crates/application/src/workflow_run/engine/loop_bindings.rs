@@ -75,6 +75,12 @@ fn validate_node_bindings(
                     .iter()
                     .flat_map(|config| &config.outputs)
                     .map(|output| &output.variable_selector),
+            )
+            .chain(
+                node.script_config
+                    .iter()
+                    .flat_map(|config| &config.inputs)
+                    .map(|binding| &binding.variable_selector),
             );
         for selector in selectors {
             require_visible(selector, globals, |id| {

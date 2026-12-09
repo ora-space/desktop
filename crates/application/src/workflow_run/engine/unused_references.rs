@@ -44,6 +44,12 @@ impl WorkflowGraph {
                     .iter()
                     .flat_map(|config| &config.variables),
             )
+            .chain(
+                node.script_config
+                    .iter()
+                    .flat_map(|config| &config.inputs)
+                    .map(|binding| &binding.variable_selector),
+            )
         {
             ids.insert(selector.node_id.clone());
         }

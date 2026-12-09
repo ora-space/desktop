@@ -83,6 +83,7 @@ pub(super) fn start_interactive_graph(
         .create(CreateWorkflowRequest {
             name: "Interactive".to_string(),
             graph: Some(graph.to_string()),
+            source_workflow_id: None,
         })?
         .workflow;
     backend.workflows().publish(PublishWorkflowRequest {

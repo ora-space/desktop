@@ -27,6 +27,7 @@ mod node_type;
 mod ports;
 mod region;
 mod retry;
+mod script;
 mod skill_delivery;
 mod snapshot_switch;
 mod start_input;
@@ -63,10 +64,12 @@ pub use ports::{
     AdvanceWorkflowRunResult, BindWorkflowNodeSessionResult, CancelWorkflowRunResult,
     DebugDispatchFence, ExecutionContext, FailurePropagation, FileChange,
     INVALID_START_OPTION_DETAIL, IterationRoundContinuation, LoopRoundAdvance, LoopRoundToStart,
-    MISSING_REQUIRED_START_DETAIL, NoRunInvalidations, NodeRunToStart, RestartWorkflowRunResult,
-    ResumeWorkflowRunResult, RunInputRejection, RunInputRejectionReason, StartPrerequisitesError,
-    StartWorkflowRunResult, UpdateWorkflowRunInputResult, WorkflowNodeRunIdGenerator,
-    WorkflowRunEngineRepository, WorkflowRunInvalidationPublisher, WorkflowRunWorkspaceInitializer,
+    MISSING_REQUIRED_START_DETAIL, NoRunInvalidations, NodeRunToStart, OriginScriptExecutionGate,
+    RestartWorkflowRunResult, ResumeWorkflowRunResult, RunInputRejection, RunInputRejectionReason,
+    ScriptExecutionGate, StartPrerequisitesError, StartWorkflowRunResult,
+    UpdateWorkflowRunInputResult, WorkflowNodeRunIdGenerator, WorkflowRunEngineRepository,
+    WorkflowRunInvalidationPublisher, WorkflowRunWorkspaceInitializer,
+    script_origin_blocked_message,
 };
 pub use region::{
     resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id, running_row_blocks_resume,
@@ -75,6 +78,9 @@ pub use retry::{
     AUTO_RETRY_KEY, AgentRetryPolicy, BeginNodeRetryResult, NoRetryTimer, NodeAutoRetry,
     NodeRetryToSchedule, NodeRetryWait, RETRY_CHAIN_KEY, RETRY_WAIT_KEY, ScheduleNodeRetryResult,
     WorkflowRetryRepository, WorkflowRetryTimer, retry_chain_from_payload,
+};
+pub use script::{
+    ScriptConfig, ScriptInputBinding, ScriptOutputField, ScriptRuntime, ScriptSource,
 };
 pub use skill_delivery::{
     FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,
@@ -90,5 +96,7 @@ mod aggregator_tests;
 mod d2_tests;
 #[cfg(test)]
 mod resume_tests;
+#[cfg(test)]
+mod script_tests;
 #[cfg(test)]
 mod tests;

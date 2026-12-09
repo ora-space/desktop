@@ -401,6 +401,16 @@ where
                 return Ok(());
             }
             let graph = WorkflowGraph::parse(&context.graph_json)?;
+            // Run-level policy gate (ADR D4.1): refuse any graph containing gated async nodes
+            // (such as script nodes in a non-local workflow) once at run level before scheduling,
+            // so `continue`-strategy composites cannot absorb rejections, no sibling nodes are
+            // dispatched, and dispatch never recurses.
+            if let Some(failure) = self.check_run_dispatch_gate(&graph, &context) {
+                if self.repository.fail_run(run_id, &failure.message, now)? {
+                    self.run_events.publish_run_invalidated(run_id);
+                }
+                return Ok(());
+            }
             let node_runs = self
                 .repository
                 .list_node_runs_in_scope(&context.root_scope_id)?;
@@ -574,14 +584,17 @@ where
             for (node, node_run) in ready.iter().zip(ready_runs.iter()) {
                 match self.runtimes.runtime(node.node_type) {
                     Some(RegisteredNodeRuntime::Async(runtime)) => {
-                        runtime.dispatch(
+                        if !self.dispatch_async_node(
+                            runtime,
                             &node_run.id,
                             node,
                             &context,
                             &graph,
                             &context.root_scope_id,
                             &pool,
-                        );
+                        )? {
+                            return Ok(());
+                        }
                     }
                     Some(RegisteredNodeRuntime::Composite(_)) => {
                         self.node_executor
@@ -592,6 +605,61 @@ where
                 }
             }
         }
+    }
+
+    /// Evaluates async-runtime dispatch gates across the full graph (including nested Loop bodies)
+    /// so gated runs fail closed once at run level before any wave dispatches.
+    fn check_run_dispatch_gate(
+        &self,
+        graph: &WorkflowGraph,
+        context: &ExecutionContext,
+    ) -> Option<Box<NodeFailure>> {
+        for node in graph.nodes() {
+            if let Some(RegisteredNodeRuntime::Async(runtime)) =
+                self.runtimes.runtime(node.node_type)
+                && let Err(failure) = runtime.check_dispatch(node, context)
+            {
+                return Some(failure);
+            }
+            if let Some((_, body)) = graph.loop_body(&node.id)
+                && let Some(failure) = self.check_run_dispatch_gate(body, context)
+            {
+                return Some(failure);
+            }
+        }
+        None
+    }
+
+    /// Consults the async runtime's dispatch gate as a per-attempt backstop before handing the
+    /// attempt to the executor.
+    ///
+    /// Returns `Ok(true)` when dispatched and `Ok(false)` when refused. Refusal fails the node and
+    /// run atomically with `FailurePropagation::Run` without re-entering `run_schedule`, so
+    /// composite `continue` strategies can never absorb a policy refusal and dispatch never
+    /// recurses.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch_async_node(
+        &self,
+        runtime: &Arc<dyn super::node_runtime::AsyncNodeRuntime>,
+        node_run_id: &WorkflowNodeRunId,
+        node: &WorkflowGraphNode,
+        context: &ExecutionContext,
+        graph: &WorkflowGraph,
+        scope_id: &ora_domain::WorkflowScopeId,
+        pool: &WorkflowVariablePool,
+    ) -> Result<bool, EngineError> {
+        if let Err(failure) = runtime.check_dispatch(node, context) {
+            let now = self.clock.now_timestamp_millis();
+            let advanced =
+                self.repository
+                    .fail_node(node_run_id, *failure, FailurePropagation::Run, now)?;
+            if matches!(advanced, AdvanceWorkflowRunResult::Advanced) {
+                self.run_events.publish_run_invalidated(&context.run.id);
+            }
+            return Ok(false);
+        }
+        runtime.dispatch(node_run_id, node, context, graph, scope_id, pool);
+        Ok(true)
     }
 
     /// Loads the execution context or reports the run as missing.

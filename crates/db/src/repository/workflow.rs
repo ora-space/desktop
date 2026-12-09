@@ -4,7 +4,7 @@ use ora_application::{
     WorkflowRepository,
 };
 use ora_domain::{
-    AuditFields, CreatedWorkflow, Namespace, Workflow, WorkflowDetail, WorkflowId,
+    AuditFields, CreatedWorkflow, Namespace, Workflow, WorkflowDetail, WorkflowId, WorkflowOrigin,
     WorkflowSnapshot, WorkflowSnapshotId, WorkflowSummary, WorkflowVersion,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -37,24 +37,26 @@ impl WorkflowRepository for SqliteWorkflowRepository {
                 let transaction =
                     Transaction::new(connection, TransactionBehavior::Immediate)?;
                 transaction.execute(
-                    "INSERT INTO workflows (id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO workflows (id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         workflow.id.as_ref(),
                         workflow.namespace.as_ref(),
                         &workflow.name,
                         workflow.published_snapshot_id.as_ref().map(AsRef::as_ref),
+                        workflow.origin.as_str(),
                         workflow.audit_fields.created_at,
                         workflow.audit_fields.updated_at,
                         bool_to_sqlite(workflow.audit_fields.is_deleted),
                     ],
                 )?;
                 transaction.execute(
-                    "INSERT INTO workflow_snapshots (id, workflow_id, version, graph, created_at, updated_at, is_deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO workflow_snapshots (id, workflow_id, version, graph, origin, created_at, updated_at, is_deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         draft.id.as_ref(),
                         draft.workflow_id.as_ref(),
                         &draft.version,
                         &draft.graph,
+                        workflow.origin.as_str(),
                         draft.created_at,
                         draft.updated_at,
                         bool_to_sqlite(draft.is_deleted),
@@ -70,7 +72,7 @@ impl WorkflowRepository for SqliteWorkflowRepository {
         self.pool
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
-                    "SELECT id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted FROM workflows WHERE id = ?1 AND is_deleted = 0",
+                    "SELECT id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted FROM workflows WHERE id = ?1 AND is_deleted = 0",
                 )?;
                 let mut rows = statement.query(params![workflow_id.as_ref()])?;
                 rows.next()?.map(map_workflow_row).transpose()
@@ -86,7 +88,7 @@ impl WorkflowRepository for SqliteWorkflowRepository {
         self.pool
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
-                    "SELECT id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted FROM workflows WHERE namespace = ?1 COLLATE NOCASE AND name = ?2 COLLATE NOCASE AND is_deleted = 0",
+                    "SELECT id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted FROM workflows WHERE namespace = ?1 COLLATE NOCASE AND name = ?2 COLLATE NOCASE AND is_deleted = 0",
                 )?;
                 let mut rows = statement.query(params![namespace.as_ref(), name])?;
                 rows.next()?.map(map_workflow_row).transpose()
@@ -102,7 +104,7 @@ impl WorkflowRepository for SqliteWorkflowRepository {
             .with_connection(|connection| {
                 let workflow = {
                     let mut statement = connection.prepare(
-                        "SELECT id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted FROM workflows WHERE id = ?1 AND is_deleted = 0",
+                        "SELECT id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted FROM workflows WHERE id = ?1 AND is_deleted = 0",
                     )?;
                     let mut rows = statement.query(params![workflow_id.as_ref()])?;
                     match rows.next()?.map(map_workflow_row).transpose()? {
@@ -190,7 +192,7 @@ impl WorkflowRepository for SqliteWorkflowRepository {
             .pool
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
-                        "UPDATE workflows SET name = ?2, updated_at = ?3 WHERE id = ?1 AND is_deleted = 0 RETURNING id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted",
+                        "UPDATE workflows SET name = ?2, updated_at = ?3 WHERE id = ?1 AND is_deleted = 0 RETURNING id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted",
                     )?;
                 let mut rows = statement.query(params![
                     workflow_id.as_ref(),
@@ -386,17 +388,16 @@ impl WorkflowRepository for SqliteWorkflowRepository {
             .with_connection_mut(|connection| {
                 let transaction =
                     Transaction::new(connection, TransactionBehavior::Immediate)?;
-                let workflow_exists = transaction
+                let Some(workflow_origin) = transaction
                     .query_row(
-                        "SELECT 1 FROM workflows WHERE id = ?1 AND is_deleted = 0",
+                        "SELECT origin FROM workflows WHERE id = ?1 AND is_deleted = 0",
                         params![workflow_id.as_ref()],
-                        |_| Ok(()),
+                        |row| row.get::<_, String>(0),
                     )
                     .optional()?
-                    .is_some();
-                if !workflow_exists {
+                else {
                     return Ok(PublishSnapshotResult::WorkflowNotFound);
-                }
+                };
 
                 let version_exists = transaction
                     .query_row(
@@ -431,12 +432,13 @@ impl WorkflowRepository for SqliteWorkflowRepository {
                     /*is_deleted*/ false,
                 );
                 transaction.execute(
-                    "INSERT INTO workflow_snapshots (id, workflow_id, version, graph, created_at, updated_at, is_deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO workflow_snapshots (id, workflow_id, version, graph, origin, created_at, updated_at, is_deleted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         snapshot.id.as_ref(),
                         snapshot.workflow_id.as_ref(),
                         &snapshot.version,
                         &snapshot.graph,
+                        &workflow_origin,
                         snapshot.created_at,
                         snapshot.updated_at,
                         bool_to_sqlite(snapshot.is_deleted),
@@ -600,7 +602,7 @@ impl WorkflowRepository for SqliteWorkflowRepository {
                     Transaction::new(connection, TransactionBehavior::Immediate)?;
                 let workflow = {
                     let mut statement = transaction.prepare(
-                        "SELECT id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted FROM workflows WHERE id = ?1 AND is_deleted = 0",
+                        "SELECT id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted FROM workflows WHERE id = ?1 AND is_deleted = 0",
                     )?;
                     let mut rows = statement.query(params![workflow_id.as_ref()])?;
                     rows.next()?.map(map_workflow_row).transpose()?
@@ -653,6 +655,7 @@ impl WorkflowRepository for SqliteWorkflowRepository {
 
 /// Reconstructs a domain workflow from a selected SQLite row.
 fn map_workflow_row(row: &Row<'_>) -> Result<Workflow, crate::DatabaseError> {
+    let origin = WorkflowOrigin::parse_or_unknown(&row.get::<_, String>("origin")?);
     Workflow::new(
         WorkflowId::new(row.get::<_, String>("id")?),
         Namespace::new(row.get::<_, String>("namespace")?)?,
@@ -665,6 +668,7 @@ fn map_workflow_row(row: &Row<'_>) -> Result<Workflow, crate::DatabaseError> {
             row.get::<_, i64>("is_deleted")? != 0,
         ),
     )
+    .map(|workflow| workflow.with_origin(origin))
     .map_err(Into::into)
 }
 

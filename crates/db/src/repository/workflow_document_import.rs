@@ -217,12 +217,13 @@ impl WorkflowDocumentSourceRepository for SqliteWorkflowDocumentSourceRepository
                     return Ok(ImportCommit::SourceChanged);
                 }
                 transaction.execute(
-                    "INSERT INTO workflows (id, namespace, name, published_snapshot_id, created_at, updated_at, is_deleted)
-                     VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
+                    "INSERT INTO workflows (id, namespace, name, published_snapshot_id, origin, created_at, updated_at, is_deleted)
+                     VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7)",
                     params![
                         imported.workflow.id.as_ref(),
                         imported.workflow.namespace.as_ref(),
                         &imported.workflow.name,
+                        imported.workflow.origin.as_str(),
                         imported.workflow.audit_fields.created_at,
                         imported.workflow.audit_fields.updated_at,
                         bool_to_sqlite(imported.workflow.audit_fields.is_deleted),
@@ -230,13 +231,14 @@ impl WorkflowDocumentSourceRepository for SqliteWorkflowDocumentSourceRepository
                 )?;
                 for snapshot in [&imported.draft, &imported.published] {
                     transaction.execute(
-                        "INSERT INTO workflow_snapshots (id, workflow_id, version, graph, created_at, updated_at, is_deleted)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        "INSERT INTO workflow_snapshots (id, workflow_id, version, graph, origin, created_at, updated_at, is_deleted)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
                             snapshot.id.as_ref(),
                             snapshot.workflow_id.as_ref(),
                             &snapshot.version,
                             &snapshot.graph,
+                            imported.workflow.origin.as_str(),
                             snapshot.created_at,
                             snapshot.updated_at,
                             bool_to_sqlite(snapshot.is_deleted),

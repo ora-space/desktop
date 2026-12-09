@@ -102,6 +102,7 @@ fn run_case(
                 .create(CreateWorkflowRequest {
                     name: "Iteration E2E".into(),
                     graph: Some(graph.to_string()),
+                    source_workflow_id: None,
                 })?
                 .workflow;
             backend.workflows().publish(PublishWorkflowRequest {

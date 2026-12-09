@@ -358,7 +358,7 @@ where
             /*published_snapshot_id*/ None,
             AuditFields::new(now, now, /*is_deleted*/ false),
         ) {
-            Ok(workflow) => workflow,
+            Ok(workflow) => workflow.with_origin(ora_domain::WorkflowOrigin::Marketplace),
             Err(error) => return self.attempt_failed(document, precondition, error.to_string()),
         };
         let draft = WorkflowSnapshot::new(

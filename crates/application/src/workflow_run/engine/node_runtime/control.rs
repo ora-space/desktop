@@ -445,6 +445,7 @@ mod tests {
             aggregator_config: None,
             output_config: None,
             iteration_config: None,
+            script_config: None,
         };
         let node_run = running_node_run("c", "condition");
         let node_runs = vec![node_run.clone()];

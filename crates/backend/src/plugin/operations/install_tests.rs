@@ -4915,6 +4915,7 @@ async fn marketplace_conflict_is_reported_until_the_name_is_free() {
         .create(ora_contracts::CreateWorkflowRequest {
             name: "导入流程".to_owned(),
             graph: None,
+            source_workflow_id: None,
         })
         .expect("create the user's workflow");
 
@@ -5827,6 +5828,7 @@ async fn ascii_case_variant_name_reports_the_blocking_workflow_name_and_recovers
         .create(ora_contracts::CreateWorkflowRequest {
             name: "Release Flow".to_owned(),
             graph: None,
+            source_workflow_id: None,
         })
         .expect("create the user's workflow");
 

@@ -6,6 +6,7 @@ pub use super::agent_config::{
 use super::aggregator::{AggregatorConfig, AggregatorError, WireAggregatorConfig};
 use super::condition::{ConditionConfig, WireConditionCase};
 use super::iteration::{CompositeRegion, IterationConfig, derive_regions, parse_iteration_config};
+use super::script::{ScriptConfig, WireScriptConfig, parse_script_config};
 use super::start_input::{StartInputVariable, WireStartInputVariable, into_start_input_variables};
 
 use super::variable_pool;
@@ -85,6 +86,8 @@ pub struct WorkflowGraphNode {
     pub output_config: Option<OutputConfig>,
     /// Composite configuration of an `iteration` node; absent for non-iteration nodes.
     pub iteration_config: Option<IterationConfig>,
+    /// Execution configuration of a `script` node; absent for non-script nodes.
+    pub script_config: Option<ScriptConfig>,
 }
 
 /// One workflow-wide variable declaration, independent of graph topology.
@@ -129,6 +132,8 @@ pub enum GraphError {
     InvalidOutput { node_id: String, reason: String },
     #[error("node {node_id} has an invalid iteration config: {reason}")]
     InvalidIteration { node_id: String, reason: String },
+    #[error("node {node_id} has an invalid script config: {reason}")]
+    InvalidScript { node_id: String, reason: String },
     #[error("node {node_id} has an invalid retry config: {reason}")]
     InvalidRetry { node_id: String, reason: String },
     #[error("node {node_id} violates a composite region boundary: {reason}")]
@@ -214,6 +219,8 @@ struct WireNodeData {
     outputs: Vec<WireOutputBinding>,
     #[serde(default)]
     iteration_config: Option<super::iteration::WireIterationConfig>,
+    #[serde(default)]
+    script_config: Option<WireScriptConfig>,
 }
 
 /// Wire shape of one `data.outputs` entry on an Output node.
@@ -419,6 +426,10 @@ impl WorkflowGraph {
                     },
                     iteration_config: match node_type {
                         NodeType::Iteration => parse_iteration_config(data.iteration_config, &id)?,
+                        _ => None,
+                    },
+                    script_config: match node_type {
+                        NodeType::Script => Some(parse_script_config(&id, data.script_config)?),
                         _ => None,
                     },
                 };
