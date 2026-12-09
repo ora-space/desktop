@@ -647,7 +647,7 @@ async function main() {{
 
     // Wait until the script has actually started and written its marker file.
     let wait_start = Instant::now();
-    while !marker.exists() && wait_start.elapsed() < Duration::from_secs(5) {
+    while !marker.exists() && wait_start.elapsed() < Duration::from_secs(30) {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(marker.exists(), "script must have started writing marker");

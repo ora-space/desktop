@@ -709,49 +709,57 @@ mod tests {
     async fn lifecycle_surfaces_tree_drain_timeout_through_wait() {
         use crate::ManagedProcess;
         use std::sync::Mutex;
-        use tokio::sync::{mpsc, watch};
+        use tokio::sync::{mpsc, oneshot, watch};
 
-        let mut command = if cfg!(windows) {
-            let mut cmd = tokio::process::Command::new("cmd");
-            cmd.args(["/C", "exit", "0"]);
-            cmd
-        } else {
-            let mut cmd = tokio::process::Command::new("sh");
-            cmd.args(["-c", "exit 0"]);
-            cmd
-        };
-        let child = command.spawn().expect("spawn short-lived child");
-        let process_id = child.id().unwrap_or(0);
-        let (kill_tx, kill_rx) = mpsc::unbounded_channel();
-        let (exit_tx, exit_rx) = watch::channel(None);
+        for kill_on_drop in [false, true] {
+            let mut command = if cfg!(windows) {
+                let mut cmd = tokio::process::Command::new("cmd");
+                cmd.args(["/C", "exit", "0"]);
+                cmd
+            } else {
+                let mut cmd = tokio::process::Command::new("sh");
+                cmd.args(["-c", "exit 0"]);
+                cmd
+            };
+            let child = command.spawn().expect("spawn short-lived child");
+            let process_id = child.id().unwrap_or(0);
+            let (kill_tx, kill_rx) = mpsc::unbounded_channel();
+            let (exit_tx, exit_rx) = watch::channel(None);
+            let (drop_tx, drop_rx) = if kill_on_drop {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
 
-        tokio::spawn(super::run_process_lifecycle_with(
-            child,
-            AlwaysAliveTree,
-            process_id,
-            super::ReaperRegistration::Skip,
-            /*kill_tree_on_exit*/ true,
-            Duration::from_millis(25),
-            Duration::from_millis(5),
-            kill_rx,
-            /*drop_rx*/ None,
-            exit_tx,
-        ));
+            tokio::spawn(super::run_process_lifecycle_with(
+                child,
+                AlwaysAliveTree,
+                process_id,
+                super::ReaperRegistration::Skip,
+                /*kill_tree_on_exit*/ true,
+                Duration::from_millis(25),
+                Duration::from_millis(5),
+                kill_rx,
+                drop_rx,
+                exit_tx,
+            ));
 
-        let process = super::TokioManagedProcess {
-            id: Some(process_id),
-            stdin: Mutex::new(None),
-            stdout: None,
-            stderr: None,
-            exit_rx,
-            kill_tx,
-            drop_tx: None,
-        };
+            let process = super::TokioManagedProcess {
+                id: Some(process_id),
+                stdin: Mutex::new(None),
+                stdout: None,
+                stderr: None,
+                exit_rx,
+                kill_tx,
+                drop_tx,
+            };
 
-        let err = process
-            .wait()
-            .await
-            .expect_err("lifecycle must surface unconfirmed tree drain error via wait()");
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+            let err = process
+                .wait()
+                .await
+                .expect_err("lifecycle must surface unconfirmed tree drain error via wait()");
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        }
     }
 }

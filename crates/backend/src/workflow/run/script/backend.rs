@@ -255,6 +255,7 @@ impl ScriptExecutionBackend for LocalProcessBackend {
                 status = process.wait() => status,
             };
 
+            // Route wait() errors through `map_wait_exit_error` so unconfirmed tree teardown stays non-retryable.
             let status = wait_result.map_err(map_wait_exit_error)?;
 
             // Drain stdout/stderr under the same attempt deadline and cancellation token so a
