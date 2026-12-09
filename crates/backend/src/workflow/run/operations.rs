@@ -60,6 +60,65 @@ enum CancelFenceState {
     StopFailed(String),
 }
 
+/// Shared cancel-teardown fence checked under the per-run gate by scheduling and debug-commit
+/// entry points so a concurrent cancel cannot race with claim, restart, or resume.
+#[derive(Debug, Clone, Default)]
+pub(super) struct RunCancelFences {
+    states: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFenceState>>>,
+}
+
+impl RunCancelFences {
+    /// Rejects scheduling or debug operations while a cancel teardown is pending or unconfirmed.
+    pub(super) fn ensure_open(&self, run_id: &str) -> Result<(), BackendError> {
+        let state = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(run_id)
+            .cloned();
+        match state {
+            None => Ok(()),
+            Some(CancelFenceState::Stopping) => {
+                Err(ApplicationError::WorkflowRunCancelTeardownPending {
+                    run_id: run_id.to_string(),
+                }
+                .into())
+            }
+            Some(CancelFenceState::StopFailed(reason)) => {
+                Err(ApplicationError::WorkflowRunCancelTeardownUnconfirmed {
+                    run_id: run_id.to_string(),
+                    reason,
+                }
+                .into())
+            }
+        }
+    }
+
+    /// Marks `run_id` as actively stopping cancelled attempts.
+    pub(super) fn mark_stopping(&self, run_id: &str) {
+        self.states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(run_id.to_string(), CancelFenceState::Stopping);
+    }
+
+    /// Releases the fence on clean teardown or latches `StopFailed` when teardown is unconfirmed.
+    fn finish(&self, run_id: &str, failure: Option<String>) {
+        let mut states = self
+            .states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match failure {
+            None => {
+                states.remove(run_id);
+            }
+            Some(reason) => {
+                states.insert(run_id.to_string(), CancelFenceState::StopFailed(reason));
+            }
+        }
+    }
+}
+
 /// Executes complete workflow-run use cases against one shared scheduling/runtime instance.
 ///
 /// Callers do not acquire locks or stop node sessions themselves: terminal transitions commit
@@ -86,7 +145,7 @@ pub struct WorkflowRuns {
     #[allow(dead_code)]
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
-    cancel_fences: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFenceState>>>,
+    cancel_fences: RunCancelFences,
 }
 
 impl WorkflowRuns {
@@ -133,16 +192,19 @@ impl WorkflowRuns {
     }
 
     /// Confirms a debug preview and carries it through quiescence to the new dispatch.
+    ///
+    /// The cancel-teardown fence is checked inside `WorkflowDebugCoordinator::commit`'s run gate
+    /// so a concurrent `cancel` cannot slip between the fence check and `store.claim`.
     pub async fn debug_commit(
         &self,
         request: CommitWorkflowDebugRequest,
     ) -> Result<WorkflowDebugOperation, BackendError> {
-        self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.commit(request).await
     }
 
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
     pub(crate) fn new(setup: WorkflowRunSetup) -> Self {
+        let cancel_fences = RunCancelFences::default();
         let debug = WorkflowDebugCoordinator::new(
             setup.pool.clone(),
             setup.run_locks.clone(),
@@ -151,7 +213,8 @@ impl WorkflowRuns {
             setup.transitions.clone(),
             setup.clock,
         )
-        .with_script_attempts(setup.script_attempts.clone());
+        .with_script_attempts(setup.script_attempts.clone())
+        .with_cancel_fences(cancel_fences.clone());
         Self {
             records: WorkflowRunApi::new(
                 setup.pool.clone(),
@@ -173,7 +236,7 @@ impl WorkflowRuns {
             owner_stream_drop: setup.owner_stream_drop,
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
-            cancel_fences: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            cancel_fences,
         }
     }
 
@@ -211,6 +274,16 @@ impl WorkflowRuns {
         &self.pool
     }
 
+    #[cfg(test)]
+    pub(super) fn run_locks_for_test(&self) -> &Arc<KeyedResourceLocks> {
+        &self.run_locks
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_fences_for_test(&self) -> &RunCancelFences {
+        &self.cancel_fences
+    }
+
     /// Grants Sessions only the admission/cleanup capability sharing this run's coordination.
     pub(crate) fn session_turns(self: &Arc<Self>) -> WorkflowSessionTurns {
         WorkflowSessionTurns::new(
@@ -242,32 +315,7 @@ impl WorkflowRuns {
     /// Rejects scheduling operations while a previous cancel is still stopping pinned script
     /// attempts or failed to confirm that a cancelled script process tree exited.
     fn ensure_no_cancel_fence(&self, run_id: &str) -> Result<(), BackendError> {
-        let state = self
-            .cancel_fences
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(run_id)
-            .cloned();
-        match state {
-            None => Ok(()),
-            Some(CancelFenceState::Stopping) => Err(ApplicationError::WorkflowRunStartFailed {
-                message: format!(
-                    "workflow run `{run_id}` is still stopping cancelled attempts; retry after \
-                     teardown completes"
-                ),
-            }
-            .into()),
-            Some(CancelFenceState::StopFailed(reason)) => {
-                Err(ApplicationError::WorkflowRunStartFailed {
-                    message: format!(
-                        "workflow run `{run_id}` cannot restart, resume, or debug because \
-                         cancelled script teardown was not confirmed ({reason}); check for and \
-                         end any leftover script processes, then restart Desktop"
-                    ),
-                }
-                .into())
-            }
-        }
+        self.cancel_fences.ensure_open(run_id)
     }
 
     /// Groups the live sources a dependency precheck resolves against.
@@ -318,10 +366,7 @@ impl WorkflowRuns {
                 let nodes = repository
                     .list_node_runs(&run_id_inner)
                     .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
-                cancel_fences
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(run_id_inner.to_string(), CancelFenceState::Stopping);
+                cancel_fences.mark_stopping(run_id_inner.as_ref());
                 Some(nodes)
             } else {
                 None
@@ -378,18 +423,8 @@ impl WorkflowRuns {
                 );
             }
         }
-        let mut fences = self
-            .cancel_fences
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match script_stop_failure {
-            None => {
-                fences.remove(run_id.as_ref());
-            }
-            Some(reason) => {
-                fences.insert(run_id.to_string(), CancelFenceState::StopFailed(reason));
-            }
-        }
+        self.cancel_fences
+            .finish(run_id.as_ref(), script_stop_failure);
     }
 
     /// Completes one awaiting interactive workflow node as a human request.

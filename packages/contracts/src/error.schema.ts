@@ -584,6 +584,15 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_run_start_failed"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("workflow_script_origin_blocked"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_run_cancel_teardown_pending"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_run_cancel_teardown_unconfirmed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("workflow_run_not_restartable"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1015,6 +1024,15 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_start_failed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_script_origin_blocked"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_run_cancel_teardown_pending"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_run_cancel_teardown_unconfirmed"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_not_restartable"),

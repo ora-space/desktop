@@ -1473,6 +1473,7 @@ fn precheck_blocks_non_local_script_workflow_and_allows_missing_workspace_file_h
         let err = runs
             .start(StartWorkflowRunRequest { run_id })
             .expect_err("precheck must reject non-local script workflow before start");
+        assert_eq!(err.public_error().code(), "workflow_script_origin_blocked");
         assert!(
             format!("{err:?}").contains("first-run script confirmation"),
             "unexpected precheck error: {err:?}"
@@ -2067,8 +2068,15 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 run_id: run_id.clone(),
             })
             .expect_err("restart must be refused while Stopping");
+        assert_eq!(
+            stopping_restart.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
         assert!(
-            format!("{stopping_restart:?}").contains("still stopping"),
+            std::error::Error::source(&stopping_restart)
+                .expect("source")
+                .to_string()
+                .contains("still stopping"),
             "unexpected Stopping restart error: {stopping_restart:?}"
         );
 
@@ -2079,7 +2087,16 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 snapshot_id: None,
             })
             .expect_err("resume must be refused while Stopping");
-        assert!(format!("{stopping_resume:?}").contains("still stopping"));
+        assert_eq!(
+            stopping_resume.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert!(
+            std::error::Error::source(&stopping_resume)
+                .expect("source")
+                .to_string()
+                .contains("still stopping")
+        );
 
         let stopping_preview = runs
             .debug_preview(PreviewWorkflowDebugRequest {
@@ -2092,7 +2109,16 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 }],
             })
             .expect_err("debug_preview must be refused while Stopping");
-        assert!(format!("{stopping_preview:?}").contains("still stopping"));
+        assert_eq!(
+            stopping_preview.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert!(
+            std::error::Error::source(&stopping_preview)
+                .expect("source")
+                .to_string()
+                .contains("still stopping")
+        );
 
         let stopping_commit = runs
             .debug_commit(CommitWorkflowDebugRequest {
@@ -2102,7 +2128,16 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
             })
             .await
             .expect_err("debug_commit must be refused while Stopping");
-        assert!(format!("{stopping_commit:?}").contains("still stopping"));
+        assert_eq!(
+            stopping_commit.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert!(
+            std::error::Error::source(&stopping_commit)
+                .expect("source")
+                .to_string()
+                .contains("still stopping")
+        );
 
         // Release teardown with `TreeTerminationUnconfirmed` -> `drive_script_node` finishes the
         // guard with `Err`, transitioning the cancel fence to `StopFailed`.
@@ -2153,12 +2188,136 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 .expect_err("debug_commit must be refused under StopFailed"),
             ),
         ] {
-            let msg = format!("{err:?}");
+            assert_eq!(
+                err.public_error().code(),
+                "workflow_run_cancel_teardown_unconfirmed",
+                "{label} StopFailed must surface dedicated public error code"
+            );
+            let msg = std::error::Error::source(&err).expect("source").to_string();
             assert!(
                 msg.contains("leftover script processes") && msg.contains("restart Desktop"),
                 "{label} StopFailed error must guide user to end leftover processes and restart Desktop, got: {msg}"
             );
         }
+    });
+}
+
+/// Proves `debug_commit` checks the cancel fence *inside* the per-run gate: when a cancel raises
+/// the fence while `debug_commit` is waiting on the gate, `debug_commit` refuses with
+/// `workflow_run_cancel_teardown_pending` instead of claiming the debug operation.
+#[test]
+fn debug_commit_checks_cancel_fence_inside_run_gate() {
+    run_test(async {
+        use crate::Backend;
+        use crate::test_backend::backend_paths;
+        use crate::workflow::run::test_fixture::seeded_workflow;
+        use ora_contracts::{
+            CommitWorkflowDebugRequest, CreateWorkflowRunRequest, PreviewWorkflowDebugRequest,
+            StartWorkflowRunRequest, WorkflowDebugPatch, WorkflowDebugSelection, WorkflowRunLocale,
+        };
+        use serde_json::json;
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("backend");
+        let runs = backend.workflow_runs();
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"cond","data":{
+                    "kind":"condition",
+                    "cases":[{
+                        "id":"c1",
+                        "logic":"and",
+                        "conditions":[{
+                            "variableSelector":["start","input"],
+                            "operator":"equals",
+                            "value":"v1"
+                        }]
+                    }]
+                }},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"cond"},
+                {"source":"cond","sourceHandle":"c1","target":"out"}
+            ]
+        })
+        .to_string();
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id,
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: Some("v1".to_string()),
+                name: None,
+                inject_last_failure: None,
+            })
+            .expect("create")
+            .run
+            .id;
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect("start");
+
+        // Wait for `cond` to finish so we can create a valid debug preview.
+        let cond_row_id = {
+            let repo = ora_db::SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone());
+            let mut found = None;
+            for _ in 0..100 {
+                let rows = repo
+                    .list_node_runs(&ora_domain::WorkflowRunId::new(&run_id))
+                    .expect("list rows");
+                if let Some(row) = rows.iter().find(|r| {
+                    r.node_id == "cond" && r.status == ora_domain::WorkflowNodeStatus::Succeeded
+                }) {
+                    found = Some(row.id.to_string());
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            found.expect("cond node should succeed")
+        };
+
+        let preview = runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(cond_row_id),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/cases/0/conditions/0/value".to_string(),
+                    value: json!("v2"),
+                }],
+            })
+            .expect("preview before gate race");
+
+        // Hold the run gate (simulating a concurrent `cancel` transaction), move the guard to an
+        // OS thread so `debug_commit` enters and blocks on the synchronous run gate while the
+        // fence is still open, then raise `Stopping` under the gate before releasing it.
+        let gate = runs.run_locks_for_test().acquire_exclusive(run_id.clone());
+        let fences = runs.cancel_fences_for_test().clone();
+        let run_id_for_thread = run_id.clone();
+        let gate_holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            fences.mark_stopping(&run_id_for_thread);
+            drop(gate);
+        });
+
+        let err = runs
+            .debug_commit(CommitWorkflowDebugRequest {
+                run_id,
+                preview_id: preview.preview_id,
+                request_id: "req-race-inside-gate".to_string(),
+            })
+            .await
+            .expect_err("debug_commit must observe cancel fence after acquiring the run gate");
+        gate_holder.join().expect("gate holder thread joined");
+        assert_eq!(
+            err.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
     });
 }
 

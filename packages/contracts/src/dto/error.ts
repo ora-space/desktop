@@ -199,6 +199,15 @@ export type ContractError =
     | { "code": "workflow_mcp_not_found"; "params": WorkflowMcpNotFoundParams }
     | { "code": "workflow_role_not_found"; "params": EmptyErrorParams }
     | { "code": "workflow_run_start_failed"; "params": EmptyErrorParams }
+    | { "code": "workflow_script_origin_blocked"; "params": EmptyErrorParams }
+    | {
+      "code": "workflow_run_cancel_teardown_pending";
+      "params": EmptyErrorParams;
+    }
+    | {
+      "code": "workflow_run_cancel_teardown_unconfirmed";
+      "params": EmptyErrorParams;
+    }
     | { "code": "workflow_run_not_restartable"; "params": EmptyErrorParams }
     | { "code": "workflow_run_not_resumable"; "params": EmptyErrorParams }
     | {
@@ -474,6 +483,15 @@ export type PublicError =
   | { "code": "workflow_mcp_not_found"; "params": WorkflowMcpNotFoundParams }
   | { "code": "workflow_role_not_found"; "params": EmptyErrorParams }
   | { "code": "workflow_run_start_failed"; "params": EmptyErrorParams }
+  | { "code": "workflow_script_origin_blocked"; "params": EmptyErrorParams }
+  | {
+    "code": "workflow_run_cancel_teardown_pending";
+    "params": EmptyErrorParams;
+  }
+  | {
+    "code": "workflow_run_cancel_teardown_unconfirmed";
+    "params": EmptyErrorParams;
+  }
   | { "code": "workflow_run_not_restartable"; "params": EmptyErrorParams }
   | { "code": "workflow_run_not_resumable"; "params": EmptyErrorParams }
   | {

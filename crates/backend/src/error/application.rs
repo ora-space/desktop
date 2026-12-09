@@ -431,6 +431,21 @@ impl From<ApplicationError> for BackendError {
                 PublicError::WorkflowRunStartFailed(EmptyErrorParams {}),
                 "workflow run start failed",
             ),
+            ApplicationError::WorkflowScriptOriginBlocked { .. } => (
+                ErrorClassification::InvalidRequest,
+                PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
+                "workflow script execution blocked for non-local workflow",
+            ),
+            ApplicationError::WorkflowRunCancelTeardownPending { .. } => (
+                ErrorClassification::Conflict,
+                PublicError::WorkflowRunCancelTeardownPending(EmptyErrorParams {}),
+                "workflow run is still stopping cancelled script attempts",
+            ),
+            ApplicationError::WorkflowRunCancelTeardownUnconfirmed { .. } => (
+                ErrorClassification::Conflict,
+                PublicError::WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams {}),
+                "workflow run cancelled script teardown was not confirmed",
+            ),
             ApplicationError::WorkflowRunNotRestartable => (
                 ErrorClassification::Conflict,
                 PublicError::WorkflowRunNotRestartable(EmptyErrorParams {}),

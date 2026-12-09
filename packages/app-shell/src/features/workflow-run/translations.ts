@@ -48,6 +48,12 @@ export const workflowRunTranslations = {
       "节点「{{nodeTitle}}」需要的 MCP {{mcpId}} 不可用，请安装或修复该 MCP 插件后重试。",
     "errors.workflow_role_not_found": "未找到该工作流角色。",
     "errors.workflow_run_start_failed": "启动工作流运行失败。",
+    "errors.workflow_script_origin_blocked":
+      "外部导入或非本地来源的工作流包含脚本节点，当前出于安全策略禁止运行。请新建本地工作流后再执行。",
+    "errors.workflow_run_cancel_teardown_pending":
+      "上次取消的脚本进程仍在停止中，请等待清理完成后重试。",
+    "errors.workflow_run_cancel_teardown_unconfirmed":
+      "无法确认上次取消的脚本进程树已全部退出，暂时无法重启、续跑或调试。请检查并结束残留脚本进程后重启 Desktop。",
     "errors.workflow_run_not_restartable": "该工作流运行无法重新启动。",
     "errors.workflow_run_not_resumable": "该工作流运行当前无法从失败处继续。",
     "errors.workflow_snapshot_incompatible_with_resume":
@@ -715,6 +721,12 @@ export const workflowRunTranslations = {
       "The MCP {{mcpId}} required by node '{{nodeTitle}}' is unavailable. Install or repair the MCP plugin, then retry.",
     "errors.workflow_role_not_found": "Workflow role not found.",
     "errors.workflow_run_start_failed": "Failed to start the workflow run.",
+    "errors.workflow_script_origin_blocked":
+      "This workflow contains script nodes from an imported or non-local source and cannot be run for security reasons. Create a local workflow to run scripts.",
+    "errors.workflow_run_cancel_teardown_pending":
+      "Cancelled script attempts are still stopping. Wait for teardown to finish and try again.",
+    "errors.workflow_run_cancel_teardown_unconfirmed":
+      "Could not confirm that cancelled script processes exited, so restart, resume, and debug are blocked. Check for and end any leftover script processes, then restart Desktop.",
     "errors.workflow_run_not_restartable":
       "The workflow run cannot be restarted.",
     "errors.workflow_run_not_resumable":

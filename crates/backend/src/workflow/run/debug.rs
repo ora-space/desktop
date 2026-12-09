@@ -4,6 +4,7 @@
 //! invalidation notice and the re-dispatch. Independent branches keep running throughout.
 
 use super::engine::ConcreteWorkflowRunEngine;
+use super::operations::RunCancelFences;
 use super::transitions::WorkflowRunTransitions;
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
@@ -56,6 +57,7 @@ pub(crate) struct WorkflowDebugCoordinator {
     run_locks: Arc<KeyedResourceLocks>,
     stopper: Arc<dyn DebugSessionStopper>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    cancel_fences: RunCancelFences,
     engine: Arc<ConcreteWorkflowRunEngine>,
     transitions: Arc<WorkflowRunTransitions>,
     clock: SystemClock,
@@ -76,6 +78,7 @@ impl WorkflowDebugCoordinator {
             run_locks,
             stopper,
             script_attempts: Arc::default(),
+            cancel_fences: RunCancelFences::default(),
             engine,
             transitions,
             clock,
@@ -88,6 +91,12 @@ impl WorkflowDebugCoordinator {
         script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     ) -> Self {
         self.script_attempts = script_attempts;
+        self
+    }
+
+    /// Attaches the shared cancel-teardown fence so `commit` checks it inside the run gate.
+    pub(super) fn with_cancel_fences(mut self, cancel_fences: RunCancelFences) -> Self {
+        self.cancel_fences = cancel_fences;
         self
     }
 
@@ -125,6 +134,7 @@ impl WorkflowDebugCoordinator {
         let run_id = WorkflowRunId::new(&request.run_id);
         let stop_ids = {
             let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+            self.cancel_fences.ensure_open(&request.run_id)?;
             let entry = match store.claim(&request).map_err(store_error)? {
                 DebugClaim::Claimed(entry) => entry,
                 DebugClaim::Existing(entry) => return Ok(entry.operation),

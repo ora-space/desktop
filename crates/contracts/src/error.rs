@@ -478,6 +478,9 @@ pub enum PublicError {
     WorkflowMcpNotFound(Box<WorkflowMcpNotFoundParams>),
     WorkflowRoleNotFound(EmptyErrorParams),
     WorkflowRunStartFailed(EmptyErrorParams),
+    WorkflowScriptOriginBlocked(EmptyErrorParams),
+    WorkflowRunCancelTeardownPending(EmptyErrorParams),
+    WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
     WorkflowRunNotResumable(EmptyErrorParams),
     WorkflowSnapshotIncompatibleWithResume(WorkflowSnapshotIncompatibleWithResumeParams),
@@ -638,6 +641,11 @@ impl PublicError {
             Self::WorkflowMcpNotFound(_) => "workflow_mcp_not_found",
             Self::WorkflowRoleNotFound(_) => "workflow_role_not_found",
             Self::WorkflowRunStartFailed(_) => "workflow_run_start_failed",
+            Self::WorkflowScriptOriginBlocked(_) => "workflow_script_origin_blocked",
+            Self::WorkflowRunCancelTeardownPending(_) => "workflow_run_cancel_teardown_pending",
+            Self::WorkflowRunCancelTeardownUnconfirmed(_) => {
+                "workflow_run_cancel_teardown_unconfirmed"
+            }
             Self::WorkflowRunNotRestartable(_) => "workflow_run_not_restartable",
             Self::WorkflowRunNotResumable(_) => "workflow_run_not_resumable",
             Self::WorkflowSnapshotIncompatibleWithResume(_) => {
@@ -960,6 +968,9 @@ mod tests {
                 detail: None,
                 reason: "missing_input_evidence: start.text".to_string(),
             }),
+            PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
+            PublicError::WorkflowRunCancelTeardownPending(EmptyErrorParams {}),
+            PublicError::WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams {}),
         ];
 
         for error in &samples {
@@ -1091,6 +1102,9 @@ mod tests {
                 | PublicError::WorkflowMcpNotFound(_)
                 | PublicError::WorkflowRoleNotFound(_)
                 | PublicError::WorkflowRunStartFailed(_)
+                | PublicError::WorkflowScriptOriginBlocked(_)
+                | PublicError::WorkflowRunCancelTeardownPending(_)
+                | PublicError::WorkflowRunCancelTeardownUnconfirmed(_)
                 | PublicError::WorkflowRunNotRestartable(_)
                 | PublicError::WorkflowRunNotResumable(_)
                 | PublicError::WorkflowSnapshotIncompatibleWithResume(_)
@@ -1117,7 +1131,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 136);
+        assert_eq!(samples.len(), 139);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

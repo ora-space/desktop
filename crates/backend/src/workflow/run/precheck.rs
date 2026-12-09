@@ -114,7 +114,7 @@ pub(super) fn ensure_dependencies_available(
         }
     }
     if graph_contains_script_node(&graph) && !context.workflow_origin.is_local() {
-        return Err(ApplicationError::WorkflowRunStartFailed {
+        return Err(ApplicationError::WorkflowScriptOriginBlocked {
             message: ora_application::script_origin_blocked_message(
                 &context.run.workflow_id,
                 context.workflow_origin,
