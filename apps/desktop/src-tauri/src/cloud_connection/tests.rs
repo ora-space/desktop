@@ -771,6 +771,22 @@ async fn changing_the_server_during_the_exchange_revokes_the_issued_token() {
     gate.notify_one();
     until(|| revoked(&h, SERVER, "ora_dt_issued")).await;
     assert_eq!(h.store.entries.lock().expect("entries").len(), 0);
+    assert_eq!(browser_answers(&h, 1).await, vec![result_page("failed")]);
+}
+
+/// Signing out while the exchange is in flight: the issued token is revoked and the browser that
+/// delivered the code is told the sign-in did not complete.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_during_the_exchange_sends_the_browser_to_failed() {
+    let (h, gate) = sign_in_held_in_exchange().await;
+    h.service.logout().await;
+    gate.notify_one();
+    until(|| revoked(&h, SERVER, "ora_dt_issued")).await;
+    assert_eq!(
+        (h.service.connection().await, h.store.token(SERVER)),
+        (configured(CloudSession::SignedOut { failure: None }), None)
+    );
+    assert_eq!(browser_answers(&h, 1).await, vec![result_page("failed")]);
 }
 
 /// A new sign-in while the old exchange is in flight: the old token is revoked, the new one kept.
@@ -798,6 +814,12 @@ async fn a_new_sign_in_during_the_exchange_revokes_the_old_token() {
             false
         )
     );
+    // The second browser was sent to signed-in, the first one to failed.
+    let mut answers = browser_answers(&h, 2).await;
+    answers.sort();
+    let mut expected = vec![result_page("failed"), result_page("signed-in")];
+    expected.sort();
+    assert_eq!(answers, expected);
 }
 
 /// Starts a service whose setting holds `saved` (with `cleared` meaning the user cleared it), built
