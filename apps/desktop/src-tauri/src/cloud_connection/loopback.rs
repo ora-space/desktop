@@ -4,20 +4,21 @@
 //! can reach it and Windows does not ask to open the firewall. Only `GET /callback` carrying this
 //! sign-in's `state` ends it; anything else, such as a favicon request or a stale tab from an
 //! earlier attempt, gets 404 and the listener keeps waiting. Dropping the waiting future closes the
-//! socket and every connection it accepted, which is how cancel, timeout and shutdown release it.
+//! socket, which is how cancel, timeout and shutdown release it.
 //!
 //! The browser is answered with a redirect to the Cloud's result page, never with a page that
 //! still shows the code in the address bar. A cancelled or failed redirect is answered at once. A
-//! redirect carrying a code is answered once the sign-in has settled: its connection leaves the
-//! listener with the code and is held by a detached task, so cancelling the sign-in, which drops
-//! the listener, still lets the browser learn that the sign-in did not complete.
+//! redirect carrying a code is answered once the sign-in has settled. Every accepted connection is
+//! served by its own detached task rather than one the listener owns, so cancelling the sign-in,
+//! which drops the listener, never resets a browser that already sent its redirect: one whose code
+//! was taken waits for the settled outcome, and one whose code arrives after the wait was dropped
+//! is told at once that the sign-in did not complete.
 
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
-use tokio::task::JoinSet;
+use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
 const CALLBACK_PATH: &str = "/callback";
@@ -99,12 +100,10 @@ pub(crate) struct LoopbackListener {
     settle_wait: Duration,
 }
 
-/// What one accepted connection turned out to be.
+/// A redirect for this sign-in, reported by the task serving its connection.
 enum Delivery {
-    /// Not this sign-in's redirect; keep waiting.
-    Ignored,
-    /// A code, with the connection the browser waits on.
-    Code(String, TcpStream),
+    /// A code, with the sender for the browser's pending answer.
+    Code(String, oneshot::Sender<Settled>),
     Denied,
 }
 
@@ -139,56 +138,60 @@ impl LoopbackListener {
         state: String,
         result_page: String,
     ) -> Result<Arrival, LoopbackError> {
-        let mut connections = JoinSet::new();
+        let (deliveries, mut delivered) = mpsc::unbounded_channel();
         loop {
             tokio::select! {
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted?;
-                    let state = state.clone();
-                    let result_page = result_page.clone();
-                    connections.spawn(async move { serve(stream, &state, &result_page).await });
+                    // Detached: dropping this wait must not reset a browser mid-request.
+                    tokio::spawn(serve(
+                        stream,
+                        state.clone(),
+                        result_page.clone(),
+                        self.settle_wait,
+                        deliveries.clone(),
+                    ));
                 }
-                Some(joined) = connections.join_next() => {
-                    match joined {
-                        Ok(Delivery::Code(code, stream)) => {
-                            let (sender, receiver) = oneshot::channel();
-                            // Detached, so dropping the listener on cancel leaves it running.
-                            tokio::spawn(answer_when_settled(
-                                stream,
-                                receiver,
-                                result_page,
-                                self.settle_wait,
-                            ));
-                            return Ok(Arrival { code, reply: BrowserReply { sender } });
+                Some(delivery) = delivered.recv() => {
+                    return match delivery {
+                        Delivery::Code(code, sender) => {
+                            Ok(Arrival { code, reply: BrowserReply { sender } })
                         }
-                        Ok(Delivery::Denied) => return Err(LoopbackError::Denied),
-                        // A broken connection or panicked handler says nothing about the sign-in.
-                        Ok(Delivery::Ignored) | Err(_) => {}
-                    }
+                        Delivery::Denied => Err(LoopbackError::Denied),
+                    };
                 }
             }
         }
     }
 }
 
-/// Reads one request head and answers it unless it delivered a code; only a matching redirect
-/// yields a delivery.
-async fn serve(mut stream: TcpStream, state: &str, result_page: &str) -> Delivery {
+/// Reads one request head and answers it. A code is reported to the wait and answered once the
+/// sign-in settles; if the wait is gone (cancelled, timed out, or another redirect ended it), the
+/// browser is told at once that the sign-in did not complete.
+async fn serve(
+    mut stream: TcpStream,
+    state: String,
+    result_page: String,
+    settle_wait: Duration,
+    deliveries: mpsc::UnboundedSender<Delivery>,
+) {
     let Ok(Some(target)) = tokio::time::timeout(REQUEST_HEAD_TIMEOUT, request_target(&mut stream))
         .await
         .unwrap_or(Ok(None))
     else {
-        return Delivery::Ignored;
+        return;
     };
-    match classify(&target, state) {
-        Classified::Ignored => {
-            respond(&mut stream, "404 Not Found", None, "").await;
-            Delivery::Ignored
+    match classify(&target, &state) {
+        Classified::Ignored => respond(&mut stream, "404 Not Found", None, "").await,
+        Classified::Code(code) => {
+            let (sender, settled) = oneshot::channel();
+            // A refused delivery drops the sender, which the answer reads as failed.
+            let _ = deliveries.send(Delivery::Code(code, sender));
+            answer_when_settled(stream, settled, result_page, settle_wait).await;
         }
-        Classified::Code(code) => Delivery::Code(code, stream),
         Classified::Denied(result) => {
-            redirect(&mut stream, result_page, result).await;
-            Delivery::Denied
+            redirect(&mut stream, &result_page, result).await;
+            let _ = deliveries.send(Delivery::Denied);
         }
     }
 }
@@ -439,6 +442,35 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    /// A browser already connected when the wait is dropped (cancel or timeout) still gets an
+    /// answer for the code it then sends: failed, never a reset connection.
+    #[tokio::test]
+    async fn a_code_sent_after_the_wait_was_dropped_reads_as_failed() {
+        let listener = LoopbackListener::bind().await.expect("bind");
+        let redirect = listener.redirect_uri().to_owned();
+        let address = address_of(&redirect);
+        let waiting = tokio::spawn(listener.wait("good".to_owned(), RESULT_PAGE.to_owned()));
+        let mut stream = TcpStream::connect(&address).await.expect("connect");
+        // Let the listener accept the connection before the wait goes away.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waiting.abort();
+        let _ = waiting.await;
+        stream
+            .write_all(
+                format!("GET /callback?code=c&state=good HTTP/1.1\r\nHost: {address}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("send");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.expect("read");
+        assert!(
+            response.starts_with("HTTP/1.1 302 Found\r\n")
+                && response.contains(&format!("Location: {RESULT_PAGE}?result=failed\r\n")),
+            "{response}"
+        );
     }
 
     /// The decision table on its own.

@@ -191,8 +191,10 @@ plugin webviews get neither.
   requires a web session, has been approved by a person, the browser returns to the loopback address
   with a one-time code. The loopback does not answer that request until the exchange has settled (at
   most 10 seconds), then redirects the browser to `<server>/desktop/authorize/done?result=signed-in`
-  or `?result=failed`; the connection is held by the uncancellable exchange task, so a sign-in
-  cancelled, replaced or switched to another server meanwhile still sends the browser to `failed`.
+  or `?result=failed`. Each accepted connection is served by its own detached task, not by the
+  listener, and the answer travels with the uncancellable exchange task, so a sign-in cancelled,
+  timed out, replaced, signed out or switched to another server meanwhile still sends a browser
+  that already connected to `failed` instead of resetting it.
   Past 10 seconds the browser gets a static local page that claims nothing. Cancelling on the
   approval page returns with `error=access_denied`, ends the sign-in as denied and redirects to
   `?result=cancelled`; any other `error`, or no code, ends it as denied and redirects to
