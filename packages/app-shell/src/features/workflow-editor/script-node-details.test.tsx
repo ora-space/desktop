@@ -1,9 +1,12 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockWorkflowNode } from "@ora/workflow-mock";
+import type { DryRunWorkflowScriptResponse } from "@ora/contracts";
+import { ContractsClientContext } from "../../contracts-client-context";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AppI18nProvider } from "../../i18n/i18n";
+import { createTestClient } from "../../test/contracts-transport";
 import { ScriptNodeDetails } from "./script-node-details";
 
 describe("ScriptNodeDetails", () => {
@@ -46,5 +49,255 @@ describe("ScriptNodeDetails", () => {
     expect(onUpdate).toHaveBeenCalledTimes(2);
     const afterRetry = onUpdate.mock.calls[1][0];
     expect(afterRetry.data.scriptConfig?.retry?.enabled).toBe(true);
+  });
+
+  it("runs a single-node mock dry-run, renders schema mismatch details, and syncs syncable outputs", async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn();
+    const capturedRequests: unknown[] = [];
+    const client = createTestClient({
+      dryRunWorkflowScript: async (req) => {
+        capturedRequests.push(req);
+        return {
+          dryRunId: req.dryRunId ?? "dry-1",
+          status: "schema_mismatch",
+          failureKind: "script_output_schema_mismatch",
+          failureMessage: "structured output at $.result has type number, expected string",
+          stdout: "hello from stdout\n",
+          stderr: "minor warning\n",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          exitCode: 0,
+          durationMs: 24n,
+          rawOutput: JSON.stringify(
+            { result: 42, tags: ["a", "b"], stdout: "ignored" },
+            null,
+            2,
+          ),
+          schemaValidation: {
+            status: "invalid",
+            message: "structured output at $.result has type number, expected string",
+            fields: [
+              {
+                name: "result",
+                status: "type_mismatch",
+                declaredType: "string",
+                inferredType: "number",
+                syncable: true,
+                skipReason: null,
+              },
+              {
+                name: "tags",
+                status: "extra",
+                declaredType: null,
+                inferredType: "array[string]",
+                syncable: true,
+                skipReason: null,
+              },
+              {
+                name: "stdout",
+                status: "extra",
+                declaredType: null,
+                inferredType: "string",
+                syncable: false,
+                skipReason: "output name is reserved by script system outputs",
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    const node = createMockWorkflowNode({
+      kind: "script",
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+
+    render(
+      <AppI18nProvider>
+        <ContractsClientContext.Provider value={client}>
+          <ScriptNodeDetails
+            node={node}
+            header={<div>Header</div>}
+            onUpdate={onUpdate}
+            variableCatalog={[]}
+          />
+        </ContractsClientContext.Provider>
+      </AppI18nProvider>,
+    );
+
+    const mockInputsBox = screen.getByLabelText("Mock inputs (JSON)");
+    fireEvent.change(mockInputsBox, {
+      target: { value: '{"query":"ora"}' },
+    });
+
+    await user.click(screen.getByRole("button", { name: /run node/i }));
+
+    expect(await screen.findByText("Schema mismatch")).toBeInTheDocument();
+    expect(screen.getByText(/hello from stdout/)).toBeInTheDocument();
+    expect(screen.getByText(/minor warning/)).toBeInTheDocument();
+    expect(screen.getByText(/24 ms/)).toBeInTheDocument();
+    expect(screen.getByText("Type mismatch")).toBeInTheDocument();
+    expect(capturedRequests).toHaveLength(1);
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /sync returned fields to output definitions/i,
+      }),
+    );
+
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    const updated = onUpdate.mock.calls[0][0];
+    expect(updated.data.scriptConfig?.outputs).toEqual([
+      { name: "result", valueType: "number" },
+      { name: "tags", valueType: "array[string]" },
+    ]);
+    expect(
+      screen.getByText(/Synced 2 output fields · Skipped 1 non-syncable fields \(stdout\)/),
+    ).toBeInTheDocument();
+  });
+
+  it("rejects malformed mock inputs JSON before calling the backend", async () => {
+    const user = userEvent.setup();
+    const dryRunSpy = vi.fn();
+    const client = createTestClient({
+      dryRunWorkflowScript: async (req) => {
+        dryRunSpy(req);
+        throw new Error("should not be called");
+      },
+    });
+    const node = createMockWorkflowNode({
+      kind: "script",
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+
+    render(
+      <AppI18nProvider>
+        <ContractsClientContext.Provider value={client}>
+          <ScriptNodeDetails
+            node={node}
+            header={<div>Header</div>}
+            onUpdate={vi.fn()}
+            variableCatalog={[]}
+          />
+        </ContractsClientContext.Provider>
+      </AppI18nProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("Mock inputs (JSON)"), {
+      target: { value: "[1, 2, 3]" },
+    });
+    await user.click(screen.getByRole("button", { name: /run node/i }));
+
+    expect(
+      screen.getByText("Mock inputs must be a valid JSON object"),
+    ).toBeInTheDocument();
+    expect(dryRunSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight dry-run when unmounting the panel", async () => {
+    const user = userEvent.setup();
+    const cancelledIds: string[] = [];
+    let resolveRun: ((res: DryRunWorkflowScriptResponse) => void) | null = null;
+    const client = createTestClient({
+      dryRunWorkflowScript: async () =>
+        await new Promise<DryRunWorkflowScriptResponse>((resolve) => {
+          resolveRun = resolve;
+        }),
+      cancelWorkflowScriptDryRun: async (req) => {
+        cancelledIds.push(req.dryRunId);
+        return { cancelled: true };
+      },
+    });
+    const node = createMockWorkflowNode({
+      kind: "script",
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+
+    const view = render(
+      <AppI18nProvider>
+        <ContractsClientContext.Provider value={client}>
+          <ScriptNodeDetails
+            node={node}
+            header={<div>Header</div>}
+            onUpdate={vi.fn()}
+            variableCatalog={[]}
+          />
+        </ContractsClientContext.Provider>
+      </AppI18nProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /run node/i }));
+    expect(
+      await screen.findByRole("button", { name: /stop/i }),
+    ).toBeInTheDocument();
+
+    view.unmount();
+
+    await waitFor(() => {
+      expect(cancelledIds).toHaveLength(1);
+    });
+
+    act(() => {
+      resolveRun?.({
+        dryRunId: cancelledIds[0],
+        status: "cancelled",
+        failureKind: null,
+        failureMessage: null,
+        stdout: "",
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        exitCode: null,
+        durationMs: 0n,
+        rawOutput: null,
+        schemaValidation: {
+          status: "not_declared",
+          message: null,
+          fields: [],
+        },
+      });
+    });
+  });
+
+  it("disables running workspaceFile scripts when no workspace is selected", () => {
+    const client = createTestClient({});
+    const node = createMockWorkflowNode({
+      kind: "script",
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+    node.data.scriptConfig = {
+      ...node.data.scriptConfig!,
+      source: { kind: "workspaceFile", path: "scripts/check.py", args: [] },
+    };
+
+    render(
+      <AppI18nProvider>
+        <ContractsClientContext.Provider value={client}>
+          <ScriptNodeDetails
+            node={node}
+            header={<div>Header</div>}
+            onUpdate={vi.fn()}
+            variableCatalog={[]}
+            workspaces={[]}
+          />
+        </ContractsClientContext.Provider>
+      </AppI18nProvider>,
+    );
+
+    expect(
+      screen.getByText(
+        "Select a workspace to run a workspace file or custom working directory.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /run node/i })).toBeDisabled();
   });
 });

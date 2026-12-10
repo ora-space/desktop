@@ -93,6 +93,8 @@ import { usePlatform } from "../../platform";
 import { useContractsClient } from "../../contracts-client-context";
 import { useAgents } from "../../state/hooks/use-agents";
 import { availableSkills, useSkills } from "../../state/hooks/use-skills";
+import { useProjects } from "../../state/hooks/use-projects";
+import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { useWorkflowAgentModels } from "../../state/hooks/use-workflow-agent-models";
 import { localizeContractError } from "../../i18n/contract-error";
 import { WorkflowCanvas } from "./workflow-canvas";
@@ -387,8 +389,29 @@ function WorkflowEditorContent({
   const client = useContractsClient();
   const agentsQuery = useAgents();
   const skillsQuery = useSkills();
+  const projectsQuery = useProjects();
+  const workspacesQuery = useWorkspaces();
   const pluginsQuery = useInstalledPlugins();
   const agentModelsCatalog = useWorkflowAgentModels();
+  const dryRunWorkspaces = useMemo(() => {
+    const projectNames = new Map(
+      (projectsQuery.data ?? []).map((project) => [project.id, project.name]),
+    );
+    return (workspacesQuery.data ?? [])
+      .filter(
+        (workspace) =>
+          workspace.lifecycle === "active" &&
+          workspace.directory.kind === "present",
+      )
+      .map((workspace) => {
+        const projectName = projectNames.get(workspace.projectId);
+        const label =
+          projectName !== undefined
+            ? `${projectName} (${workspace.kind})`
+            : workspace.id;
+        return { id: workspace.id, label };
+      });
+  }, [projectsQuery.data, workspacesQuery.data]);
   const { deleteElements, toObject } = useReactFlow<WorkflowCanvasNode, Edge>();
   const locale =
     i18n.resolvedLanguage === "en-US" ? ("en-US" as const) : ("zh-CN" as const);
@@ -3371,6 +3394,7 @@ function WorkflowEditorContent({
                 globalVariables={normalizeWorkflowGlobalVariables(
                   workflow?.globalVariables,
                 )}
+                workspaces={dryRunWorkspaces}
                 mcpCatalog={
                   capabilitiesOverride === undefined
                     ? {
