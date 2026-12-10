@@ -5,6 +5,7 @@ mod diagnostic_export;
 mod diagnostic_logs;
 mod error;
 mod instance;
+mod main_window;
 mod marketplace_sync;
 mod network_proxy;
 mod open_external;
@@ -80,14 +81,15 @@ pub fn run() {
     let run_result = builder
         // The plugin exits a second process during its own setup, before this
         // process reaches backend bootstrap. The callback runs in the process
-        // that already owns the window.
+        // that already owns the window. An `ora://` link the browser opens is
+        // such a second launch; its arguments are ignored on purpose: the
+        // protocol only raises the window and is never an input channel.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            main_window::raise(app);
         }))
+        // Registers the `ora` scheme declared in tauri.conf.json; Ora handles no
+        // links itself beyond the window raise above.
+        .plugin(tauri_plugin_deep_link::init())
         // Regaining focus is when someone may have just revoked or re-approved access elsewhere,
         // so the Cloud token is re-checked then (the service throttles it).
         .on_window_event(|window, event| {

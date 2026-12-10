@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use ora_backend::SavedCloudServer;
 use ora_contracts::{CloudAccount, CloudConnection};
 use tokio::runtime::Handle;
 
@@ -190,6 +191,8 @@ pub(super) enum BrowserAction {
 pub(super) struct FakeBrowser {
     pub(super) action: Arc<Mutex<BrowserAction>>,
     pub(super) opened: Arc<Mutex<Vec<String>>>,
+    /// What the loopback answered each redirect this browser sent, as `send_redirect` reports it.
+    pub(super) answers: Arc<Mutex<Vec<String>>>,
     runtime: Handle,
 }
 
@@ -198,6 +201,7 @@ impl FakeBrowser {
         Self {
             action: Arc::new(Mutex::new(action)),
             opened: Arc::default(),
+            answers: Arc::default(),
             runtime: Handle::current(),
         }
     }
@@ -217,8 +221,13 @@ impl BrowserOpener for FakeBrowser {
             BrowserAction::Deny => "error=access_denied".to_owned(),
         };
         let (redirect, state) = redirect_and_state(url);
+        let answers = Arc::clone(&self.answers);
         self.runtime.spawn(async move {
-            super::send_redirect(&redirect, &format!("{query}&state={state}")).await
+            if let Ok(answer) =
+                super::send_redirect(&redirect, &format!("{query}&state={state}")).await
+            {
+                answers.lock().expect("answers lock").push(answer);
+            }
         });
         Ok(())
     }
@@ -236,20 +245,31 @@ pub(super) fn redirect_and_state(url: &str) -> (String, String) {
     (value("redirect_uri"), value("state"))
 }
 
-/// The saved server origin.
+/// The saved server origin; `cleared` marks an address the user cleared, as opposed to one that
+/// was never set.
 #[derive(Clone, Default)]
 pub(super) struct MemorySetting {
     pub(super) origin: Arc<Mutex<Option<String>>>,
+    pub(super) cleared: Arc<Mutex<bool>>,
+    pub(super) refuse_store: Arc<Mutex<bool>>,
 }
 
 impl ServerSetting for MemorySetting {
     /// Reads the saved origin.
-    async fn load(&self) -> Result<Option<String>, String> {
-        Ok(self.origin.lock().expect("origin lock").clone())
+    async fn load(&self) -> Result<SavedCloudServer, String> {
+        Ok(match self.origin.lock().expect("origin lock").clone() {
+            Some(origin) => SavedCloudServer::Origin(origin),
+            None if *self.cleared.lock().expect("cleared lock") => SavedCloudServer::Cleared,
+            None => SavedCloudServer::NeverSet,
+        })
     }
 
     /// Replaces the saved origin.
     async fn store(&self, origin: Option<String>) -> Result<(), String> {
+        if *self.refuse_store.lock().expect("refuse lock") {
+            return Err("settings are read-only".to_owned());
+        }
+        *self.cleared.lock().expect("cleared lock") = origin.is_none();
         *self.origin.lock().expect("origin lock") = origin;
         Ok(())
     }

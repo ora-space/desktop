@@ -170,20 +170,34 @@ server, the account's display name and the state, through five commands (`cloudC
 plugin webviews get neither.
 
 - **Address**: entered in Settings → Cloud connection and normalized to an origin
-  (`https://host[:port]`, lowercase host, default port dropped; a bare host gets `https://`). A user
-  name, path, query or fragment is refused; plain http is accepted only for this computer
-  (`127.0.0.0/8`, `::1`, `localhost`). The address is not secret and is stored as
-  `user_config.cloud_server`. Changing or clearing it cancels a sign-in in progress, deletes the old
-  token and asks the old server to revoke it; `setServer` answers whether that server confirmed, and
-  the panel shows the same "not confirmed" notice as a sign-out when it did not.
+  (`https://host[:port]`, lowercase host, default port dropped; a bare host gets `https://`). A path,
+  query or fragment, as in a link pasted from the browser, is dropped; a user name or password is
+  refused; plain http is accepted only for this computer (`127.0.0.0/8`, `::1`, `localhost`). The
+  address is not secret and is stored as `user_config.cloud_server`; clearing it stores an empty
+  value rather than deleting the key, so "cleared" stays distinct from "never set". Changing or
+  clearing it cancels a sign-in in progress, deletes the old token and asks the old server to revoke
+  it; `setServer` answers whether that server confirmed, and the panel shows the same "not
+  confirmed" notice as a sign-out when it did not.
+- **Build-time default address**: a build compiled with `ORA_DEFAULT_CLOUD_SERVER` set uses it, once
+  normalized, when the address was never set: at startup it is written into
+  `user_config.cloud_server` and from then on is an ordinary saved address, so a later build with a
+  different default never moves an existing installation to another origin. An invalid value, or
+  one that cannot be saved, is ignored and logged. It never signs in by itself. The source never
+  names a deployment and public CI sets nothing, so public artifacts and Releases carry no address;
+  only an internal release build sets the variable.
 - **Sign-in** (RFC 8252): the host listens on `/callback` at a system-chosen port on `127.0.0.1`,
   creates a `state` and a PKCE verifier, and opens `<server>/desktop/authorize` in the system browser
   with the loopback redirect URI, the `state` and the S256 challenge. Once the server's page, which
   requires a web session, has been approved by a person, the browser returns to the loopback address
-  with a one-time code, and the loopback page says only "Authorization received. Return to Ora.", since
-  the code is not exchanged yet. Cancelling on the approval page returns with `error=access_denied`
-  and ends the sign-in as denied. A request with the wrong path or `state` gets 404 and does not end
-  the transaction. The host exchanges the code, the verifier and the same redirect URI at
+  with a one-time code. The loopback does not answer that request until the exchange has settled (at
+  most 10 seconds), then redirects the browser to `<server>/desktop/authorize/done?result=signed-in`
+  or `?result=failed`; the connection is held by the uncancellable exchange task, so a sign-in
+  cancelled, replaced or switched to another server meanwhile still sends the browser to `failed`.
+  Past 10 seconds the browser gets a static local page that claims nothing. Cancelling on the
+  approval page returns with `error=access_denied`, ends the sign-in as denied and redirects to
+  `?result=cancelled`; any other `error`, or no code, ends it as denied and redirects to
+  `?result=failed`. The result URL carries nothing but `result`. A request with the wrong path or
+  `state` gets 404 and does not end the transaction. The host exchanges the code, the verifier and the same redirect URI at
   `POST /auth/desktop/token`. A transaction times out after five minutes, can be cancelled and is the
   only one at a time; success, failure, cancellation, timeout and exit all close the listener.
 - **Token**: kept only in host memory and the operating system's secure store, never in SQLite, the
@@ -206,6 +220,20 @@ plugin webviews get neither.
   token. The
   token is checked with `GET /api/v1/me` at startup and when the main window regains focus (at most
   once a minute).
+- **Back to the front**: a completed sign-in restores, shows and focuses the main window; when the
+  system refuses to move it to the front (Windows foreground rules, some Wayland compositors), the
+  window requests attention and its taskbar entry flashes.
+- **`ora://` links**: the installer registers the `ora` scheme (NSIS and deb; an AppImage without
+  desktop integration and debug builds do not). Opening any `ora://` link only raises the main
+  window: a running instance receives it as a second launch through the single-instance plugin,
+  which hands Windows foreground permission to it first, and ignores its path and parameters; with
+  no instance running it is a normal start. The Cloud result page links to `ora://open` after a
+  successful sign-in.
+- **Sidebar account**: signed in, the sidebar's account chip shows the Ora display name and the
+  server host (or "Cloud unreachable"), and opens Settings → Cloud connection; while signing in or
+  when the sign-in expired it shows the Git name with that status; otherwise the Git name and email.
+  The Cloud connection panel also shows the Git identity, labelled as the identity commits are
+  authored with. Avatars are initials.
 - **Sign-out**: the local token is deleted first, then `POST /auth/desktop/logout` is called; when the
   server is unreachable the device is still signed out, and the panel says the server did not confirm
   the revocation. When the secure store refuses the delete, the server is still asked to revoke and the

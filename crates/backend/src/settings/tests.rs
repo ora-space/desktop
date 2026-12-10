@@ -1,4 +1,4 @@
-use super::Settings;
+use super::{SavedCloudServer, Settings};
 use crate::BackendError;
 use ora_application::{
     DeveloperMode, NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings,
@@ -821,14 +821,18 @@ fn proxy_clear_does_not_block_async_progress() {
     });
 }
 
-/// The Cloud server origin survives reopening and can be forgotten again.
+/// The Cloud server origin survives reopening and can be forgotten again; a cleared address is
+/// told apart from one that was never set.
 #[test]
 fn cloud_server_round_trips_and_clears() {
     run_test(async {
         let temporary = TempDir::new().expect("settings fixture");
         let path = temporary.path().join("ora.sqlite3");
         let (_pool, settings) = open_settings(&path);
-        assert_eq!(settings.cloud_server().await.expect("read empty"), None);
+        assert_eq!(
+            settings.cloud_server().await.expect("read empty"),
+            SavedCloudServer::NeverSet
+        );
         settings
             .set_cloud_server("https://cloud.example".to_owned())
             .await
@@ -836,9 +840,12 @@ fn cloud_server_round_trips_and_clears() {
         let (_reopened_pool, reopened) = open_settings(&path);
         assert_eq!(
             reopened.cloud_server().await.expect("read saved"),
-            Some("https://cloud.example".to_owned())
+            SavedCloudServer::Origin("https://cloud.example".to_owned())
         );
         reopened.clear_cloud_server().await.expect("clear origin");
-        assert_eq!(reopened.cloud_server().await.expect("read cleared"), None);
+        assert_eq!(
+            reopened.cloud_server().await.expect("read cleared"),
+            SavedCloudServer::Cleared
+        );
     });
 }

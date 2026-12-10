@@ -29,6 +29,8 @@ import {
 import type { Session, Task, WorkflowRunSummary } from "@ora/contracts";
 import type { CurrentUser } from "../../lib/types";
 import { UserProfile } from "../sidebar/user-profile";
+import { sidebarIdentity } from "../sidebar/sidebar-identity";
+import { useCloudConnectionQuery } from "../../state/hooks/use-cloud-connection";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useTasks } from "../../state/hooks/use-tasks";
@@ -105,11 +107,20 @@ function draftSearchEntriesEqual(
 }
 
 interface WorkspaceSidebarProps {
+  /** The Git identity, shown when Desktop is not signed in to Ora. */
   user: CurrentUser;
+  /**
+   * Reads the host's Cloud connection so the account chip shows the Ora account once signed in.
+   * Off when a caller injects an explicit user (tests, storybook).
+   */
+  followCloudAccount?: boolean;
 }
 
 /** Renders projects, direct-chat/worktree tasks, and agent sessions as a dense three-level navigation tree. */
-export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
+export function WorkspaceSidebar({
+  user,
+  followCloudAccount = false,
+}: WorkspaceSidebarProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -286,6 +297,10 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
 
   const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
+  const openSettingsAt = useUiStore((s) => s.openSettingsAt);
+  const { data: cloudConnection = null } =
+    useCloudConnectionQuery(followCloudAccount);
+  const identity = sidebarIdentity(user, cloudConnection, t);
   const setDialog = useUiStore((s) => s.setDialog);
   const workflowEditorOpen = useUiStore((s) => s.workflowEditorOpen);
   const setWorkflowEditorOpen = useUiStore((s) => s.setWorkflowEditorOpen);
@@ -666,8 +681,10 @@ export function WorkspaceSidebar({ user }: WorkspaceSidebarProps) {
           )}
         >
           <UserProfile
-            user={user}
-            onOpenSettings={() => setSettingsOpen(true)}
+            identity={identity}
+            onOpenSettings={() =>
+              identity.cloud ? openSettingsAt("cloud") : setSettingsOpen(true)
+            }
           />
         </div>
       </aside>

@@ -76,6 +76,7 @@ fn harness(
             observer: observer.clone(),
         },
         timing,
+        None,
         Handle::current(),
     );
     Harness {
@@ -120,7 +121,8 @@ async fn eventually_for<S, A, B, P, O>(
     assert_eq!(service.connection().await, expected);
 }
 
-/// Requests a redirect URI the way a browser would; `Err` when nothing listens any more.
+/// Requests a redirect URI the way a browser would and returns the status line, followed by
+/// ` -> <Location>` for a redirect; `Err` when nothing listens any more.
 async fn send_redirect(redirect_uri: &str, query: &str) -> std::io::Result<String> {
     let url = url::Url::parse(redirect_uri).expect("redirect uri");
     let address = format!("127.0.0.1:{}", url.port().expect("port"));
@@ -136,7 +138,26 @@ async fn send_redirect(redirect_uri: &str, query: &str) -> std::io::Result<Strin
         .await?;
     let mut response = String::new();
     stream.read_to_string(&mut response).await?;
-    Ok(response.lines().next().unwrap_or_default().to_owned())
+    let mut lines = response.lines();
+    let status = lines.next().unwrap_or_default().to_owned();
+    let location = lines
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix("Location: "));
+    Ok(match location {
+        Some(location) => format!("{status} -> {location}"),
+        None => status,
+    })
+}
+
+/// The loopback's answer that sends the browser to the Cloud result page for `result`.
+fn result_page(result: &str) -> String {
+    format!("HTTP/1.1 302 Found -> {SERVER}/desktop/authorize/done?result={result}")
+}
+
+/// What the fake browser was answered, once it has been.
+async fn browser_answers(h: &Harness, count: usize) -> Vec<String> {
+    until(|| h.browser.answers.lock().expect("answers").len() >= count).await;
+    h.browser.answers.lock().expect("answers").clone()
 }
 
 /// The approval address, the redirect it names and the challenge it carries.
@@ -194,6 +215,8 @@ async fn signs_in_through_the_browser_and_stores_the_token() {
     );
     assert_eq!(h.store.token(SERVER), Some("ora_dt_issued".to_owned()));
     assert_eq!(*h.observer.sign_ins.lock().expect("sign-ins"), 1);
+    // The browser leaves the loopback for the result page only now that the token is applied.
+    assert_eq!(browser_answers(&h, 1).await, vec![result_page("signed-in")]);
     assert!(
         h.observer
             .changes
@@ -222,6 +245,28 @@ async fn a_denied_approval_signs_nothing_in() {
         ),
         (None, 0)
     );
+    assert_eq!(browser_answers(&h, 1).await, vec![result_page("cancelled")]);
+}
+
+/// A server that refuses the code fails the sign-in, and the browser is told it did not complete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_exchange_sends_the_browser_to_failed() {
+    let h = harness(
+        Some(SERVER),
+        None,
+        BrowserAction::Approve("code-1"),
+        Timing::default(),
+    );
+    *h.api.exchange.lock().expect("exchange") = Err(CallError::Rejected);
+    h.service.start_login().await.expect("start");
+    eventually(
+        &h.service,
+        configured(CloudSession::SignedOut {
+            failure: Some(CloudLoginFailure::Rejected),
+        }),
+    )
+    .await;
+    assert_eq!(browser_answers(&h, 1).await, vec![result_page("failed")]);
 }
 
 /// Nobody approving within the time allowed closes the listener.
@@ -390,6 +435,7 @@ async fn an_unusable_secure_store_turns_cloud_off() {
             observer: RecordingObserver::default(),
         },
         Timing::default(),
+        None,
         Handle::current(),
     );
     assert_eq!(
@@ -560,6 +606,7 @@ async fn a_late_rejection_leaves_a_newer_sign_in_alone() {
             observer: RecordingObserver::default(),
         },
         Timing::default(),
+        None,
         Handle::current(),
     );
     // The startup check of the old token is now waiting with its 401; later checks succeed.
@@ -678,6 +725,8 @@ async fn cancelling_during_the_exchange_revokes_the_issued_token() {
         (h.service.connection().await, h.store.token(SERVER)),
         (configured(CloudSession::SignedOut { failure: None }), None)
     );
+    // Cancelling dropped the listener, but the browser that delivered the code still hears back.
+    assert_eq!(browser_answers(&h, 1).await, vec![result_page("failed")]);
 }
 
 /// Cancelling while the keyring write is in progress: the entry it wrote is deleted again and the
@@ -749,4 +798,77 @@ async fn a_new_sign_in_during_the_exchange_revokes_the_old_token() {
             false
         )
     );
+}
+
+/// Starts a service whose setting holds `saved` (with `cleared` meaning the user cleared it), built
+/// with `default` as the build-time address.
+fn harness_with_default(
+    saved: Option<&str>,
+    cleared: bool,
+    refuse_store: bool,
+    default: Option<&str>,
+) -> (TestService, MemorySetting) {
+    let setting = MemorySetting::default();
+    *setting.origin.lock().expect("origin") = saved.map(str::to_owned);
+    *setting.cleared.lock().expect("cleared") = cleared;
+    *setting.refuse_store.lock().expect("refuse") = refuse_store;
+    let service = CloudConnectionService::start(
+        Ports {
+            store: MemoryStore::default(),
+            api: ScriptedApi::new(alice()),
+            browser: FakeBrowser::new(BrowserAction::Record),
+            setting: setting.clone(),
+            observer: RecordingObserver::default(),
+        },
+        Timing::default(),
+        default.map(str::to_owned),
+        Handle::current(),
+    );
+    (service, setting)
+}
+
+/// A Desktop that never had an address takes the build-time one and saves it as its own setting,
+/// normalized, without signing in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_default_becomes_the_saved_address_once() {
+    let (service, setting) =
+        harness_with_default(None, false, false, Some("https://Cloud.Example/chat"));
+    assert_eq!(
+        service.connection().await,
+        configured(CloudSession::SignedOut { failure: None })
+    );
+    assert_eq!(
+        *setting.origin.lock().expect("origin"),
+        Some(SERVER.to_owned())
+    );
+}
+
+/// The build-time address never replaces one the user saved or cleared, and an invalid or
+/// unsavable one is not used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_default_never_overrides_the_user() {
+    let default = Some("https://new.example");
+    let (service, setting) = harness_with_default(Some(SERVER), false, false, default);
+    assert_eq!(
+        (
+            service.connection().await,
+            setting.origin.lock().expect("origin").clone()
+        ),
+        (
+            configured(CloudSession::SignedOut { failure: None }),
+            Some(SERVER.to_owned())
+        )
+    );
+    let (service, setting) = harness_with_default(None, true, false, default);
+    assert_eq!(
+        (
+            service.connection().await,
+            setting.origin.lock().expect("origin").clone()
+        ),
+        (CloudConnection::NotConfigured, None)
+    );
+    let (service, _) = harness_with_default(None, false, false, Some("http://cloud.example"));
+    assert_eq!(service.connection().await, CloudConnection::NotConfigured);
+    let (service, _) = harness_with_default(None, false, true, default);
+    assert_eq!(service.connection().await, CloudConnection::NotConfigured);
 }

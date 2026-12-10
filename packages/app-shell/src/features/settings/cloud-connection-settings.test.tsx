@@ -24,6 +24,7 @@ function createHost(initial: CloudConnection) {
   const host = { connection: initial, servers: [] as Array<string | null> };
   const handlers: TestHandlers = {
     getCloudConnection: async () => host.connection,
+    getGitIdentity: async () => ({ name: "Ada", email: "ada@example.com" }),
     setCloudServer: async ({ server }) => {
       host.servers.push(server);
       // A token held for the previous server is revoked there; this host cannot reach it.
@@ -249,4 +250,17 @@ it("says the previous server did not confirm when changing the address signs out
   expect(
     screen.queryByText(/没有确认登录已吊销|could not be reached to confirm/),
   ).not.toBeInTheDocument();
+});
+
+it("labels the Git identity as the commit identity, apart from the Ora account", async () => {
+  const { client } = createHost({
+    kind: "configured",
+    server: SERVER,
+    session: { kind: "signedIn", account: alice },
+  });
+  await renderPanel(client, platformWithEvents().platform);
+  expect(
+    await screen.findByText(/Git 提交身份|Git commit identity/),
+  ).toBeVisible();
+  expect(await screen.findByText("Ada <ada@example.com>")).toBeVisible();
 });

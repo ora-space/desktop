@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ora_backend::{BackendError, ErrorClassification};
+use ora_backend::{BackendError, ErrorClassification, SavedCloudServer};
 use ora_contracts::{
     CloudConnection, CloudRevocation, EmptyErrorParams, LogoutCloudResponse, PublicError,
     SetCloudServerResponse,
@@ -70,6 +70,8 @@ impl<S, A, B, P, O> Clone for CloudConnectionService<S, A, B, P, O> {
 struct Inner<S, A, B, P, O> {
     ports: Ports<S, A, B, P, O>,
     timing: Timing,
+    /// The address a build was given for a Desktop that never had one; see `restore`.
+    default_server: Option<String>,
     runtime: Handle,
     state: Mutex<State>,
     /// Serializes every secure-store write, and the startup read, so a token being settled and a
@@ -96,13 +98,20 @@ where
     O: ConnectionObserver,
 {
     /// Creates the service and restores the saved connection in the background, so reading the
-    /// keyring (which may wait for an unlock prompt) never delays local startup.
-    pub(crate) fn start(ports: Ports<S, A, B, P, O>, timing: Timing, runtime: Handle) -> Self {
+    /// keyring (which may wait for an unlock prompt) never delays local startup. `default_server`
+    /// is the build-time address, if the build was given one.
+    pub(crate) fn start(
+        ports: Ports<S, A, B, P, O>,
+        timing: Timing,
+        default_server: Option<String>,
+        runtime: Handle,
+    ) -> Self {
         let (ready, _) = watch::channel(false);
         let service = Self {
             inner: Arc::new(Inner {
                 ports,
                 timing,
+                default_server,
                 runtime,
                 state: Mutex::new(State {
                     phase: Phase::Starting,
@@ -345,7 +354,9 @@ where
     /// Restores the saved server and token at startup, then checks the token.
     async fn restore(&self) {
         let saved = match self.inner.ports.setting.load().await {
-            Ok(saved) => saved,
+            Ok(SavedCloudServer::Origin(origin)) => Some(origin),
+            Ok(SavedCloudServer::Cleared) => None,
+            Ok(SavedCloudServer::NeverSet) => self.adopt_default_server().await,
             Err(message) => {
                 ora_warn!(operation = "cloud_connection.restore", error = %message, "failed to read the Cloud server setting");
                 None
@@ -384,6 +395,37 @@ where
         self.inner.ready.send_replace(true);
         if check {
             self.check().await;
+        }
+    }
+
+    /// Saves the build-time address as the user's setting, for a Desktop that never had one, and
+    /// returns it. From then on it is an ordinary saved address: a later build with another default
+    /// does not move an existing installation to another origin, where the old origin's token would
+    /// be left behind unrevoked; changing it goes through `set_server`. If it cannot be saved it is
+    /// not used, so it never becomes an address that is re-read on every start.
+    async fn adopt_default_server(&self) -> Option<String> {
+        let default = self.inner.default_server.as_deref()?;
+        let server = match CloudServer::parse(default) {
+            Ok(server) => server,
+            Err(error) => {
+                ora_warn!(operation = "cloud_connection.restore", error = %error, "ignoring an invalid build-time Cloud server");
+                return None;
+            }
+        };
+        let origin = server.origin().to_owned();
+        match self.inner.ports.setting.store(Some(origin.clone())).await {
+            Ok(()) => {
+                ora_info!(
+                    operation = "cloud_connection.restore",
+                    outcome = "default_adopted",
+                    "saved the build-time Cloud server"
+                );
+                Some(origin)
+            }
+            Err(message) => {
+                ora_warn!(operation = "cloud_connection.restore", error = %message, "failed to save the build-time Cloud server");
+                None
+            }
         }
     }
 

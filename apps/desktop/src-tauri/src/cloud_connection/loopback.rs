@@ -5,11 +5,18 @@
 //! sign-in's `state` ends it; anything else, such as a favicon request or a stale tab from an
 //! earlier attempt, gets 404 and the listener keeps waiting. Dropping the waiting future closes the
 //! socket and every connection it accepted, which is how cancel, timeout and shutdown release it.
+//!
+//! The browser is answered with a redirect to the Cloud's result page, never with a page that
+//! still shows the code in the address bar. A cancelled or failed redirect is answered at once. A
+//! redirect carrying a code is answered once the sign-in has settled: its connection leaves the
+//! listener with the code and is held by a detached task, so cancelling the sign-in, which drops
+//! the listener, still lets the browser learn that the sign-in did not complete.
 
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use url::Url;
 
@@ -19,12 +26,14 @@ const MAX_REQUEST_HEAD: usize = 8 * 1024;
 /// How long one connection may take to send its request head. Browsers open idle speculative
 /// connections; each is handled on its own task, so a silent one only holds itself.
 const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the browser waits for a sign-in that has a code to settle. It bounds only the browser's
+/// wait, not the exchange, whose own request may take longer (as may a keyring unlock prompt);
+/// past it the browser gets the fallback page and the outcome shows in Ora.
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
 
-/// Shown before the code is exchanged, so it claims only that the approval arrived.
+/// Shown when the sign-in has not settled in time, so it claims only that the approval arrived.
 const RECEIVED_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Ora</title>\
-<p>已收到授权，请回到 Ora。</p><p>Authorization received. Return to Ora.</p>";
-const DENIED_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Ora</title>\
-<p>登录没有完成，可以回到 Ora 重试。</p><p>Sign-in did not complete. Return to Ora to try again.</p>";
+<p>已收到授权，结果请看 Ora。</p><p>Authorization received. See Ora for the result.</p>";
 
 /// Why the redirect did not deliver a code.
 #[derive(Debug, Error)]
@@ -37,17 +46,65 @@ pub(crate) enum LoopbackError {
     Io(#[from] std::io::Error),
 }
 
+/// How a sign-in that received a code ended, as the browser is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// The token is stored and applied.
+    SignedIn,
+    /// The exchange or the store failed, or the sign-in was abandoned meanwhile.
+    Failed,
+}
+
+/// The `result` value of the Cloud result page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageResult {
+    SignedIn,
+    Cancelled,
+    Failed,
+}
+
+impl PageResult {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignedIn => "signed-in",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The browser's pending answer for a redirect that delivered a code. Dropping it unanswered tells
+/// the browser the sign-in failed.
+pub(crate) struct BrowserReply {
+    sender: oneshot::Sender<Settled>,
+}
+
+impl BrowserReply {
+    /// Sends the browser to the result page for `settled`.
+    pub(crate) fn settle(self, settled: Settled) {
+        let _ = self.sender.send(settled);
+    }
+}
+
+/// A code delivered by the browser, with the browser still waiting for the outcome.
+pub(crate) struct Arrival {
+    pub(crate) code: String,
+    pub(crate) reply: BrowserReply,
+}
+
 /// A bound loopback listener waiting for one redirect.
 pub(crate) struct LoopbackListener {
     listener: TcpListener,
     redirect_uri: String,
+    settle_wait: Duration,
 }
 
 /// What one accepted connection turned out to be.
 enum Delivery {
     /// Not this sign-in's redirect; keep waiting.
     Ignored,
-    Code(String),
+    /// A code, with the connection the browser waits on.
+    Code(String, TcpStream),
     Denied,
 }
 
@@ -59,7 +116,15 @@ impl LoopbackListener {
         Ok(Self {
             listener,
             redirect_uri: format!("http://127.0.0.1:{port}{CALLBACK_PATH}"),
+            settle_wait: SETTLE_WAIT,
         })
+    }
+
+    /// Shortens the browser's wait for a settled sign-in, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_settle_wait(mut self, wait: Duration) -> Self {
+        self.settle_wait = wait;
+        self
     }
 
     /// The exact redirect URI the server must send the browser back to.
@@ -67,19 +132,35 @@ impl LoopbackListener {
         &self.redirect_uri
     }
 
-    /// Waits for the redirect carrying `state` and returns its code.
-    pub(crate) async fn wait(self, state: String) -> Result<String, LoopbackError> {
+    /// Waits for the redirect carrying `state` and returns its code with the browser's pending
+    /// answer. `result_page` is the Cloud result page on the sign-in's own origin.
+    pub(crate) async fn wait(
+        self,
+        state: String,
+        result_page: String,
+    ) -> Result<Arrival, LoopbackError> {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted?;
                     let state = state.clone();
-                    connections.spawn(async move { serve(stream, &state).await });
+                    let result_page = result_page.clone();
+                    connections.spawn(async move { serve(stream, &state, &result_page).await });
                 }
                 Some(joined) = connections.join_next() => {
                     match joined {
-                        Ok(Delivery::Code(code)) => return Ok(code),
+                        Ok(Delivery::Code(code, stream)) => {
+                            let (sender, receiver) = oneshot::channel();
+                            // Detached, so dropping the listener on cancel leaves it running.
+                            tokio::spawn(answer_when_settled(
+                                stream,
+                                receiver,
+                                result_page,
+                                self.settle_wait,
+                            ));
+                            return Ok(Arrival { code, reply: BrowserReply { sender } });
+                        }
                         Ok(Delivery::Denied) => return Err(LoopbackError::Denied),
                         // A broken connection or panicked handler says nothing about the sign-in.
                         Ok(Delivery::Ignored) | Err(_) => {}
@@ -90,29 +171,66 @@ impl LoopbackListener {
     }
 }
 
-/// Reads one request head and answers it; only a matching redirect yields a delivery.
-async fn serve(mut stream: TcpStream, state: &str) -> Delivery {
+/// Reads one request head and answers it unless it delivered a code; only a matching redirect
+/// yields a delivery.
+async fn serve(mut stream: TcpStream, state: &str, result_page: &str) -> Delivery {
     let Ok(Some(target)) = tokio::time::timeout(REQUEST_HEAD_TIMEOUT, request_target(&mut stream))
         .await
         .unwrap_or(Ok(None))
     else {
         return Delivery::Ignored;
     };
-    let delivery = classify(&target, state);
-    let (status, body) = match &delivery {
-        Delivery::Ignored => ("404 Not Found", ""),
-        Delivery::Code(_) => ("200 OK", RECEIVED_PAGE),
-        Delivery::Denied => ("200 OK", DENIED_PAGE),
-    };
+    match classify(&target, state) {
+        Classified::Ignored => {
+            respond(&mut stream, "404 Not Found", None, "").await;
+            Delivery::Ignored
+        }
+        Classified::Code(code) => Delivery::Code(code, stream),
+        Classified::Denied(result) => {
+            redirect(&mut stream, result_page, result).await;
+            Delivery::Denied
+        }
+    }
+}
+
+/// Answers the browser once the sign-in settles, or with the fallback page if that takes too long.
+async fn answer_when_settled(
+    mut stream: TcpStream,
+    settled: oneshot::Receiver<Settled>,
+    result_page: String,
+    wait: Duration,
+) {
+    match tokio::time::timeout(wait, settled).await {
+        Ok(Ok(Settled::SignedIn)) => {
+            redirect(&mut stream, &result_page, PageResult::SignedIn).await
+        }
+        // An answer dropped unsent means the sign-in ended without settling a token.
+        Ok(Ok(Settled::Failed) | Err(_)) => {
+            redirect(&mut stream, &result_page, PageResult::Failed).await;
+        }
+        Err(_) => respond(&mut stream, "200 OK", None, RECEIVED_PAGE).await,
+    }
+}
+
+/// Sends the browser to the result page; the URL carries nothing but the result.
+async fn redirect(stream: &mut TcpStream, result_page: &str, result: PageResult) {
+    let location = format!("{result_page}?result={}", result.as_str());
+    respond(stream, "302 Found", Some(&location), "").await;
+}
+
+/// Writes one response and closes the connection. The outcome stands even if the browser has
+/// already gone; the answer is a courtesy.
+async fn respond(stream: &mut TcpStream, status: &str, location: Option<&str>, body: &str) {
+    let location = location
+        .map(|location| format!("Location: {location}\r\n"))
+        .unwrap_or_default();
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
-Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\n{location}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    // The outcome stands even if the browser has already gone; the page is a courtesy.
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
-    delivery
 }
 
 /// Returns the request target of a `GET`, or `None` for anything that is not one.
@@ -137,13 +255,22 @@ async fn request_target(stream: &mut TcpStream) -> std::io::Result<Option<String
     })
 }
 
+/// What a request target means for the sign-in waiting on `state`.
+#[derive(Debug, PartialEq, Eq)]
+enum Classified {
+    Ignored,
+    Code(String),
+    /// No code: cancelled on the approval page, or failed for any other reason.
+    Denied(PageResult),
+}
+
 /// Decides what a request target means for the sign-in waiting on `state`.
-fn classify(target: &str, state: &str) -> Delivery {
+fn classify(target: &str, state: &str) -> Classified {
     let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
-        return Delivery::Ignored;
+        return Classified::Ignored;
     };
     if url.path() != CALLBACK_PATH {
-        return Delivery::Ignored;
+        return Classified::Ignored;
     }
     let value = |name: &str| {
         url.query_pairs()
@@ -152,30 +279,55 @@ fn classify(target: &str, state: &str) -> Delivery {
     };
     // A redirect for another attempt must not end this one, whatever it carries.
     if value("state").as_deref() != Some(state) {
-        return Delivery::Ignored;
+        return Classified::Ignored;
     }
     match (value("code"), value("error")) {
-        (Some(code), None) if !code.is_empty() => Delivery::Code(code),
-        (Some(_), Some(_)) | (Some(_), None) | (None, _) => Delivery::Denied,
+        (Some(code), None) if !code.is_empty() => Classified::Code(code),
+        (_, Some(error)) if error == "access_denied" => Classified::Denied(PageResult::Cancelled),
+        (Some(_), _) | (None, _) => Classified::Denied(PageResult::Failed),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LoopbackError, LoopbackListener};
+    use super::{Classified, LoopbackError, LoopbackListener, PageResult, Settled, classify};
     use pretty_assertions::assert_eq;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    /// Sends one GET to the listener the way a browser would and returns the status line.
-    async fn browser_get(redirect_uri: &str, query: &str) -> String {
+    const RESULT_PAGE: &str = "https://cloud.example/desktop/authorize/done";
+
+    /// The status line and `Location` header of one response.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Answer {
+        status: String,
+        location: Option<String>,
+    }
+
+    fn found(result: &str) -> Answer {
+        Answer {
+            status: "HTTP/1.1 302 Found".to_owned(),
+            location: Some(format!("{RESULT_PAGE}?result={result}")),
+        }
+    }
+
+    fn plain(status: &str) -> Answer {
+        Answer {
+            status: format!("HTTP/1.1 {status}"),
+            location: None,
+        }
+    }
+
+    /// Sends one GET to the listener the way a browser would and returns its answer.
+    async fn browser_get(redirect_uri: &str, query: &str) -> Answer {
         let url = url::Url::parse(redirect_uri).expect("redirect uri");
         let address = format!("127.0.0.1:{}", url.port().expect("port"));
         get(&address, &format!("{}?{query}", url.path())).await
     }
 
-    /// Sends a raw GET for `target` and returns the response status line.
-    async fn get(address: &str, target: &str) -> String {
+    /// Sends a raw GET for `target` and returns the answer.
+    async fn get(address: &str, target: &str) -> Answer {
         let mut stream = TcpStream::connect(address).await.expect("connect");
         stream
             .write_all(format!("GET {target} HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
@@ -183,47 +335,131 @@ mod tests {
             .expect("send");
         let mut response = String::new();
         stream.read_to_string(&mut response).await.expect("read");
-        response.lines().next().unwrap_or_default().to_owned()
+        let mut lines = response.lines();
+        Answer {
+            status: lines.next().unwrap_or_default().to_owned(),
+            location: lines
+                .take_while(|line| !line.is_empty())
+                .find_map(|line| line.strip_prefix("Location: ").map(str::to_owned)),
+        }
     }
 
-    /// Only the matching redirect ends the wait; strays get 404 and are ignored.
+    fn address_of(redirect: &str) -> String {
+        redirect
+            .trim_start_matches("http://")
+            .trim_end_matches("/callback")
+            .to_owned()
+    }
+
+    /// Only the matching redirect ends the wait; strays get 404 and are ignored. The browser that
+    /// delivered the code is sent to the result page once the sign-in settles.
     #[tokio::test]
-    async fn ignores_strays_and_returns_the_matching_code() {
+    async fn ignores_strays_and_answers_the_code_once_settled() {
         let listener = LoopbackListener::bind().await.expect("bind");
         let redirect = listener.redirect_uri().to_owned();
         assert!(redirect.starts_with("http://127.0.0.1:"));
-        let waiting = tokio::spawn(listener.wait("good".to_owned()));
-        let address = redirect
-            .trim_start_matches("http://")
-            .trim_end_matches("/callback")
-            .to_owned();
-        assert_eq!(
-            get(&address, "/favicon.ico").await,
-            "HTTP/1.1 404 Not Found"
-        );
+        let waiting = tokio::spawn(listener.wait("good".to_owned(), RESULT_PAGE.to_owned()));
+        let address = address_of(&redirect);
+        assert_eq!(get(&address, "/favicon.ico").await, plain("404 Not Found"));
         assert_eq!(
             browser_get(&redirect, "code=stolen&state=other").await,
-            "HTTP/1.1 404 Not Found"
+            plain("404 Not Found")
         );
-        assert_eq!(
-            browser_get(&redirect, "code=c1&state=good").await,
-            "HTTP/1.1 200 OK"
-        );
-        assert_eq!(waiting.await.expect("join").expect("code"), "c1");
-        // The listener is closed once the wait is over.
+        let browser = tokio::spawn({
+            let redirect = redirect.clone();
+            async move { browser_get(&redirect, "code=c1&state=good").await }
+        });
+        let arrival = waiting.await.expect("join").expect("code");
+        assert_eq!(arrival.code, "c1");
+        // The listener is closed once the wait is over, while the browser still waits.
         assert!(TcpStream::connect(&address).await.is_err());
+        assert!(!browser.is_finished());
+        arrival.reply.settle(Settled::SignedIn);
+        assert_eq!(browser.await.expect("browser"), found("signed-in"));
     }
 
-    /// An error redirect for this sign-in ends it as denied.
+    /// A failed sign-in, or one whose answer was dropped (abandoned), reads as failed.
     #[tokio::test]
-    async fn error_redirect_is_denied() {
-        let listener = LoopbackListener::bind().await.expect("bind");
+    async fn a_failed_or_dropped_answer_sends_failed() {
+        for drop_it in [false, true] {
+            let listener = LoopbackListener::bind().await.expect("bind");
+            let redirect = listener.redirect_uri().to_owned();
+            let waiting = tokio::spawn(listener.wait("good".to_owned(), RESULT_PAGE.to_owned()));
+            let browser =
+                tokio::spawn(async move { browser_get(&redirect, "code=c&state=good").await });
+            let arrival = waiting.await.expect("join").expect("code");
+            if drop_it {
+                drop(arrival);
+            } else {
+                arrival.reply.settle(Settled::Failed);
+            }
+            assert_eq!(
+                browser.await.expect("browser"),
+                found("failed"),
+                "dropped: {drop_it}"
+            );
+        }
+    }
+
+    /// A sign-in that does not settle in time gets the local page, which claims nothing.
+    #[tokio::test]
+    async fn an_unsettled_sign_in_gets_the_fallback_page() {
+        let listener = LoopbackListener::bind()
+            .await
+            .expect("bind")
+            .with_settle_wait(Duration::from_millis(50));
         let redirect = listener.redirect_uri().to_owned();
-        let waiting = tokio::spawn(listener.wait("good".to_owned()));
-        browser_get(&redirect, "error=access_denied&state=good").await;
-        assert!(matches!(
-            waiting.await.expect("join"),
-            Err(LoopbackError::Denied)
-        ));
+        let waiting = tokio::spawn(listener.wait("good".to_owned(), RESULT_PAGE.to_owned()));
+        let browser =
+            tokio::spawn(async move { browser_get(&redirect, "code=c&state=good").await });
+        let _arrival = waiting.await.expect("join").expect("code");
+        assert_eq!(browser.await.expect("browser"), plain("200 OK"));
+    }
+
+    /// Cancelling on the approval page and any other code-less redirect end the sign-in at once,
+    /// with the matching result page.
+    #[tokio::test]
+    async fn redirects_without_a_code_are_answered_at_once() {
+        for (query, result) in [
+            ("error=access_denied&state=good", "cancelled"),
+            ("error=server_error&state=good", "failed"),
+            ("code=&state=good", "failed"),
+            ("state=good", "failed"),
+        ] {
+            let listener = LoopbackListener::bind().await.expect("bind");
+            let redirect = listener.redirect_uri().to_owned();
+            let waiting = tokio::spawn(listener.wait("good".to_owned(), RESULT_PAGE.to_owned()));
+            assert_eq!(
+                browser_get(&redirect, query).await,
+                found(result),
+                "{query}"
+            );
+            assert!(
+                matches!(waiting.await.expect("join"), Err(LoopbackError::Denied)),
+                "{query}"
+            );
+        }
+    }
+
+    /// The decision table on its own.
+    #[test]
+    fn classifies_redirects() {
+        assert_eq!(
+            classify("/callback?code=c&state=s", "s"),
+            Classified::Code("c".to_owned())
+        );
+        assert_eq!(
+            classify("/callback?code=c&state=x", "s"),
+            Classified::Ignored
+        );
+        assert_eq!(classify("/other?code=c&state=s", "s"), Classified::Ignored);
+        assert_eq!(
+            classify("/callback?code=c&error=access_denied&state=s", "s"),
+            Classified::Denied(PageResult::Cancelled)
+        );
+        assert_eq!(
+            classify("/callback?code=c&error=other&state=s", "s"),
+            Classified::Denied(PageResult::Failed)
+        );
     }
 }
