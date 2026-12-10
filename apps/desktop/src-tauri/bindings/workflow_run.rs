@@ -103,4 +103,14 @@ pub(super) const BINDINGS: &[Binding] = &[
         handler: "commands::workflow_run::diagnose_workflow_node_failure",
         permission: Permission::MainWebview,
     },
+    Binding::Unary {
+        operation: "dryRunWorkflowScript",
+        handler: "commands::workflow_run::dry_run_workflow_script",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "cancelWorkflowScriptDryRun",
+        handler: "commands::workflow_run::cancel_workflow_script_dry_run",
+        permission: Permission::MainWebview,
+    },
 ];

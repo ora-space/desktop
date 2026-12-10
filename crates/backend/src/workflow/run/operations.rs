@@ -27,6 +27,7 @@ use std::sync::Arc;
 mod debug_fence_tests;
 #[cfg(test)]
 mod precheck_tests;
+mod script_dry_run;
 #[cfg(test)]
 mod tests;
 
@@ -145,6 +146,7 @@ pub struct WorkflowRuns {
     #[allow(dead_code)]
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    script_dry_runs: Arc<super::script::ScriptDryRunRegistry>,
     cancel_fences: RunCancelFences,
 }
 
@@ -236,6 +238,7 @@ impl WorkflowRuns {
             owner_stream_drop: setup.owner_stream_drop,
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
+            script_dry_runs: Arc::new(super::script::ScriptDryRunRegistry::default()),
             cancel_fences,
         }
     }

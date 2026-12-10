@@ -177,6 +177,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     },
     workflowRun: {
       cancel: (request, options) => executeOperation("cancelWorkflowRun", request, transport, options),
+      cancelScriptDryRun: (request, options) => executeOperation("cancelWorkflowScriptDryRun", request, transport, options),
       completeNode: (request, options) => executeOperation("completeWorkflowNode", request, transport, options),
       create: (request, options) => executeOperation("createWorkflowRun", request, transport, options),
       debugAttempt: (request, options) => executeOperation("getWorkflowDebugAttempt", request, transport, options),
@@ -186,6 +187,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       debugPreview: (request, options) => executeOperation("previewWorkflowDebug", request, transport, options),
       delete: (request, options) => executeOperation("deleteWorkflowRun", request, transport, options),
       diagnoseNodeFailure: (request, options) => executeOperation("diagnoseWorkflowNodeFailure", request, transport, options),
+      dryRunScript: (request, options) => executeOperation("dryRunWorkflowScript", request, transport, options),
       get: (request, options) => executeOperation("getWorkflowRun", request, transport, options),
       list: (request, options) => executeOperation("listWorkflowRuns", request, transport, options),
       listByWorkflow: (request, options) => executeOperation("listWorkflowRunsByWorkflow", request, transport, options),

@@ -10,6 +10,16 @@ export type CancelWorkflowRunRequest = { runId: string };
  */
 export type CancelWorkflowRunResponse = { run: WorkflowRun };
 
+/**
+ * Cancels an active editor-side script dry-run identified by `dryRunId`.
+ */
+export type CancelWorkflowScriptDryRunRequest = { dryRunId: string };
+
+/**
+ * Reports whether a matching active script dry-run was found and cancelled.
+ */
+export type CancelWorkflowScriptDryRunResponse = { cancelled: boolean };
+
 export type CommitWorkflowDebugRequest = {
   runId: string;
   previewId: string;
@@ -109,6 +119,34 @@ export type DiagnoseWorkflowNodeFailureRequest = {
  */
 export type DiagnoseWorkflowNodeFailureResponse = {
   diagnosis: WorkflowNodeAiDiagnosis;
+};
+
+/**
+ * Executes one unsaved `script` node configuration against mock inputs without persisting a run.
+ */
+export type DryRunWorkflowScriptRequest = {
+  dryRunId?: string;
+  workspaceId?: string;
+  scriptConfig: string;
+  mockInputs: string;
+};
+
+/**
+ * Complete stdout/stderr, raw JSON output, and Schema comparison returned by a script dry-run.
+ */
+export type DryRunWorkflowScriptResponse = {
+  dryRunId: string;
+  status: ScriptDryRunStatus;
+  failureKind: string | null;
+  failureMessage: string | null;
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  exitCode: number | null;
+  durationMs: bigint;
+  rawOutput: string | null;
+  schemaValidation: ScriptDryRunSchemaValidation;
 };
 
 export type GetWorkflowDebugAttemptRequest = {
@@ -361,6 +399,51 @@ export type ResumeWorkflowRunResponse = {
   run: WorkflowRun;
   preRollbackCheckpoint: string | null;
 };
+
+/**
+ * Per-field Schema comparison status between declared outputs and `ORA_OUTPUT_FILE`.
+ */
+export type ScriptDryRunFieldStatus =
+  | "matched"
+  | "missing"
+  | "type_mismatch"
+  | "extra";
+
+/**
+ * One field-level Schema comparison entry returned by a script dry-run.
+ */
+export type ScriptDryRunOutputFieldCheck = {
+  name: string;
+  status: ScriptDryRunFieldStatus;
+  declaredType: string | null;
+  inferredType: string | null;
+  syncable: boolean;
+  skipReason: string | null;
+};
+
+/**
+ * Overall Schema validation outcome for a script dry-run.
+ */
+export type ScriptDryRunSchemaStatus = "not_declared" | "valid" | "invalid";
+
+/**
+ * Schema validation summary and per-field comparison list for a script dry-run.
+ */
+export type ScriptDryRunSchemaValidation = {
+  status: ScriptDryRunSchemaStatus;
+  message: string | null;
+  fields: Array<ScriptDryRunOutputFieldCheck>;
+};
+
+/**
+ * Terminal outcome of an editor-side single-node script dry-run.
+ */
+export type ScriptDryRunStatus =
+  | "succeeded"
+  | "schema_mismatch"
+  | "failed"
+  | "timed_out"
+  | "cancelled";
 
 /**
  * Identifies the run to start executing against its frozen snapshot graph.

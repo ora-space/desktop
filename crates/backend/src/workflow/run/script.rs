@@ -1,5 +1,6 @@
 mod adapter;
 mod backend;
+pub(crate) mod dry_run;
 #[cfg(test)]
 mod tests;
 
@@ -10,6 +11,7 @@ pub use backend::{
     LocalProcessBackend, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
     resolve_working_dir,
 };
+pub(crate) use dry_run::{ScriptDryRunRegistry, execute_script_dry_run};
 
 use crate::agent_runtime::AgentRuntimeManager;
 use ora_application::{
@@ -373,7 +375,7 @@ pub async fn execute_script_once(
 ///
 /// Structured outputs strictly use `ORA_OUTPUT_FILE` with no `stdout` fallback so debug logs
 /// can never alter structured results (ADR "script execution node" D3).
-fn read_structured_output(output_file: &Path) -> Result<Option<Value>, String> {
+pub(super) fn read_structured_output(output_file: &Path) -> Result<Option<Value>, String> {
     if !output_file.is_file() {
         return Ok(None);
     }
@@ -625,10 +627,10 @@ async fn report_script_failure(
 }
 
 /// RAII temporary directory for one script attempt; always removed on drop.
-struct TempScriptDir(PathBuf);
+pub(super) struct TempScriptDir(PathBuf);
 
 impl TempScriptDir {
-    fn create() -> std::io::Result<Self> {
+    pub(super) fn create() -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("ora-script-{}", uuid::Uuid::new_v4()));
         #[cfg(unix)]
         {
@@ -640,7 +642,7 @@ impl TempScriptDir {
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }

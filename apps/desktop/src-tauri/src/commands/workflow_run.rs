@@ -142,3 +142,17 @@ async_backend_command!(
     workflow_runs.diagnose_node_failure,
     "Asks the node's own agent to guess why a failed agent node failed."
 );
+async_backend_command!(
+    dry_run_workflow_script,
+    DryRunWorkflowScriptRequest,
+    DryRunWorkflowScriptResponse,
+    workflow_runs.dry_run_script,
+    "Executes one unsaved script node configuration against mock inputs without persisting a run."
+);
+async_backend_command!(
+    cancel_workflow_script_dry_run,
+    CancelWorkflowScriptDryRunRequest,
+    CancelWorkflowScriptDryRunResponse,
+    workflow_runs.cancel_script_dry_run,
+    "Cancels an active editor-side script dry-run and waits for process tree teardown."
+);
