@@ -453,8 +453,19 @@ mod tests {
         let address = address_of(&redirect);
         let waiting = tokio::spawn(listener.wait("good".to_owned(), RESULT_PAGE.to_owned()));
         let mut stream = TcpStream::connect(&address).await.expect("connect");
-        // Let the listener accept the connection before the wait goes away.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Connections are accepted in order, so once a second one has been answered the first
+        // has been accepted too; only then does the wait go away.
+        let mut probe = TcpStream::connect(&address).await.expect("connect probe");
+        probe
+            .write_all(format!("GET /favicon.ico HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
+            .await
+            .expect("send probe");
+        let mut answered = String::new();
+        probe
+            .read_to_string(&mut answered)
+            .await
+            .expect("read probe");
+        assert!(answered.starts_with("HTTP/1.1 404"), "{answered}");
         waiting.abort();
         let _ = waiting.await;
         stream
