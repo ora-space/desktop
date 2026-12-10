@@ -266,6 +266,12 @@ pub enum ApplicationError {
         node_title: String,
         mcp_id: String,
     },
+    #[error("workflow script interpreter for node {node_id} not found: {runtime}")]
+    WorkflowScriptInterpreterNotFound {
+        node_id: String,
+        node_title: String,
+        runtime: String,
+    },
     #[error("workflow role not found: {role_id}")]
     WorkflowRoleNotFound { role_id: String },
     #[error("workflow run start failed: {message}")]
@@ -774,6 +780,22 @@ impl PartialEq for ApplicationError {
                     mcp_id: right_mcp,
                 },
             ) => left_node == right_node && left_title == right_title && left_mcp == right_mcp,
+            (
+                WorkflowScriptInterpreterNotFound {
+                    node_id: left_node,
+                    node_title: left_title,
+                    runtime: left_runtime,
+                },
+                WorkflowScriptInterpreterNotFound {
+                    node_id: right_node,
+                    node_title: right_title,
+                    runtime: right_runtime,
+                },
+            ) => {
+                left_node == right_node
+                    && left_title == right_title
+                    && left_runtime == right_runtime
+            }
             (WorkflowRoleNotFound { role_id: left }, WorkflowRoleNotFound { role_id: right }) => {
                 left == right
             }

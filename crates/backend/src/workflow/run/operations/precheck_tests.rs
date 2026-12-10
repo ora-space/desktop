@@ -16,7 +16,8 @@ use ora_contracts::{
     ImportPluginRequest, PluginDataDisposition, PluginSettingValue, PluginSettingValueSource,
     PublicError, RestartWorkflowRunRequest, ResumeWorkflowRunRequest,
     SavePluginConfigurationRequest, StartWorkflowRunRequest, UninstallPluginRequest,
-    WorkflowMcpNotFoundParams, WorkflowRunLocale, WorkflowRunStatus, WorkflowSkillAmbiguousParams,
+    WorkflowMcpNotFoundParams, WorkflowRunLocale, WorkflowRunStatus,
+    WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
     WorkflowSkillNotFoundParams,
 };
 use pretty_assertions::assert_eq;
@@ -39,6 +40,30 @@ const MCP_GRAPH: &str = r#"{"nodes":[
     {"id":"start","data":{"kind":"start"}},
     {"id":"reviewer","data":{"kind":"agent","title":"Code review","agentConfig":{"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},"executor":{"agentCli":"official/ora-space.opencode","modelId":"m"},"prompt":"review","mcps":[{"mcpId":"local/github","enabled":true}]}}}
 ],"edges":[{"source":"start","target":"reviewer"}]}"#;
+
+/// A published graph whose only execution node is a titled Script node.
+const SCRIPT_GRAPH: &str = r#"{"nodes":[
+    {"id":"start","data":{"kind":"start"}},
+    {"id":"lint","data":{"kind":"script","title":"Run linter","scriptConfig":{
+        "runtime":"python",
+        "source":{"kind":"inline","code":"def main(inputs):\n  return {}"},
+        "outputs":[],
+        "timeoutMs":5000,
+        "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+    }}}
+],"edges":[{"source":"start","target":"lint"}]}"#;
+
+/// A second published script graph with a different runtime for snapshot-switch resume checks.
+const SCRIPT_GRAPH_BASH: &str = r#"{"nodes":[
+    {"id":"start","data":{"kind":"start"}},
+    {"id":"lint","data":{"kind":"script","title":"Shell check","scriptConfig":{
+        "runtime":"bash",
+        "source":{"kind":"inline","code":"echo ok"},
+        "outputs":[],
+        "timeoutMs":5000,
+        "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+    }}}
+],"edges":[{"source":"start","target":"lint"}]}"#;
 
 /// One backend, one published workflow, and the run use cases every test drives.
 struct Fixture {
@@ -1114,5 +1139,115 @@ async fn corrupt_frozen_payload_rejects_start_and_same_snapshot_resume() {
     assert_eq!(
         switch_error.public_error().code(),
         "workflow_run_start_failed"
+    );
+}
+
+/// Start, restart, and resume (both same-snapshot and snapshot-switch) must reject a Script node
+/// whose host interpreter is unavailable with `workflow_script_interpreter_not_found`, carrying
+/// the node identity, title, and runtime.
+#[tokio::test]
+async fn missing_script_interpreter_rejects_start_restart_and_resume_with_parameterized_error() {
+    fn always_available(
+        runtime: ora_application::ScriptRuntime,
+    ) -> Result<
+        crate::workflow::run::script::ResolvedInterpreter,
+        crate::workflow::run::script::AdapterError,
+    > {
+        Ok(crate::workflow::run::script::ResolvedInterpreter {
+            program: PathBuf::from(runtime.as_str()),
+            prefix_args: Vec::new(),
+            display_name: runtime.as_str().to_string(),
+        })
+    }
+
+    fn always_missing(
+        runtime: ora_application::ScriptRuntime,
+    ) -> Result<
+        crate::workflow::run::script::ResolvedInterpreter,
+        crate::workflow::run::script::AdapterError,
+    > {
+        Err(
+            crate::workflow::run::script::AdapterError::InterpreterNotFound {
+                runtime: runtime.as_str(),
+            },
+        )
+    }
+
+    let fixture = Fixture::open(SCRIPT_GRAPH);
+    fixture.runs.set_interpreter_probe_for_test(always_missing);
+
+    let pending_run_id = fixture.create_run();
+    let start_error = fixture
+        .runs
+        .start(StartWorkflowRunRequest {
+            run_id: pending_run_id.clone(),
+        })
+        .expect_err("start must fail with dedicated interpreter error");
+    let expected_python = PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+        WorkflowScriptInterpreterNotFoundParams {
+            node_id: "lint".to_string(),
+            node_title: "Run linter".to_string(),
+            runtime: "python".to_string(),
+        },
+    ));
+    assert_eq!(start_error.public_error(), &expected_python);
+    assert_eq!(
+        serde_json::to_value(start_error.public_error()).unwrap(),
+        serde_json::json!({
+            "code": "workflow_script_interpreter_not_found",
+            "params": {
+                "nodeId": "lint",
+                "nodeTitle": "Run linter",
+                "runtime": "python"
+            }
+        })
+    );
+
+    // Allow the run to start and settle so restart and resume can be exercised on the same run.
+    fixture
+        .runs
+        .set_interpreter_probe_for_test(always_available);
+    fixture.start_and_settle(&pending_run_id).await;
+
+    fixture.runs.set_interpreter_probe_for_test(always_missing);
+    let before = fixture.get(&pending_run_id).run;
+    let restart_error = fixture
+        .runs
+        .restart(RestartWorkflowRunRequest {
+            run_id: pending_run_id.clone(),
+        })
+        .expect_err("restart must fail with dedicated interpreter error");
+    assert_eq!(restart_error.public_error(), &expected_python);
+    assert_eq!(fixture.get(&pending_run_id).run, before);
+
+    let same_snapshot_resume_error = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: pending_run_id.clone(),
+            rollback: None,
+            snapshot_id: None,
+        })
+        .expect_err("same-snapshot resume must fail with dedicated interpreter error");
+    assert_eq!(same_snapshot_resume_error.public_error(), &expected_python);
+    assert_eq!(fixture.get(&pending_run_id).run, before);
+
+    fixture.publish_target(SCRIPT_GRAPH_BASH);
+    let switch_resume_error = fixture
+        .runs
+        .resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: pending_run_id,
+            rollback: None,
+            snapshot_id: Some("snapshot-2".to_string()),
+        })
+        .expect_err("snapshot-switch resume must check target snapshot interpreters");
+    assert_eq!(
+        switch_resume_error.public_error(),
+        &PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+            WorkflowScriptInterpreterNotFoundParams {
+                node_id: "lint".to_string(),
+                node_title: "Shell check".to_string(),
+                runtime: "bash".to_string(),
+            }
+        ))
     );
 }

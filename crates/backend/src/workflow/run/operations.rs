@@ -146,6 +146,8 @@ pub struct WorkflowRuns {
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     cancel_fences: RunCancelFences,
+    #[cfg(test)]
+    interpreter_probe: std::sync::RwLock<super::precheck::InterpreterProbe>,
 }
 
 impl WorkflowRuns {
@@ -237,6 +239,8 @@ impl WorkflowRuns {
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
             cancel_fences,
+            #[cfg(test)]
+            interpreter_probe: std::sync::RwLock::new(super::script::probe_interpreter),
         }
     }
 
@@ -320,7 +324,26 @@ impl WorkflowRuns {
 
     /// Groups the live sources a dependency precheck resolves against.
     fn dependency_sources(&self) -> DependencySources<'_> {
-        DependencySources::new(&self.pool, &self.skills_root, &self.plugin_api)
+        let sources = DependencySources::new(&self.pool, &self.skills_root, &self.plugin_api);
+        #[cfg(test)]
+        {
+            let probe = *self
+                .interpreter_probe
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return sources.with_interpreter_probe(probe);
+        }
+        #[cfg(not(test))]
+        sources
+    }
+
+    /// Overrides the script interpreter probe for deterministic precheck tests.
+    #[cfg(test)]
+    pub(super) fn set_interpreter_probe_for_test(&self, probe: super::precheck::InterpreterProbe) {
+        *self
+            .interpreter_probe
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = probe;
     }
 
     /// Refuses to begin scheduling when a dependency of the frozen graph is no longer installed.

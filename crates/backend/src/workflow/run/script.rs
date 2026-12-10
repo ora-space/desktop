@@ -3,7 +3,7 @@ mod backend;
 #[cfg(test)]
 mod tests;
 
-pub use adapter::{AdapterError, probe_interpreter, resolve_workspace_file};
+pub use adapter::{AdapterError, ResolvedInterpreter, probe_interpreter, resolve_workspace_file};
 #[cfg(test)]
 pub use backend::RawProcessOutput;
 pub use backend::{
