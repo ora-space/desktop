@@ -4524,6 +4524,197 @@ describe("WorkflowEditor", () => {
         expect(within(dialog).queryByText(/项启用依赖尚未就绪/)).toBeNull();
     },
   );
+
+  /** Stubs the blank pane so middle-drag panning works under jsdom's missing layout. */
+  function canvasPaneForPan(canvas: HTMLElement): HTMLElement {
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      ...canvas.getBoundingClientRect(),
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 600,
+      right: 800,
+      bottom: 600,
+    });
+    const pane = canvas.querySelector<HTMLElement>(".react-flow__pane")!;
+    pane.setPointerCapture = () => {};
+    pane.releasePointerCapture = () => {};
+    pane.hasPointerCapture = () => false;
+    return pane;
+  }
+
+  /** Pans the canvas with the middle button, the gesture users pan with in pointer mode. */
+  async function middleDragPan(pane: HTMLElement): Promise<void> {
+    await act(async () => {
+      pane.dispatchEvent(
+        windowedMouseEvent("mousedown", {
+          button: 1,
+          clientX: 300,
+          clientY: 300,
+        }),
+      );
+      window.dispatchEvent(
+        windowedMouseEvent("mousemove", {
+          button: 1,
+          clientX: 340,
+          clientY: 320,
+        }),
+      );
+      window.dispatchEvent(
+        windowedMouseEvent("mouseup", {
+          button: 1,
+          clientX: 340,
+          clientY: 320,
+        }),
+      );
+    });
+  }
+
+  /** Reads the draft graph the autosave actually persisted for the open workflow. */
+  function persistedDraftGraph(state: FixtureState): string {
+    const record = state.workflows.find(
+      (candidate) => candidate.workflow.id === "code-review",
+    )!;
+    return record.draft.graph;
+  }
+
+  it("keeps the inspector open when the draft autosaves after a wheel zoom", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    const canvas = await screen.findByLabelText("工作流画布");
+    const pane = canvasPaneForPan(canvas);
+    const agentNode = (
+      await screen.findByLabelText("Agent节点: 理解改动")
+    ).closest(".react-flow__node")!;
+    const initialViewport = parseWorkflowGraph(
+      persistedDraftGraph(state),
+    ).viewport;
+
+    await user.click(agentNode);
+    const transformBeforeZoom = flowViewport()?.style.transform;
+    await act(async () => {
+      fireEvent.wheel(pane, {
+        deltaY: -120,
+        clientX: 300,
+        clientY: 300,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(flowViewport()?.style.transform).not.toBe(transformBeforeZoom);
+
+    await waitFor(() => {
+      expect(
+        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+      ).not.toEqual(initialViewport);
+    });
+
+    // Any viewport change reaches the same autosave publish path, not just panning.
+    expect(agentNode).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+  }, 20_000);
+
+  it("keeps the inspector open when a middle-drag pan is followed by a node switch and hovering its controls", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    const canvas = await screen.findByLabelText("工作流画布");
+    const pane = canvasPaneForPan(canvas);
+    const startNode = (await screen.findByLabelText("开始节点: 开始")).closest(
+      ".react-flow__node",
+    )!;
+    const agentNode = screen
+      .getByLabelText("Agent节点: 理解改动")
+      .closest(".react-flow__node")!;
+    const initialViewport = parseWorkflowGraph(
+      persistedDraftGraph(state),
+    ).viewport;
+
+    await user.click(startNode);
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+
+    const transformBeforePan = flowViewport()?.style.transform;
+    await middleDragPan(pane);
+    expect(flowViewport()?.style.transform).not.toBe(transformBeforePan);
+
+    // Switching nodes reopens the inspector on the newly selected card.
+    await user.click(agentNode);
+    expect(agentNode).toHaveClass("selected");
+    const closeButton = screen.getByRole("button", { name: "收起节点配置" });
+    await user.hover(closeButton);
+    await act(async () => {
+      fireEvent.pointerMove(closeButton, {
+        buttons: 0,
+        clientX: 700,
+        clientY: 120,
+        pointerId: 1,
+        isPrimary: true,
+        bubbles: true,
+      });
+    });
+
+    // The panned viewport reaches the backend through the debounced draft autosave.
+    await waitFor(() => {
+      expect(
+        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+      ).not.toEqual(initialViewport);
+    });
+
+    // Autosave publishes a graph snapshot; it must not clear the live selection.
+    expect(agentNode).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+    expect(document.getElementById("workflow-inspector")).not.toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    // Selection stays editor-only: the persisted draft never carries it.
+    expect(persistedDraftGraph(state)).not.toContain('"selected"');
+
+    // Explicit dismissal still works after the autosave.
+    await user.click(closeButton);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "收起节点配置" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(agentNode).not.toHaveClass("selected");
+  }, 20_000);
+
+  it("keeps the inspector open when the draft autosaves after a middle-drag pan without a node switch", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    const canvas = await screen.findByLabelText("工作流画布");
+    const pane = canvasPaneForPan(canvas);
+    const agentNode = (
+      await screen.findByLabelText("Agent节点: 理解改动")
+    ).closest(".react-flow__node")!;
+    const initialViewport = parseWorkflowGraph(
+      persistedDraftGraph(state),
+    ).viewport;
+
+    await user.click(agentNode);
+    await middleDragPan(pane);
+    expect(agentNode).toHaveClass("selected");
+
+    await waitFor(() => {
+      expect(
+        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+      ).not.toEqual(initialViewport);
+    });
+
+    expect(agentNode).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+  }, 20_000);
 });
 
 describe("useCreateWorkflow", () => {
