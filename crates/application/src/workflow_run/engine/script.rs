@@ -133,6 +133,64 @@ impl ScriptConfig {
     }
 }
 
+/// Returns whether `key` is an interpreter, process-loader, user-profile, or host-reserved
+/// environment variable that externally supplied script configurations must not override.
+pub fn is_restricted_script_env_key(key: &str) -> bool {
+    let normalized = key.to_ascii_uppercase();
+    matches!(
+        normalized.as_str(),
+        "BASH_ENV"
+            | "ENV"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "PS4"
+            | "__PYVENV_LAUNCHER__"
+            | "PSEXECUTIONPOLICYPREFERENCE"
+            | "PATH"
+            | "PATHEXT"
+            | "PERL5OPT"
+            | "PERL5LIB"
+            | "PSMODULEPATH"
+            | "GCONV_PATH"
+            | "GLIBC_TUNABLES"
+            | "COMSPEC"
+            | "SYSTEMROOT"
+            | "WINDIR"
+            | "HOME"
+            | "USERPROFILE"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "OPENSSL_CONF"
+            | "OPENSSL_MODULES"
+            | "OPENSSL_ENGINES"
+            | "ORA_SCRIPT_PATH"
+            | "ORA_INPUTS_FILE"
+            | "ORA_OUTPUT_FILE"
+    ) || [
+        "PYTHON",
+        "NODE_",
+        "DOTNET_",
+        "COMPLUS_",
+        "BASH_FUNC_",
+        "LD_",
+        "DYLD_",
+        "XDG_",
+        "GIT_",
+        "CORECLR_",
+        "COR_",
+    ]
+    .iter()
+    .any(|prefix| normalized.starts_with(prefix))
+        || normalized.ends_with("_ASKPASS")
+}
+
+/// Returns the first restricted environment variable key in `env`, if any.
+pub fn find_restricted_script_env_key(env: &BTreeMap<String, String>) -> Option<&str> {
+    env.keys()
+        .find(|key| is_restricted_script_env_key(key))
+        .map(String::as_str)
+}
+
 /// Wire shape of `data.scriptConfig` in a React Flow workflow document.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

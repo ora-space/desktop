@@ -13,7 +13,7 @@ use crate::error::BackendError;
 use ora_application::{
     ApplicationError, ExecutionContext, NodeType, ScriptConfig, ScriptExecutionGate, ScriptSource,
     WorkflowGraph, WorkflowGraphNode, WorkflowRepository, WorkflowRunEngineRepository,
-    script_origin_blocked_message,
+    find_restricted_script_env_key, script_origin_blocked_message,
 };
 use ora_contracts::{
     ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
@@ -138,59 +138,10 @@ fn verify_fingerprint(
 
 /// Rejects interpreter and process loader overrides in externally supplied environment entries.
 fn check_environment(config: &ScriptConfig) -> Result<(), ScriptFingerprintError> {
-    for key in config.env.keys() {
-        let normalized = key.to_ascii_uppercase();
-        if matches!(
-            normalized.as_str(),
-            "BASH_ENV"
-                | "ENV"
-                | "SHELLOPTS"
-                | "BASHOPTS"
-                | "NODE_OPTIONS"
-                | "NODE_PATH"
-                | "PYTHONPATH"
-                | "PYTHONHOME"
-                | "PYTHONSTARTUP"
-                | "PYTHONUSERBASE"
-                | "PYTHONPLATLIBDIR"
-                | "PYTHONEXECUTABLE"
-                | "PYTHONINSPECT"
-                | "__PYVENV_LAUNCHER__"
-                | "PSEXECUTIONPOLICYPREFERENCE"
-                | "PATH"
-                | "PATHEXT"
-                | "PERL5OPT"
-                | "PERL5LIB"
-                | "PSMODULEPATH"
-                | "GCONV_PATH"
-                | "GLIBC_TUNABLES"
-                | "COMSPEC"
-                | "SYSTEMROOT"
-                | "WINDIR"
-                | "HOME"
-                | "USERPROFILE"
-                | "APPDATA"
-                | "LOCALAPPDATA"
-                | "DOTNET_STARTUP_HOOKS"
-                | "DOTNET_ADDITIONAL_DEPS"
-                | "ORA_SCRIPT_PATH"
-                | "ORA_INPUTS_FILE"
-                | "ORA_OUTPUT_FILE"
-        ) || [
-            "BASH_FUNC_",
-            "LD_",
-            "DYLD_",
-            "XDG_",
-            "GIT_",
-            "CORECLR_",
-            "COR_",
-        ]
-        .iter()
-        .any(|prefix| normalized.starts_with(prefix))
-            || normalized.ends_with("_ASKPASS")
-        {
-            return Err(ScriptFingerprintError::RestrictedEnvironment(key.clone()));
-        }
+    if let Some(key) = find_restricted_script_env_key(&config.env) {
+        return Err(ScriptFingerprintError::RestrictedEnvironment(
+            key.to_string(),
+        ));
     }
     Ok(())
 }
