@@ -202,6 +202,27 @@ pub fn validate_script_output_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Identifies environment variables that can load code before an imported script starts.
+/// Match case-insensitively because Windows environment variable names ignore case.
+pub fn is_script_loader_env(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "BASH_ENV"
+            | "ENV"
+            | "NODE_OPTIONS"
+            | "NODE_PATH"
+            | "PYTHONPATH"
+            | "PYTHONHOME"
+            | "PYTHONSTARTUP"
+            | "PYTHONUSERBASE"
+            | "PATH"
+            | "PERL5OPT"
+            | "PSMODULEPATH"
+    ) || name.starts_with("LD_")
+        || name.starts_with("DYLD_")
+}
+
 /// Parses and validates an unsaved editor `scriptConfig` JSON payload for single-node dry-run.
 ///
 /// Shares runtime, source, output, timeout, working-directory, and environment validation with

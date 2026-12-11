@@ -255,7 +255,8 @@ mod tests {
             "title": 123,
             "tags": ["a", "b"],
             "stdout": "reserved",
-            "bad-key": 1
+            "bad-key": 1,
+            " padded ": 2
         });
 
         let report = inspect_script_output_schema(&config, Some(&raw));
@@ -308,6 +309,14 @@ mod tests {
                 },
                 ScriptDryRunFieldCheck {
                     name: "bad-key".to_string(),
+                    status: ScriptDryRunFieldStatus::Extra,
+                    declared_type: None,
+                    inferred_type: Some("number".to_string()),
+                    syncable: false,
+                    skip_reason: Some("output name must match [A-Za-z_][A-Za-z0-9_]*".to_string()),
+                },
+                ScriptDryRunFieldCheck {
+                    name: " padded ".to_string(),
                     status: ScriptDryRunFieldStatus::Extra,
                     declared_type: None,
                     inferred_type: Some("number".to_string()),

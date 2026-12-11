@@ -117,10 +117,10 @@ pub use workflow_run::{
     WorkflowRunRepository, WorkflowRunWorkspaceInitializer, WorkflowSkillReceipt,
     WorkflowValidationError, WorkflowVariablePool, WorkflowVariablePoolError, WorkspaceRepository,
     extract_json_object, infer_script_output_type, inspect_script_output_schema,
-    parse_script_config_for_dry_run, plan_snapshot_switch, render_variable_template,
-    resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id, retry_chain_from_payload,
-    running_row_blocks_resume, script_origin_blocked_message, validate_against_schema,
-    validate_script_output_name,
+    is_script_loader_env, parse_script_config_for_dry_run, plan_snapshot_switch,
+    render_variable_template, resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
+    retry_chain_from_payload, running_row_blocks_resume, script_origin_blocked_message,
+    validate_against_schema, validate_script_output_name,
 };
 pub use workspace_diff::{
     CommitWorkspaceChangesHandler, CommitWorkspaceGitRequest, GitWorkspaceDiffReader,

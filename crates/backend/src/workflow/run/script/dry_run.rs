@@ -6,18 +6,19 @@ use super::{TempScriptDir, read_structured_output};
 use ora_application::{
     NodeFailureKind, ScriptDryRunFieldStatus as DomainFieldStatus, ScriptDryRunSchemaReport,
     ScriptDryRunSchemaStatus as DomainSchemaStatus, ScriptSource, inspect_script_output_schema,
-    parse_script_config_for_dry_run,
+    is_script_loader_env, parse_script_config_for_dry_run,
 };
 use ora_contracts::{
     DryRunWorkflowScriptRequest, DryRunWorkflowScriptResponse, ScriptDryRunFieldStatus,
     ScriptDryRunOutputFieldCheck, ScriptDryRunSchemaStatus, ScriptDryRunSchemaValidation,
     ScriptDryRunStatus,
 };
+use ora_domain::WorkflowOrigin;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -25,8 +26,21 @@ use tokio_util::sync::CancellationToken;
 /// until its process tree has exited, without interacting with formal run scheduling.
 #[derive(Default)]
 pub(crate) struct ScriptDryRunRegistry {
-    active: Mutex<HashMap<String, ActiveDryRun>>,
+    entries: Mutex<HashMap<String, DryRunEntry>>,
 }
+
+enum DryRunEntry {
+    Active(ActiveDryRun),
+    CancelledBeforeRegistration(Instant),
+}
+
+enum RegistrationError {
+    Cancelled,
+    AlreadyRunning,
+}
+
+// Retain cancellation markers beyond the normal request delivery window.
+const EARLY_CANCELLATION_TTL: Duration = Duration::from_secs(300);
 
 struct ActiveDryRun {
     cancel: CancellationToken,
@@ -41,6 +55,7 @@ struct DryRunGuard {
 }
 
 impl DryRunGuard {
+    /// Shares cancellation with the execution backend.
     fn cancel_token(&self) -> CancellationToken {
         self.cancel.clone()
     }
@@ -50,7 +65,7 @@ impl Drop for DryRunGuard {
     fn drop(&mut self) {
         let _ = self.done_tx.send(true);
         self.registry
-            .active
+            .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.dry_run_id);
@@ -58,42 +73,66 @@ impl Drop for DryRunGuard {
 }
 
 impl ScriptDryRunRegistry {
-    fn register(self: &Arc<Self>, dry_run_id: String) -> DryRunGuard {
+    /// Serializes registration against both active and early cancellation.
+    fn register(self: &Arc<Self>, dry_run_id: String) -> Result<DryRunGuard, RegistrationError> {
+        let mut entries = self.live_entries();
+        match entries.get(&dry_run_id) {
+            Some(DryRunEntry::Active(_)) => return Err(RegistrationError::AlreadyRunning),
+            Some(DryRunEntry::CancelledBeforeRegistration(_)) => {
+                return Err(RegistrationError::Cancelled);
+            }
+            None => {}
+        }
         let cancel = CancellationToken::new();
         let (done_tx, done_rx) = watch::channel(false);
-        self.active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                dry_run_id.clone(),
-                ActiveDryRun {
-                    cancel: cancel.clone(),
-                    done: done_rx,
-                },
-            );
-        DryRunGuard {
+        entries.insert(
+            dry_run_id.clone(),
+            DryRunEntry::Active(ActiveDryRun {
+                cancel: cancel.clone(),
+                done: done_rx,
+            }),
+        );
+        Ok(DryRunGuard {
             registry: self.clone(),
             dry_run_id,
             cancel,
             done_tx,
-        }
+        })
     }
 
-    /// Triggers cancellation for `dry_run_id` if active and waits until its driver finishes
-    /// tearing down the script process tree.
+    /// Removes expired cancellation markers without retaining an unbounded history of old runs.
+    fn live_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, DryRunEntry>> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|_, entry| match entry {
+            DryRunEntry::Active(_) => true,
+            DryRunEntry::CancelledBeforeRegistration(at) => at.elapsed() < EARLY_CANCELLATION_TTL,
+        });
+        entries
+    }
+
+    /// Records an early cancellation or waits for an active run's process teardown.
     pub(crate) async fn cancel_and_wait(&self, dry_run_id: &str) -> bool {
-        let waiter = {
-            let active = self
-                .active
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            active.get(dry_run_id).map(|entry| {
-                entry.cancel.cancel();
-                entry.done.clone()
-            })
-        };
-        let Some(mut done) = waiter else {
+        if dry_run_id.is_empty() {
             return false;
+        }
+        let mut done = {
+            let mut entries = self.live_entries();
+            match entries.get(dry_run_id) {
+                Some(DryRunEntry::Active(entry)) => {
+                    entry.cancel.cancel();
+                    entry.done.clone()
+                }
+                _ => {
+                    entries.insert(
+                        dry_run_id.to_owned(),
+                        DryRunEntry::CancelledBeforeRegistration(Instant::now()),
+                    );
+                    return true;
+                }
+            }
         };
         let _ = done.wait_for(|finished| *finished).await;
         true
@@ -104,17 +143,32 @@ impl ScriptDryRunRegistry {
 /// `ORA_OUTPUT_FILE` JSON even when declared output Schema validation fails.
 pub(crate) async fn execute_script_dry_run(
     request: DryRunWorkflowScriptRequest,
+    origin: WorkflowOrigin,
     workspace_cwd: Option<Result<PathBuf, String>>,
     backend: &dyn ScriptExecutionBackend,
     registry: &Arc<ScriptDryRunRegistry>,
 ) -> DryRunWorkflowScriptResponse {
-    let dry_run_id = request
-        .dry_run_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let dry_run_id = request.dry_run_id.trim().to_owned();
+    if dry_run_id.is_empty() {
+        return failed_response(
+            dry_run_id,
+            NodeFailureKind::ScriptInvalidConfig,
+            "dryRunId must not be blank".to_owned(),
+        );
+    }
+    let guard = match registry.register(dry_run_id.clone()) {
+        Ok(guard) => guard,
+        Err(RegistrationError::Cancelled) => {
+            return map_backend_error_response(dry_run_id, ScriptBackendError::Cancelled);
+        }
+        Err(RegistrationError::AlreadyRunning) => {
+            return failed_response(
+                dry_run_id,
+                NodeFailureKind::ScriptInvalidConfig,
+                "dryRunId is already running".to_owned(),
+            );
+        }
+    };
 
     let config = match parse_script_config_for_dry_run(&request.script_config) {
         Ok(config) => config,
@@ -126,6 +180,25 @@ pub(crate) async fn execute_script_dry_run(
             );
         }
     };
+
+    if !origin.is_local() {
+        if matches!(config.source, ScriptSource::WorkspaceFile { .. }) {
+            return failed_response(
+                dry_run_id,
+                NodeFailureKind::ScriptInvalidConfig,
+                "Imported workflows and workflows with unknown origin can only dry-run inline scripts. Workspace file contents are not previewed and confirmed.".to_owned(),
+            );
+        }
+        if let Some(name) = config.env.keys().find(|name| is_script_loader_env(name)) {
+            return failed_response(
+                dry_run_id,
+                NodeFailureKind::ScriptInvalidConfig,
+                format!(
+                    "environment variable `{name}` can load code and is not allowed for this workflow's dry-run"
+                ),
+            );
+        }
+    }
 
     let inputs = match parse_mock_inputs(&request.mock_inputs) {
         Ok(map) => map,
@@ -170,15 +243,15 @@ pub(crate) async fn execute_script_dry_run(
                         .to_string(),
                 );
             }
-            let sandbox = temp_dir.path().join("sandbox");
-            if let Err(err) = std::fs::create_dir(&sandbox) {
+            let temporary_cwd = temp_dir.path().join("cwd");
+            if let Err(err) = std::fs::create_dir(&temporary_cwd) {
                 return failed_response(
                     dry_run_id,
                     NodeFailureKind::ScriptRuntimeError,
-                    format!("failed to create dry-run sandbox directory: {err}"),
+                    format!("failed to create temporary dry-run working directory: {err}"),
                 );
             }
-            (sandbox.clone(), sandbox)
+            (temporary_cwd.clone(), temporary_cwd)
         }
     };
 
@@ -209,7 +282,6 @@ pub(crate) async fn execute_script_dry_run(
         timeout: Duration::from_millis(config.timeout_ms),
     };
 
-    let guard = registry.register(dry_run_id.clone());
     let raw = match backend.execute(backend_request, guard.cancel_token()).await {
         Ok(raw) => raw,
         Err(err) => return map_backend_error_response(dry_run_id, err),
@@ -486,7 +558,8 @@ mod tests {
         let registry = Arc::new(ScriptDryRunRegistry::default());
         let response = execute_script_dry_run(
             DryRunWorkflowScriptRequest {
-                dry_run_id: Some("dry-1".to_string()),
+                dry_run_id: "dry-1".to_string(),
+                workflow_id: None,
                 workspace_id: None,
                 script_config: json!({
                     "runtime": "python",
@@ -497,6 +570,7 @@ mod tests {
                 .to_string(),
                 mock_inputs: r#"{"q": "hello"}"#.to_string(),
             },
+            WorkflowOrigin::Unknown,
             /*workspace_cwd*/ None,
             &backend,
             &registry,
@@ -553,7 +627,8 @@ mod tests {
         let registry = Arc::new(ScriptDryRunRegistry::default());
         let response = execute_script_dry_run(
             DryRunWorkflowScriptRequest {
-                dry_run_id: Some("dry-2".to_string()),
+                dry_run_id: "dry-2".to_string(),
+                workflow_id: None,
                 workspace_id: None,
                 script_config: json!({
                     "runtime": "python",
@@ -562,6 +637,7 @@ mod tests {
                 .to_string(),
                 mock_inputs: "{}".to_string(),
             },
+            WorkflowOrigin::Local,
             /*workspace_cwd*/ None,
             &backend,
             &registry,
@@ -581,7 +657,8 @@ mod tests {
         let registry = Arc::new(ScriptDryRunRegistry::default());
         let response = execute_script_dry_run(
             DryRunWorkflowScriptRequest {
-                dry_run_id: Some("dry-3".to_string()),
+                dry_run_id: "dry-3".to_string(),
+                workflow_id: None,
                 workspace_id: None,
                 script_config: json!({
                     "runtime": "python",
@@ -590,6 +667,7 @@ mod tests {
                 .to_string(),
                 mock_inputs: "[1, 2, 3]".to_string(),
             },
+            WorkflowOrigin::Unknown,
             /*workspace_cwd*/ None,
             &backend,
             &registry,
@@ -623,7 +701,8 @@ mod tests {
         let task = tokio::spawn(async move {
             execute_script_dry_run(
                 DryRunWorkflowScriptRequest {
-                    dry_run_id: Some("dry-cancel".to_string()),
+                    dry_run_id: "dry-cancel".to_string(),
+                    workflow_id: None,
                     workspace_id: None,
                     script_config: json!({
                         "runtime": "python",
@@ -632,6 +711,7 @@ mod tests {
                     .to_string(),
                     mock_inputs: "{}".to_string(),
                 },
+                WorkflowOrigin::Unknown,
                 /*workspace_cwd*/ None,
                 &backend,
                 &registry,
@@ -646,6 +726,84 @@ mod tests {
         assert_eq!(response.status, ScriptDryRunStatus::Cancelled);
     }
 
+    /// A stop request that arrives first prevents the matching run from reaching the backend.
+    #[tokio::test]
+    async fn dry_run_cancelled_before_registration_never_executes() {
+        let registry = Arc::new(ScriptDryRunRegistry::default());
+        assert!(registry.cancel_and_wait("early-stop").await);
+        let backend = FakeBackend {
+            handler: Box::new(|_, _| panic!("a cancelled dry-run must not start")),
+        };
+        let response = execute_script_dry_run(
+            DryRunWorkflowScriptRequest {
+                dry_run_id: "early-stop".to_owned(),
+                workflow_id: None,
+                workspace_id: None,
+                script_config: json!({
+                    "runtime": "javascript",
+                    "source": { "kind": "inline", "code": "function main() { return {}; }" }
+                })
+                .to_string(),
+                mock_inputs: "{}".to_owned(),
+            },
+            WorkflowOrigin::Unknown,
+            /*workspace_cwd*/ None,
+            &backend,
+            &registry,
+        )
+        .await;
+        assert_eq!(response.status, ScriptDryRunStatus::Cancelled);
+    }
+
+    /// Restricted origins reject both forms of implicit code loading before invoking a process.
+    #[tokio::test]
+    async fn dry_run_rejects_implicit_code_loading_for_restricted_origins() {
+        let workspace = tempfile::tempdir().unwrap();
+        let registry = Arc::new(ScriptDryRunRegistry::default());
+        let backend = FakeBackend {
+            handler: Box::new(|_, _| panic!("a restricted dry-run must not start")),
+        };
+        for origin in [WorkflowOrigin::Unknown, WorkflowOrigin::FileImport] {
+            for (source, env, expected) in [
+                (
+                    json!({ "kind": "workspaceFile", "path": "script.js" }),
+                    json!({}),
+                    "only dry-run inline scripts",
+                ),
+                (
+                    json!({ "kind": "inline", "code": "function main() { return {}; }" }),
+                    json!({ "node_options": "blocked" }),
+                    "node_options",
+                ),
+            ] {
+                let response = execute_script_dry_run(
+                    DryRunWorkflowScriptRequest {
+                        dry_run_id: "restricted".to_owned(),
+                        workflow_id: None,
+                        workspace_id: Some("workspace".to_owned()),
+                        script_config: json!({
+                            "runtime": "javascript",
+                            "source": source,
+                            "env": env
+                        })
+                        .to_string(),
+                        mock_inputs: "{}".to_owned(),
+                    },
+                    origin,
+                    Some(Ok(workspace.path().to_path_buf())),
+                    &backend,
+                    &registry,
+                )
+                .await;
+                assert_eq!(
+                    response.failure_kind.as_deref(),
+                    Some("script_invalid_config")
+                );
+                assert!(response.failure_message.unwrap().contains(expected));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn dry_run_executes_real_javascript_script_end_to_end() {
         if probe_interpreter(ScriptRuntime::JavaScript).is_err() {
@@ -655,7 +813,8 @@ mod tests {
         let registry = Arc::new(ScriptDryRunRegistry::default());
         let response = execute_script_dry_run(
             DryRunWorkflowScriptRequest {
-                dry_run_id: Some("dry-js".to_string()),
+                dry_run_id: "dry-js".to_string(),
+                workflow_id: None,
                 workspace_id: None,
                 script_config: json!({
                     "runtime": "javascript",
@@ -671,6 +830,7 @@ mod tests {
                 .to_string(),
                 mock_inputs: r#"{"name": "ora"}"#.to_string(),
             },
+            WorkflowOrigin::Unknown,
             /*workspace_cwd*/ None,
             &backend,
             &registry,

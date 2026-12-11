@@ -675,9 +675,10 @@ pub struct ScriptDryRunSchemaValidation {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workflow-run.ts")]
 pub struct DryRunWorkflowScriptRequest {
+    pub dry_run_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub dry_run_id: Option<String>,
+    pub workflow_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace_id: Option<String>,

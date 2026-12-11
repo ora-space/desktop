@@ -125,7 +125,8 @@ export type DiagnoseWorkflowNodeFailureResponse = {
  * Executes one unsaved `script` node configuration against mock inputs without persisting a run.
  */
 export type DryRunWorkflowScriptRequest = {
-  dryRunId?: string;
+  dryRunId: string;
+  workflowId?: string;
   workspaceId?: string;
   scriptConfig: string;
   mockInputs: string;

@@ -82,7 +82,7 @@ pub use retry::{
 };
 pub use script::{
     ScriptConfig, ScriptInputBinding, ScriptOutputField, ScriptRuntime, ScriptSource,
-    parse_script_config_for_dry_run, validate_script_output_name,
+    is_script_loader_env, parse_script_config_for_dry_run, validate_script_output_name,
 };
 pub use script_dry_run::{
     ScriptDryRunFieldCheck, ScriptDryRunFieldStatus, ScriptDryRunSchemaReport,
