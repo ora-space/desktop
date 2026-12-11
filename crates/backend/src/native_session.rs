@@ -186,7 +186,12 @@ impl NativeSessions {
                         summary_dto(summary, origin)
                     })
                     .collect();
-                sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+                sessions.sort_by(|left, right| {
+                    ora_session_store::cmp_optional_timestamp(
+                        right.updated_at.as_deref(),
+                        left.updated_at.as_deref(),
+                    )
+                });
                 let harnesses = known_harnesses()
                     .iter()
                     .map(|descriptor| {
@@ -444,17 +449,32 @@ fn validate_resume_target(
     Ok((request.harness.clone(), id.to_owned()))
 }
 
+/// Reports whether `ch` is a Unicode bidirectional formatting character that could visually
+/// reorder a rendered shell command (Trojan Source / bidi spoofing).
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Validates the working directory recorded for a session before it is placed in a command.
+///
+/// Leading and trailing spaces are preserved verbatim because POSIX paths may legitimately
+/// contain them; only empty strings, control characters, and Unicode bidi formatting characters
+/// are refused.
 fn resume_directory(cwd: &str) -> Result<String, BackendError> {
-    let cwd = cwd.trim();
     if cwd.is_empty() {
         return Err(invalid_request(
             "the native session records no working directory to resume in",
         ));
     }
-    if cwd.chars().any(char::is_control) {
+    if cwd
+        .chars()
+        .any(|character| character.is_control() || is_bidi_control(character))
+    {
         return Err(invalid_request(
-            "the native session's working directory contains control characters",
+            "the native session's working directory contains control or bidirectional formatting characters",
         ));
     }
     Ok(cwd.to_owned())
@@ -932,6 +952,20 @@ mod tests {
             dashed.command,
             "cd -- '-weird/dir\\name' && claude --resume dash-dir"
         );
+
+        // Leading and trailing spaces are valid POSIX directory characters and must not be trimmed.
+        fixture.write_claude_session("spaced-dir", " /tmp/trailing space ");
+        let spaced = fixture
+            .resume(resume_request(
+                "claude_code",
+                "spaced-dir",
+                NativeResumeShell::Posix,
+            ))
+            .expect("spaced directory");
+        assert_eq!(
+            spaced.command,
+            "cd -- ' /tmp/trailing space ' && claude --resume spaced-dir"
+        );
     }
 
     /// OpenCode and Pi resume with `--session`; PowerShell uses `Set-Location -LiteralPath`
@@ -1101,7 +1135,17 @@ mod tests {
         fixture.write_claude_session("no-cwd", "");
         fixture.write_claude_session("bell-cwd", "D:/work\u{7}");
         fixture.write_claude_session("newline-cwd", "D:/work\nrm -rf /");
-        for id in ["no-cwd", "bell-cwd", "newline-cwd"] {
+        fixture.write_claude_session("bidi-rlo", "D:/work/\u{202E}txt");
+        fixture.write_claude_session("bidi-lri", "D:/work/\u{2066}dir\u{2069}");
+        fixture.write_claude_session("bidi-rlm", "D:/work/\u{200F}dir");
+        for id in [
+            "no-cwd",
+            "bell-cwd",
+            "newline-cwd",
+            "bidi-rlo",
+            "bidi-lri",
+            "bidi-rlm",
+        ] {
             for shell in [NativeResumeShell::Posix, NativeResumeShell::PowerShell] {
                 let error = fixture
                     .resume(resume_request("claude_code", id, shell))
@@ -1112,6 +1156,15 @@ mod tests {
                     "{id}"
                 );
             }
+        }
+        // Cover every Unicode bidi range directly.
+        for bidi in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            let error = super::resume_directory(&format!("/tmp/a{bidi}b"))
+                .expect_err("bidi character must be rejected");
+            assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
         }
     }
 
@@ -1181,6 +1234,7 @@ mod tests {
         let inconsistent = SessionStoreError::SnapshotInconsistent {
             path: PathBuf::from("/x"),
         };
+        assert_eq!(unavailable_reason(&inconsistent), "read_failed");
         assert_eq!(
             store_public_error(&inconsistent),
             ora_contracts::PublicError::NativeSessionUnprocessable(
@@ -1235,10 +1289,25 @@ mod tests {
         );
     }
 
-    /// A transcript page request above the hard cap is rejected before any store read.
+    /// A transcript page request at the exact hard cap (500) is accepted, while one entry above
+    /// (501) is rejected before any store read.
     #[test]
     fn rejects_transcript_pages_above_the_hard_cap() {
         let fixture = Fixture::new();
+        fixture.write_claude_session("id-1", "/tmp/proj");
+        let accepted = fixture
+            .runtime
+            .block_on(fixture.native().get_transcript(
+                ora_contracts::GetNativeTranscriptRequest {
+                    harness: "claude_code".to_owned(),
+                    native_session_id: "id-1".to_owned(),
+                    offset_entries: 0,
+                    max_entries: super::MAX_PAGE_ENTRIES,
+                },
+            ))
+            .expect("exact page cap must be accepted");
+        assert_eq!(accepted.entries.len(), 1);
+
         let error =
             fixture
                 .runtime
@@ -1247,11 +1316,90 @@ mod tests {
                         harness: "claude_code".to_owned(),
                         native_session_id: "id-1".to_owned(),
                         offset_entries: 0,
-                        max_entries: 501,
+                        max_entries: super::MAX_PAGE_ENTRIES + 1,
                     },
                 ))
                 .expect_err("must reject");
         assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+    }
+
+    /// The default per-harness scan budget is 256 MiB, list truncation projects onto the
+    /// harness descriptor's `truncated` flag, and a hard-limit failure (`StoreTooLarge`) in one
+    /// harness leaves the remaining harnesses `available` and readable.
+    #[test]
+    fn projects_truncation_and_isolates_hard_limit_failures_across_harnesses() {
+        assert_eq!(
+            ora_session_store::MAX_LIST_SCAN_TOTAL_BYTES,
+            256 * 1024 * 1024
+        );
+        let fixture = Fixture::new();
+        // Claude hits the list cap (2001 sessions -> truncated = true, status = available).
+        for index in 0..=ora_session_store::MAX_LIST_SESSIONS {
+            fixture.write_claude_session(&format!("c-{index}"), "/tmp/claude");
+        }
+        // OpenCode exceeds MAX_SNAPSHOT_BYTES -> StoreTooLarge -> status = read_failed.
+        fixture.write_opencode_session("oc-1", "/tmp/opencode");
+        let wal = fixture
+            .temporary
+            .path()
+            .join("data")
+            .join("opencode")
+            .join("opencode.db-wal");
+        let wal_file = std::fs::File::create(&wal).unwrap();
+        wal_file
+            .set_len(ora_session_store::MAX_SNAPSHOT_BYTES + 1)
+            .unwrap();
+        drop(wal_file);
+        // Pi stays healthy and under every limit.
+        fixture.write_pi_session("pi-healthy", "/tmp/pi");
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list succeeds despite one harness hitting hard limit");
+        let harness = |id: &str| {
+            response
+                .harnesses
+                .iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap_or_else(|| panic!("descriptor for {id}"))
+        };
+        let claude = harness("claude_code");
+        assert_eq!(claude.status, "available");
+        assert!(claude.truncated);
+        assert_eq!(claude.session_count, ora_session_store::MAX_LIST_SESSIONS);
+
+        let opencode = harness("opencode");
+        assert_eq!(opencode.status, "read_failed");
+        assert!(!opencode.truncated);
+        assert_eq!(opencode.session_count, 0);
+
+        let pi = harness("pi");
+        assert_eq!(pi.status, "available");
+        assert!(!pi.truncated);
+        assert_eq!(pi.session_count, 1);
+
+        // Remaining healthy harnesses stay readable for transcripts and resume commands.
+        let pi_transcript = fixture
+            .runtime
+            .block_on(fixture.native().get_transcript(
+                ora_contracts::GetNativeTranscriptRequest {
+                    harness: "pi".to_owned(),
+                    native_session_id: "pi-healthy".to_owned(),
+                    offset_entries: 0,
+                    max_entries: 50,
+                },
+            ))
+            .expect("pi transcript remains readable");
+        assert_eq!(pi_transcript.entries.len(), 1);
+        let pi_resume = fixture
+            .resume(resume_request("pi", "pi-healthy", NativeResumeShell::Posix))
+            .expect("pi resume remains available");
+        assert_eq!(pi_resume.command, "cd -- '/tmp/pi' && pi --session pi-healthy");
     }
 
     /// The registry keys on the full source-derived agent_ref: a same-identifier plugin from
