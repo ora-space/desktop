@@ -63,6 +63,7 @@ import {
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
+import { registerWorkflowEditorLeave } from "../../state/stores/workflow-editor-leave";
 import {
   createMockWorkflowCapabilities,
   createMockWorkflowLoopGroup,
@@ -3006,6 +3007,18 @@ function WorkflowEditorContent({
       registerActions(null);
     };
   }, [registerActions]);
+
+  // Shared state must leave a mounted editor through this flow: notification navigation
+  // would otherwise close the pane flag and drop an unsaved draft to the unmount's
+  // best-effort save.
+  useLayoutEffect(() => {
+    registerWorkflowEditorLeave(
+      () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
+    );
+    return () => {
+      registerWorkflowEditorLeave(null);
+    };
+  }, []);
 
   return (
     <main

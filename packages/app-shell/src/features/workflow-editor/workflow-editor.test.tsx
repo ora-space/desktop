@@ -58,6 +58,7 @@ import {
 import { renderHookWithClient } from "../../test/hook-harness";
 import { createStubPlatform } from "../../test/stub-platform";
 import { useUiStore } from "../../state/stores/ui-store";
+import { leaveWorkflowEditor } from "../../state/stores/workflow-editor-leave";
 import {
   useCreateWorkflow,
   useDeleteWorkflow,
@@ -4049,6 +4050,65 @@ describe("WorkflowEditor", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+  });
+
+  it("routes the shared leave guard through the mounted editor's draft flush", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    renderEditor();
+
+    await screen.findByLabelText("工作流名称");
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(false);
+  });
+
+  it("keeps the editor open through the shared leave guard when the draft cannot flush", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    renderEditor(undefined, createFixtureState(), (handlers) => {
+      handlers.updateDraft = async () => {
+        throw new Error("disk full");
+      };
+    });
+
+    await screen.findByLabelText("工作流名称");
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(false);
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+  });
+
+  it("stops owning the shared leave guard once the editor unmounts", async () => {
+    const updateDraft = vi.fn();
+    const { unmount } = renderEditor(
+      undefined,
+      createFixtureState(),
+      (handlers) => {
+        const original = handlers.updateDraft;
+        if (original === undefined) {
+          throw new Error("fixture handlers must expose updateDraft");
+        }
+        handlers.updateDraft = async (req) => {
+          updateDraft(req);
+          return original(req);
+        };
+      },
+    );
+
+    await screen.findByLabelText("工作流名称");
+    unmount();
+    const callsBeforeLeave = updateDraft.mock.calls.length;
+
+    useUiStore.setState({ workflowEditorOpen: true });
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    // An unmounted editor owns no draft, so the stale flag closes without a write.
+    expect(updateDraft.mock.calls.length).toBe(callsBeforeLeave);
+    expect(useUiStore.getState().workflowEditorOpen).toBe(false);
   });
 
   it("shows the empty-library action only after the library loads with no workflows", async () => {
