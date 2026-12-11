@@ -4,6 +4,8 @@ mod oversized;
 mod scan;
 
 #[cfg(test)]
+pub(crate) use oversized::{MAX_NESTING_DEPTH, MAX_TOP_LEVEL_STRING_BYTES};
+#[cfg(test)]
 pub(crate) use scan::scan_stream;
 pub(crate) use scan::{
     BindingLimits, HistoryScanOutcome, ScanStats, scan_history_file, scan_opened_history_file,

@@ -49,6 +49,12 @@ pub(crate) struct ScanStats {
     pub line_buffer_high_water: usize,
     /// Total raw bytes consumed from the stream, including discarded non-binding lines.
     pub scanned_bytes: u64,
+    /// Peak parser-side allocation estimate across oversized-line validations (longest buffered
+    /// top-level token plus deepest nesting); bounded by the validator's reader-enforced caps.
+    pub validator_peak_bytes: usize,
+    /// Total bytes examined by newline searches while streaming oversized tails; stays O(tail
+    /// length) so a regression to whole-buffer searches per one-byte read is observable.
+    pub tail_newline_search_bytes: u64,
 }
 
 /// Result of projecting one session's binding history file.
@@ -119,6 +125,8 @@ fn scan_reader<R: BufRead>(
     let mut line_buffer_high_water = line_buf.capacity();
     let mut scanned_bytes = 0u64;
     let mut matched_bytes = 0u64;
+    let mut validator_peak_bytes = 0usize;
+    let mut tail_newline_search_bytes = 0u64;
     let mut file_limit_exceeded = None;
 
     loop {
@@ -150,7 +158,12 @@ fn scan_reader<R: BufRead>(
             Ok(BoundedLine::PrefixFull { bytes_read }) => {
                 scanned_bytes = scanned_bytes.saturating_add(bytes_read);
                 let tail_budget = limits.max_file_bytes.saturating_sub(scanned_bytes);
-                match validate_oversized_non_binding_line(&line_buf, &mut reader, tail_budget) {
+                let validation =
+                    validate_oversized_non_binding_line(&line_buf, &mut reader, tail_budget);
+                validator_peak_bytes = validator_peak_bytes.max(validation.peak_bytes);
+                tail_newline_search_bytes =
+                    tail_newline_search_bytes.saturating_add(validation.newline_search_bytes);
+                match validation.outcome {
                     OversizedOutcome::IoError => return unavailable(),
                     OversizedOutcome::FileLimitExceeded { tail_bytes } => {
                         scanned_bytes = scanned_bytes.saturating_add(tail_bytes);
@@ -221,6 +234,8 @@ fn scan_reader<R: BufRead>(
     let stats = ScanStats {
         line_buffer_high_water,
         scanned_bytes,
+        validator_peak_bytes,
+        tail_newline_search_bytes,
     };
     project_binding_records(
         session,
@@ -463,8 +478,17 @@ struct LineHeader<'a> {
 }
 
 /// Classifies a complete line via lightweight header parsing so `Update` bodies are never allocated.
+///
+/// UTF-8 and the leading `{` are checked before deserialization: the derived header would otherwise
+/// accept positional arrays, and serde_json skips UTF-8 validation inside ignored string values.
 fn classify_complete_line(raw: &[u8]) -> LineKind {
-    let Ok(header) = serde_json::from_slice::<LineHeader<'_>>(raw) else {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return LineKind::Invalid;
+    };
+    if !text.trim_start().starts_with('{') {
+        return LineKind::Invalid;
+    }
+    let Ok(header) = serde_json::from_str::<LineHeader<'_>>(text) else {
         return LineKind::Invalid;
     };
     let _ = &header.at;
@@ -495,4 +519,44 @@ fn build_file_limit(session: &Session, max_bytes: u64) -> Option<BindingHistoryF
             history_file,
             max_bytes,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seq_range_set_merges_adjacent_intervals_and_deduplicates() {
+        let mut set = SeqRangeSet::default();
+        set.insert(5);
+        set.insert(7);
+        set.insert(6);
+        set.insert(6);
+        assert!(set.contains(5));
+        assert!(set.contains(6));
+        assert!(set.contains(7));
+        assert!(!set.contains(4));
+        assert!(!set.contains(8));
+    }
+
+    #[test]
+    fn seq_range_set_fails_closed_for_every_seq_once_fragmented_past_the_cap() {
+        let mut set = SeqRangeSet::default();
+        for i in 0..MAX_NON_BINDING_SEQ_RANGES as u32 {
+            set.insert(i * 2);
+        }
+        // Exactly at the cap: disjoint even seqs are remembered, odd seqs stay absent.
+        assert!(set.contains(0));
+        assert!(set.contains((MAX_NON_BINDING_SEQ_RANGES as u32 - 1) * 2));
+        assert!(!set.contains(1));
+        assert!(!set.contains(u32::MAX));
+
+        // One more disjoint range overflows the cap: every lookup must report a conflict so any
+        // later binding record fails closed instead of trusting an incomplete memory.
+        set.insert(MAX_NON_BINDING_SEQ_RANGES as u32 * 2);
+        assert!(set.contains(1));
+        assert!(set.contains(u32::MAX));
+        set.insert(1);
+        assert!(set.contains(3));
+    }
 }

@@ -12,6 +12,8 @@ mod plugin_tests;
 mod streaming_edge_tests;
 #[path = "binding_streaming_tests.rs"]
 mod streaming_tests;
+#[path = "binding_streaming_validator_tests.rs"]
+mod streaming_validator_tests;
 
 /// Writes real JSONL beside the real SQLite fixture; no actor or plugin is installed.
 fn history(fixture: &Fixture, records: Vec<HistoryRecord>) -> Vec<SessionBindingSegment> {
