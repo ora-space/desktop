@@ -1,6 +1,8 @@
 use ora_domain::SkillId;
 use ora_utils::path::StrictRelativePath;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -93,6 +95,22 @@ pub enum SkillStorageError {
     FormalDirectoryExists { name: String },
     #[error("skill storage operation failed: {message}")]
     OperationFailed { message: String },
+}
+
+/// Classifies manifest metadata into "regular file present" without swallowing read failures.
+///
+/// `Path::is_file()` folds every metadata error into `false`, so an unreadable package
+/// directory (revoked permissions, offline cloud placeholders, disconnected shares) would
+/// look like a missing manifest and make callers announce the skill as deleted. Only
+/// `NotFound` means absent; successful metadata that is not a regular file (for example a
+/// `SKILL.md` directory) also means "no manifest". Every other metadata error must surface
+/// so readers fail closed instead of reporting absence.
+pub(crate) fn manifest_present(metadata: io::Result<fs::Metadata>) -> Result<bool, io::Error> {
+    match metadata {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Supplies the on-disk formal skill tree operations required by atomic CRUD and import.
@@ -194,22 +212,28 @@ pub trait SkillStorage {
     fn formal_exists(&self, name: &str) -> bool;
 
     /// Reads `SKILL.md` from an immutable package root outside local formal storage.
+    ///
+    /// `Ok(None)` strictly means the manifest is absent; an unreadable package root surfaces
+    /// as [`SkillStorageError::OperationFailed`] so callers cannot mistake it for deletion.
     fn read_package_manifest(
         &self,
         package_root: &Path,
     ) -> Result<Option<Vec<u8>>, SkillStorageError> {
         let manifest = package_root.join("SKILL.md");
-        if !manifest.is_file() {
+        let read_error = |error: io::Error| SkillStorageError::OperationFailed {
+            message: format!("failed to read {}: {error}", manifest.display()),
+        };
+        if !manifest_present(fs::metadata(&manifest)).map_err(read_error)? {
             return Ok(None);
         }
-        std::fs::read(&manifest)
-            .map(Some)
-            .map_err(|error| SkillStorageError::OperationFailed {
-                message: format!("failed to read {}: {error}", manifest.display()),
-            })
+        fs::read(&manifest).map(Some).map_err(read_error)
     }
 
-    /// Reads the formal `SKILL.md` bytes, if the directory exists.
+    /// Reads the formal `SKILL.md` bytes, if the manifest exists.
+    ///
+    /// `Ok(None)` strictly means the manifest is absent; metadata failures other than
+    /// absence surface as [`SkillStorageError::OperationFailed`] so an unreadable package
+    /// directory is never reported as a deleted skill.
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError>;
 
     /// Lists formal directory names excluding reserved transaction directories.
@@ -237,4 +261,51 @@ pub trait SkillStorage {
 
     /// Removes one resolved journal file.
     fn remove_journal(&self, journal: &TransactionJournal) -> Result<(), SkillStorageError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::manifest_present;
+    use pretty_assertions::assert_eq;
+    use std::{fs, io};
+    use tempfile::TempDir;
+
+    #[test]
+    fn not_found_metadata_means_the_manifest_is_absent() {
+        let error = io::Error::new(io::ErrorKind::NotFound, "missing");
+
+        assert_eq!(manifest_present(Err(error)).unwrap(), false);
+    }
+
+    #[test]
+    fn other_metadata_errors_stay_errors() {
+        for (kind, message) in [
+            (io::ErrorKind::PermissionDenied, "denied"),
+            (io::ErrorKind::NotADirectory, "not a directory"),
+        ] {
+            let error = manifest_present(Err(io::Error::new(kind, message))).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.to_string(), message);
+        }
+        let other = manifest_present(Err(io::Error::other("disk on fire"))).unwrap_err();
+        assert_eq!(other.to_string(), "disk on fire");
+    }
+
+    #[test]
+    fn regular_file_metadata_means_present() {
+        let temp = TempDir::new().unwrap();
+        let manifest = temp.path().join("SKILL.md");
+        fs::write(&manifest, b"# body").unwrap();
+
+        assert_eq!(manifest_present(fs::metadata(&manifest)).unwrap(), true);
+    }
+
+    #[test]
+    fn directory_metadata_means_no_manifest() {
+        let temp = TempDir::new().unwrap();
+        let manifest = temp.path().join("SKILL.md");
+        fs::create_dir(&manifest).unwrap();
+
+        assert_eq!(manifest_present(fs::metadata(&manifest)).unwrap(), false);
+    }
 }

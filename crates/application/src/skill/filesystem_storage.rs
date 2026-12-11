@@ -1,6 +1,7 @@
 use super::storage::{
     BACKUP_DIR_NAME, CreateHandle, DeleteHandle, JOURNAL_DIR_NAME, JournalOp, JournalPhase,
     STAGING_DIR_NAME, SkillStorage, SkillStorageError, SwapHandle, TransactionJournal,
+    manifest_present,
 };
 use ora_domain::SkillId;
 use ora_utils::path::StrictRelativePath;
@@ -372,7 +373,7 @@ impl SkillStorage for FilesystemSkillStorage {
 
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
         let manifest = self.formal_path(name).join("SKILL.md");
-        if !manifest.is_file() {
+        if !manifest_present(fs::metadata(&manifest)).map_err(map_storage_error)? {
             return Ok(None);
         }
         fs::read(&manifest).map(Some).map_err(map_storage_error)
@@ -796,5 +797,157 @@ mod tests {
                 .unwrap()
                 .any(|entry| entry.is_ok())
         );
+    }
+
+    #[test]
+    fn read_manifest_returns_none_when_the_package_is_absent() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+
+        assert_eq!(storage.read_manifest("grilling").unwrap(), None);
+    }
+
+    #[test]
+    fn read_manifest_returns_none_when_skill_md_is_a_directory() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        fs::create_dir_all(temp.path().join("skills").join("grilling").join("SKILL.md")).unwrap();
+
+        assert_eq!(storage.read_manifest("grilling").unwrap(), None);
+    }
+
+    #[test]
+    fn read_manifest_reads_the_manifest_bytes() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let formal = temp.path().join("skills").join("grilling");
+        fs::create_dir_all(&formal).unwrap();
+        fs::write(formal.join("SKILL.md"), b"# grilling").unwrap();
+
+        assert_eq!(
+            storage.read_manifest("grilling").unwrap(),
+            Some(b"# grilling".to_vec())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_manifest_fails_when_the_package_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let formal = temp.path().join("skills").join("grilling");
+        fs::create_dir_all(&formal).unwrap();
+        fs::write(formal.join("SKILL.md"), b"# grilling").unwrap();
+        fs::set_permissions(&formal, fs::Permissions::from_mode(0o000)).unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        // Root ignores 0o000 permissions on Unix; only assert when the read actually fails.
+        if fs::read(formal.join("SKILL.md")).is_ok() {
+            let _ = fs::set_permissions(&formal, fs::Permissions::from_mode(0o755));
+            return;
+        }
+        let _restore_perms = RestorePerms(formal.clone());
+
+        let error = storage.read_manifest("grilling").unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_manifest_fails_when_the_path_cannot_be_inspected() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+
+        // A colon inside a path component is invalid on Windows, so metadata fails with an
+        // error other than NotFound; is_file() used to fold that into "absent".
+        let error = storage.read_manifest("in:valid").unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+    }
+
+    #[test]
+    fn read_package_manifest_returns_none_when_the_package_is_absent() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+
+        assert_eq!(
+            storage
+                .read_package_manifest(&temp.path().join("missing"))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn read_package_manifest_returns_none_when_skill_md_is_a_directory() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let package_root = temp.path().join("package");
+        fs::create_dir_all(package_root.join("SKILL.md")).unwrap();
+
+        assert_eq!(storage.read_package_manifest(&package_root).unwrap(), None);
+    }
+
+    #[test]
+    fn read_package_manifest_reads_the_manifest_bytes() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let package_root = temp.path().join("package");
+        fs::create_dir_all(&package_root).unwrap();
+        fs::write(package_root.join("SKILL.md"), b"# plugin").unwrap();
+
+        assert_eq!(
+            storage.read_package_manifest(&package_root).unwrap(),
+            Some(b"# plugin".to_vec())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_package_manifest_fails_when_the_package_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let package_root = temp.path().join("package");
+        fs::create_dir_all(&package_root).unwrap();
+        fs::write(package_root.join("SKILL.md"), b"# plugin").unwrap();
+        fs::set_permissions(&package_root, fs::Permissions::from_mode(0o000)).unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        // Root ignores 0o000 permissions on Unix; only assert when the read actually fails.
+        if fs::read(package_root.join("SKILL.md")).is_ok() {
+            let _ = fs::set_permissions(&package_root, fs::Permissions::from_mode(0o755));
+            return;
+        }
+        let _restore_perms = RestorePerms(package_root.clone());
+
+        let error = storage.read_package_manifest(&package_root).unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_package_manifest_fails_when_the_path_cannot_be_inspected() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+
+        // A colon inside a path component is invalid on Windows, so metadata fails with an
+        // error other than NotFound; is_file() used to fold that into "absent".
+        let error = storage
+            .read_package_manifest(&temp.path().join("in:valid"))
+            .unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
     }
 }
