@@ -101,14 +101,23 @@ pub enum SkillStorageError {
 ///
 /// `Path::is_file()` folds every metadata error into `false`, so an unreadable package
 /// directory (revoked permissions, offline cloud placeholders, disconnected shares) would
-/// look like a missing manifest and make callers announce the skill as deleted. Only
-/// `NotFound` means absent; successful metadata that is not a regular file (for example a
-/// `SKILL.md` directory) also means "no manifest". Every other metadata error must surface
-/// so readers fail closed instead of reporting absence.
+/// look like a missing manifest and make callers announce the skill as deleted. `NotFound`
+/// means absent, and so does `NotADirectory`: a plain file where a package directory is
+/// expected is a deterministic answer that Windows already reports as `NotFound`, so it must
+/// not surface as a permanent read failure on Unix. Successful metadata that is not a regular
+/// file (for example a `SKILL.md` directory) also means "no manifest". Every other metadata
+/// error must surface so readers fail closed instead of reporting absence.
 pub(crate) fn manifest_present(metadata: io::Result<fs::Metadata>) -> Result<bool, io::Error> {
     match metadata {
         Ok(metadata) => Ok(metadata.is_file()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
         Err(error) => Err(error),
     }
 }
@@ -278,15 +287,25 @@ mod tests {
     }
 
     #[test]
+    fn not_a_directory_metadata_means_the_manifest_is_absent() {
+        // A plain file where a package directory is expected: deterministic on every platform,
+        // so it must read as absent instead of an endless read failure.
+        let error = io::Error::new(io::ErrorKind::NotADirectory, "not a directory");
+
+        assert_eq!(manifest_present(Err(error)).unwrap(), false);
+    }
+
+    #[test]
     fn other_metadata_errors_stay_errors() {
-        for (kind, message) in [
-            (io::ErrorKind::PermissionDenied, "denied"),
-            (io::ErrorKind::NotADirectory, "not a directory"),
-        ] {
-            let error = manifest_present(Err(io::Error::new(kind, message))).unwrap_err();
-            assert_eq!(error.kind(), kind);
-            assert_eq!(error.to_string(), message);
-        }
+        let error = manifest_present(Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied",
+        )))
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.to_string(), "denied");
+
         let other = manifest_present(Err(io::Error::other("disk on fire"))).unwrap_err();
         assert_eq!(other.to_string(), "disk on fire");
     }

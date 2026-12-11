@@ -817,6 +817,21 @@ mod tests {
     }
 
     #[test]
+    fn read_manifest_returns_none_when_the_package_path_is_a_file() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        // Unix reports `NotADirectory` and Windows `NotFound` for the same deterministic
+        // answer: a plain file sits where the package directory is expected.
+        fs::write(
+            temp.path().join("skills").join("grilling"),
+            b"not a package",
+        )
+        .unwrap();
+
+        assert_eq!(storage.read_manifest("grilling").unwrap(), None);
+    }
+
+    #[test]
     fn read_manifest_reads_the_manifest_bytes() {
         let temp = TempDir::new().unwrap();
         let storage = storage(&temp);
@@ -890,6 +905,16 @@ mod tests {
         let storage = storage(&temp);
         let package_root = temp.path().join("package");
         fs::create_dir_all(package_root.join("SKILL.md")).unwrap();
+
+        assert_eq!(storage.read_package_manifest(&package_root).unwrap(), None);
+    }
+
+    #[test]
+    fn read_package_manifest_returns_none_when_the_package_root_is_a_file() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let package_root = temp.path().join("package");
+        fs::write(&package_root, b"not a package").unwrap();
 
         assert_eq!(storage.read_package_manifest(&package_root).unwrap(), None);
     }
