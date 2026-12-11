@@ -414,6 +414,12 @@ pub(super) fn resume_from_failure(
             Ok(receipt)
         },
     )?;
+    super::script::ensure_run_scripts_confirmed(
+        pool,
+        agent_runtime,
+        &request.run_id,
+        request.snapshot_id.as_deref(),
+    )?;
     let pre_rollback_checkpoint = if mode == ResumeRollbackMode::Keep {
         None
     } else {

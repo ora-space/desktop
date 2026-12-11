@@ -85,7 +85,13 @@ fn temp_script_dir_is_cleaned_up_on_drop_and_restricted_on_unix() {
         let mut inputs = Map::new();
         inputs.insert("secret".to_string(), json!("top-secret"));
         if adapter
-            .prepare_invocation(&config, &inputs, workspace.path(), &path)
+            .prepare_invocation(
+                &config,
+                &inputs,
+                workspace.path(),
+                &path,
+                /*workspace_snapshot*/ None,
+            )
             .is_ok()
         {
             let inputs_mode = std::fs::metadata(path.join("inputs.json"))
@@ -881,5 +887,29 @@ async function main() {{
     assert_eq!(
         first, second,
         "child spawned immediately on Windows must not keep writing after Job Object teardown"
+    );
+}
+
+#[test]
+fn python_adapter_passes_no_user_site_flag() {
+    let Ok(_) = probe_interpreter(ScriptRuntime::Python) else {
+        return;
+    };
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let temp = TempScriptDir::create().expect("temp dir");
+    let adapter = super::adapter::adapter_for(ScriptRuntime::Python);
+    let config = base_config(
+        ScriptRuntime::Python,
+        ScriptSource::Inline {
+            code: "def main(inputs):\n    return {}\n".to_string(),
+        },
+    );
+    let invocation = adapter
+        .prepare_invocation(&config, &Map::new(), workspace.path(), temp.path(), None)
+        .expect("prepare python invocation");
+    assert!(
+        invocation.args.iter().any(|arg| arg == "-s"),
+        "python adapter must pass -s to isolate user site-packages, got: {:?}",
+        invocation.args
     );
 }

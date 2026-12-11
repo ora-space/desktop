@@ -89,6 +89,16 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "previewWorkflowRunScriptConfirmation",
+        handler: "commands::workflow_run::preview_workflow_run_script_confirmation",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "confirmWorkflowRunScripts",
+        handler: "commands::workflow_run::confirm_workflow_run_scripts",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "updateWorkflowRunInput",
         handler: "commands::workflow_run::update_workflow_run_input",
         permission: Permission::MainWebview,

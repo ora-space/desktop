@@ -23,6 +23,8 @@ use ora_logging::{ora_info, ora_warn};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod script_confirmation;
+
 #[cfg(test)]
 mod debug_fence_tests;
 #[cfg(test)]
@@ -201,6 +203,12 @@ impl WorkflowRuns {
         &self,
         request: CommitWorkflowDebugRequest,
     ) -> Result<WorkflowDebugOperation, BackendError> {
+        super::script::ensure_run_scripts_confirmed(
+            &self.pool,
+            &self.agent_runtime,
+            &request.run_id,
+            None,
+        )?;
         self.debug.commit(request).await
     }
 
@@ -324,7 +332,12 @@ impl WorkflowRuns {
 
     /// Groups the live sources a dependency precheck resolves against.
     fn dependency_sources(&self) -> DependencySources<'_> {
-        let sources = DependencySources::new(&self.pool, &self.skills_root, &self.plugin_api);
+        let sources = DependencySources::new(
+            &self.pool,
+            &self.agent_runtime,
+            &self.skills_root,
+            &self.plugin_api,
+        );
         #[cfg(test)]
         {
             let probe = *self

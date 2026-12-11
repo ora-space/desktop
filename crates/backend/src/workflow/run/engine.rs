@@ -227,6 +227,9 @@ pub(crate) fn build_workflow_run_engine(
             clock,
             invalidations,
         )
+        .with_script_gate(Arc::new(super::script::ConfirmedScriptExecutionGate::new(
+            pool.clone(),
+        )))
         .with_retry_timer(retry_timers.clone()),
     );
     callback.set_engine(engine.clone());
