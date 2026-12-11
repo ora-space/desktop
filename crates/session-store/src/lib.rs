@@ -13,6 +13,7 @@ mod opencode;
 mod pi;
 mod sqlite;
 mod timestamp;
+mod transcript_cache;
 
 pub use timestamp::cmp_optional_timestamp;
 
@@ -78,6 +79,15 @@ const KNOWN_HARNESSES: &[HarnessDescriptor] = &[
 /// Boundary-test seam: Claude list scan with an explicit total byte budget. Production
 /// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
 pub use claude::list_sessions_with_budget as claude_list_sessions_with_budget;
+
+/// Boundary-test seam: Claude transcript read with an explicit combined main + subagent byte
+/// budget. Production callers go through [`NativeStore::read_transcript`], which applies
+/// [`MAX_TRANSCRIPT_FILE_BYTES`].
+pub use claude::read_transcript_with_budget as claude_read_transcript_with_budget;
+
+/// Boundary-test seam: Pi list scan with an explicit total byte budget. Production
+/// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub use pi::list_sessions_with_budget as pi_list_sessions_with_budget;
 
 /// Returns metadata for every harness supported by this crate.
 pub fn known_harnesses() -> &'static [HarnessDescriptor] {

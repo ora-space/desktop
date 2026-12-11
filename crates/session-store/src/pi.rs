@@ -16,10 +16,14 @@ use serde_json::Value;
 use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
+use crate::transcript_cache::{
+    CachedTranscript, TranscriptCacheKey, collect_file_stamps, get_or_parse,
+};
 use crate::{
     HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, MAX_LIST_SCAN_WINDOW_BYTES,
-    NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry, NativeUsage,
-    SessionListRead, SessionStoreError, TranscriptRead, user_prompt_line,
+    MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
+    NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError, TranscriptRead,
+    user_prompt_line,
 };
 
 /// Minimal typed view of a Pi JSONL line used during list summarization.
@@ -569,7 +573,8 @@ pub(super) fn session_summary(
     Ok(summarize(&path)?.filter(|summary| summary.native_session_id == native_session_id))
 }
 
-/// Reads one page of the active branch of a Pi session transcript.
+/// Reads one page of the active branch of a Pi session transcript, reusing a short-lived
+/// in-memory parsed cache across consecutive page requests.
 pub(super) fn read_transcript(
     root: &Path,
     native_session_id: &str,
@@ -577,15 +582,43 @@ pub(super) fn read_transcript(
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
+    let stamps = collect_file_stamps([path.as_path()])?;
+    let key = TranscriptCacheKey {
+        harness: HARNESS_PI,
+        root: root.to_path_buf(),
+        native_session_id: native_session_id.to_owned(),
+        byte_budget: MAX_TRANSCRIPT_FILE_BYTES,
+    };
+    let (cached, _) = get_or_parse(key, stamps, || parse_transcript(&path))?;
+    let total = cached.entries.len();
+    let start = offset_entries.min(total);
+    let end = start.saturating_add(max_entries).min(total);
+    let has_more = end < total;
+    Ok(TranscriptRead {
+        transcript: NativeTranscript {
+            harness: HARNESS_PI.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            entries: cached.entries[start..end].to_vec(),
+            usage: cached.usage.clone(),
+            skipped_entries: cached.skipped_entries,
+            truncated: cached.truncated,
+        },
+        has_more,
+        next_offset: has_more.then_some(end),
+    })
+}
+
+/// Parses one Pi session file's active branch within [`MAX_TRANSCRIPT_FILE_BYTES`].
+fn parse_transcript(path: &Path) -> Result<CachedTranscript, SessionStoreError> {
     // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
     // fall outside the window become roots of their own branch (root ADR D6).
-    let (mut file, truncated) = JsonlFile::open_capped(&path)?;
+    let (mut file, truncated) = JsonlFile::open_capped(path)?;
     let mut buffer = Vec::new();
     let mut nodes: Vec<TreeNode> = Vec::new();
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
     let mut has_children: HashSet<String> = HashSet::new();
 
-    while let Some((_, line)) = file.read_complete_line(&path, &mut buffer, u64::MAX)? {
+    while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
         let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
@@ -648,21 +681,11 @@ pub(super) fn read_transcript(
         }
     }
 
-    let total = entries.len();
-    let start = offset_entries.min(total);
-    let end = start.saturating_add(max_entries).min(total);
-    let has_more = end < total;
-    Ok(TranscriptRead {
-        transcript: NativeTranscript {
-            harness: HARNESS_PI.to_owned(),
-            native_session_id: native_session_id.to_owned(),
-            entries: entries[start..end].to_vec(),
-            usage,
-            skipped_entries,
-            truncated,
-        },
-        has_more,
-        next_offset: has_more.then_some(end),
+    Ok(CachedTranscript {
+        entries,
+        usage,
+        skipped_entries,
+        truncated,
     })
 }
 
