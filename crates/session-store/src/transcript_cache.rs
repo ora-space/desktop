@@ -257,7 +257,7 @@ mod tests {
                 .is_some()
         );
         cache.insert(
-            k3.clone(),
+            k3,
             sample_stamp(100),
             sample_transcript(4),
             t0 + Duration::from_secs(5),

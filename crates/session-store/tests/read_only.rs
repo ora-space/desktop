@@ -98,9 +98,7 @@ fn opencode_never_writes_on_wal_snapshot_or_immutable_paths() {
     drop(writer);
 
     let wal_before = snapshot_tree(wal_root.path());
-    let wal_store = NativeStore::OpenCode {
-        database: wal_db.clone(),
-    };
+    let wal_store = NativeStore::OpenCode { database: wal_db };
     let listed = wal_store.list_sessions().unwrap();
     assert_eq!(listed.sessions.len(), 2);
     assert!(wal_store.session_summary("ses_wal").unwrap().is_some());

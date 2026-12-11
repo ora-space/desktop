@@ -254,6 +254,9 @@ mod tests {
 
         // Dropping the cache reclaims any remaining snapshots.
         drop(cache);
-        assert!(!d3.exists(), "remaining snapshot dir must be removed on drop");
+        assert!(
+            !d3.exists(),
+            "remaining snapshot dir must be removed on drop"
+        );
     }
 }

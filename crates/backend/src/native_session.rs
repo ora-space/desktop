@@ -1154,17 +1154,18 @@ mod tests {
     fn rejects_transcript_pages_above_the_hard_cap() {
         let fixture = Fixture::new();
         fixture.write_claude_session("id-1", "/tmp/proj");
-        let accepted = fixture
-            .runtime
-            .block_on(fixture.native().get_transcript(
-                ora_contracts::GetNativeTranscriptRequest {
-                    harness: "claude_code".to_owned(),
-                    native_session_id: "id-1".to_owned(),
-                    offset_entries: 0,
-                    max_entries: super::MAX_PAGE_ENTRIES,
-                },
-            ))
-            .expect("exact page cap must be accepted");
+        let accepted =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "id-1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: super::MAX_PAGE_ENTRIES,
+                    },
+                ))
+                .expect("exact page cap must be accepted");
         assert_eq!(accepted.entries.len(), 1);
 
         let error =
@@ -1243,22 +1244,26 @@ mod tests {
         assert_eq!(pi.session_count, 1);
 
         // Remaining healthy harnesses stay readable for transcripts and resume commands.
-        let pi_transcript = fixture
-            .runtime
-            .block_on(fixture.native().get_transcript(
-                ora_contracts::GetNativeTranscriptRequest {
-                    harness: "pi".to_owned(),
-                    native_session_id: "pi-healthy".to_owned(),
-                    offset_entries: 0,
-                    max_entries: 50,
-                },
-            ))
-            .expect("pi transcript remains readable");
+        let pi_transcript =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "pi".to_owned(),
+                        native_session_id: "pi-healthy".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 50,
+                    },
+                ))
+                .expect("pi transcript remains readable");
         assert_eq!(pi_transcript.entries.len(), 1);
         let pi_resume = fixture
             .resume(resume_request("pi", "pi-healthy", NativeResumeShell::Posix))
             .expect("pi resume remains available");
-        assert_eq!(pi_resume.command, "cd -- '/tmp/pi' && pi --session pi-healthy");
+        assert_eq!(
+            pi_resume.command,
+            "cd -- '/tmp/pi' && pi --session pi-healthy"
+        );
     }
 
     /// The registry keys on the full source-derived agent_ref: a same-identifier plugin from

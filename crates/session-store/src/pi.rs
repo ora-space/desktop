@@ -6,24 +6,22 @@
 //! session directory and projects the active branch (the latest leaf back to the root) as a
 //! linear transcript, while reporting total leaf count in `branch_count`.
 
-use std::collections::{HashMap, HashSet};
+mod transcript;
+
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+pub(super) use self::transcript::read_transcript;
 use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
-use crate::transcript_cache::{
-    CachedTranscript, TranscriptCacheKey, collect_file_stamps, get_or_parse,
-};
 use crate::{
     HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, MAX_LIST_SCAN_WINDOW_BYTES,
-    MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
-    NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError, TranscriptRead,
-    user_prompt_line,
+    NativeSessionSummary, NativeUsage, SessionListRead, SessionStoreError, user_prompt_line,
 };
 
 /// Minimal typed view of a Pi JSONL line used during list summarization.
@@ -494,16 +492,12 @@ pub fn list_sessions_with_budget(
     })
 }
 
-/// One parsed tree node kept while reconstructing the active branch of a Pi session.
-struct TreeNode {
-    id: String,
-    parent_id: Option<String>,
-    record: serde_json::Map<String, Value>,
-}
-
 /// Reads the authoritative `id` from a Pi file's leading `session` header within the head-window
 /// byte cap, returning `None` when the file starts with a non-session record or has no header.
-fn header_session_id(path: &Path, buffer: &mut Vec<u8>) -> Result<Option<String>, SessionStoreError> {
+fn header_session_id(
+    path: &Path,
+    buffer: &mut Vec<u8>,
+) -> Result<Option<String>, SessionStoreError> {
     let mut file = JsonlFile::open(path)?;
     let mut remaining = MAX_LIST_SCAN_WINDOW_BYTES;
     while let Some((read, line)) = file.read_complete_line(path, buffer, remaining)? {
@@ -571,322 +565,6 @@ pub(super) fn session_summary(
         Err(error) => return Err(error),
     };
     Ok(summarize(&path)?.filter(|summary| summary.native_session_id == native_session_id))
-}
-
-/// Reads one page of the active branch of a Pi session transcript, reusing a short-lived
-/// in-memory parsed cache across consecutive page requests.
-pub(super) fn read_transcript(
-    root: &Path,
-    native_session_id: &str,
-    offset_entries: usize,
-    max_entries: usize,
-) -> Result<TranscriptRead, SessionStoreError> {
-    let path = find_session_file(root, native_session_id)?;
-    let stamps = collect_file_stamps([path.as_path()])?;
-    let key = TranscriptCacheKey {
-        harness: HARNESS_PI,
-        root: root.to_path_buf(),
-        native_session_id: native_session_id.to_owned(),
-        byte_budget: MAX_TRANSCRIPT_FILE_BYTES,
-    };
-    let (cached, _) = get_or_parse(key, stamps, || parse_transcript(&path))?;
-    let total = cached.entries.len();
-    let start = offset_entries.min(total);
-    let end = start.saturating_add(max_entries).min(total);
-    let has_more = end < total;
-    Ok(TranscriptRead {
-        transcript: NativeTranscript {
-            harness: HARNESS_PI.to_owned(),
-            native_session_id: native_session_id.to_owned(),
-            entries: cached.entries[start..end].to_vec(),
-            usage: cached.usage.clone(),
-            skipped_entries: cached.skipped_entries,
-            truncated: cached.truncated,
-        },
-        has_more,
-        next_offset: has_more.then_some(end),
-    })
-}
-
-/// Parses one Pi session file's active branch within [`MAX_TRANSCRIPT_FILE_BYTES`].
-fn parse_transcript(path: &Path) -> Result<CachedTranscript, SessionStoreError> {
-    // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
-    // fall outside the window become roots of their own branch (root ADR D6).
-    let (mut file, truncated) = JsonlFile::open_capped(path)?;
-    let mut buffer = Vec::new();
-    let mut nodes: Vec<TreeNode> = Vec::new();
-    let mut index_by_id: HashMap<String, usize> = HashMap::new();
-    let mut has_children: HashSet<String> = HashSet::new();
-
-    while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
-        let Some(Value::Object(record)) = parse_line(line) else {
-            continue;
-        };
-        if record.get("type").and_then(Value::as_str) == Some("session") {
-            continue;
-        }
-        let Some(id) = record.get("id").and_then(Value::as_str).map(str::to_owned) else {
-            continue;
-        };
-        let parent_id = record
-            .get("parentId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if let Some(parent) = &parent_id {
-            has_children.insert(parent.clone());
-        }
-        let idx = nodes.len();
-        index_by_id.insert(id.clone(), idx);
-        nodes.push(TreeNode {
-            id,
-            parent_id,
-            record,
-        });
-    }
-
-    let branch_indices = active_branch(&nodes, &index_by_id, &has_children);
-    let mut entries = Vec::new();
-    let mut usage = NativeUsage::default();
-    let mut skipped_entries = 0usize;
-
-    for idx in branch_indices {
-        let record = &nodes[idx].record;
-        let record_type = record
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let timestamp = record
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .map(normalize_utc_rfc3339);
-        match record_type {
-            "usage" => {
-                if let Some(u) = record.get("usage") {
-                    accumulate_usage(u, &mut usage);
-                }
-                skipped_entries += 1;
-            }
-            "message" => {
-                let Some(message) = record.get("message") else {
-                    skipped_entries += 1;
-                    continue;
-                };
-                if let Some(entry) = map_message(message, timestamp, &mut usage) {
-                    entries.push(entry);
-                } else {
-                    skipped_entries += 1;
-                }
-            }
-            _ => skipped_entries += 1,
-        }
-    }
-
-    Ok(CachedTranscript {
-        entries,
-        usage,
-        skipped_entries,
-        truncated,
-    })
-}
-
-/// Walks from the latest conversation leaf back to the root, yielding node indices in chronological
-/// order. Preferring a `message` leaf avoids truncating the conversation if an extension appended
-/// a trailing `custom` record attached to an older node.
-fn active_branch(
-    nodes: &[TreeNode],
-    index_by_id: &HashMap<String, usize>,
-    has_children: &HashSet<String>,
-) -> Vec<usize> {
-    let leaf_idx = nodes
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, node)| {
-            !has_children.contains(&node.id)
-                && node.record.get("type").and_then(Value::as_str) == Some("message")
-        })
-        .or_else(|| {
-            nodes
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, node)| !has_children.contains(&node.id))
-        })
-        .map(|(idx, _)| idx);
-    let Some(leaf_idx) = leaf_idx else {
-        return (0..nodes.len()).collect();
-    };
-    let mut chain = Vec::new();
-    let mut visited = HashSet::new();
-    let mut cursor = Some(leaf_idx);
-    while let Some(idx) = cursor {
-        if !visited.insert(idx) {
-            break;
-        }
-        chain.push(idx);
-        cursor = nodes[idx]
-            .parent_id
-            .as_deref()
-            .and_then(|parent| index_by_id.get(parent).copied());
-    }
-    chain.reverse();
-    chain
-}
-
-/// Maps one Pi `message` payload into a transcript entry; `system` rows return `None`.
-fn map_message(
-    message: &Value,
-    timestamp: Option<String>,
-    usage: &mut NativeUsage,
-) -> Option<NativeTranscriptEntry> {
-    match message.get("role").and_then(Value::as_str)? {
-        "user" => {
-            let parts = content_parts(message.get("content"));
-            (!parts.is_empty()).then_some(NativeTranscriptEntry {
-                role: "user".to_owned(),
-                timestamp,
-                model: None,
-                parts,
-                subagent_of: None,
-            })
-        }
-        "assistant" => {
-            if let Some(u) = message.get("usage") {
-                accumulate_usage(u, usage);
-            }
-            let parts = content_parts(message.get("content"));
-            (!parts.is_empty()).then_some(NativeTranscriptEntry {
-                role: "assistant".to_owned(),
-                timestamp,
-                model: message
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                parts,
-                subagent_of: None,
-            })
-        }
-        "toolResult" => {
-            let tool_use_id = message
-                .get("toolCallId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let is_error = message
-                .get("isError")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let mut parts = vec![NativePart::ToolResult {
-                tool_use_id,
-                text: collect_text(message.get("content")),
-                is_error,
-            }];
-            parts.extend(collect_images(message.get("content")));
-            Some(NativeTranscriptEntry {
-                role: "tool".to_owned(),
-                timestamp,
-                model: None,
-                parts,
-                subagent_of: None,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// Converts Pi message `content` (string or typed array) into displayable `NativePart`s.
-fn content_parts(content: Option<&Value>) -> Vec<NativePart> {
-    let Some(content) = content else {
-        return Vec::new();
-    };
-    match content {
-        Value::String(text) if !text.trim().is_empty() => {
-            vec![NativePart::Text { text: text.clone() }]
-        }
-        Value::Array(items) => items.iter().filter_map(content_part).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Converts one Pi content block into a `NativePart`.
-fn content_part(item: &Value) -> Option<NativePart> {
-    match item.get("type").and_then(Value::as_str)? {
-        "text" => item
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| NativePart::Text {
-                text: text.to_owned(),
-            }),
-        "thinking" => item
-            .get("thinking")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| NativePart::Thinking {
-                text: text.to_owned(),
-            }),
-        "toolCall" => Some(NativePart::ToolUse {
-            id: item.get("id").and_then(Value::as_str)?.to_owned(),
-            name: item.get("name").and_then(Value::as_str)?.to_owned(),
-            input: item.get("arguments").cloned().unwrap_or(Value::Null),
-        }),
-        "image" => Some(NativePart::Image {
-            mime_type: item
-                .get("mimeType")
-                .and_then(Value::as_str)
-                .unwrap_or("image/png")
-                .to_owned(),
-            data: item.get("data").and_then(Value::as_str)?.to_owned(),
-        }),
-        _ => None,
-    }
-}
-
-/// Joins all text blocks inside a Pi `toolResult` content array.
-fn collect_text(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|item| {
-                (item.get("type").and_then(Value::as_str) == Some("text"))
-                    .then(|| item.get("text").and_then(Value::as_str))
-                    .flatten()
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// Extracts any inline image attachments embedded inside a Pi `toolResult`.
-fn collect_images(content: Option<&Value>) -> Vec<NativePart> {
-    let Some(Value::Array(items)) = content else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter(|item| item.get("type").and_then(Value::as_str) == Some("image"))
-        .filter_map(content_part)
-        .collect()
-}
-
-/// Accumulates Pi's camelCase usage object (including nested `cost.total`) into `total`.
-fn accumulate_usage(usage: &Value, total: &mut NativeUsage) {
-    let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    total.input_tokens = total.input_tokens.saturating_add(count("input"));
-    total.output_tokens = total.output_tokens.saturating_add(count("output"));
-    total.reasoning_tokens = total.reasoning_tokens.saturating_add(count("reasoning"));
-    total.cache_read_tokens = total.cache_read_tokens.saturating_add(count("cacheRead"));
-    total.cache_write_tokens = total.cache_write_tokens.saturating_add(count("cacheWrite"));
-    if let Some(cost) = usage
-        .get("cost")
-        .and_then(|c| c.get("total"))
-        .and_then(Value::as_f64)
-        && cost > 0.0
-    {
-        total.cost_usd = Some(total.cost_usd.unwrap_or(0.0) + cost);
-    }
 }
 
 #[cfg(test)]
@@ -992,11 +670,23 @@ mod tests {
         let listed = list_sessions(dir.path()).unwrap().sessions;
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].native_session_id, "minus5");
-        assert_eq!(listed[0].created_at.as_deref(), Some("2026-01-01T01:00:00Z"));
-        assert_eq!(listed[0].updated_at.as_deref(), Some("2026-01-01T01:05:00Z"));
+        assert_eq!(
+            listed[0].created_at.as_deref(),
+            Some("2026-01-01T01:00:00Z")
+        );
+        assert_eq!(
+            listed[0].updated_at.as_deref(),
+            Some("2026-01-01T01:05:00Z")
+        );
         assert_eq!(listed[1].native_session_id, "plus8");
-        assert_eq!(listed[1].created_at.as_deref(), Some("2025-12-31T18:00:00Z"));
-        assert_eq!(listed[1].updated_at.as_deref(), Some("2025-12-31T18:01:00Z"));
+        assert_eq!(
+            listed[1].created_at.as_deref(),
+            Some("2025-12-31T18:00:00Z")
+        );
+        assert_eq!(
+            listed[1].updated_at.as_deref(),
+            Some("2025-12-31T18:01:00Z")
+        );
 
         let transcript = read_transcript(dir.path(), "minus5", 0, 10).unwrap();
         assert_eq!(
@@ -1030,7 +720,10 @@ mod tests {
         assert_eq!(listed[0].native_session_id, "header-id");
 
         // Looking up the filename id must NOT return `header-id`'s summary or transcript.
-        assert_eq!(super::session_summary(dir.path(), "filename-id").unwrap(), None);
+        assert_eq!(
+            super::session_summary(dir.path(), "filename-id").unwrap(),
+            None
+        );
         assert!(read_transcript(dir.path(), "filename-id", 0, 10).is_err());
 
         // Looking up the authoritative header id succeeds.
@@ -1089,7 +782,9 @@ mod tests {
     fn skips_symlinked_dirs_and_session_files() {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("2026-11-29T11-26-53-957Z_escaped.jsonl");
+        let outside_file = outside
+            .path()
+            .join("2026-11-29T11-26-53-957Z_escaped.jsonl");
         std::fs::write(
             &outside_file,
             r#"{"type":"session","version":3,"id":"escaped","timestamp":"2026-11-29T11:26:53Z","cwd":"C:\\outside"}"#,
@@ -1104,7 +799,8 @@ mod tests {
         #[cfg(unix)]
         let file_res = std::os::unix::fs::symlink(&outside_file, &link_file);
         if let Err(err) = file_res {
-            if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1314)
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314)
             {
                 return;
             }
