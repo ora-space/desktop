@@ -1124,7 +1124,8 @@ mod tests {
         #[cfg(unix)]
         let file_res = std::os::unix::fs::symlink(&outside_file, &link_file);
         if let Err(err) = file_res {
-            if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1314)
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314)
             {
                 return;
             }

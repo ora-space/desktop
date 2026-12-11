@@ -16,7 +16,12 @@ enum EntryKind {
 
 /// Maps raw `FileType` flags onto `EntryKind`, rejecting symlinks and Windows symlink dirs
 /// (including NTFS mount points/junctions).
-fn classify_flags(is_symlink: bool, is_symlink_dir: bool, is_file: bool, is_dir: bool) -> EntryKind {
+fn classify_flags(
+    is_symlink: bool,
+    is_symlink_dir: bool,
+    is_file: bool,
+    is_dir: bool,
+) -> EntryKind {
     if is_symlink || is_symlink_dir {
         return EntryKind::Other;
     }
@@ -68,36 +73,28 @@ mod tests {
     fn classifies_regular_entries_and_rejects_symlinks() {
         assert_eq!(
             classify_flags(
-                /*is_symlink*/ false,
-                /*is_symlink_dir*/ false,
-                /*is_file*/ true,
+                /*is_symlink*/ false, /*is_symlink_dir*/ false, /*is_file*/ true,
                 /*is_dir*/ false
             ),
             EntryKind::RealFile
         );
         assert_eq!(
             classify_flags(
-                /*is_symlink*/ false,
-                /*is_symlink_dir*/ false,
-                /*is_file*/ false,
+                /*is_symlink*/ false, /*is_symlink_dir*/ false, /*is_file*/ false,
                 /*is_dir*/ true
             ),
             EntryKind::RealDir
         );
         assert_eq!(
             classify_flags(
-                /*is_symlink*/ true,
-                /*is_symlink_dir*/ false,
-                /*is_file*/ true,
+                /*is_symlink*/ true, /*is_symlink_dir*/ false, /*is_file*/ true,
                 /*is_dir*/ false
             ),
             EntryKind::Other
         );
         assert_eq!(
             classify_flags(
-                /*is_symlink*/ false,
-                /*is_symlink_dir*/ true,
-                /*is_file*/ false,
+                /*is_symlink*/ false, /*is_symlink_dir*/ true, /*is_file*/ false,
                 /*is_dir*/ true
             ),
             EntryKind::Other

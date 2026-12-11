@@ -426,10 +426,12 @@ fn snapshot_fingerprint(
         path: wal_path.to_path_buf(),
         source,
     })?;
-    let wal_meta = wal_file.metadata().map_err(|source| SessionStoreError::Io {
-        path: wal_path.to_path_buf(),
-        source,
-    })?;
+    let wal_meta = wal_file
+        .metadata()
+        .map_err(|source| SessionStoreError::Io {
+            path: wal_path.to_path_buf(),
+            source,
+        })?;
     let wal_header_len = read_header_bytes(&mut wal_file, &mut wal_header).unwrap_or(0) as u8;
 
     Ok(SnapshotFingerprint {
@@ -508,7 +510,11 @@ mod tests {
             .unwrap();
 
         let connection = UntouchedConnection::open(&db).unwrap();
-        assert!(connection.with(|conn| Ok(table_exists(conn, "session_v2"))).unwrap());
+        assert!(
+            connection
+                .with(|conn| Ok(table_exists(conn, "session_v2")))
+                .unwrap()
+        );
     }
 
     /// A checkpoint + WAL restart between the DB copy and the WAL copy changes the WAL header's
@@ -604,9 +610,14 @@ mod tests {
         drop(second);
 
         // Mutate the live WAL: the next open must invalidate the old snapshot and see both rows.
-        writer.execute("INSERT INTO items VALUES ('two')", []).unwrap();
+        writer
+            .execute("INSERT INTO items VALUES ('two')", [])
+            .unwrap();
         let third = UntouchedConnection::open(&db).unwrap();
-        let third_snapshot = third.snapshot_db_path().expect("fresh snapshot").to_path_buf();
+        let third_snapshot = third
+            .snapshot_db_path()
+            .expect("fresh snapshot")
+            .to_path_buf();
         assert_ne!(third_snapshot, first_snapshot);
         assert!(
             !first_snapshot.exists(),
@@ -629,9 +640,15 @@ mod tests {
     #[test]
     fn refuses_symlinked_database_and_wal() {
         // Pure check covers the symlink predicate on hosts without symlink creation privilege.
-        assert!(super::is_regular_non_symlink(/*is_symlink*/ false, /*is_file*/ true));
-        assert!(!super::is_regular_non_symlink(/*is_symlink*/ true, /*is_file*/ true));
-        assert!(!super::is_regular_non_symlink(/*is_symlink*/ false, /*is_file*/ false));
+        assert!(super::is_regular_non_symlink(
+            /*is_symlink*/ false, /*is_file*/ true
+        ));
+        assert!(!super::is_regular_non_symlink(
+            /*is_symlink*/ true, /*is_file*/ true
+        ));
+        assert!(!super::is_regular_non_symlink(
+            /*is_symlink*/ false, /*is_file*/ false
+        ));
 
         let root = tempfile::tempdir().unwrap();
         // A directory passed where a database file is expected is refused as unsupported layout.
@@ -652,7 +669,8 @@ mod tests {
         let link_db = root.path().join("opencode.db");
         if let Err(err) = create_file_symlink(&real_db, &link_db) {
             // Windows without Developer Mode or SeCreateSymbolicLinkPrivilege returns 1314.
-            if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1314)
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314)
             {
                 return;
             }
@@ -677,7 +695,10 @@ mod tests {
     }
 
     /// Creates a filesystem symlink to `target` at `link` on the current platform.
-    fn create_file_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    fn create_file_symlink(
+        target: &std::path::Path,
+        link: &std::path::Path,
+    ) -> std::io::Result<()> {
         #[cfg(windows)]
         {
             std::os::windows::fs::symlink_file(target, link)

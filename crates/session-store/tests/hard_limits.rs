@@ -452,15 +452,9 @@ fn oversized_claude_list_stats_use_head_and_tail_windows() {
     assert!(summary.stats_truncated);
     assert_eq!(summary.cwd, "/tmp/proj");
     assert_eq!(summary.first_prompt.as_deref(), Some("head question"));
-    assert_eq!(
-        summary.created_at.as_deref(),
-        Some("2026-01-01T00:00:00Z")
-    );
+    assert_eq!(summary.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
     // Last activity comes from the tail window, not the head.
-    assert_eq!(
-        summary.updated_at.as_deref(),
-        Some("2026-01-01T00:00:03Z")
-    );
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
     // Head pass reads the user line and stops before reading the 10 MiB line (which exceeds
     // the 4 MiB head budget); the tail pass reads the two trailing lines. Both huge lines sit
     // outside the strict head/tail budgets and are not counted: 3 messages, usage from m_tail
@@ -595,10 +589,7 @@ fn oversized_pi_list_stats_use_head_and_tail_windows() {
     let summary = &read.sessions[0];
     assert!(summary.stats_truncated);
     assert_eq!(summary.cwd, "C:\\repo");
-    assert_eq!(
-        summary.updated_at.as_deref(),
-        Some("2026-01-01T00:00:03Z")
-    );
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
     // Branch leaves seen across the windows are a lower bound, never reported as exact.
     assert_eq!(summary.branch_count, 1);
 }
