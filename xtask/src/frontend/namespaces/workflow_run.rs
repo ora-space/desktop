@@ -165,4 +165,20 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_type: "DiagnoseWorkflowNodeFailureResponse",
         response_mode: FrontendResponseMode::Unary,
     },
+    FrontendEndpoint {
+        operation_name: "dryRunWorkflowScript",
+        namespace: NAMESPACE,
+        member_name: "dryRunScript",
+        request_type: "DryRunWorkflowScriptRequest",
+        response_type: "DryRunWorkflowScriptResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
+        operation_name: "cancelWorkflowScriptDryRun",
+        namespace: NAMESPACE,
+        member_name: "cancelScriptDryRun",
+        request_type: "CancelWorkflowScriptDryRunRequest",
+        response_type: "CancelWorkflowScriptDryRunResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
 ];

@@ -28,6 +28,7 @@ mod ports;
 mod region;
 mod retry;
 mod script;
+mod script_dry_run;
 mod skill_delivery;
 mod snapshot_switch;
 mod start_input;
@@ -81,6 +82,11 @@ pub use retry::{
 };
 pub use script::{
     ScriptConfig, ScriptInputBinding, ScriptOutputField, ScriptRuntime, ScriptSource,
+    is_script_loader_env, parse_script_config_for_dry_run, validate_script_output_name,
+};
+pub use script_dry_run::{
+    ScriptDryRunFieldCheck, ScriptDryRunFieldStatus, ScriptDryRunSchemaReport,
+    ScriptDryRunSchemaStatus, infer_script_output_type, inspect_script_output_schema,
 };
 pub use skill_delivery::{
     FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,
