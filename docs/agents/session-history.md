@@ -32,7 +32,9 @@ Queries accept at most 32 distinct sessions, stream files line-by-line serially 
 1 MiB line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap
 that reports the session id and relative history file when exceeded), and recheck the session row
 after IO. A changed row permits one retry; persistent
-change returns a retry result. The frontend deduplicates reads without merging execution rows,
+change returns a retry result. Oversized non-binding lines are stream-validated in constant memory
+(valid UTF-8, a leading `{`, nesting depth at most 128, top-level strings at most 64 KiB, and
+bounded number tokens); any violation marks the history incomplete. The frontend deduplicates reads without merging execution rows,
 cancels scoped requests on close/switch and keeps failed batches separate from successful ones.
 Provider ids are copied in full and remain outside public `Session` payloads, message bubbles and
 session lists. Existing child details stay in the parent transcript; the panel can locate its

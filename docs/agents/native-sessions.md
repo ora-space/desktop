@@ -58,7 +58,9 @@ session id for the same harness. Directory shape is never used as evidence.
   `official/ora-space.opencode`); same-identifier plugins from other sources are different
   plugins and never match. Binding history is streamed line-by-line (skipping conversation
   `Update` bodies) with an in-process `(path, len, mtime)` read-only cache, bounded by a 1 MiB
-  line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap. When
+  line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap.
+  Oversized non-binding lines are validated in constant memory (UTF-8, object start, bounded
+  nesting and top-level tokens); violations fail closed. When
   any visible session's binding history cannot be fully read (missing, empty, corrupted, or
   hitting one of those caps), unmatched sessions are marked **ownership unverified**
   (`origin: "unknown"`, never "external") and every resume command is refused. A binding under
