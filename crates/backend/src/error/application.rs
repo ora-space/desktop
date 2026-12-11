@@ -6,7 +6,8 @@ use ora_application::{
 };
 use ora_contracts::{
     EmptyErrorParams, PublicError, SkillFolderConflictParams, WorkflowMcpNotFoundParams,
-    WorkflowRunInputInvalidParams, WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
+    WorkflowRunInputInvalidParams, WorkflowScriptInterpreterNotFoundParams,
+    WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
     WorkflowSnapshotIncompatibleWithResumeParams,
 };
 use std::sync::Arc;
@@ -420,6 +421,21 @@ impl From<ApplicationError> for BackendError {
                     mcp_id: mcp_id.clone(),
                 })),
                 "workflow MCP not found",
+            ),
+            ApplicationError::WorkflowScriptInterpreterNotFound {
+                node_id,
+                node_title,
+                runtime,
+            } => (
+                ErrorClassification::InvalidRequest,
+                PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                    WorkflowScriptInterpreterNotFoundParams {
+                        node_id: node_id.clone(),
+                        node_title: node_title.clone(),
+                        runtime: runtime.clone(),
+                    },
+                )),
+                "workflow script interpreter not found",
             ),
             ApplicationError::WorkflowRoleNotFound { .. } => (
                 ErrorClassification::InvalidRequest,

@@ -62,10 +62,12 @@ same-named Skill or stale path.
 
 Before start, restart, or resume dispatches a node, Desktop checks the entire graph it will run
 against the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
-Skill whose formal storage `SKILL.md` is present and readable) and installed MCP packages. Creation
-checks roles and Skills; an enabled MCP binding first needs a valid MCP package at dispatch. A
-missing Skill or unavailable MCP fails with `workflow_skill_not_found` or `workflow_mcp_not_found`,
-naming the node and dependency. Repairing the dependency allows the same run to proceed. A repeated
+Skill whose formal storage `SKILL.md` is present and readable), installed MCP packages, and host
+interpreters for any script nodes. Creation checks roles and Skills; an enabled MCP binding first
+needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script
+interpreter fails with `workflow_skill_not_found`, `workflow_mcp_not_found`, or
+`workflow_script_interpreter_not_found`, naming the node and dependency or runtime. Repairing the
+dependency allows the same run to proceed. A repeated
 start of a running run returns that run; restart of a running run returns
 `workflow_run_not_restartable`. Whether an Agent is installed is not part of this precheck: the
 runtime resolves the frozen Agent identity when it opens the node's session and fails with

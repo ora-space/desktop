@@ -61,6 +61,12 @@ export const workflowMcpNotFoundParamsSchema = z.object({
     mcpId: z.string()
 });
 
+export const workflowScriptInterpreterNotFoundParamsSchema = z.object({
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+    runtime: z.string()
+});
+
 export const workflowSnapshotIncompatibleWithResumeParamsSchema = z.object({
     reason: z.string()
 });
@@ -578,6 +584,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_mcp_not_found"),
         "params": workflowMcpNotFoundParamsSchema
     }), z.object({
+        "code": z.literal("workflow_script_interpreter_not_found"),
+        "params": workflowScriptInterpreterNotFoundParamsSchema
+    }), z.object({
         "code": z.literal("workflow_role_not_found"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1019,6 +1028,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_mcp_not_found"),
         "params": workflowMcpNotFoundParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_script_interpreter_not_found"),
+        "params": workflowScriptInterpreterNotFoundParamsSchema
     }), z.object({
         "code": z.literal("workflow_role_not_found"),
         "params": emptyErrorParamsSchema

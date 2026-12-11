@@ -46,6 +46,8 @@ export const workflowRunTranslations = {
       "节点「{{nodeTitle}}」引用的技能名 {{skillRef}} 存在歧义，匹配到多个技能（{{candidates}}），请在节点中指定具体技能后重试。",
     "errors.workflow_mcp_not_found":
       "节点「{{nodeTitle}}」需要的 MCP {{mcpId}} 不可用，请安装或修复该 MCP 插件后重试。",
+    "errors.workflow_script_interpreter_not_found":
+      "节点「{{nodeTitle}}」需要的 {{runtime}} 脚本解释器未安装或不在 PATH 中，请安装并配置后再重试。",
     "errors.workflow_role_not_found": "未找到该工作流角色。",
     "errors.workflow_run_start_failed": "启动工作流运行失败。",
     "errors.workflow_script_origin_blocked":
@@ -719,6 +721,8 @@ export const workflowRunTranslations = {
       "The skill name '{{skillRef}}' referenced by node '{{nodeTitle}}' is ambiguous and matches multiple skills ({{candidates}}). Select a specific skill for this node, then retry.",
     "errors.workflow_mcp_not_found":
       "The MCP {{mcpId}} required by node '{{nodeTitle}}' is unavailable. Install or repair the MCP plugin, then retry.",
+    "errors.workflow_script_interpreter_not_found":
+      "The {{runtime}} script interpreter required by node '{{nodeTitle}}' was not found in PATH. Install it and ensure it is on PATH, then retry.",
     "errors.workflow_role_not_found": "Workflow role not found.",
     "errors.workflow_run_start_failed": "Failed to start the workflow run.",
     "errors.workflow_script_origin_blocked":

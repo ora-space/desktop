@@ -405,9 +405,13 @@ pub(super) fn resume_from_failure(
         pool,
         &run_id,
         request.snapshot_id.as_deref(),
-        |graph, frozen| match frozen {
-            Some(receipt) => dependencies.validate_frozen_graph(graph, receipt),
-            None => dependencies.resolve_graph(graph),
+        |graph, frozen| {
+            let receipt = match frozen {
+                Some(receipt) => dependencies.validate_frozen_graph(graph, receipt)?,
+                None => dependencies.resolve_graph(graph)?,
+            };
+            dependencies.validate_script_interpreters(graph)?;
+            Ok(receipt)
         },
     )?;
     let pre_rollback_checkpoint = if mode == ResumeRollbackMode::Keep {

@@ -19,10 +19,11 @@
 //! reject the portable identities the runtime deliberately accepts.
 
 use super::prerequisites::SkillRoleWorkspaceInitializer;
+use super::script::{AdapterError, ResolvedInterpreter};
 use crate::error::BackendError;
 use ora_application::{
-    ApplicationError, ExecutionContext, NodeType, StartPrerequisitesError, WorkflowGraph,
-    WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowSkillReceipt,
+    ApplicationError, ExecutionContext, NodeType, ScriptRuntime, StartPrerequisitesError,
+    WorkflowGraph, WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowSkillReceipt,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowRunId, WorkflowRunStatus};
@@ -52,16 +53,20 @@ impl StartOperation {
     }
 }
 
+/// Function pointer that probes whether a host interpreter is available for a script runtime.
+pub(super) type InterpreterProbe = fn(ScriptRuntime) -> Result<ResolvedInterpreter, AdapterError>;
+
 /// The live sources every dependency precheck resolves against.
 ///
-/// All three travel together because they answer one question: what is installed right now. Passing
-/// them as one value keeps the scheduling entry points from threading three positional parameters
+/// All live sources travel together because they answer one question: what is installed right now.
+/// Passing them as one value keeps the scheduling entry points from threading positional parameters
 /// through each layer.
 #[derive(Clone, Copy)]
 pub(super) struct DependencySources<'a> {
     pub pool: &'a RepositoryPool,
     pub skills_root: &'a Path,
     pub plugin_api: &'a Arc<crate::plugin::PluginApi>,
+    pub interpreter_probe: InterpreterProbe,
 }
 
 impl<'a> DependencySources<'a> {
@@ -75,7 +80,15 @@ impl<'a> DependencySources<'a> {
             pool,
             skills_root,
             plugin_api,
+            interpreter_probe: super::script::probe_interpreter,
         }
+    }
+
+    /// Overrides the host interpreter probe for deterministic tests without mutating `PATH`.
+    #[cfg(test)]
+    pub(super) fn with_interpreter_probe(mut self, probe: InterpreterProbe) -> Self {
+        self.interpreter_probe = probe;
+        self
     }
 }
 
@@ -126,7 +139,11 @@ pub(super) fn ensure_dependencies_available(
         path: workspace_path,
     } = &context.workspace.location
     {
-        validate_script_prerequisites(&graph, Path::new(workspace_path))?;
+        validate_script_prerequisites(
+            &graph,
+            Some(Path::new(workspace_path)),
+            dependencies.interpreter_probe,
+        )?;
     }
     Ok(())
 }
@@ -143,23 +160,35 @@ fn graph_contains_script_node(graph: &WorkflowGraph) -> bool {
 
 /// Verifies that every Script node in `graph` has an executable host interpreter.
 ///
-/// Missing `workspaceFile` targets are logged as a non-blocking hint during preflight because an
-/// upstream node may generate the script file before dispatch; dispatch performs the authoritative
-/// file existence and workspace-boundary check.
+/// When `workspace_root` is provided, missing `workspaceFile` targets are logged as a non-blocking
+/// hint during preflight because an upstream node may generate the script file before dispatch;
+/// dispatch performs the authoritative file existence and workspace-boundary check.
 fn validate_script_prerequisites(
     graph: &WorkflowGraph,
-    workspace_root: &Path,
+    workspace_root: Option<&Path>,
+    probe: InterpreterProbe,
 ) -> Result<(), BackendError> {
     for node in graph.nodes() {
         if node.node_type == NodeType::Script
             && let Some(config) = node.script_config.as_ref()
         {
-            super::script::probe_interpreter(config.runtime).map_err(|err| {
-                ApplicationError::WorkflowRunStartFailed {
-                    message: format!("script node `{}` precheck failed: {err}", node.id),
+            if let Err(err) = probe(config.runtime) {
+                return Err(match err {
+                    AdapterError::InterpreterNotFound { runtime } => {
+                        ApplicationError::WorkflowScriptInterpreterNotFound {
+                            node_id: node.id.clone(),
+                            node_title: super::prerequisites::node_display_name(node),
+                            runtime: runtime.to_string(),
+                        }
+                    }
+                    other => ApplicationError::WorkflowRunStartFailed {
+                        message: format!("script node `{}` precheck failed: {other}", node.id),
+                    },
                 }
-            })?;
-            if let ora_application::ScriptSource::WorkspaceFile { path, .. } = &config.source
+                .into());
+            }
+            if let Some(workspace_root) = workspace_root
+                && let ora_application::ScriptSource::WorkspaceFile { path, .. } = &config.source
                 && let Err(err) = super::script::resolve_workspace_file(workspace_root, path)
             {
                 ora_logging::ora_warn!(
@@ -171,7 +200,7 @@ fn validate_script_prerequisites(
             }
         }
         if let Some((_, body)) = graph.loop_body(&node.id) {
-            validate_script_prerequisites(body, workspace_root)?;
+            validate_script_prerequisites(body, workspace_root, probe)?;
         }
     }
     Ok(())
@@ -205,6 +234,15 @@ impl DependencySources<'_> {
         validate_mcp_bindings(self.plugin_api, graph)
             .map_err(ApplicationError::from_start_prerequisites_error)?;
         Ok(receipt)
+    }
+
+    /// Verifies that every Script node in `graph` (including nested Loop bodies) has an executable
+    /// host interpreter.
+    pub(super) fn validate_script_interpreters(
+        &self,
+        graph: &WorkflowGraph,
+    ) -> Result<(), BackendError> {
+        validate_script_prerequisites(graph, /*workspace_root*/ None, self.interpreter_probe)
     }
 }
 
@@ -302,6 +340,93 @@ mod tests {
             ]
             .map(|status| StartOperation::Restart.schedules(status)),
             [true, false, true, true, true]
+        );
+    }
+
+    fn missing_probe(runtime: ScriptRuntime) -> Result<ResolvedInterpreter, AdapterError> {
+        Err(AdapterError::InterpreterNotFound {
+            runtime: runtime.as_str(),
+        })
+    }
+
+    /// Preflight returns a dedicated parameterized error naming the node title (or ID fallback)
+    /// and missing runtime for both top-level and nested-loop script nodes.
+    #[test]
+    fn validate_script_prerequisites_reports_node_and_runtime_for_missing_interpreter() {
+        let titled_graph = WorkflowGraph::parse(
+            r#"{"nodes":[
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"lint","data":{"kind":"script","title":"Run linter","scriptConfig":{
+                    "runtime":"python",
+                    "source":{"kind":"inline","code":"def main(i):\n  return {}"},
+                    "outputs":[],
+                    "timeoutMs":5000,
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                }}}
+            ],"edges":[{"source":"start","target":"lint"}]}"#,
+        )
+        .expect("parse titled script graph");
+
+        let titled_err = validate_script_prerequisites(
+            &titled_graph,
+            /*workspace_root*/ None,
+            missing_probe,
+        )
+        .expect_err("missing interpreter must fail precheck");
+        assert_eq!(
+            titled_err.public_error(),
+            &ora_contracts::PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                ora_contracts::WorkflowScriptInterpreterNotFoundParams {
+                    node_id: "lint".to_string(),
+                    node_title: "Run linter".to_string(),
+                    runtime: "python".to_string(),
+                }
+            ))
+        );
+
+        let untitled_loop_graph = WorkflowGraph::parse(
+            r#"{"schemaVersion":2,"nodes":[
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"loop1","data":{
+                    "kind":"loop",
+                    "loopConfig":{
+                        "maxIterations":2,
+                        "maxIterationsBehavior":"succeed",
+                        "variables":[],
+                        "until":{"logic":"and","conditions":[]},
+                        "outputs":[]
+                    }
+                }},
+                {"id":"l_start","data":{"kind":"start","containerId":"loop1"}},
+                {"id":"inner","data":{"kind":"script","containerId":"loop1","scriptConfig":{
+                    "runtime":"powershell",
+                    "source":{"kind":"inline","code":"Write-Output 'hi'"},
+                    "outputs":[],
+                    "timeoutMs":5000,
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                }}}
+            ],"edges":[
+                {"source":"start","target":"loop1"},
+                {"source":"l_start","target":"inner"}
+            ]}"#,
+        )
+        .expect("parse loop script graph");
+
+        let nested_err = validate_script_prerequisites(
+            &untitled_loop_graph,
+            /*workspace_root*/ None,
+            missing_probe,
+        )
+        .expect_err("missing interpreter inside loop body must fail precheck");
+        assert_eq!(
+            nested_err.public_error(),
+            &ora_contracts::PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                ora_contracts::WorkflowScriptInterpreterNotFoundParams {
+                    node_id: "inner".to_string(),
+                    node_title: "inner".to_string(),
+                    runtime: "powershell".to_string(),
+                }
+            ))
         );
     }
 }

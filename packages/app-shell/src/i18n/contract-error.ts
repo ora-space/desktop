@@ -11,6 +11,13 @@ import {
   type TranslationKey,
 } from "./i18n-instance";
 
+const SCRIPT_RUNTIME_LABELS: Record<string, string> = {
+  python: "Python",
+  javascript: "JavaScript",
+  bash: "Bash",
+  powershell: "PowerShell",
+};
+
 function formatInterpolationParams(
   params: Record<string, unknown>,
   lng: Locale,
@@ -43,6 +50,10 @@ export function localizeContractError(error: unknown, t: TFunction): string {
         ...formatInterpolationParams(detail, lng),
         lng,
       });
+    }
+    if (payload.code === "workflow_script_interpreter_not_found") {
+      const runtime = payload.params.runtime;
+      params.runtime = SCRIPT_RUNTIME_LABELS[runtime] ?? runtime;
     }
     const key = `errors.${error.code}`;
     if (key in translationResources[lng]) {
