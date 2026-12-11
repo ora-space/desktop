@@ -7,7 +7,7 @@
 //! line rather than failing the whole harness list.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
@@ -63,21 +63,31 @@ impl JsonlFile {
                 false,
             ));
         }
-        file.seek(SeekFrom::Start(len - window_bytes))
+        let start = len - window_bytes;
+        // Inspect the byte just before `start` to tell whether the window begins on a line
+        // boundary. After reading that one byte, the cursor sits at `start`: if it was `\n`,
+        // the line beginning at `start` is complete and must be kept; otherwise `start` fell
+        // mid-line (possibly mid-UTF-8 character) and that fragment is skipped as raw bytes.
+        file.seek(SeekFrom::Start(start - 1))
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let mut preceding = [0u8; 1];
+        file.read_exact(&mut preceding)
             .map_err(|source| SessionStoreError::Io {
                 path: path.to_path_buf(),
                 source,
             })?;
         let mut reader = BufReader::new(file);
-        // The window almost always starts mid-line; drop that fragment so parsing begins at
-        // the first complete record inside the window. The fragment is skipped as raw bytes
-        // because the cut may also fall inside a multi-byte UTF-8 sequence.
-        reader
-            .skip_until(b'\n')
-            .map_err(|source| SessionStoreError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
+        if preceding[0] != b'\n' {
+            reader
+                .skip_until(b'\n')
+                .map_err(|source| SessionStoreError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+        }
         Ok((Self { reader }, true))
     }
 
@@ -104,7 +114,10 @@ impl JsonlFile {
 
     /// Reads raw lines into `buffer` until one is complete and decodable, returning how many
     /// bytes that took with every skipped line counted; `None` at end of file, on an in-flight
-    /// trailing fragment, or once `max_bytes` has gone to skipped lines.
+    /// trailing fragment, or once `max_bytes` would be exceeded.
+    ///
+    /// Reads are strictly bounded by `take(remaining)` so a single oversized line can never read
+    /// or allocate past `max_bytes` (root ADR D6).
     fn read_decodable_line(
         &mut self,
         path: &Path,
@@ -112,17 +125,23 @@ impl JsonlFile {
         max_bytes: u64,
     ) -> Result<Option<usize>, SessionStoreError> {
         let mut skipped = 0usize;
+        let mut remaining = max_bytes;
         loop {
+            if remaining == 0 {
+                return Ok(None);
+            }
             buffer.clear();
-            let read =
-                self.reader
-                    .read_until(b'\n', buffer)
-                    .map_err(|source| SessionStoreError::Io {
-                        path: path.to_path_buf(),
-                        source,
-                    })?;
-            // A trailing fragment without a newline belongs to an in-flight write; leave it for
-            // the next scan instead of parsing half a record.
+            let read = self
+                .reader
+                .by_ref()
+                .take(remaining)
+                .read_until(b'\n', buffer)
+                .map_err(|source| SessionStoreError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            // A trailing fragment without a newline belongs either to an in-flight write or to a
+            // line that exceeded `remaining`; either way, stop without handing out a partial record.
             if read == 0 || buffer.last() != Some(&b'\n') {
                 return Ok(None);
             }
@@ -130,9 +149,7 @@ impl JsonlFile {
                 return Ok(Some(skipped.saturating_add(read)));
             }
             skipped = skipped.saturating_add(read);
-            if skipped as u64 >= max_bytes {
-                return Ok(None);
-            }
+            remaining = remaining.saturating_sub(read as u64);
         }
     }
 }
@@ -257,6 +274,70 @@ mod tests {
         assert_eq!(
             lines(&path, u64::MAX).unwrap(),
             vec!["{\"a\":1}".to_owned()]
+        );
+    }
+
+    /// When the tail window lands directly on the start of a line (the byte before `len - window`
+    /// is `\n`), that line is complete and must be preserved rather than dropped.
+    #[test]
+    fn tail_window_starting_at_line_boundary_preserves_first_line() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("exact.jsonl");
+        let body = "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n";
+        std::fs::write(&path, body).unwrap();
+
+        // Each line is 8 bytes; a 16-byte tail window starts right at `{"a":2}\n`.
+        let (mut exact, truncated) = JsonlFile::open_tail(&path, 16).unwrap();
+        assert!(truncated);
+        let mut buffer = Vec::new();
+        let mut exact_lines = Vec::new();
+        while let Some((_, line)) = exact
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+        {
+            exact_lines.push(line.trim_end().to_owned());
+        }
+        assert_eq!(
+            exact_lines,
+            vec!["{\"a\":2}".to_owned(), "{\"a\":3}".to_owned()]
+        );
+
+        // One byte shorter lands mid-line (`{"a":2}` cut at `{`), so only `{"a":3}` survives.
+        assert_eq!(lines(&path, 15).unwrap(), vec!["{\"a\":3}".to_owned()]);
+    }
+
+    /// A single line larger than the remaining byte budget is never read past the budget,
+    /// bounding both I/O and buffer allocation.
+    #[test]
+    fn oversized_line_never_reads_past_byte_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("huge-line.jsonl");
+        let first = "{\"a\":1}\n";
+        let huge = format!("{{\"text\":\"{}\"}}\n", "x".repeat(64 * 1024));
+        let trailing = "{\"a\":2}\n";
+        std::fs::write(&path, format!("{first}{huge}{trailing}")).unwrap();
+
+        let budget = 256u64;
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut buffer = Vec::new();
+        let (read_first, line) = file
+            .read_complete_line(&path, &mut buffer, budget)
+            .unwrap()
+            .expect("first small line fits in budget");
+        assert_eq!(read_first, first.len());
+        assert_eq!(line.trim_end(), "{\"a\":1}");
+
+        // The second line is 64 KiB; the remaining budget must cap the read and return `None`.
+        let remaining = budget - read_first as u64;
+        assert_eq!(
+            file.read_complete_line(&path, &mut buffer, remaining)
+                .unwrap(),
+            None
+        );
+        assert!(
+            buffer.len() as u64 <= remaining,
+            "buffer grew to {} bytes past remaining budget {remaining}",
+            buffer.len()
         );
     }
 }

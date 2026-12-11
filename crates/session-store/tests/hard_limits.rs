@@ -443,12 +443,91 @@ fn oversized_claude_list_stats_use_head_and_tail_windows() {
         summary.updated_at.as_deref(),
         Some("2026-01-01T00:00:03.000Z")
     );
-    // Head pass reads the user line plus the first huge line (it crosses the head budget);
-    // the tail pass reads the two trailing lines. The second huge line sits outside both
-    // windows and is not counted: 4 messages, usage from m_huge1 + m_tail only.
-    assert_eq!(summary.message_count, 4);
-    assert_eq!(summary.usage.input_tokens, 8);
-    assert_eq!(summary.usage.output_tokens, 10);
+    // Head pass reads the user line and stops before reading the 10 MiB line (which exceeds
+    // the 4 MiB head budget); the tail pass reads the two trailing lines. Both huge lines sit
+    // outside the strict head/tail budgets and are not counted: 3 messages, usage from m_tail
+    // only.
+    assert_eq!(summary.message_count, 3);
+    assert_eq!(summary.usage.input_tokens, 7);
+    assert_eq!(summary.usage.output_tokens, 9);
+}
+
+/// Valid UTF-8 lines that do not deserialize as Pi `SummaryRecord` still spend the head window
+/// budget after earlier valid lines have consumed part of it. This catches both an unlimited
+/// head budget and forgetting to subtract prior head bytes from the remaining budget.
+#[test]
+fn pi_non_summary_lines_spend_remaining_head_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let id = "01a2270e-d805-77e5-9ab7-daa76c9cab99";
+    let mut body = String::new();
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": id,
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+    });
+    body.push_str(&header.to_string());
+    body.push('\n');
+    // Consume ~2 MiB of the 4 MiB head budget with a valid assistant line.
+    let valid_assistant = serde_json::json!({
+        "type": "message", "id": "a_head", "parentId": null,
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "a".repeat(2 * 1024 * 1024)}]}
+    });
+    body.push_str(&valid_assistant.to_string());
+    body.push('\n');
+    // Follow with ~3 MiB of valid-UTF-8 non-SummaryRecord lines (JSON arrays, not objects).
+    // 3 MiB alone would fit in 4 MiB, but 2 MiB + 3 MiB = 5 MiB exceeds the 4 MiB head window.
+    let non_record_line = format!("[{}]\n", "1,".repeat(500));
+    let mut non_record_bytes = 0usize;
+    while non_record_bytes < 3 * 1024 * 1024 {
+        body.push_str(&non_record_line);
+        non_record_bytes += non_record_line.len();
+    }
+    let user_line_at = body.len();
+    let hidden_user = serde_json::json!({
+        "type": "message", "id": "u_mid", "parentId": "a_head",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "must not be reached"}]}
+    });
+    body.push_str(&hidden_user.to_string());
+    body.push('\n');
+    // Push the hidden user line outside the 4 MiB tail window as well.
+    let tail_pad = serde_json::json!({
+        "type": "message", "id": "a_pad", "parentId": "u_mid",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    body.push_str(&tail_pad.to_string());
+    body.push('\n');
+    let tail_end = serde_json::json!({
+        "type": "message", "id": "a_end", "parentId": "a_pad",
+        "timestamp": "2026-01-01T00:00:04Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "done"}]}
+    });
+    body.push_str(&tail_end.to_string());
+    body.push('\n');
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    assert!(user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    assert!(body.len() - user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl")),
+        body,
+    )
+    .unwrap();
+
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "C:\\repo");
+    assert_eq!(summary.first_prompt, None);
 }
 
 /// An oversized Pi session file is summarized from head/tail windows with lower-bound stats.

@@ -316,6 +316,9 @@ fn scan_window(
         }
 
         let Ok(record) = serde_json::from_str::<SummaryRecord>(line.trim_end()) else {
+            if bytes >= byte_budget {
+                break;
+            }
             continue;
         };
         if let Some(ts) = record.timestamp {
