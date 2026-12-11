@@ -79,14 +79,26 @@ pub fn skill_package_is_usable<Storage: SkillStorage>(
 }
 
 /// Derives catalog availability from the package owned by the Skill's source.
+///
+/// A package read failure degrades to `Unknown` with a warning instead of failing the whole
+/// list or reporting `Unavailable`: the package may still exist, so an unreadable directory
+/// must not look like a deletion. Re-reading availability is the retry.
 pub(crate) fn package_availability<Storage: SkillStorage>(
     storage: &Storage,
     skill: &Skill,
-) -> Result<SkillAvailability, ApplicationError> {
-    if skill_package_is_usable(storage, skill)? {
-        Ok(SkillAvailability::Available)
-    } else {
-        Ok(SkillAvailability::Unavailable)
+) -> SkillAvailability {
+    match read_skill_manifest(storage, skill) {
+        Ok(Some(bytes)) if manifest_is_usable(&bytes) => SkillAvailability::Available,
+        Ok(_) => SkillAvailability::Unavailable,
+        Err(error) => {
+            ora_logging::ora_warn!(
+                skill_id = %skill.id,
+                skill_name = %skill.name,
+                error = %error,
+                "failed to read skill package manifest; treating skill availability as unknown"
+            );
+            SkillAvailability::Unknown
+        }
     }
 }
 
