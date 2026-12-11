@@ -65,6 +65,24 @@ fn list_under_the_cap_is_not_truncated() {
     assert_eq!(read.sessions.len(), 1);
 }
 
+/// Exact boundary: `MAX_LIST_SESSIONS` (2000) sessions fit without truncation, whereas
+/// `MAX_LIST_SESSIONS + 1` (tested above) truncates and sets `truncated = true`.
+#[test]
+fn list_at_exact_cap_is_not_truncated() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    for index in 0..MAX_LIST_SESSIONS {
+        write_claude_session(&project, &format!("e{index}"), index as u32);
+    }
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert!(!read.truncated);
+    assert_eq!(read.sessions.len(), MAX_LIST_SESSIONS);
+}
+
 /// Builds a JSONL file whose first line alone exceeds the transcript byte cap, followed by
 /// two small complete lines. The tail window must start inside the huge line, drop that
 /// fragment, and render only the small trailing records.
@@ -748,4 +766,110 @@ fn total_scan_budget_keeps_newest_files_and_flags_truncation() {
             .unwrap();
     assert!(!full.truncated);
     assert_eq!(full.sessions.len(), 3);
+}
+
+/// Pi's single-harness total scan budget keeps the newest-mtime files and flags truncation when
+/// older files exceed the budget (root ADR D6).
+#[test]
+fn pi_total_scan_budget_keeps_newest_files_and_flags_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let mut sizes = Vec::new();
+    for index in 0..3 {
+        let id = format!("pi-b{index}");
+        let path = project.join(format!("2026-01-01T00-00-0{index}Z_{id}.jsonl"));
+        let header = serde_json::json!({
+            "type": "session", "version": 3, "id": id,
+            "timestamp": format!("2026-01-01T00:00:0{index}Z"), "cwd": "C:\\repo"
+        });
+        let msg = serde_json::json!({
+            "type": "message", "id": format!("u{index}"), "parentId": null,
+            "timestamp": format!("2026-01-01T00:00:1{index}Z"),
+            "message": {"role": "user", "content": [{"type": "text", "text": "q"}]}
+        });
+        fs::write(&path, format!("{header}\n{msg}\n")).unwrap();
+        let modified =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60 * (3 - index as u64));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        sizes.push(fs::metadata(&path).unwrap().len());
+    }
+    let budget = sizes[2] + sizes[1];
+    let read = ora_session_store::pi_list_sessions_with_budget(root.path(), budget).unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 2);
+    assert!(read.sessions.iter().all(|s| s.native_session_id != "pi-b0"));
+
+    let full =
+        ora_session_store::pi_list_sessions_with_budget(root.path(), sizes.iter().sum::<u64>())
+            .unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.sessions.len(), 3);
+}
+
+/// Combined main + subagent bytes in a Claude transcript are capped within the transcript budget:
+/// once remaining bytes cannot fit the next subagent file, reading stops and `truncated` is set.
+#[test]
+fn claude_subagents_exceeding_transcript_budget_stop_and_flag_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    let subagents = project.join("subcap").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let main_path = project.join("subcap.jsonl");
+    let main_line = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "delegate"}
+    });
+    fs::write(&main_path, format!("{main_line}\n")).unwrap();
+    let main_len = fs::metadata(&main_path).unwrap().len();
+
+    let mut sub_lens = Vec::new();
+    for index in 1..=3 {
+        let sub_path = subagents.join(format!("agent-a{index}.jsonl"));
+        let line = serde_json::json!({
+            "type": "assistant", "sessionId": "subcap",
+            "timestamp": format!("2026-01-01T00:00:0{index}Z"),
+            "message": {"id": format!("m{index}"), "model": "m",
+                "content": [{"type": "text", "text": format!("sub-{index}-{}", "x".repeat(512))}]}
+        });
+        fs::write(&sub_path, format!("{line}\n")).unwrap();
+        sub_lens.push(fs::metadata(&sub_path).unwrap().len());
+    }
+
+    // Budget fits main + agent-a1, leaving too little room for agent-a2 and agent-a3.
+    let partial_budget = main_len + sub_lens[0] + 10;
+    let partial = ora_session_store::claude_read_transcript_with_budget(
+        root.path(),
+        "subcap",
+        0,
+        50,
+        partial_budget,
+    )
+    .unwrap();
+    assert!(partial.transcript.truncated);
+    assert_eq!(partial.transcript.entries.len(), 2);
+    assert_eq!(partial.transcript.entries[0].subagent_of, None);
+    assert_eq!(
+        partial.transcript.entries[1].subagent_of.as_deref(),
+        Some("agent-a1")
+    );
+
+    // Budget covering main + all three subagents reads everything without truncation.
+    let total_budget = main_len + sub_lens.iter().sum::<u64>();
+    let full = ora_session_store::claude_read_transcript_with_budget(
+        root.path(),
+        "subcap",
+        0,
+        50,
+        total_budget,
+    )
+    .unwrap();
+    assert!(!full.transcript.truncated);
+    assert_eq!(full.transcript.entries.len(), 4);
 }
