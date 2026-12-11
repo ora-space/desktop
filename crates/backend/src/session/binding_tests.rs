@@ -8,6 +8,10 @@ mod anomaly_tests;
 mod boundary_tests;
 #[path = "binding_plugin_tests.rs"]
 mod plugin_tests;
+#[path = "binding_streaming_edge_tests.rs"]
+mod streaming_edge_tests;
+#[path = "binding_streaming_tests.rs"]
+mod streaming_tests;
 
 /// Writes real JSONL beside the real SQLite fixture; no actor or plugin is installed.
 fn history(fixture: &Fixture, records: Vec<HistoryRecord>) -> Vec<SessionBindingSegment> {
@@ -252,7 +256,12 @@ fn binding_reads_retry_once_and_refuse_a_continuously_changing_row() {
                             )
                             .unwrap();
                     }
-                    (BindingHistoryState::Readable, Vec::new())
+                    super::super::bindings::HistoryScanOutcome {
+                        state: BindingHistoryState::Readable,
+                        segments: Vec::new(),
+                        file_limit_exceeded: None,
+                        stats: super::super::bindings::ScanStats::default(),
+                    }
                 },
             );
             assert_eq!(reads, 2);

@@ -410,7 +410,12 @@ fn history_read_boundary_does_not_hold_a_database_write_lock() {
                 let connection = rusqlite::Connection::open(&database).unwrap();
                 connection.busy_timeout(Duration::ZERO).unwrap();
                 connection.execute_batch("BEGIN IMMEDIATE; UPDATE sessions SET title = 'committed-during-history-read' WHERE id = 'session-1'; COMMIT;").expect("history read must not hold the database writer slot");
-                (BindingHistoryState::Readable, Vec::new())
+                super::super::super::bindings::HistoryScanOutcome {
+                    state: BindingHistoryState::Readable,
+                    segments: Vec::new(),
+                    file_limit_exceeded: None,
+                    stats: super::super::super::bindings::ScanStats::default(),
+                }
             },
         );
         assert_eq!(reads, 1);
