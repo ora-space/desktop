@@ -80,11 +80,11 @@ pub enum HistoryRecord {
     /// Records that the conversation rebound onto a new provider session, either on a different
     /// agent CLI or after a same-agent rebuild (`from == to`).
     AgentSwitched(AgentSwitch),
-    /// Records that the provider binding named by the preceding switch or rebuild was given the
-    /// transcript.
+    /// Records that the provider binding named by the preceding switch or rebuild settled its
+    /// handoff.
     ///
-    /// Written only once the provider accepted the prompt carrying the
-    /// transcript, which is what separates it from the user turn recorded just
+    /// Written only once the provider accepted the first handoff-settling prompt (which may carry
+    /// no transcript when the history was empty), separating it from the user turn recorded just
     /// before that prompt was sent. Ora records a prompt before sending it, so a
     /// user turn following a switch proves only that Ora meant to hand the
     /// transcript over — this proves it did.
