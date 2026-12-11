@@ -87,6 +87,12 @@ export const nativeSessionsTranslations = {
     "nativeSessions.unavailable.read_failed": "读取失败",
     "nativeSessions.loadFailed": "读取本地会话失败：{{reason}}",
     "nativeSessions.transcriptFailed": "读取会话内容失败：{{reason}}",
+    "errors.native_session_not_found":
+      "原 Agent 存储中未找到该会话（可能已被删除或目录格式暂不支持）。",
+    "errors.native_session_store_too_large":
+      "该 Agent 的本地会话存储超过安全读取上限，Ora 未打开该存储以避免界面卡顿；请在原 Agent CLI 中查看。",
+    "errors.native_session_unprocessable":
+      "该 Agent 的本地会话存储正在被写入或包含无法解析的数据，请稍后刷新重试。",
   },
   "en-US": {
     "nativeSessions.title": "Local sessions",
@@ -177,5 +183,11 @@ export const nativeSessionsTranslations = {
     "nativeSessions.unavailable.read_failed": "Read failed",
     "nativeSessions.loadFailed": "Could not load local sessions: {{reason}}",
     "nativeSessions.transcriptFailed": "Could not load transcript: {{reason}}",
+    "errors.native_session_not_found":
+      "This session was not found in the agent's store (it may have been removed or uses an unsupported layout).",
+    "errors.native_session_store_too_large":
+      "This agent's session store exceeds the safe read limit and was not opened to keep Ora responsive; open it in the original agent CLI.",
+    "errors.native_session_unprocessable":
+      "The session store changed while reading or contains unparseable data; refresh and try again.",
   },
 } as const;

@@ -77,13 +77,13 @@ function renderWithClient(options: {
   transcriptSpy?: NonNullable<TestHandlers["getNativeTranscript"]>;
   resumeSpy?: NonNullable<TestHandlers["getNativeResumeCommand"]>;
 }) {
-  const transcriptPage =
-    options.transcript ?? {
-      entries: [],
-      usage: EMPTY_USAGE,
-      nextOffset: null,
-      truncated: false,
-    };
+  const transcriptPage = options.transcript ?? {
+    entries: [],
+    usage: EMPTY_USAGE,
+    nextOffset: null,
+    truncated: false,
+    generation: "gen-1",
+  };
   const resumeCommand = {
     command:
       options.resumeCommand ??
@@ -257,6 +257,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
           {
             id: "opencode",
@@ -264,6 +265,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
           {
             id: "claude_code",
@@ -271,6 +273,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 0,
             status: "not_installed",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -304,6 +307,7 @@ describe("native sessions formatting and layout", () => {
         },
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
       resumeCommand:
         "Set-Location -LiteralPath 'D:/ora-project'; pi --session pi_1",
@@ -353,6 +357,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -391,6 +396,7 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
@@ -440,6 +446,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -459,7 +466,9 @@ describe("native sessions formatting and layout", () => {
     ).toBeNull();
     // The reason is visible status text, not only a tooltip.
     expect(
-      screen.getByText(/continue it in its Ora session instead of the original CLI/i),
+      screen.getByText(
+        /continue it in its Ora session instead of the original CLI/i,
+      ),
     ).toBeTruthy();
   });
 
@@ -474,6 +483,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 2000,
             status: "available",
             truncated: true,
+            truncationReason: "session_cap",
           },
         ],
       },
@@ -498,6 +508,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -514,6 +525,7 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: true,
+        generation: "gen-1",
       },
     });
 
@@ -546,6 +558,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -563,7 +576,9 @@ describe("native sessions formatting and layout", () => {
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
     expect(
-      screen.getByText(/ownership is unverified and no resume command is offered/i),
+      screen.getByText(
+        /ownership is unverified and no resume command is offered/i,
+      ),
     ).toBeTruthy();
   });
 
@@ -592,6 +607,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -615,6 +631,7 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
@@ -648,6 +665,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -667,6 +685,7 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
@@ -678,9 +697,9 @@ describe("native sessions formatting and layout", () => {
     const thumbnail = await screen.findByRole("button", {
       name: "Image preview",
     });
-    expect(
-      thumbnail.querySelector("img")?.getAttribute("src"),
-    ).toBe("data:image/jpeg;base64,BBBB");
+    expect(thumbnail.querySelector("img")?.getAttribute("src")).toBe(
+      "data:image/jpeg;base64,BBBB",
+    );
 
     fireEvent.click(thumbnail);
     // The preview opens in a dialog portal; both images stay on the embedded data: source.
@@ -692,12 +711,10 @@ describe("native sessions formatting and layout", () => {
   });
 
   it("refresh refetches the open transcript and its resume command along with the list", async () => {
-    const transcriptSpy = vi.fn<
-      NonNullable<TestHandlers["getNativeTranscript"]>
-    >();
-    const resumeSpy = vi.fn<
-      NonNullable<TestHandlers["getNativeResumeCommand"]>
-    >();
+    const transcriptSpy =
+      vi.fn<NonNullable<TestHandlers["getNativeTranscript"]>>();
+    const resumeSpy =
+      vi.fn<NonNullable<TestHandlers["getNativeResumeCommand"]>>();
     renderWithClient({
       list: {
         sessions: [makeSession({ title: "Live history" })],
@@ -708,6 +725,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -724,6 +742,7 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
       transcriptSpy,
       resumeSpy,
@@ -781,6 +800,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -820,6 +840,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -835,10 +856,14 @@ describe("native sessions formatting and layout", () => {
       ).not.toBeDisabled();
     });
     expect(
-      screen.queryByText(/continue it in its Ora session instead of the original CLI/i),
+      screen.queryByText(
+        /continue it in its Ora session instead of the original CLI/i,
+      ),
     ).toBeNull();
     expect(
-      screen.queryByText(/ownership is unverified and no resume command is offered/i),
+      screen.queryByText(
+        /ownership is unverified and no resume command is offered/i,
+      ),
     ).toBeNull();
     expect(screen.queryByText("Ora session")).toBeNull();
     expect(screen.queryByText("Ownership unverified")).toBeNull();
@@ -855,6 +880,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -876,6 +902,7 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
