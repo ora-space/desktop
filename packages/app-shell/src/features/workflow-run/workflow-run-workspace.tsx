@@ -1,3 +1,4 @@
+import { RemoteContractError } from "@ora/contracts";
 import { RunSessionIndex } from "./run-session-index";
 import {
   excludedWorkflowNodeIds,
@@ -63,6 +64,7 @@ import { RunStatusBadge } from "./run-status-mark";
 import { runStatusTone } from "./run-status-style";
 import type { WorkflowRunViewMode } from "./run-view-mode";
 import { WorkflowRunStartDialog } from "./workflow-run-start-dialog";
+import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 import { ResumeRunDialog } from "./resume-run-dialog";
 import { RunDebugHistory } from "./run-debug-history";
 import { LocationActionsButton } from "../workspace/location-actions-button";
@@ -133,6 +135,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   const [stopOpen, setStopOpen] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [scriptConfirmAction, setScriptConfirmAction] = useState<
+    "start" | "restart" | null
+  >(null);
   /** One-shot: Overview node click should open Theater's act inspector. */
   const [openInspectorOnTheaterEnter, setOpenInspectorOnTheaterEnter] =
     useState(false);
@@ -201,6 +206,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     setCompletionAdvanceFromNodeId(null);
     setStopOpen(false);
     setStartOpen(false);
+    setScriptConfirmAction(null);
     setOpenInspectorOnTheaterEnter(false);
     setReviewPanelOpen(false);
   }
@@ -527,11 +533,43 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       }
       setStartOpen(false);
     } catch (error) {
+      if (
+        error instanceof RemoteContractError &&
+        error.code === "workflow_script_origin_blocked"
+      ) {
+        setStartOpen(false);
+        setScriptConfirmAction(canRunAgain ? "restart" : "start");
+        return;
+      }
       // The localized contract error names the exact Start variable (e.g. a required value
       // that is missing or a mistyped value), so surface it instead of a generic failure.
       showContractError(
         error,
         canRunAgain
+          ? t("workflowRun.rerunFailed")
+          : t("workflowRun.startFailed"),
+      );
+    }
+  }
+
+  async function handleScriptConfirmed(): Promise<void> {
+    if (run === null || scriptConfirmAction === null) {
+      return;
+    }
+    const action = scriptConfirmAction;
+    setScriptConfirmAction(null);
+    try {
+      if (action === "restart") {
+        await rerun.mutateAsync({ runId: run.id });
+        selectWorkflowRun(run.id, run.projectId);
+      } else {
+        await startRun.mutateAsync({ runId: run.id });
+        enterTheater();
+      }
+    } catch (error) {
+      showContractError(
+        error,
+        action === "restart"
           ? t("workflowRun.rerunFailed")
           : t("workflowRun.startFailed"),
       );
@@ -825,6 +863,16 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           runId={run.id}
           onOpenChange={setResumeOpen}
           onResumed={() => selectWorkflowRun(run.id, run.projectId)}
+        />
+      )}
+      {run !== null && (
+        <ScriptConfirmationDialog
+          open={scriptConfirmAction !== null}
+          runId={run.id}
+          onOpenChange={(open) => {
+            if (!open) setScriptConfirmAction(null);
+          }}
+          onConfirmed={handleScriptConfirmed}
         />
       )}
     </main>

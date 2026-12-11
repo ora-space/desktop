@@ -51,7 +51,45 @@ export const workflowRunTranslations = {
     "errors.workflow_role_not_found": "未找到该工作流角色。",
     "errors.workflow_run_start_failed": "启动工作流运行失败。",
     "errors.workflow_script_origin_blocked":
-      "外部导入或非本地来源的工作流包含脚本节点，当前出于安全策略禁止运行。请新建本地工作流后再执行。",
+      "该非本地来源的工作流包含尚未确认的脚本节点，请先审阅脚本内容与执行配置并确认后再运行。",
+    "workflowRun.scriptConfirm.title": "确认运行外部脚本节点",
+    "workflowRun.scriptConfirm.description":
+      "该工作流来自外部导入或未知来源（{{origin}}），包含将在本机工作区直接执行的脚本节点。请逐一审阅脚本内容与执行配置后再确认运行。",
+    "workflowRun.scriptConfirm.bindingNotice":
+      "确认记录仅绑定当前脚本内容与执行配置；若后续脚本内容、目标文件或执行参数发生任何变化，必须重新确认。",
+    "workflowRun.scriptConfirm.loading": "正在加载待确认的脚本内容…",
+    "workflowRun.scriptConfirm.loadFailed": "加载脚本确认信息失败，请重试。",
+    "workflowRun.scriptConfirm.confirmedBadge": "已确认",
+    "workflowRun.scriptConfirm.unconfirmedBadge": "待确认",
+    "workflowRun.scriptConfirm.sourceInline": "内联脚本",
+    "workflowRun.scriptConfirm.sourceWorkspaceFile": "工作区文件",
+    "workflowRun.scriptConfirm.filePath": "文件路径",
+    "workflowRun.scriptConfirm.workingDir": "工作目录",
+    "workflowRun.scriptConfirm.args": "参数",
+    "workflowRun.scriptConfirm.timeout": "超时",
+    "workflowRun.scriptConfirm.env": "环境变量",
+    "workflowRun.scriptConfirm.fileTruncated":
+      "脚本文件超过 64 KiB，无法完整审阅和确认。",
+    "workflowRun.scriptConfirm.invalidEncoding":
+      "请将脚本文件保存为 UTF-8 后重试。",
+    "workflowRun.scriptConfirm.restrictedEnvironment":
+      "外部工作流无法使用环境变量 {{key}}，请移除后再次确认。",
+    "workflowRun.scriptConfirm.inputs": "输入绑定",
+    "workflowRun.scriptConfirm.retry": "自动重试",
+    "workflowRun.scriptConfirm.retryDetails":
+      "最多 {{maxRetries}} 次，首次延迟 {{initialDelaySeconds}} 秒",
+    "workflowRun.scriptConfirm.retryDisabled": "关闭",
+    "workflowRun.scriptConfirm.executionProfile": "执行配置文件",
+    "workflowRun.scriptConfirm.fileMissing":
+      "工作区中未找到该脚本文件，无法确认未知内容，请先确认文件存在后重试。",
+    "workflowRun.scriptConfirm.fileInvalidPath":
+      "脚本路径越界或指向工作区外部，已拒绝确认。",
+    "workflowRun.scriptConfirm.confirmAction": "确认并继续运行",
+    "workflowRun.scriptConfirm.confirming": "正在确认…",
+    "workflowRun.scriptConfirm.origin.file_import": "本地文件导入",
+    "workflowRun.scriptConfirm.origin.package_import": "工作流包导入",
+    "workflowRun.scriptConfirm.origin.marketplace": "市场插件导入",
+    "workflowRun.scriptConfirm.origin.unknown": "未知来源",
     "errors.workflow_run_cancel_teardown_pending":
       "上次取消的脚本进程仍在停止中，请等待清理完成后重试。",
     "errors.workflow_run_cancel_teardown_unconfirmed":
@@ -726,7 +764,46 @@ export const workflowRunTranslations = {
     "errors.workflow_role_not_found": "Workflow role not found.",
     "errors.workflow_run_start_failed": "Failed to start the workflow run.",
     "errors.workflow_script_origin_blocked":
-      "This workflow contains script nodes from an imported or non-local source and cannot be run for security reasons. Create a local workflow to run scripts.",
+      "This non-local workflow contains unconfirmed script nodes. Review and confirm the script content and execution configuration before running.",
+    "workflowRun.scriptConfirm.title": "Confirm External Script Execution",
+    "workflowRun.scriptConfirm.description":
+      "This workflow comes from an external or unknown source ({{origin}}) and contains script nodes that execute directly in your local workspace. Review each script and its execution configuration before continuing.",
+    "workflowRun.scriptConfirm.bindingNotice":
+      "Confirmation is bound to the exact script content and execution configuration shown below. Any later change to the script, target file, or settings invalidates this confirmation.",
+    "workflowRun.scriptConfirm.loading": "Loading scripts for review…",
+    "workflowRun.scriptConfirm.loadFailed":
+      "Failed to load script confirmation details. Please try again.",
+    "workflowRun.scriptConfirm.confirmedBadge": "Confirmed",
+    "workflowRun.scriptConfirm.unconfirmedBadge": "Needs review",
+    "workflowRun.scriptConfirm.sourceInline": "Inline script",
+    "workflowRun.scriptConfirm.sourceWorkspaceFile": "Workspace file",
+    "workflowRun.scriptConfirm.filePath": "File path",
+    "workflowRun.scriptConfirm.workingDir": "Working dir",
+    "workflowRun.scriptConfirm.args": "Args",
+    "workflowRun.scriptConfirm.timeout": "Timeout",
+    "workflowRun.scriptConfirm.env": "Env",
+    "workflowRun.scriptConfirm.fileTruncated":
+      "This script exceeds 64 KiB and cannot be fully reviewed or confirmed.",
+    "workflowRun.scriptConfirm.invalidEncoding":
+      "Save the script as UTF-8 and try again.",
+    "workflowRun.scriptConfirm.restrictedEnvironment":
+      "External workflows cannot set {{key}}. Remove it before confirming.",
+    "workflowRun.scriptConfirm.inputs": "Input bindings",
+    "workflowRun.scriptConfirm.retry": "Automatic retry",
+    "workflowRun.scriptConfirm.retryDetails":
+      "Up to {{maxRetries}} retries, with an initial delay of {{initialDelaySeconds}} seconds",
+    "workflowRun.scriptConfirm.retryDisabled": "Disabled",
+    "workflowRun.scriptConfirm.executionProfile": "Execution profile",
+    "workflowRun.scriptConfirm.fileMissing":
+      "Target script file was not found in the workspace. Unknown script content cannot be confirmed.",
+    "workflowRun.scriptConfirm.fileInvalidPath":
+      "Script file path escapes the workspace boundary and cannot be confirmed.",
+    "workflowRun.scriptConfirm.confirmAction": "Confirm & Continue",
+    "workflowRun.scriptConfirm.confirming": "Confirming…",
+    "workflowRun.scriptConfirm.origin.file_import": "File import",
+    "workflowRun.scriptConfirm.origin.package_import": "Package import",
+    "workflowRun.scriptConfirm.origin.marketplace": "Marketplace plugin",
+    "workflowRun.scriptConfirm.origin.unknown": "Unknown source",
     "errors.workflow_run_cancel_teardown_pending":
       "Cancelled script attempts are still stopping. Wait for teardown to finish and try again.",
     "errors.workflow_run_cancel_teardown_unconfirmed":
