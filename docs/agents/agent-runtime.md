@@ -130,7 +130,9 @@ turn locally until `startSession` returns.
   Admission waits for the attach and the MCP check, so a send that cannot reach an agent fails as a send.
 - **Rebuild.** An agent that cannot load the session, or fails to restore it, gets a replacement
   provider session from `session/new` with the same snapshot, and the next prompt carries the
-  recorded transcript, exactly as an agent switch does. A load can also report success for a
+  recorded transcript with a neutral rebuild preamble (instead of claiming a different coding
+  agent) unless an unsettled cross-agent switch is still owed across the restart. A load can also
+  report success for a
   session the agent no longer holds: when that channel's first prompt fails without any assistant
   output or tool call, the runtime closes it, rebuilds, publishes the new setup updates, and
   resends the prompt once with the transcript and the model the restored provider reported. If the
