@@ -76,20 +76,20 @@ ACP 的 stdout 是按行分隔的 JSON-RPC。连接读取器把帧无界、有�
 
 ## 上限
 
-| 项目                                  | 取值                                                                                                                                |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                          | 15 秒                                                                                                                               |
-| 插件发现                              | 60 秒                                                                                                                               |
-| `session/new` / `session/load` 无活动 | 30 秒；交付 MCP server 时为 120 秒；setup 通知会重置                                                                                |
-| prompt 无活动窗口                     | 45 秒，之后最多三次重试依次为 60、90、120 秒；工具运行、`execute` 工具未决和等待权限时暂停；未结束的 CodeAgent 委托由其子代理帧续期 |
-| 未决工具无活动窗口                    | 有 `kind` 既非 `execute` 也非 `think` 的父工具处于 `pending` 时为 10 分钟；每次重试相同                                             |
-| 取消结算宽限期                        | 5 秒                                                                                                                                |
-| 重发前等待                            | Agent 回应看门狗的取消后 2 秒                                                                                                       |
-| 连接重试退避                          | 250 毫秒，翻倍至 30 秒                                                                                                              |
-| 重启熔断                              | 1 分钟内超过 3 次失败时打开                                                                                                         |
-| 会话队列深度                          | 256 项                                                                                                                              |
-| 结构化 prompt 大小                    | 序列化后的 JSON 16 MiB                                                                                                              |
-| 交接 transcript 大小                  | 不限                                                                                                                                |
+| 项目 | 取值 |
+|---|---|
+| `initialize` | 15 秒 |
+| 插件发现 | 60 秒 |
+| `session/new` / `session/load` 无活动 | 30 秒；交付 MCP server 时为 120 秒；setup 通知会重置 |
+| prompt 无活动窗口 | 45 秒，之后最多三次重试依次为 60、90、120 秒；工具运行、`execute` 工具未决和等待权限时暂停；未结束的 CodeAgent 委托由其子代理帧续期 |
+| 未决工具无活动窗口 | 有 `kind` 既非 `execute` 也非 `think` 的父工具处于 `pending` 时为 10 分钟；每次重试相同 |
+| 取消结算宽限期 | 5 秒 |
+| 重发前等待 | Agent 回应看门狗的取消后 2 秒 |
+| 连接重试退避 | 250 毫秒，翻倍至 30 秒 |
+| 重启熔断 | 1 分钟内超过 3 次失败时打开 |
+| 会话队列深度 | 256 项 |
+| 结构化 prompt 大小 | 序列化后的 JSON 16 MiB |
+| 交接 transcript 大小 | 不限 |
 
 ### setup 无活动
 
@@ -139,7 +139,7 @@ prompt 是有序的 ACP `ContentBlock`（文本、图片、音频、资源链接
 | `RuntimeEvents`      | 标题和模型目录通知；写入的每一行历史          | `AppEventPublisher`           | 每一行成为一个 Thread 事件   |
 | `WorkspaceDirectory` | Workspace 的 `cwd`                            | Workspace 仓储加路径基准      | 本次执行的 checkout          |
 
-在 Desktop 上，`ora-agent-runtime` 会在活跃会话的首条 prompt（以及冷启动 `session/load`、重新打开已停止会话或压缩重置后的下一条 prompt）中注入全量 `<available_skills>`，在会话中途 Skill 集合变化时注入按路径计算的 `<available_skills_update>` 增量（若有前导 `/命令` 文本块，则紧随其后），并在 Agent 支持 `additionalDirectories` 时于 `session/new` / `session/load` 中传递两个稳定的可读存储根目录及 `_meta["ora/skillDirectories"]`。`NoSkillCatalog` 使 Node 会话保持不变。包无法读取的 Skill 路径按未知处理：已告知的路径保留、不宣告移除，未告知的路径不新增。
+在 Desktop 上，`ora-agent-runtime` 会在活跃会话的首条 prompt（以及冷启动 `session/load`、重新打开已停止会话或压缩重置后的下一条 prompt）中注入全量 `<available_skills>`，在会话中途 Skill 集合变化时注入按路径计算的 `<available_skills_update>` 增量（若有前导 `/命令` 文本块，则紧随其后），并在 Agent 支持 `additionalDirectories` 时于 `session/new` / `session/load` 中传递两个稳定的可读存储根目录及 `_meta["ora/skillDirectories"]`。`NoSkillCatalog` 使 Node 会话保持不变。
 
 失败以 `RuntimeError`（分类、类型化公开错误、上下文、错误链）离开 crate；Desktop 把它无损地转换为 `BackendError` 并能转回。crate 不得依赖 `ora-backend`、SQLite 或 Tauri。没有人在场的宿主使用的入口（`wait_for_agent`、`start_session_with_id`、`prompt_session_as_message`）见 [Node Agent 会话](../node/agent-sessions.zh.md)。
 

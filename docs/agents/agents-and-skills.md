@@ -36,12 +36,18 @@ Installed Skill plugins can declare public and secret settings for scripts. See
 [Skill plugin configuration](skill-configuration.md) for declarations, startup environment snapshots,
 restart behavior and security boundaries.
 
-- `availability` is computed from the package: a missing directory or an unloadable `SKILL.md`
-  marks the Skill unavailable instead of deleting it or failing the request. A package that
-  cannot be inspected at all (for example an unreadable directory) is reported as `unknown`
-  with a warning: it is not treated as a deletion, the rest of the list still loads, and
-  re-reading availability is the retry. Creating or importing the same name restores that
-  row's package and keeps its id.
+- `availability` is computed from the package. A missing package directory, a missing root
+  `SKILL.md`, or a manifest that fails to parse is `unavailable`. Creating or importing a
+  Skill with the same name can restore that package and keep its id. An I/O error while
+  inspecting or reading the manifest is `unknown` instead. The rest of the list still loads,
+  and the user can retry the read. Creating, importing or updating a Skill with the same name
+  as an `unknown` row is refused until that package can be read again, so a read failure is
+  never repaired by overwriting a package that may still hold content. Known boundary: a
+  disconnected Windows network drive still reports `NotFound`, so its packages read as
+  `unavailable` rather than `unknown`.
+- Session catalogs treat an unreadable package as unknown rather than deleted: while its package
+  cannot be read, a Skill already announced to a session is not announced as removed, and an
+  unannounced one is not added.
 - Create writes the row and a minimal `SKILL.md` together. Update stages a copy, rewrites only the
   manifest (keeping unknown front matter and the body), renames the directory when the name
   changes and keeps unmodified package files. Delete soft-deletes the row and moves the directory

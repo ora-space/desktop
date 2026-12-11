@@ -266,20 +266,20 @@ cancelled turn and keeps the actor reusable.
 
 ## Limits
 
-| Bound                                     | Value                                                                                                                                                                            |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                              | 15 s                                                                                                                                                                             |
-| Plugin discovery                          | 60 s                                                                                                                                                                             |
-| `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications                                                                                                    |
-| Prompt inactivity windows                 | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
-| Pending-tool inactivity window            | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry                                                                         |
-| Cancellation settlement grace             | 5 s                                                                                                                                                                              |
-| Wait before a re-send                     | 2 s after the Agent answers the watchdog's cancel                                                                                                                                |
-| Connection retry backoff                  | 250 ms doubling to 30 s                                                                                                                                                          |
-| Restart circuit                           | Opens after more than 3 failures in 1 minute                                                                                                                                     |
-| Session queue depth                       | 256 items                                                                                                                                                                        |
-| Structured prompt size                    | 16 MiB of serialized JSON                                                                                                                                                        |
-| Handoff transcript size                   | Unbounded                                                                                                                                                                        |
+| Bound | Value |
+|---|---|
+| `initialize` | 15 s |
+| Plugin discovery | 60 s |
+| `session/new` / `session/load` inactivity | 30 s, or 120 s when MCP servers are delivered; rearmed by setup notifications |
+| Prompt inactivity windows | 45 s, then 60 s, 90 s and 120 s for up to three retries; paused by running tools, pending `execute` tools and permission waits; subagent frames renew open CodeAgent delegations |
+| Pending-tool inactivity window | 10 min while a parent tool of another kind than `execute` or `think` is pending; the same on every retry |
+| Cancellation settlement grace | 5 s |
+| Wait before a re-send | 2 s after the Agent answers the watchdog's cancel |
+| Connection retry backoff | 250 ms doubling to 30 s |
+| Restart circuit | Opens after more than 3 failures in 1 minute |
+| Session queue depth | 256 items |
+| Structured prompt size | 16 MiB of serialized JSON |
+| Handoff transcript size | Unbounded |
 
 ### Setup inactivity
 
@@ -413,9 +413,7 @@ prompt, cold `session/load`, reopened stopped session, or post-compaction reset)
 `<available_skills_update>` (path-keyed deltas on mid-session catalog changes) into outgoing prompts—after any
 leading `/command` text block—and forwards the two readable Skill storage roots in ACP
 `additionalDirectories` (when advertised) plus `_meta["ora/skillDirectories"]` during `session/new`
-and `session/load`. `NoSkillCatalog` leaves Node sessions completely unchanged. Skill paths whose
-package cannot be read are unknown: already announced paths are kept without a removal
-announcement, and unannounced paths are not added.
+and `session/load`. `NoSkillCatalog` leaves Node sessions completely unchanged.
 
 Failures leave the crate as `RuntimeError` (classification, typed public error, context, source
 chain); Desktop converts it to `BackendError` and back without loss. The crate must not depend on

@@ -12,10 +12,17 @@ on-disk packages.
   the on-disk package. A missing directory, missing root `SKILL.md`, or `SKILL.md` that
   cannot be loaded as YAML front matter marks the skill unavailable instead of deleting
   it or failing the request. A package read failure degrades that single skill to `unknown`
-  with a warning instead of failing the whole list; the storage port's `Ok(None)` strictly
-  means the manifest is absent, and metadata failures other than absence surface as errors.
+  with a warning instead of failing the whole list. The storage port's `Ok(None)` strictly
+  means the manifest is absent: metadata failures other than absence and failures while
+  reading the manifest bytes surface as errors, so an unreadable package is never reported
+  as a deleted skill. `NotFound` and `NotADirectory` (a plain file where the package
+  directory is expected, which Windows already reports as `NotFound`) both mean absent.
+  Known boundary: a disconnected Windows network drive still maps to `NotFound`, so its
+  packages read as unavailable rather than unknown.
 - Creating or importing the same name as an unavailable skill restores that row's package
-  while keeping its identifier. Incomplete leftover directories may be cleared first. A
+  while keeping its identifier. The same write against an `unknown` row is refused until that
+  package can be read again, so a read failure is never repaired by overwriting a package
+  that may still hold content. Incomplete leftover directories may be cleared first. A
   complete untracked package is left in place at startup and when renaming onto that name;
   creating or importing an unclaimed name replaces any leftover at that path through a
   journaled swap so a failed persist restores the original package. Delete still succeeds
