@@ -100,7 +100,8 @@ fn bindings_preserve_repeated_segments_and_ignore_handoff_without_starting_plugi
                     SessionBindings::Available {
                         session_id: "session-1".into(),
                         history: BindingHistoryState::Readable,
-                        segments: expected
+                        segments: expected,
+                        file_limit_exceeded: None,
                     }
                 ]
             }
@@ -167,7 +168,8 @@ fn bindings_keep_current_fact_when_history_is_missing_foreign_corrupt_or_unsuppo
                             agent_session_id: "provider-session".into(),
                             recorded_at: None,
                             current: true
-                        }]
+                        }],
+                        file_limit_exceeded: None,
                     }]
                 }
             );
@@ -218,7 +220,8 @@ fn bindings_append_live_row_instead_of_marking_an_older_matching_segment() {
                 sessions: vec![SessionBindings::Available {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Readable,
-                    segments
+                    segments,
+                    file_limit_exceeded: None,
                 }]
             }
         );
@@ -272,7 +275,8 @@ fn binding_reads_retry_once_and_refuse_a_continuously_changing_row() {
                             agent_session_id: "changed-1".into(),
                             recorded_at: None,
                             current: true
-                        }]
+                        }],
+                        file_limit_exceeded: None,
                     }
                 );
             }
@@ -336,7 +340,8 @@ fn truncated_history_never_marks_an_old_matching_binding_as_current() {
                 sessions: vec![SessionBindings::Available {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Incomplete,
-                    segments
+                    segments,
+                    file_limit_exceeded: None,
                 }]
             }
         );
@@ -366,6 +371,7 @@ fn binding_reads_fail_closed_on_history_without_a_verified_meta() {
                 session_id: "session-1".into(),
                 history,
                 segments: Vec::new(),
+                file_limit_exceeded: None,
             }],
         };
         // A Meta that records no provider session is a readable, unbound history.

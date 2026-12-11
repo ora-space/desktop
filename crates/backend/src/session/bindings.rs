@@ -121,6 +121,7 @@ pub(super) fn read_consistent(
             session_id: id.into(),
             history,
             segments,
+            file_limit_exceeded: None,
         };
     }
     SessionBindings::Retry {

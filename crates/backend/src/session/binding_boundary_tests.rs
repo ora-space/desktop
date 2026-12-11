@@ -65,7 +65,8 @@ fn uninstalling_a_discovered_plugin_preserves_repeated_binding_segments() {
                 sessions: vec![SessionBindings::Available {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Readable,
-                    segments: expected
+                    segments: expected,
+                    file_limit_exceeded: None,
                 }]
             }
         );
@@ -147,6 +148,7 @@ fn overwritten_unrecorded_binding_is_not_fabricated() {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Readable,
                     segments: expected,
+                    file_limit_exceeded: None,
                 }],
             }
         );
@@ -215,6 +217,7 @@ fn unsafe_persisted_identifiers_never_become_history_paths() {
                     recorded_at: None,
                     current: true,
                 }],
+                file_limit_exceeded: None,
             })
             .collect();
         expected.sort_by(|a, b| {
@@ -423,6 +426,7 @@ fn history_read_boundary_does_not_hold_a_database_write_lock() {
                     recorded_at: None,
                     current: true,
                 }],
+                file_limit_exceeded: None,
             }
         );
         assert_eq!(
@@ -536,6 +540,7 @@ fn blocked_history_io_leaves_executor_and_database_writer_available() {
                         recorded_at: Some("2026-10-22T10:00:00+08:00".into()),
                         current: true
                     }],
+                    file_limit_exceeded: None,
                 }]
             }
         );
@@ -606,6 +611,7 @@ fn sensitive_history_stays_out_of_diagnostics_and_public_session_payloads() {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Readable,
                     segments: expected,
+                    file_limit_exceeded: None,
                 }]
             }
         );
@@ -680,6 +686,7 @@ fn denied_history_open_is_isolated_and_recovers_after_release() {
                             recorded_at: None,
                             current: true
                         }],
+                        file_limit_exceeded: None,
                     }
                 ],
             }
@@ -692,6 +699,7 @@ fn denied_history_open_is_isolated_and_recovers_after_release() {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Readable,
                     segments: expected,
+                    file_limit_exceeded: None,
                 }]
             }
         );
