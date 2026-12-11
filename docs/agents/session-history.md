@@ -123,7 +123,12 @@ and history; only the binding changes.
 
 A provider session Ora rebuilds because the agent could not restore it (see
 [Agent runtime](agent-runtime.md#session-lifecycle)) goes through the same injection. The rebuilt
-binding stays out of the row until the prompt carrying the transcript is accepted.
+binding stays out of the row until the prompt carrying the transcript is accepted; once the row
+update succeeds, the runtime appends `AgentSwitched` (`from == to`) followed by a single
+`HandoffDelivered` to history (including when settling an earlier cross-agent switch that rebuilt
+on restart) so rotated provider ids stay traceable without changing `SCHEMA_VERSION`. If the row
+update fails, neither line is written; if the process crashes between the two lines, the next
+restart re-delivers the transcript once in the safe direction.
 
 ## Degraded history
 
