@@ -658,6 +658,75 @@ describe("atom settings content", () => {
     );
   });
 
+  it("offers retry instead of the unavailable flow when a skill package cannot be read", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+      {
+        id: "skill-2",
+        name: "kept-skill",
+        namespace: "local",
+        description: "Readable package",
+        source: { kind: "local" } as const,
+        availability: "available",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    const listSkills = vi.fn(async () => ({ skills: [...state.skills] }));
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    expect(within(lockedRow).getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 个技能的技能包读取失败，请检查磁盘或权限后重试。"),
+    ).toBeInTheDocument();
+    // A read failure is not a deletion: no unavailable badge, banner, or recovery flow.
+    expect(screen.queryByText("不可用")).not.toBeInTheDocument();
+    expect(screen.queryByText(/本地文件已丢失/)).not.toBeInTheDocument();
+    expect(
+      within(lockedRow).queryByRole("button", { name: "编辑" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(lockedRow).queryByRole("button", { name: "处理" }),
+    ).not.toBeInTheDocument();
+    await user.click(lockedRow);
+    expect(screen.queryByText(/技能包已丢失/)).not.toBeInTheDocument();
+
+    // Retry re-reads availability through the production list operation.
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry),
+    );
+  });
+
   it("imports one Agent Markdown file with an overwrite decision", async () => {
     const user = userEvent.setup();
     const markdown =
