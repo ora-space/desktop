@@ -215,11 +215,17 @@ fn collect_turns(history: &SessionHistory) -> Vec<HandoffTurn> {
                     current = HandoffTurn::default();
                 }
             }
-            HistoryRecord::AgentSwitched(switch) => current.notes.push(format!(
-                "The conversation moved from {from} to {to} at this point.",
-                from = switch.from,
-                to = switch.to,
-            )),
+            HistoryRecord::AgentSwitched(switch) => {
+                let note = if switch.from == switch.to {
+                    let agent = &switch.to;
+                    format!("The provider session was rebuilt under {agent} at this point.")
+                } else {
+                    let from = &switch.from;
+                    let to = &switch.to;
+                    format!("The conversation moved from {from} to {to} at this point.")
+                };
+                current.notes.push(note);
+            }
             HistoryRecord::Gap { reason } => current.notes.push(format!(
                 "Part of the conversation is missing here because it could not be recorded ({reason})."
             )),
