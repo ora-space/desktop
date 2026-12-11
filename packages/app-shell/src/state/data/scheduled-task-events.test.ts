@@ -91,11 +91,16 @@ describe("scheduled task event surfacing", () => {
     successToast = vi.spyOn(toast, "success").mockImplementation(() => "id");
     errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     setVisibility("visible");
-    useUiStore.setState({ scheduledTasksOpen: false });
+    useUiStore.setState({
+      scheduledTasksOpen: false,
+      nativeSessionsOpen: false,
+      workflowEditorOpen: false,
+    });
     useWorkspaceSelectionStore.getState().clearSelection();
   });
 
-  it("announces a started run with a toast that navigates to the new session", async () => {
+  it("announces a started run with a toast that closes native sessions and navigates to the new session", async () => {
+    useUiStore.setState({ nativeSessionsOpen: true });
     const { platform, show } = createPlatform();
 
     await surface(platform, {
@@ -116,7 +121,11 @@ describe("scheduled task event surfacing", () => {
       taskId: "worktree-task-1",
       projectId: "project-1",
     });
-    expect(useUiStore.getState().scheduledTasksOpen).toBe(false);
+    expect(useUiStore.getState()).toMatchObject({
+      scheduledTasksOpen: false,
+      nativeSessionsOpen: false,
+      workflowEditorOpen: false,
+    });
     expect(show).not.toHaveBeenCalled();
   });
 
@@ -239,7 +248,8 @@ describe("scheduled task event surfacing", () => {
     expect(errorToast).toHaveBeenCalledTimes(1);
   });
 
-  it("announces a missed occurrence and deep-links to the task history", async () => {
+  it("announces a missed occurrence and deep-links to task history while closing native sessions", async () => {
+    useUiStore.setState({ nativeSessionsOpen: true });
     const { platform, show } = createPlatform();
 
     await surface(platform, {
@@ -252,7 +262,11 @@ describe("scheduled task event surfacing", () => {
     expect(errorToast).toHaveBeenCalledTimes(1);
     const action = errorToast.mock.calls[0]?.[1]?.action;
     action?.onClick();
-    expect(useUiStore.getState().scheduledTasksOpen).toBe(true);
+    expect(useUiStore.getState()).toMatchObject({
+      scheduledTasksOpen: true,
+      nativeSessionsOpen: false,
+      workflowEditorOpen: false,
+    });
     expect(useUiStore.getState().scheduledTaskHistoryRequest).toEqual({
       taskId: "scheduled-1",
     });

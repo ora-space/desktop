@@ -34,7 +34,7 @@ function openTaskHistory(taskId: string): void {
   useUiStore.getState().openScheduledTaskHistory({ taskId });
 }
 
-/** Leaves the Scheduled Task pane and opens the run's session in its worktree. */
+/** Leaves any session-only overlay pane and opens the run's session in its worktree. */
 function openRunSession(
   sessionId: string,
   worktreeTaskId: string,
@@ -42,6 +42,8 @@ function openRunSession(
 ): void {
   const ui = useUiStore.getState();
   ui.setScheduledTasksOpen(false);
+  ui.setNativeSessionsOpen(false);
+  ui.setWorkflowEditorOpen(false);
   ui.expandProject(projectId);
   ui.expandTask(worktreeTaskId);
   useWorkspaceSelectionStore

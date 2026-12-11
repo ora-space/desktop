@@ -13,6 +13,7 @@ beforeEach(() => {
     settingsCategory: "appearance",
     workflowEditorOpen: false,
     scheduledTasksOpen: false,
+    nativeSessionsOpen: false,
     expandedProjects: new Set<string>(),
     expandedTasks: new Set<string>(),
     treeExpansionBootstrapped: false,
@@ -52,17 +53,25 @@ describe("useUiStore", () => {
     expect(useUiStore.getState().workflowEditorOpen).toBe(false);
   });
 
-  it("keeps workflow and Scheduled Task management mutually exclusive", () => {
+  it("keeps workflow, Scheduled Task, and native sessions panes mutually exclusive", () => {
     useUiStore.getState().setWorkflowEditorOpen(true);
     useUiStore.getState().setScheduledTasksOpen(true);
     expect(useUiStore.getState()).toMatchObject({
       workflowEditorOpen: false,
       scheduledTasksOpen: true,
+      nativeSessionsOpen: false,
+    });
+    useUiStore.getState().setNativeSessionsOpen(true);
+    expect(useUiStore.getState()).toMatchObject({
+      workflowEditorOpen: false,
+      scheduledTasksOpen: false,
+      nativeSessionsOpen: true,
     });
     useUiStore.getState().setWorkflowEditorOpen(true);
     expect(useUiStore.getState()).toMatchObject({
       workflowEditorOpen: true,
       scheduledTasksOpen: false,
+      nativeSessionsOpen: false,
     });
   });
 
@@ -184,14 +193,23 @@ describe("useUiStore", () => {
     expect(raw!).not.toContain("settingsOpen");
     expect(raw!).not.toContain("workflowEditorOpen");
     expect(raw!).not.toContain("scheduledTasksOpen");
+    expect(raw!).not.toContain("nativeSessionsOpen");
     expect(raw!).not.toContain("scheduledTaskHistoryRequest");
     expect(raw!).not.toContain("dialog");
   });
 
-  it("opens the scheduled task pane with a one-shot history deep link", () => {
-    useUiStore.setState({ scheduledTasksOpen: false });
+  it("opens the scheduled task pane with a one-shot history deep link and closes other panes", () => {
+    useUiStore.setState({
+      scheduledTasksOpen: false,
+      nativeSessionsOpen: true,
+      workflowEditorOpen: false,
+    });
     useUiStore.getState().openScheduledTaskHistory({ taskId: "scheduled-1" });
-    expect(useUiStore.getState().scheduledTasksOpen).toBe(true);
+    expect(useUiStore.getState()).toMatchObject({
+      scheduledTasksOpen: true,
+      nativeSessionsOpen: false,
+      workflowEditorOpen: false,
+    });
     expect(useUiStore.getState().scheduledTaskHistoryRequest).toEqual({
       taskId: "scheduled-1",
     });
