@@ -42,7 +42,8 @@ pub use repository::{
     SqliteSessionRepository, SqliteSkillRepository, SqliteTaskRepository,
     SqliteTaskWorkspaceRepository, SqliteUserConfigRepository,
     SqliteWorkflowDocumentSourceRepository, SqliteWorkflowRepository,
-    SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository, SqliteWorkspaceRepository,
+    SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository,
+    SqliteWorkflowScriptConfirmationRepository, SqliteWorkspaceRepository,
     SqliteWorktreeProvisioningLeaseRepository, SqliteWorktreeRepository,
 };
 pub use time::{LocalTimestampSource, SystemTimestampSource, TimestampSource};

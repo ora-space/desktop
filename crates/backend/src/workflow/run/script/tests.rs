@@ -85,7 +85,13 @@ fn temp_script_dir_is_cleaned_up_on_drop_and_restricted_on_unix() {
         let mut inputs = Map::new();
         inputs.insert("secret".to_string(), json!("top-secret"));
         if adapter
-            .prepare_invocation(&config, &inputs, workspace.path(), &path)
+            .prepare_invocation(
+                &config,
+                &inputs,
+                workspace.path(),
+                &path,
+                /*workspace_snapshot*/ None,
+            )
             .is_ok()
         {
             let inputs_mode = std::fs::metadata(path.join("inputs.json"))
@@ -881,5 +887,287 @@ async function main() {{
     assert_eq!(
         first, second,
         "child spawned immediately on Windows must not keep writing after Job Object teardown"
+    );
+}
+
+#[test]
+fn python_adapter_isolates_only_non_local_launches_with_flags_before_script_path() {
+    let Ok(resolved) = probe_interpreter(ScriptRuntime::Python) else {
+        return;
+    };
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let script_file = workspace.path().join("hello.py");
+    std::fs::write(&script_file, "print('hi')\n").expect("write script file");
+
+    let adapter = super::adapter::adapter_for(ScriptRuntime::Python);
+    let prefix_len = resolved.prefix_args.len();
+
+    let inline_config = base_config(
+        ScriptRuntime::Python,
+        ScriptSource::Inline {
+            code: "def main(inputs):\n    return {}\n".to_string(),
+        },
+    );
+    let file_config = base_config(
+        ScriptRuntime::Python,
+        ScriptSource::WorkspaceFile {
+            path: "hello.py".to_string(),
+            args: vec!["--flag".to_string(), "value".to_string()],
+        },
+    );
+
+    // Local launches keep the original arguments (no `-I` or `-s`) and set UTF-8 env vars.
+    let local_inline_temp = TempScriptDir::create().expect("temp dir");
+    let local_inline = adapter
+        .prepare_invocation(
+            &inline_config,
+            &Map::new(),
+            workspace.path(),
+            local_inline_temp.path(),
+            None,
+            /*isolated*/ false,
+        )
+        .expect("prepare local inline python invocation");
+    assert_eq!(
+        local_inline.args.len(),
+        prefix_len + 2,
+        "local inline python args should only contain prefix + wrapper + user script, got: {:?}",
+        local_inline.args
+    );
+    assert!(
+        !local_inline
+            .args
+            .iter()
+            .any(|arg| arg == "-s" || arg == "-I"),
+        "local python launch must not pass -s or -I, got: {:?}",
+        local_inline.args
+    );
+    assert_eq!(
+        local_inline.extra_env.get("PYTHONUTF8").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        local_inline
+            .extra_env
+            .get("PYTHONIOENCODING")
+            .map(String::as_str),
+        Some("utf-8")
+    );
+
+    // Non-local inline launches place `-I -X utf8` immediately before the wrapper path.
+    let isolated_inline_temp = TempScriptDir::create().expect("temp dir");
+    let isolated_inline = adapter
+        .prepare_invocation(
+            &inline_config,
+            &Map::new(),
+            workspace.path(),
+            isolated_inline_temp.path(),
+            None,
+            /*isolated*/ true,
+        )
+        .expect("prepare isolated inline python invocation");
+    assert_eq!(
+        &isolated_inline.args[prefix_len..prefix_len + 3],
+        &[
+            std::ffi::OsString::from("-I"),
+            std::ffi::OsString::from("-X"),
+            std::ffi::OsString::from("utf8"),
+        ],
+        "isolated inline python must place -I -X utf8 before the wrapper path, got: {:?}",
+        isolated_inline.args
+    );
+    assert_eq!(
+        isolated_inline.args[prefix_len + 3],
+        isolated_inline_temp
+            .path()
+            .join("ora_runner.py")
+            .into_os_string()
+    );
+    assert_eq!(
+        isolated_inline.args[prefix_len + 4],
+        isolated_inline_temp
+            .path()
+            .join("user_script.py")
+            .into_os_string()
+    );
+
+    // Non-local workspaceFile launches place `-I -X utf8` immediately before the script path.
+    let isolated_file_temp = TempScriptDir::create().expect("temp dir");
+    let isolated_file = adapter
+        .prepare_invocation(
+            &file_config,
+            &Map::new(),
+            workspace.path(),
+            isolated_file_temp.path(),
+            Some(&script_file),
+            /*isolated*/ true,
+        )
+        .expect("prepare isolated file python invocation");
+    assert_eq!(
+        &isolated_file.args[prefix_len..prefix_len + 3],
+        &[
+            std::ffi::OsString::from("-I"),
+            std::ffi::OsString::from("-X"),
+            std::ffi::OsString::from("utf8"),
+        ],
+        "isolated file python must place -I -X utf8 before the script path, got: {:?}",
+        isolated_file.args
+    );
+    assert_eq!(
+        isolated_file.args[prefix_len + 3],
+        script_file.into_os_string()
+    );
+    assert_eq!(
+        &isolated_file.args[prefix_len + 4..],
+        &[
+            std::ffi::OsString::from("--flag"),
+            std::ffi::OsString::from("value"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn local_python_imports_user_site_while_isolated_inline_and_file_scripts_block_it() {
+    let Ok(resolved) = probe_interpreter(ScriptRuntime::Python) else {
+        return;
+    };
+    let workspace = tempfile::tempdir().expect("workspace tempdir");
+    let user_base = tempfile::tempdir().expect("user base tempdir");
+
+    // Ask the resolved Python interpreter where its user site-packages directory lives for
+    // `PYTHONUSERBASE` so this test works identically on Windows, macOS, and Linux.
+    let probe_output = std::process::Command::new(&resolved.program)
+        .args(&resolved.prefix_args)
+        .args(["-c", "import site; print(site.getusersitepackages())"])
+        .env("PYTHONUSERBASE", user_base.path())
+        .output()
+        .expect("probe python user site-packages");
+    assert!(
+        probe_output.status.success(),
+        "failed to query python user site-packages: {}",
+        String::from_utf8_lossy(&probe_output.stderr)
+    );
+    let user_site = std::path::PathBuf::from(
+        String::from_utf8(probe_output.stdout)
+            .expect("utf8 path")
+            .trim(),
+    );
+    std::fs::create_dir_all(&user_site).expect("create user site-packages dir");
+    std::fs::write(
+        user_site.join("ora_user_site_probe.py"),
+        "VALUE = 'from-user-site'\n",
+    )
+    .expect("write user site module");
+
+    let mut env = BTreeMap::new();
+    env.insert(
+        "PYTHONUSERBASE".to_string(),
+        user_base.path().to_string_lossy().into_owned(),
+    );
+
+    // 1. Local inline Python script can import user site-packages.
+    let mut local_inline = base_config(
+        ScriptRuntime::Python,
+        ScriptSource::Inline {
+            code: "import ora_user_site_probe\ndef main(inputs):\n    return {'val': ora_user_site_probe.VALUE}\n"
+                .to_string(),
+        },
+    );
+    local_inline.env = env.clone();
+    local_inline.outputs = vec![ScriptOutputField {
+        name: "val".to_string(),
+        value_type: "string".to_string(),
+    }];
+    let local_res = execute_script_once(
+        &local_inline,
+        &Map::new(),
+        workspace.path(),
+        &LocalProcessBackend,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("local python script must import user site-packages");
+    assert_eq!(local_res.outputs.get("val"), Some(&json!("from-user-site")));
+
+    // 2. Non-local isolated inline Python script cannot import user site-packages and runs with -I -X utf8.
+    let isolated_inline_err = super::execute_script_once_isolated(
+        &local_inline,
+        &Map::new(),
+        workspace.path(),
+        &LocalProcessBackend,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("isolated inline python script must not import user site-packages");
+    assert_eq!(isolated_inline_err.kind, NodeFailureKind::ScriptNonZeroExit);
+    assert!(
+        isolated_inline_err.stderr.contains("ModuleNotFoundError"),
+        "expected ModuleNotFoundError in stderr, got: {}",
+        isolated_inline_err.stderr
+    );
+
+    let mut isolated_inline_flags = base_config(
+        ScriptRuntime::Python,
+        ScriptSource::Inline {
+            code: "import sys\ndef main(inputs):\n    return {'isolated': sys.flags.isolated, 'utf8': sys.flags.utf8_mode}\n"
+                .to_string(),
+        },
+    );
+    isolated_inline_flags.outputs = vec![
+        ScriptOutputField {
+            name: "isolated".to_string(),
+            value_type: "integer".to_string(),
+        },
+        ScriptOutputField {
+            name: "utf8".to_string(),
+            value_type: "integer".to_string(),
+        },
+    ];
+    let flags_res = super::execute_script_once_isolated(
+        &isolated_inline_flags,
+        &Map::new(),
+        workspace.path(),
+        &LocalProcessBackend,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("isolated inline python script must run cleanly with -I -X utf8");
+    assert_eq!(flags_res.outputs.get("isolated"), Some(&json!(1)));
+    assert_eq!(flags_res.outputs.get("utf8"), Some(&json!(1)));
+
+    // 3. Non-local isolated workspaceFile Python script cannot import user site-packages.
+    let file_script = workspace.path().join("probe_user_site.py");
+    std::fs::write(
+        &file_script,
+        "import json, os, ora_user_site_probe\nwith open(os.environ['ORA_OUTPUT_FILE'], 'w', encoding='utf-8') as f:\n    json.dump({'val': ora_user_site_probe.VALUE}, f)\n",
+    )
+    .expect("write probe file script");
+    let mut file_config = base_config(
+        ScriptRuntime::Python,
+        ScriptSource::WorkspaceFile {
+            path: "probe_user_site.py".to_string(),
+            args: Vec::new(),
+        },
+    );
+    file_config.env = env;
+    file_config.outputs = vec![ScriptOutputField {
+        name: "val".to_string(),
+        value_type: "string".to_string(),
+    }];
+
+    let isolated_file_err = super::execute_script_once_isolated(
+        &file_config,
+        &Map::new(),
+        workspace.path(),
+        &LocalProcessBackend,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("isolated workspaceFile python script must not import user site-packages");
+    assert_eq!(isolated_file_err.kind, NodeFailureKind::ScriptNonZeroExit);
+    assert!(
+        isolated_file_err.stderr.contains("ModuleNotFoundError"),
+        "expected ModuleNotFoundError in stderr, got: {}",
+        isolated_file_err.stderr
     );
 }

@@ -178,6 +178,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 let _driver = driver;
                 super::script::drive_script_node(
                     &agent_runtime,
+                    &pool,
                     &callback,
                     &node_run_id,
                     &node,

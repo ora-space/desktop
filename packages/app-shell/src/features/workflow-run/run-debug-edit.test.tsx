@@ -1,4 +1,8 @@
 import {
+  PREVIEW_WITH_SCRIPTS,
+  scriptConfirmationRequired,
+} from "./fixtures/script-confirmation";
+import {
   act,
   fireEvent,
   render,
@@ -59,6 +63,7 @@ const logical = {
 function setup(
   selection: GetWorkflowDebugContextRequest,
   runStatus: "running" | "pending" = "running",
+  firstCommitError: Error = new Error("reply lost"),
 ) {
   const user = userEvent.setup();
   const target: WorkflowDebugTarget = {
@@ -90,7 +95,7 @@ function setup(
     });
   const commit = vi
     .fn<OperationHandler<"commitWorkflowDebug">>()
-    .mockRejectedValueOnce(new Error("reply lost"))
+    .mockRejectedValueOnce(firstCommitError)
     .mockImplementation(async ({ requestId }) => ({
       operationId: "op",
       requestId,
@@ -101,11 +106,17 @@ function setup(
   const history = vi
     .fn<OperationHandler<"getWorkflowDebugHistory">>()
     .mockResolvedValue({ entries: [] });
+  const confirmScripts = vi.fn(async () => ({ confirmedCount: 2 }));
   const client = createTestClient({
     getWorkflowDebugContext: context,
     previewWorkflowDebug: preview,
     commitWorkflowDebug: commit,
     getWorkflowDebugHistory: history,
+    previewWorkflowRunScriptConfirmation: async ({ runId }) => ({
+      ...PREVIEW_WITH_SCRIPTS,
+      runId,
+    }),
+    confirmWorkflowRunScripts: confirmScripts,
   });
   const wrapper = createHookWrapper(
     client,
@@ -151,6 +162,7 @@ function setup(
     context,
     preview,
     commit,
+    confirmScripts,
     open,
     previewEdit,
     select: (next: GetWorkflowDebugContextRequest) =>
@@ -467,3 +479,27 @@ it.each([
     expect(preview).toHaveBeenCalledTimes(1);
   },
 );
+
+it("confirms external scripts before retrying the same debug commit", async () => {
+  const { previewEdit, user, commit, confirmScripts } = setup(
+    physical,
+    "running",
+    scriptConfirmationRequired(),
+  );
+  await user.click(await previewEdit());
+  await user.click(
+    await screen.findByRole("button", { name: "Confirm & Continue" }),
+  );
+  await waitFor(() => expect(commit).toHaveBeenCalledTimes(2));
+  expect(confirmScripts).toHaveBeenCalledExactlyOnceWith(
+    {
+      runId: "F",
+      confirmations: [
+        { nodeId: "s1", fingerprint: "fp-s1-abc" },
+        { nodeId: "s2", fingerprint: "fp-s2-def" },
+      ],
+    },
+    undefined,
+  );
+  expect(commit.mock.calls[0]?.[0]).toEqual(commit.mock.calls[1]?.[0]);
+});

@@ -27,6 +27,7 @@ import {
   type RunNodeConfig,
 } from "../workflow-editor/run-node-config-form";
 import { DebugImpact, DebugOperation } from "./run-debug-history";
+import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 
 function formData(context: GetWorkflowDebugContextResponse) {
   const { nodes, edges, globalVariables } = parseWorkflowGraph(context.graph);
@@ -104,6 +105,7 @@ export function RunDebugEdit({
   if (selectionChanged && selectionStage === "previewed")
     setSelectionStage("reselect");
   const [confirmationSent, setConfirmationSent] = useState(false);
+  const [scriptConfirmOpen, setScriptConfirmOpen] = useState(false);
   const reselect = selectionStage === "reselect" && !confirmationSent;
   const draftMoved = selectionChanged && selectionStage === "draft";
   const context = useQuery({
@@ -160,6 +162,12 @@ export function RunDebugEdit({
       );
     } catch (cause) {
       if (
+        cause instanceof RemoteContractError &&
+        cause.code === "workflow_script_origin_blocked"
+      ) {
+        setConfirmationSent(false);
+        setScriptConfirmOpen(true);
+      } else if (
         cause instanceof RemoteContractError &&
         cause.code.startsWith("workflow_debug_")
       ) {
@@ -238,6 +246,12 @@ export function RunDebugEdit({
           {t("workflowRun.debug.close")}
         </Button>
       )}
+      <ScriptConfirmationDialog
+        open={scriptConfirmOpen}
+        runId={target.runId}
+        onOpenChange={setScriptConfirmOpen}
+        onConfirmed={confirm}
+      />
     </div>
   );
 }

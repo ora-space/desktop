@@ -1,0 +1,259 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createChatStore } from "@ora/chat";
+import {
+  type ConfirmWorkflowRunScriptsRequest,
+  type PreviewWorkflowRunResumeResponse,
+  type PreviewWorkflowRunScriptConfirmationResponse,
+} from "@ora/contracts";
+import { createMemoryWorkflowRuntime } from "@ora/workflow-runtime/memory";
+import {
+  createHookWrapper,
+  createTestQueryClient,
+} from "../../test/hook-harness";
+import {
+  createTestClient,
+  type TestHandlers,
+} from "../../test/contracts-transport";
+import { appI18n } from "../../i18n/i18n-instance";
+import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
+import { ResumeRunDialog } from "./resume-run-dialog";
+
+import {
+  PREVIEW_WITH_SCRIPTS,
+  scriptConfirmationRequired,
+} from "./fixtures/script-confirmation";
+
+describe("ScriptConfirmationDialog", () => {
+  beforeEach(async () => {
+    await appI18n.changeLanguage("en-US");
+  });
+
+  it("displays script content and execution config, submits exact fingerprints, and continues", async () => {
+    const user = userEvent.setup();
+    const previewScriptConfirmation = vi.fn(async () => PREVIEW_WITH_SCRIPTS);
+    const confirmScripts = vi.fn<
+      (
+        request: ConfirmWorkflowRunScriptsRequest,
+      ) => Promise<{ confirmedCount: number }>
+    >(async () => ({
+      confirmedCount: 2,
+    }));
+    const onConfirmed = vi.fn(async () => {});
+    const onOpenChange = vi.fn();
+
+    const handlers: TestHandlers = {
+      previewWorkflowRunScriptConfirmation: previewScriptConfirmation,
+      confirmWorkflowRunScripts: confirmScripts,
+    };
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+
+    render(
+      <Wrapper>
+        <ScriptConfirmationDialog
+          open
+          runId="run-1"
+          onOpenChange={onOpenChange}
+          onConfirmed={onConfirmed}
+        />
+      </Wrapper>,
+    );
+
+    expect(await screen.findByText("Transform Data")).toBeInTheDocument();
+    expect(
+      screen.getByText("function main() { return { ok: true }; }"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("scripts/build.sh")).toBeInTheDocument();
+    expect(screen.getByText(/echo hello/)).toBeInTheDocument();
+    expect(screen.getByText('"--fast"')).toBeInTheDocument();
+    expect(screen.getByText('"two words"')).toBeInTheDocument();
+    expect(screen.getByText('"--fast"').closest("ol")).toHaveClass(
+      "whitespace-pre-wrap",
+      "break-all",
+    );
+    expect(screen.getByText('NODE_ENV="test"')).toBeInTheDocument();
+    expect(screen.getByText('NODE_ENV="test"').closest("ul")).toHaveClass(
+      "whitespace-pre-wrap",
+      "break-all",
+    );
+    expect(screen.getByText('payload: ["start","input"]')).toBeInTheDocument();
+    expect(
+      screen.getByText('payload: ["start","input"]').closest("ul"),
+    ).toHaveClass("whitespace-pre-wrap", "break-all");
+    expect(
+      screen.getByText("Up to 2 retries, with an initial delay of 5 seconds"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/"carrier": "local"/)).toBeInTheDocument();
+
+    const confirmButton = screen.getByRole("button", {
+      name: "Confirm & Continue",
+    });
+    expect(confirmButton).toBeEnabled();
+    await user.click(confirmButton);
+
+    await waitFor(() => {
+      expect(confirmScripts).toHaveBeenCalledTimes(1);
+      expect(confirmScripts.mock.calls[0]?.[0]).toEqual({
+        runId: "run-1",
+        confirmations: [
+          { nodeId: "s1", fingerprint: "fp-s1-abc" },
+          { nodeId: "s2", fingerprint: "fp-s2-def" },
+        ],
+      });
+    });
+    await waitFor(() => {
+      expect(onConfirmed).toHaveBeenCalledTimes(1);
+    });
+    runtime.dispose();
+  });
+
+  it("disables confirm when a workspaceFile script is missing", async () => {
+    const missingPreview: PreviewWorkflowRunScriptConfirmationResponse = {
+      ...PREVIEW_WITH_SCRIPTS,
+      scripts: [
+        {
+          ...PREVIEW_WITH_SCRIPTS.scripts[1]!,
+          fileContent: null,
+          fileStatus: "missing",
+          fingerprint: null,
+        },
+      ],
+    };
+    const handlers: TestHandlers = {
+      previewWorkflowRunScriptConfirmation: vi.fn(async () => missingPreview),
+      confirmWorkflowRunScripts: vi.fn(async () => ({ confirmedCount: 0 })),
+    };
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+
+    render(
+      <Wrapper>
+        <ScriptConfirmationDialog
+          open
+          runId="run-1"
+          onOpenChange={vi.fn()}
+          onConfirmed={vi.fn()}
+        />
+      </Wrapper>,
+    );
+
+    expect(
+      await screen.findByText(/Target script file was not found/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Confirm & Continue" }),
+    ).toBeDisabled();
+    runtime.dispose();
+  });
+
+  it("opens from ResumeRunDialog on workflow_script_origin_blocked and retries resume after confirming", async () => {
+    const user = userEvent.setup();
+    const resumePreview: PreviewWorkflowRunResumeResponse = {
+      resumable: true,
+      failedNodes: [],
+      nodeFilesAvailable: false,
+      nodeFilesUnavailableReason: "no_file_changes",
+      checkpointAvailable: false,
+      checkpointUnavailableReason: "no_checkpoint",
+      currentSnapshotId: "snap-1",
+      currentSnapshotVersion: "v1",
+      publishedSnapshotId: null,
+      publishedSnapshotVersion: null,
+      publishedSnapshotSwitchable: false,
+      publishedSnapshotIncompatibleReason: null,
+    };
+    let attempts = 0;
+    const resumeFromFailure = vi.fn(async (request: { runId: string }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw scriptConfirmationRequired();
+      }
+      return {
+        run: {
+          id: request.runId,
+          workspaceId: "ws-1",
+          workflowId: "wf-1",
+          snapshotId: "snap-1",
+          name: "run",
+          status: "running" as const,
+          state: null,
+          input: null,
+          output: null,
+          error: null,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: 1n,
+          updatedAt: 1n,
+        },
+        preRollbackCheckpoint: null,
+      };
+    });
+    const confirmScripts = vi.fn<
+      (
+        request: ConfirmWorkflowRunScriptsRequest,
+      ) => Promise<{ confirmedCount: number }>
+    >(async () => ({
+      confirmedCount: 2,
+    }));
+    const onResumed = vi.fn();
+    const handlers: TestHandlers = {
+      previewWorkflowRunResume: vi.fn(async () => resumePreview),
+      resumeWorkflowRunFromFailure: resumeFromFailure,
+      previewWorkflowRunScriptConfirmation: vi.fn(
+        async () => PREVIEW_WITH_SCRIPTS,
+      ),
+      confirmWorkflowRunScripts: confirmScripts,
+    };
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+
+    render(
+      <Wrapper>
+        <ResumeRunDialog
+          open
+          runId="run-1"
+          onOpenChange={vi.fn()}
+          onResumed={onResumed}
+        />
+      </Wrapper>,
+    );
+
+    const resumeButton = await screen.findByRole("button", {
+      name: /resume/i,
+    });
+    await waitFor(() => expect(resumeButton).toBeEnabled());
+    await user.click(resumeButton);
+
+    const confirmScriptsButton = await screen.findByRole("button", {
+      name: "Confirm & Continue",
+    });
+    await user.click(confirmScriptsButton);
+
+    await waitFor(() => {
+      expect(confirmScripts).toHaveBeenCalledTimes(1);
+      expect(resumeFromFailure).toHaveBeenCalledTimes(2);
+      expect(onResumed).toHaveBeenCalledTimes(1);
+    });
+    runtime.dispose();
+  });
+});

@@ -1,5 +1,6 @@
 mod adapter;
 mod backend;
+mod confirmation;
 #[cfg(test)]
 mod tests;
 
@@ -10,6 +11,13 @@ pub use backend::{
     LocalProcessBackend, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
     resolve_working_dir,
 };
+pub(crate) use confirmation::{
+    ConfirmedScriptExecutionGate, confirm_script_execution, ensure_run_scripts_confirmed,
+    ensure_scripts_confirmed, preview_script_confirmation,
+};
+
+#[cfg(test)]
+pub(super) use confirmation::{compute_node_fingerprint, prepare_confirmed_script};
 
 use crate::agent_runtime::AgentRuntimeManager;
 use ora_application::{
@@ -228,12 +236,56 @@ pub fn resolve_script_inputs(
 
 /// Executes one script attempt using `backend`, validating declared business outputs against the
 /// node's JSON Schema and cleaning up all temporary files on exit.
+#[cfg(test)]
 pub async fn execute_script_once(
     config: &ScriptConfig,
     inputs: &Map<String, Value>,
     workspace_root: &Path,
     backend: &dyn ScriptExecutionBackend,
     cancel: CancellationToken,
+) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
+    execute_prepared_script(
+        config,
+        inputs,
+        workspace_root,
+        backend,
+        cancel,
+        /*snapshot*/ None,
+        /*isolated*/ false,
+    )
+    .await
+}
+
+/// Executes one script attempt in non-local isolated mode for unit tests.
+#[cfg(test)]
+pub(super) async fn execute_script_once_isolated(
+    config: &ScriptConfig,
+    inputs: &Map<String, Value>,
+    workspace_root: &Path,
+    backend: &dyn ScriptExecutionBackend,
+    cancel: CancellationToken,
+) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
+    execute_prepared_script(
+        config,
+        inputs,
+        workspace_root,
+        backend,
+        cancel,
+        /*snapshot*/ None,
+        /*isolated*/ true,
+    )
+    .await
+}
+
+/// Executes the verified workspace snapshot when one is required by the workflow's origin.
+async fn execute_prepared_script(
+    config: &ScriptConfig,
+    inputs: &Map<String, Value>,
+    workspace_root: &Path,
+    backend: &dyn ScriptExecutionBackend,
+    cancel: CancellationToken,
+    snapshot: Option<confirmation::WorkspaceScriptSnapshot>,
+    isolated: bool,
 ) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
     let cwd =
         resolve_working_dir(workspace_root, config.working_dir.as_deref()).map_err(|err| {
@@ -260,11 +312,39 @@ pub async fn execute_script_once(
         stop_unconfirmed: false,
     })?;
 
+    let prepared_path = snapshot
+        .as_ref()
+        .map(|snapshot| {
+            // Keep the basename and extension used by the runtime. Separate the script from I/O files.
+            let directory = temp_dir.path().join("source");
+            std::fs::create_dir(&directory)?;
+            let name = snapshot.original_path.file_name().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "missing script filename")
+            })?;
+            let path = directory.join(name);
+            adapter::write_private_file(&path, snapshot.content.as_bytes())?;
+            Ok::<_, std::io::Error>(path)
+        })
+        .transpose()
+        .map_err(|error| map_adapter_error(AdapterError::TempIo(error)))?;
     let adapter = adapter::adapter_for(config.runtime);
-    let invocation = adapter
-        .prepare_invocation(config, inputs, workspace_root, temp_dir.path())
+    let mut invocation = adapter
+        .prepare_invocation(
+            config,
+            inputs,
+            workspace_root,
+            temp_dir.path(),
+            prepared_path.as_deref(),
+            isolated,
+        )
         .map_err(map_adapter_error)?;
 
+    if let Some(snapshot) = snapshot {
+        invocation.extra_env.insert(
+            "ORA_SCRIPT_PATH".to_string(),
+            snapshot.original_path.to_string_lossy().into_owned(),
+        );
+    }
     let output_file = invocation.output_file.clone();
     let request = ScriptBackendRequest {
         invocation,
@@ -486,6 +566,7 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drive_script_node(
     agent_runtime: &AgentRuntimeManager,
+    pool: &ora_db::RepositoryPool,
     callback: &Arc<dyn WorkflowRunCallback>,
     node_run_id: &WorkflowNodeRunId,
     node: &WorkflowGraphNode,
@@ -548,7 +629,40 @@ pub(super) async fn drive_script_node(
         super::worktree::capture_completion_baseline(&workspace_root, /*completion*/ None);
     let cancel = attempt_guard.cancel_token();
 
-    match execute_script_once(config, &inputs, &workspace_root, backend, cancel.clone()).await {
+    let snapshot = match confirmation::prepare_confirmed_script(
+        pool,
+        context,
+        node,
+        config,
+        &workspace_root,
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(message) => {
+            attempt_guard.finish(Ok(()));
+            if !cancel.is_cancelled() {
+                report_script_failure(
+                    callback,
+                    &context.run.id,
+                    node_run_id,
+                    NodeFailure::new(NodeFailureKind::ScriptOriginBlocked, message),
+                )
+                .await;
+            }
+            return;
+        }
+    };
+    let isolated = !context.workflow_origin.is_local();
+    match execute_prepared_script(
+        config,
+        &inputs,
+        &workspace_root,
+        backend,
+        cancel.clone(),
+        snapshot,
+        isolated,
+    )
+    .await
+    {
         Ok(success) => {
             attempt_guard.finish(Ok(()));
             if cancel.is_cancelled() {

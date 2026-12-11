@@ -122,6 +122,20 @@ backend_command!(
     "Previews rollback options before resuming a failed workflow run through the shared Backend."
 );
 backend_command!(
+    preview_workflow_run_script_confirmation,
+    PreviewWorkflowRunScriptConfirmationRequest,
+    PreviewWorkflowRunScriptConfirmationResponse,
+    workflow_runs.preview_script_confirmation,
+    "Previews script nodes requiring user confirmation before executing a non-local workflow run."
+);
+backend_command!(
+    confirm_workflow_run_scripts,
+    ConfirmWorkflowRunScriptsRequest,
+    ConfirmWorkflowRunScriptsResponse,
+    workflow_runs.confirm_scripts,
+    "Persists explicit user confirmations bound to the reviewed script fingerprints of a workflow run."
+);
+backend_command!(
     update_workflow_run_input,
     UpdateWorkflowRunInputRequest,
     UpdateWorkflowRunInputResponse,

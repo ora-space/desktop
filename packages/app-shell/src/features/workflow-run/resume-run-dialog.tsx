@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type {
-  PreviewWorkflowRunResumeResponse,
-  ResumeRollbackMode,
+import {
+  RemoteContractError,
+  type PreviewWorkflowRunResumeResponse,
+  type ResumeRollbackMode,
 } from "@ora/contracts";
 import {
   AlertDialog,
@@ -25,6 +26,7 @@ import {
   useResumeWorkflowRun,
 } from "../../state/data/workflow-runs";
 import { rollbackUnavailableReasonText } from "./resume-rollback";
+import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 
 interface ResumeRunDialogProps {
   open: boolean;
@@ -57,6 +59,7 @@ export function ResumeRunDialog({
   const [rollback, setRollback] = useState<ResumeRollbackMode>("keep");
   const [usePublished, setUsePublished] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scriptConfirmOpen, setScriptConfirmOpen] = useState(false);
   const [seedKey, setSeedKey] = useState<string | null>(null);
   const previewMutate = preview.mutate;
   const previewReset = preview.reset;
@@ -66,6 +69,7 @@ export function ResumeRunDialog({
     setRollback("keep");
     setUsePublished(false);
     setError(null);
+    setScriptConfirmOpen(false);
   }
   if (!open && seedKey !== null) {
     setSeedKey(null);
@@ -103,8 +107,31 @@ export function ResumeRunDialog({
       onResumed();
       onOpenChange(false);
     } catch (cause) {
+      if (
+        cause instanceof RemoteContractError &&
+        cause.code === "workflow_script_origin_blocked"
+      ) {
+        setScriptConfirmOpen(true);
+        return;
+      }
       setError(localizeContractError(cause, t));
     }
+  }
+
+  if (scriptConfirmOpen) {
+    return (
+      <ScriptConfirmationDialog
+        open
+        runId={runId}
+        snapshotId={
+          usePublished && previewData?.publishedSnapshotId != null
+            ? previewData.publishedSnapshotId
+            : undefined
+        }
+        onOpenChange={setScriptConfirmOpen}
+        onConfirmed={confirm}
+      />
+    );
   }
 
   return (

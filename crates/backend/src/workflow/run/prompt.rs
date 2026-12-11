@@ -620,7 +620,7 @@ fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'sta
         (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptInvalidConfig) => "脚本节点配置无效",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptStopUnconfirmed) => "脚本进程树停止未确认",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::ScriptOriginBlocked) => {
-            "已阻止运行非本地来源的脚本工作流"
+            "脚本节点尚未确认，已阻止运行"
         }
         (WorkflowRunLocale::EnUs, NodeFailureKind::MissingAgentRef) => "Node names no agent",
         (WorkflowRunLocale::EnUs, NodeFailureKind::WorkflowModelNotFound) => "Model not available",
@@ -679,7 +679,7 @@ fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'sta
             "Script process tree termination could not be confirmed"
         }
         (WorkflowRunLocale::EnUs, NodeFailureKind::ScriptOriginBlocked) => {
-            "Script execution blocked for non-local workflow"
+            "Script node requires confirmation before running"
         }
     }
 }
