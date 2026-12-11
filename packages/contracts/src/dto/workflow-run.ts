@@ -16,7 +16,7 @@ export type CancelWorkflowRunResponse = { run: WorkflowRun };
 export type CancelWorkflowScriptDryRunRequest = { dryRunId: string };
 
 /**
- * Reports whether a matching active script dry-run was found and cancelled.
+ * Reports whether cancellation was requested for an active dry-run or recorded before registration.
  */
 export type CancelWorkflowScriptDryRunResponse = { cancelled: boolean };
 

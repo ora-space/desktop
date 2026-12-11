@@ -55,15 +55,16 @@ function buildMockInputsTemplate(config: WorkflowScriptConfig): string {
   return JSON.stringify(template, null, 2);
 }
 
-/** Creates a unique id for correlating one dry-run request with its cancel command. */
+/** Creates a unique id with a millisecond issue timestamp for dry-run correlation and pruning. */
 function createDryRunId(): string {
+  const issuedAt = Date.now();
   if (
     typeof crypto !== "undefined" &&
     typeof crypto.randomUUID === "function"
   ) {
-    return crypto.randomUUID();
+    return `dry-run-${issuedAt}-${crypto.randomUUID()}`;
   }
-  return `dry-run-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `dry-run-${issuedAt}-${Math.random().toString(16).slice(2)}`;
 }
 
 /** Returns whether raw text parses as a plain JSON object suitable for `mockInputs`. */

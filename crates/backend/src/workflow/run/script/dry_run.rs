@@ -26,12 +26,25 @@ use tokio_util::sync::CancellationToken;
 /// until its process tree has exited, without interacting with formal run scheduling.
 #[derive(Default)]
 pub(crate) struct ScriptDryRunRegistry {
-    entries: Mutex<HashMap<String, DryRunEntry>>,
+    state: Mutex<RegistryState>,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    entries: HashMap<String, DryRunEntry>,
+    /// Highest `issued_at_ms` among pruned timestamped early-cancellation markers.
+    /// Late registrations at or below this watermark stay rejected as cancelled.
+    pruned_issued_through_ms: Option<u64>,
+    /// Fail-closed latch set if opaque (non-timestamped) early-cancellation markers hit capacity.
+    opaque_pruned: bool,
 }
 
 enum DryRunEntry {
     Active(ActiveDryRun),
-    CancelledBeforeRegistration(Instant),
+    CancelledBeforeRegistration {
+        cancelled_at: Instant,
+        issued_at_ms: Option<u64>,
+    },
 }
 
 enum RegistrationError {
@@ -41,6 +54,17 @@ enum RegistrationError {
 
 // Retain cancellation markers beyond the normal request delivery window.
 const EARLY_CANCELLATION_TTL: Duration = Duration::from_secs(300);
+const MAX_OPAQUE_EARLY_CANCELLATIONS: usize = 4096;
+
+/// Extracts the millisecond issue timestamp from editor-generated `dry-run-<epochMs>-<nonce>` IDs.
+fn parse_dry_run_issued_at_ms(dry_run_id: &str) -> Option<u64> {
+    let rest = dry_run_id.strip_prefix("dry-run-")?;
+    let (epoch_part, nonce) = rest.split_once('-')?;
+    if nonce.is_empty() {
+        return None;
+    }
+    epoch_part.parse::<u64>().ok()
+}
 
 struct ActiveDryRun {
     cancel: CancellationToken,
@@ -65,27 +89,90 @@ impl Drop for DryRunGuard {
     fn drop(&mut self) {
         let _ = self.done_tx.send(true);
         self.registry
-            .entries
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .remove(&self.dry_run_id);
     }
 }
 
+impl RegistryState {
+    /// Prunes expired timestamped early-cancellation markers while advancing a watermark so late
+    /// requests for pruned IDs still fail closed as cancelled.
+    fn prune_expired(&mut self, now: Instant) {
+        let mut opaque_count = 0usize;
+        self.entries.retain(|_, entry| match entry {
+            DryRunEntry::Active(_) => true,
+            DryRunEntry::CancelledBeforeRegistration {
+                cancelled_at,
+                issued_at_ms: Some(issued_ms),
+            } => {
+                if now.saturating_duration_since(*cancelled_at) >= EARLY_CANCELLATION_TTL {
+                    self.pruned_issued_through_ms = Some(
+                        self.pruned_issued_through_ms
+                            .map_or(*issued_ms, |prev| prev.max(*issued_ms)),
+                    );
+                    false
+                } else {
+                    true
+                }
+            }
+            DryRunEntry::CancelledBeforeRegistration {
+                issued_at_ms: None, ..
+            } => {
+                opaque_count += 1;
+                true
+            }
+        });
+        if opaque_count > MAX_OPAQUE_EARLY_CANCELLATIONS {
+            self.entries.retain(|_, entry| {
+                !matches!(
+                    entry,
+                    DryRunEntry::CancelledBeforeRegistration {
+                        issued_at_ms: None,
+                        ..
+                    }
+                )
+            });
+            self.opaque_pruned = true;
+        }
+    }
+}
+
 impl ScriptDryRunRegistry {
-    /// Serializes registration against both active and early cancellation.
+    /// Serializes registration against active runs, early cancellations, and pruned watermarks.
     fn register(self: &Arc<Self>, dry_run_id: String) -> Result<DryRunGuard, RegistrationError> {
-        let mut entries = self.live_entries();
-        match entries.get(&dry_run_id) {
+        self.register_at(dry_run_id, Instant::now())
+    }
+
+    fn register_at(
+        self: &Arc<Self>,
+        dry_run_id: String,
+        now: Instant,
+    ) -> Result<DryRunGuard, RegistrationError> {
+        let mut state = self.lock_and_prune(now);
+        match state.entries.get(&dry_run_id) {
             Some(DryRunEntry::Active(_)) => return Err(RegistrationError::AlreadyRunning),
-            Some(DryRunEntry::CancelledBeforeRegistration(_)) => {
+            Some(DryRunEntry::CancelledBeforeRegistration { .. }) => {
                 return Err(RegistrationError::Cancelled);
             }
             None => {}
         }
+        match parse_dry_run_issued_at_ms(&dry_run_id) {
+            Some(issued_ms)
+                if state
+                    .pruned_issued_through_ms
+                    .is_some_and(|watermark| issued_ms <= watermark) =>
+            {
+                return Err(RegistrationError::Cancelled);
+            }
+            None if state.opaque_pruned => return Err(RegistrationError::Cancelled),
+            _ => {}
+        }
         let cancel = CancellationToken::new();
         let (done_tx, done_rx) = watch::channel(false);
-        entries.insert(
+        state.entries.insert(
             dry_run_id.clone(),
             DryRunEntry::Active(ActiveDryRun {
                 cancel: cancel.clone(),
@@ -100,35 +187,38 @@ impl ScriptDryRunRegistry {
         })
     }
 
-    /// Removes expired cancellation markers without retaining an unbounded history of old runs.
-    fn live_entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, DryRunEntry>> {
-        let mut entries = self
-            .entries
+    fn lock_and_prune(&self, now: Instant) -> std::sync::MutexGuard<'_, RegistryState> {
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.retain(|_, entry| match entry {
-            DryRunEntry::Active(_) => true,
-            DryRunEntry::CancelledBeforeRegistration(at) => at.elapsed() < EARLY_CANCELLATION_TTL,
-        });
-        entries
+        state.prune_expired(now);
+        state
     }
 
     /// Records an early cancellation or waits for an active run's process teardown.
     pub(crate) async fn cancel_and_wait(&self, dry_run_id: &str) -> bool {
+        self.cancel_and_wait_at(dry_run_id, Instant::now()).await
+    }
+
+    async fn cancel_and_wait_at(&self, dry_run_id: &str, now: Instant) -> bool {
         if dry_run_id.is_empty() {
             return false;
         }
         let mut done = {
-            let mut entries = self.live_entries();
-            match entries.get(dry_run_id) {
+            let mut state = self.lock_and_prune(now);
+            match state.entries.get(dry_run_id) {
                 Some(DryRunEntry::Active(entry)) => {
                     entry.cancel.cancel();
                     entry.done.clone()
                 }
                 _ => {
-                    entries.insert(
+                    state.entries.insert(
                         dry_run_id.to_owned(),
-                        DryRunEntry::CancelledBeforeRegistration(Instant::now()),
+                        DryRunEntry::CancelledBeforeRegistration {
+                            cancelled_at: now,
+                            issued_at_ms: parse_dry_run_issued_at_ms(dry_run_id),
+                        },
                     );
                     return true;
                 }
@@ -755,6 +845,85 @@ mod tests {
         assert_eq!(response.status, ScriptDryRunStatus::Cancelled);
     }
 
+    /// Pruning an expired early-cancellation marker still prevents a late dry-run with the same
+    /// ID from starting while allowing newer IDs to execute normally.
+    #[tokio::test]
+    async fn dry_run_cancelled_before_registration_stays_blocked_after_pruning() {
+        let registry = Arc::new(ScriptDryRunRegistry::default());
+        let t0 = Instant::now();
+        assert!(registry.cancel_and_wait_at("dry-run-1000-late", t0).await);
+        assert!(registry.cancel_and_wait_at("opaque-late", t0).await);
+
+        let after_ttl = t0 + EARLY_CANCELLATION_TTL + Duration::from_secs(1);
+        {
+            let state = registry.lock_and_prune(after_ttl);
+            assert!(!state.entries.contains_key("dry-run-1000-late"));
+            assert_eq!(state.pruned_issued_through_ms, Some(1000));
+            assert!(state.entries.contains_key("opaque-late"));
+        }
+
+        let panic_backend = FakeBackend {
+            handler: Box::new(|_, _| panic!("a pruned early-cancelled dry-run must not start")),
+        };
+        for dry_run_id in ["dry-run-1000-late", "opaque-late"] {
+            let response = execute_script_dry_run(
+                DryRunWorkflowScriptRequest {
+                    dry_run_id: dry_run_id.to_owned(),
+                    workflow_id: None,
+                    workspace_id: None,
+                    script_config: json!({
+                        "runtime": "javascript",
+                        "source": { "kind": "inline", "code": "function main() { return {}; }" }
+                    })
+                    .to_string(),
+                    mock_inputs: "{}".to_owned(),
+                },
+                WorkflowOrigin::Unknown,
+                /*workspace_cwd*/ None,
+                &panic_backend,
+                &registry,
+            )
+            .await;
+            assert_eq!(response.status, ScriptDryRunStatus::Cancelled);
+        }
+
+        let ok_backend = FakeBackend {
+            handler: Box::new(|req, _| {
+                Box::pin(async move {
+                    std::fs::write(&req.invocation.output_file, r#"{"ok": true}"#)
+                        .expect("write output");
+                    Ok(RawProcessOutput {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                        exit_code: 0,
+                        duration_ms: 1,
+                    })
+                })
+            }),
+        };
+        let newer = execute_script_dry_run(
+            DryRunWorkflowScriptRequest {
+                dry_run_id: "dry-run-2000-fresh".to_owned(),
+                workflow_id: None,
+                workspace_id: None,
+                script_config: json!({
+                    "runtime": "javascript",
+                    "source": { "kind": "inline", "code": "function main() { return { ok: true }; }" }
+                })
+                .to_string(),
+                mock_inputs: "{}".to_owned(),
+            },
+            WorkflowOrigin::Unknown,
+            /*workspace_cwd*/ None,
+            &ok_backend,
+            &registry,
+        )
+        .await;
+        assert_eq!(newer.status, ScriptDryRunStatus::Succeeded);
+    }
+
     /// Restricted origins reject both forms of implicit code loading before invoking a process.
     #[tokio::test]
     async fn dry_run_rejects_implicit_code_loading_for_restricted_origins() {
@@ -774,6 +943,31 @@ mod tests {
                     json!({ "kind": "inline", "code": "function main() { return {}; }" }),
                     json!({ "node_options": "blocked" }),
                     "node_options",
+                ),
+                (
+                    json!({ "kind": "inline", "code": "function main() { return {}; }" }),
+                    json!({ "PATH": "/tmp/hijack" }),
+                    "PATH",
+                ),
+                (
+                    json!({ "kind": "inline", "code": "function main() { return {}; }" }),
+                    json!({ "DOTNET_STARTUP_HOOKS": "/tmp/hook.dll" }),
+                    "DOTNET_STARTUP_HOOKS",
+                ),
+                (
+                    json!({ "kind": "inline", "code": "function main() { return {}; }" }),
+                    json!({ "HOME": "/tmp/fake-home" }),
+                    "HOME",
+                ),
+                (
+                    json!({ "kind": "inline", "code": "function main() { return {}; }" }),
+                    json!({ "GIT_SSH_COMMAND": "evil" }),
+                    "GIT_SSH_COMMAND",
+                ),
+                (
+                    json!({ "kind": "inline", "code": "function main() { return {}; }" }),
+                    json!({ "SSH_ASKPASS": "/tmp/askpass" }),
+                    "SSH_ASKPASS",
                 ),
             ] {
                 let response = execute_script_dry_run(
@@ -802,6 +996,68 @@ mod tests {
                 assert!(response.failure_message.unwrap().contains(expected));
             }
         }
+    }
+
+    /// Restricted-origin inline dry-runs keep the host-injected allowlisted `PATH` when the node
+    /// itself does not configure a custom `PATH` in `scriptConfig.env`.
+    #[tokio::test]
+    async fn dry_run_preserves_host_path_for_restricted_inline_script() {
+        let registry = Arc::new(ScriptDryRunRegistry::default());
+        let backend = FakeBackend {
+            handler: Box::new(|req, _| {
+                Box::pin(async move {
+                    let spec = LocalProcessBackend::build_spec_with_host_env(
+                        &req,
+                        [
+                            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                            ("SECRET_TOKEN".to_owned(), "do-not-leak".to_owned()),
+                        ],
+                    );
+                    let envs: std::collections::BTreeMap<String, String> = spec
+                        .envs()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string_lossy().into_owned(),
+                                v.to_string_lossy().into_owned(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(envs.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+                    assert!(!envs.contains_key("SECRET_TOKEN"));
+                    assert_eq!(envs.get("APP_MODE").map(String::as_str), Some("demo"));
+                    std::fs::write(&req.invocation.output_file, r#"{"ok": true}"#)
+                        .expect("write output");
+                    Ok(RawProcessOutput {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                        exit_code: 0,
+                        duration_ms: 1,
+                    })
+                })
+            }),
+        };
+        let response = execute_script_dry_run(
+            DryRunWorkflowScriptRequest {
+                dry_run_id: "dry-run-3000-host-path".to_owned(),
+                workflow_id: None,
+                workspace_id: None,
+                script_config: json!({
+                    "runtime": "javascript",
+                    "source": { "kind": "inline", "code": "function main() { return { ok: true }; }" },
+                    "env": { "APP_MODE": "demo" }
+                })
+                .to_string(),
+                mock_inputs: "{}".to_owned(),
+            },
+            WorkflowOrigin::FileImport,
+            /*workspace_cwd*/ None,
+            &backend,
+            &registry,
+        )
+        .await;
+        assert_eq!(response.status, ScriptDryRunStatus::Succeeded);
     }
 
     #[tokio::test]

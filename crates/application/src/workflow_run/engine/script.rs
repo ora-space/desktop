@@ -202,8 +202,8 @@ pub fn validate_script_output_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Identifies environment variables that can load code before an imported script starts.
-/// Match case-insensitively because Windows environment variable names ignore case.
+/// Identifies environment variables that can load code or redirect tool hooks before an imported
+/// script starts. Match case-insensitively because Windows environment variable names ignore case.
 pub fn is_script_loader_env(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     matches!(
@@ -219,8 +219,19 @@ pub fn is_script_loader_env(name: &str) -> bool {
             | "PATH"
             | "PERL5OPT"
             | "PSMODULEPATH"
+            | "HOME"
+            | "USERPROFILE"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "DOTNET_STARTUP_HOOKS"
+            | "DOTNET_ADDITIONAL_DEPS"
     ) || name.starts_with("LD_")
         || name.starts_with("DYLD_")
+        || name.starts_with("XDG_")
+        || name.starts_with("GIT_")
+        || name.starts_with("CORECLR_")
+        || name.starts_with("COR_")
+        || name.ends_with("_ASKPASS")
 }
 
 /// Parses and validates an unsaved editor `scriptConfig` JSON payload for single-node dry-run.

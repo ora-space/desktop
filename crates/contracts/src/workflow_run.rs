@@ -713,7 +713,7 @@ pub struct CancelWorkflowScriptDryRunRequest {
     pub dry_run_id: String,
 }
 
-/// Reports whether a matching active script dry-run was found and cancelled.
+/// Reports whether cancellation was requested for an active dry-run or recorded before registration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workflow-run.ts")]
