@@ -173,7 +173,7 @@ fn cjk_tail_window_starting_mid_character_still_lists() {
     );
     assert_eq!(
         read.sessions[0].updated_at.as_deref(),
-        Some("2026-01-01T00:00:02.000Z")
+        Some("2026-01-01T00:00:02Z")
     );
     assert!(read.sessions[0].stats_truncated);
 }
@@ -211,7 +211,7 @@ fn corrupted_line_in_one_session_does_not_fail_the_list() {
     );
     assert_eq!(
         read.sessions[0].updated_at.as_deref(),
-        Some("2026-01-01T00:00:02.000Z")
+        Some("2026-01-01T00:00:02Z")
     );
     assert_eq!(read.sessions[0].message_count, 2);
     let transcript = store.read_transcript("corrupt", 0, 50).unwrap();
@@ -436,12 +436,12 @@ fn oversized_claude_list_stats_use_head_and_tail_windows() {
     assert_eq!(summary.first_prompt.as_deref(), Some("head question"));
     assert_eq!(
         summary.created_at.as_deref(),
-        Some("2026-01-01T00:00:00.000Z")
+        Some("2026-01-01T00:00:00Z")
     );
     // Last activity comes from the tail window, not the head.
     assert_eq!(
         summary.updated_at.as_deref(),
-        Some("2026-01-01T00:00:03.000Z")
+        Some("2026-01-01T00:00:03Z")
     );
     // Head pass reads the user line and stops before reading the 10 MiB line (which exceeds
     // the 4 MiB head budget); the tail pass reads the two trailing lines. Both huge lines sit
@@ -579,10 +579,138 @@ fn oversized_pi_list_stats_use_head_and_tail_windows() {
     assert_eq!(summary.cwd, "C:\\repo");
     assert_eq!(
         summary.updated_at.as_deref(),
-        Some("2026-01-01T00:00:03.000Z")
+        Some("2026-01-01T00:00:03Z")
     );
     // Branch leaves seen across the windows are a lower bound, never reported as exact.
-    assert!(summary.branch_count >= 1);
+    assert_eq!(summary.branch_count, 1);
+}
+
+/// A windowed Pi session with a single linear chain spanning head -> unread middle -> tail must
+/// report `branch_count == 1` (`<= actual_branch_count`), never counting head-window boundary
+/// nodes whose children sit in the unread middle as extra leaves.
+#[test]
+fn pi_windowed_branch_count_is_a_true_lower_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let linear_id = "01a2270e-d805-77e5-9ab7-daa76c9cab11";
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": linear_id,
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+    });
+    // Head entries: `u_head -> a_head` fit inside the 4 MiB head window; `a_head`'s child sits
+    // inside the unread middle so head scanning cannot see it.
+    let u_head = serde_json::json!({
+        "type": "message", "id": "u_head", "parentId": null,
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "linear start"}]}
+    });
+    let a_head = serde_json::json!({
+        "type": "message", "id": "a_head", "parentId": "u_head",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "head reply"}]}
+    });
+    let mid_1 = serde_json::json!({
+        "type": "message", "id": "mid_1", "parentId": "a_head",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "m".repeat(5 * 1024 * 1024)}]}
+    });
+    let mid_2 = serde_json::json!({
+        "type": "message", "id": "mid_2", "parentId": "mid_1",
+        "timestamp": "2026-01-01T00:00:04Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "n".repeat(5 * 1024 * 1024)}]}
+    });
+    let u_tail = serde_json::json!({
+        "type": "message", "id": "u_tail", "parentId": "mid_2",
+        "timestamp": "2026-01-01T00:00:05Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "linear end"}]}
+    });
+    let a_tail = serde_json::json!({
+        "type": "message", "id": "a_tail", "parentId": "u_tail",
+        "timestamp": "2026-01-01T00:00:06Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "tail reply"}]}
+    });
+    let mut body = String::new();
+    for line in [header, u_head, a_head, mid_1, mid_2, u_tail, a_tail] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{linear_id}.jsonl")),
+        body,
+    )
+    .unwrap();
+
+    // Second oversized file with two real leaves in the tail window: lower bound == 2.
+    let branched_id = "01a2270e-d805-77e5-9ab7-daa76c9cab22";
+    let mut branched = String::new();
+    for line in [
+        serde_json::json!({
+            "type": "session", "version": 3, "id": branched_id,
+            "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+        }),
+        serde_json::json!({
+            "type": "message", "id": "root", "parentId": null,
+            "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "q"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "pad", "parentId": "root",
+            "timestamp": "2026-01-01T00:00:02Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "x".repeat(9 * 1024 * 1024)}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "fork_base", "parentId": "pad",
+            "timestamp": "2026-01-01T00:00:03Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "fork"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "leaf_a", "parentId": "fork_base",
+            "timestamp": "2026-01-01T00:00:04Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "branch a"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "leaf_b", "parentId": "fork_base",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "branch b"}]}
+        }),
+    ] {
+        branched.push_str(&line.to_string());
+        branched.push('\n');
+    }
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{branched_id}.jsonl")),
+        branched,
+    )
+    .unwrap();
+
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    let linear = read
+        .sessions
+        .iter()
+        .find(|s| s.native_session_id == linear_id)
+        .expect("linear session");
+    assert!(linear.stats_truncated);
+    assert_eq!(linear.branch_count, 1);
+
+    let two_branch = read
+        .sessions
+        .iter()
+        .find(|s| s.native_session_id == branched_id)
+        .expect("branched session");
+    assert!(two_branch.stats_truncated);
+    assert_eq!(two_branch.branch_count, 2);
 }
 
 /// The total scan budget keeps the newest-mtime files and flags the dropped remainder.
