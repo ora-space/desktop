@@ -2524,6 +2524,7 @@ mod restored_sessions {
     mod command_limit_tests;
     mod follower_retry_tests;
     mod follower_setup_tests;
+    mod rebuilt_binding_tests;
     mod send_failure_tests;
     mod set_config_tests;
     mod setup_options_tests;

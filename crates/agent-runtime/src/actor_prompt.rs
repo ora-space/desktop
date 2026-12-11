@@ -11,7 +11,7 @@ use super::session_followers::{FollowerOutput, SessionFollowers};
 use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
-use crate::attach::LoadRestoration;
+use crate::attach::{LoadRestoration, RebuiltBindingCommit};
 use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
@@ -306,8 +306,12 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             // provider session is only worth pointing at once it has been told what
             // the conversation is.
             let debt = std::mem::replace(&mut self.handoff, HandoffDebt::Settled);
-            self.commit_rebuilt_binding();
-            if let HandoffDebt::Recorded = debt {
+            let record_delivery = match self.commit_rebuilt_binding() {
+                RebuiltBindingCommit::Committed => true,
+                RebuiltBindingCommit::NonePending => matches!(debt, HandoffDebt::Recorded),
+                RebuiltBindingCommit::PersistFailed => false,
+            };
+            if record_delivery {
                 // Recording can itself fail, which degrades the session and leaves no
                 // delivery line behind. The next actor then reads the binding as still
                 // owing a handoff and sends it again, the harmless direction to be wrong in.

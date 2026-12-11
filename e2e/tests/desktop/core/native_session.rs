@@ -391,3 +391,506 @@ fn backend_marks_ora_owned_sessions_and_refuses_their_resume() -> TestResult {
         Ok(())
     })
 }
+
+/// Writes one Claude Code JSONL transcript under `config_dir` for the given session id.
+fn write_claude_session_transcript(
+    config_dir: &Path,
+    session_id: &str,
+    timestamp: &str,
+) -> io::Result<()> {
+    let projects = config_dir.join("projects");
+    let cwd = config_dir.join("project-with spaces");
+    let encoded: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|character| match character {
+            '\\' | '/' | ':' | ' ' => '-',
+            other => other,
+        })
+        .collect();
+    let directory = projects.join(encoded);
+    fs::create_dir_all(&directory)?;
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let lines = [
+        serde_json::json!({
+            "type": "user", "cwd": cwd_text, "sessionId": session_id,
+            "timestamp": timestamp, "isSidechain": false,
+            "message": {"role": "user", "content": "Inspect rebuilt session"}
+        }),
+        serde_json::json!({
+            "type": "assistant", "cwd": cwd_text, "sessionId": session_id,
+            "timestamp": timestamp, "isSidechain": false,
+            "message": {
+                "role": "assistant", "id": format!("msg_{session_id}"),
+                "model": "claude-sonnet-4-5",
+                "content": [{"type": "text", "text": "Done"}],
+                "usage": {"input_tokens": 10, "output_tokens": 20}
+            }
+        }),
+    ];
+    let mut transcript = String::new();
+    for line in lines {
+        transcript.push_str(&line.to_string());
+        transcript.push('\n');
+    }
+    fs::write(directory.join(format!("{session_id}.jsonl")), transcript)
+}
+
+/// Asserts that `origin` matches in `NativeSessions::list` and that resume is refused when `ora`.
+async fn assert_native_ownership(
+    sessions: &NativeSessions,
+    harness: &str,
+    native_session_id: &str,
+    expected_origin: &str,
+) -> TestResult {
+    let list = sessions.list(ListNativeSessionsRequest {}).await?;
+    let row = list
+        .sessions
+        .iter()
+        .find(|item| item.harness == harness && item.native_session_id == native_session_id)
+        .ok_or_else(|| format!("missing native session {harness}/{native_session_id}"))?;
+    assert_eq!(row.origin, expected_origin);
+
+    let resume = sessions
+        .resume_command(GetNativeResumeCommandRequest {
+            harness: harness.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            shell: NativeResumeShell::PowerShell,
+        })
+        .await;
+    if expected_origin == "ora" {
+        let error = match resume {
+            Ok(_) => return Err("Ora-owned native session must refuse resume".into()),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.classification(),
+            ora_backend::ErrorClassification::InvalidRequest
+        );
+    } else {
+        assert!(resume.is_ok(), "external session must stay resumable");
+    }
+    Ok(())
+}
+
+/// Same-agent rebuild history (`AgentSwitched` with `from == to` + `HandoffDelivered`) keeps
+/// every rotated id visible in session diagnostics and marked `ora` in the native session browser
+/// across single rebuild, consecutive rebuilds, and rebuild followed by a cross-agent switch.
+#[test]
+fn backend_preserves_diagnostics_and_ownership_across_same_agent_rebuilds_and_switch() -> TestResult
+{
+    use ora_application::SessionRepository;
+    use ora_db::{
+        DatabaseBootstrapper, DatabaseLocation, SqliteSessionRepository, default_migration_catalog,
+    };
+    use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
+    use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+    run_case(async {
+        const REBUILT_1: &str = "4a8b2d10-1111-4b1a-9c33-2a1b0c9d8e71";
+        const REBUILT_2: &str = "4a8b2d10-2222-4b1a-9c33-2a1b0c9d8e72";
+        const EXTERNAL_ID: &str = "4a8b2d10-9999-4b1a-9c33-2a1b0c9d8e79";
+
+        let setup = DesktopTestSetup::new()?;
+        let claude_root = setup.root().join("claude");
+        write_claude_session_transcript(&claude_root, CLAUDE_SESSION_ID, "2026-11-20T08:00:00Z")?;
+        write_claude_session_transcript(&claude_root, REBUILT_1, "2026-11-20T09:00:00Z")?;
+        write_claude_session_transcript(&claude_root, REBUILT_2, "2026-11-20T10:00:00Z")?;
+        write_claude_session_transcript(&claude_root, EXTERNAL_ID, "2026-11-20T11:00:00Z")?;
+        write_opencode_store(&setup.root().join("data"))?;
+        let (backend, native_sessions) = open_native_backend(&setup)?;
+
+        backend.projects().create(CreateProjectRequest {
+            name: "Rebuilt binding ownership".to_string(),
+            main_workspace_path: setup.root().to_string_lossy().into_owned(),
+        })?;
+        let workspace_id = backend
+            .workspaces()
+            .list(ListWorkspacesRequest {})?
+            .workspaces
+            .remove(0)
+            .id;
+        let database = setup.backend_paths().app_data_directory.join("ora.sqlite3");
+        let pool = DatabaseBootstrapper::system().bootstrap_repository_pool(
+            &DatabaseLocation::path(&database),
+            &default_migration_catalog()?,
+        )?;
+        let repository = SqliteSessionRepository::new(pool);
+        let claude_ref = AgentRef::parse("official/ora-space.claude")?;
+        let opencode_ref = AgentRef::parse("official/ora-space.opencode")?;
+        let session_id = SessionId::new("session-rebuilt-chain");
+        repository.create_session(Session::new(
+            session_id.clone(),
+            WorkspaceId::new(workspace_id.clone()),
+            claude_ref.clone(),
+            CLAUDE_SESSION_ID,
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 1, /*is_deleted*/ false),
+        ))?;
+
+        let sessions_root = setup.backend_paths().app_data_directory.join("sessions");
+        let history_path = ora_history::history_path(&sessions_root, session_id.as_ref())?;
+        fs::create_dir_all(history_path.parent().ok_or("history path has no parent")?)?;
+        let write_lines = |records: &[(u32, &str, HistoryRecord)]| -> TestResult {
+            let mut body = String::new();
+            for (seq, at, record) in records {
+                let line = HistoryLine::new(*at, *seq, record.clone());
+                body.push_str(&serde_json::to_string(&line)?);
+                body.push('\n');
+            }
+            fs::write(&history_path, body)?;
+            Ok(())
+        };
+
+        // 1. Single same-agent rebuild: CLAUDE_SESSION_ID -> REBUILT_1.
+        let mut records = vec![
+            (
+                0,
+                "2026-11-20T08:00:00+08:00",
+                HistoryRecord::Meta(SessionMeta {
+                    schema_version: SCHEMA_VERSION,
+                    session_id: session_id.to_string(),
+                    workspace_id: workspace_id.clone(),
+                    agent_ref: claude_ref.clone(),
+                    agent_session_id: CLAUDE_SESSION_ID.into(),
+                    cwd: setup.root().into(),
+                }),
+            ),
+            (
+                1,
+                "2026-11-20T09:00:00+08:00",
+                HistoryRecord::AgentSwitched(AgentSwitch {
+                    from: claude_ref.clone(),
+                    to: claude_ref.clone(),
+                    agent_session_id: REBUILT_1.into(),
+                }),
+            ),
+            (
+                2,
+                "2026-11-20T09:00:01+08:00",
+                HistoryRecord::HandoffDelivered {
+                    agent_session_id: REBUILT_1.into(),
+                },
+            ),
+        ];
+        write_lines(&records)?;
+        repository.update_session_binding(&session_id, claude_ref.clone(), REBUILT_1, 2)?;
+
+        let single = backend
+            .sessions()
+            .bindings(GetSessionBindingsRequest {
+                session_ids: vec![session_id.to_string()],
+            })
+            .await?;
+        assert_eq!(
+            single,
+            GetSessionBindingsResponse {
+                sessions: vec![SessionBindings::Available {
+                    session_id: session_id.to_string(),
+                    history: BindingHistoryState::Readable,
+                    segments: vec![
+                        SessionBindingSegment {
+                            key: "history:0".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: CLAUDE_SESSION_ID.into(),
+                            recorded_at: Some("2026-11-20T08:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:1".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: REBUILT_1.into(),
+                            recorded_at: Some("2026-11-20T09:00:00+08:00".into()),
+                            current: true,
+                        },
+                    ],
+                }],
+            }
+        );
+        assert_native_ownership(&native_sessions, "claude_code", CLAUDE_SESSION_ID, "ora").await?;
+        assert_native_ownership(&native_sessions, "claude_code", REBUILT_1, "ora").await?;
+        assert_native_ownership(&native_sessions, "claude_code", EXTERNAL_ID, "external").await?;
+
+        // 2. Second consecutive same-agent rebuild: REBUILT_1 -> REBUILT_2.
+        records.push((
+            3,
+            "2026-11-20T10:00:00+08:00",
+            HistoryRecord::AgentSwitched(AgentSwitch {
+                from: claude_ref.clone(),
+                to: claude_ref.clone(),
+                agent_session_id: REBUILT_2.into(),
+            }),
+        ));
+        records.push((
+            4,
+            "2026-11-20T10:00:01+08:00",
+            HistoryRecord::HandoffDelivered {
+                agent_session_id: REBUILT_2.into(),
+            },
+        ));
+        write_lines(&records)?;
+        repository.update_session_binding(&session_id, claude_ref.clone(), REBUILT_2, 3)?;
+
+        let consecutive = backend
+            .sessions()
+            .bindings(GetSessionBindingsRequest {
+                session_ids: vec![session_id.to_string()],
+            })
+            .await?;
+        assert_eq!(
+            consecutive,
+            GetSessionBindingsResponse {
+                sessions: vec![SessionBindings::Available {
+                    session_id: session_id.to_string(),
+                    history: BindingHistoryState::Readable,
+                    segments: vec![
+                        SessionBindingSegment {
+                            key: "history:0".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: CLAUDE_SESSION_ID.into(),
+                            recorded_at: Some("2026-11-20T08:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:1".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: REBUILT_1.into(),
+                            recorded_at: Some("2026-11-20T09:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:3".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: REBUILT_2.into(),
+                            recorded_at: Some("2026-11-20T10:00:00+08:00".into()),
+                            current: true,
+                        },
+                    ],
+                }],
+            }
+        );
+        for id in [CLAUDE_SESSION_ID, REBUILT_1, REBUILT_2] {
+            assert_native_ownership(&native_sessions, "claude_code", id, "ora").await?;
+        }
+
+        // 3. Cross-agent switch after rebuilds: claude/REBUILT_2 -> opencode/OPENCODE_SESSION_ID.
+        records.push((
+            5,
+            "2026-11-20T11:00:00+08:00",
+            HistoryRecord::AgentSwitched(AgentSwitch {
+                from: claude_ref.clone(),
+                to: opencode_ref.clone(),
+                agent_session_id: OPENCODE_SESSION_ID.into(),
+            }),
+        ));
+        records.push((
+            6,
+            "2026-11-20T11:00:01+08:00",
+            HistoryRecord::HandoffDelivered {
+                agent_session_id: OPENCODE_SESSION_ID.into(),
+            },
+        ));
+        write_lines(&records)?;
+        repository.update_session_binding(
+            &session_id,
+            opencode_ref.clone(),
+            OPENCODE_SESSION_ID,
+            4,
+        )?;
+
+        let switched = backend
+            .sessions()
+            .bindings(GetSessionBindingsRequest {
+                session_ids: vec![session_id.to_string()],
+            })
+            .await?;
+        assert_eq!(
+            switched,
+            GetSessionBindingsResponse {
+                sessions: vec![SessionBindings::Available {
+                    session_id: session_id.to_string(),
+                    history: BindingHistoryState::Readable,
+                    segments: vec![
+                        SessionBindingSegment {
+                            key: "history:0".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: CLAUDE_SESSION_ID.into(),
+                            recorded_at: Some("2026-11-20T08:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:1".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: REBUILT_1.into(),
+                            recorded_at: Some("2026-11-20T09:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:3".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: REBUILT_2.into(),
+                            recorded_at: Some("2026-11-20T10:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:5".into(),
+                            agent_ref: opencode_ref.to_string(),
+                            agent_session_id: OPENCODE_SESSION_ID.into(),
+                            recorded_at: Some("2026-11-20T11:00:00+08:00".into()),
+                            current: true,
+                        },
+                    ],
+                }],
+            }
+        );
+        for id in [CLAUDE_SESSION_ID, REBUILT_1, REBUILT_2] {
+            assert_native_ownership(&native_sessions, "claude_code", id, "ora").await?;
+        }
+        assert_native_ownership(&native_sessions, "opencode", OPENCODE_SESSION_ID, "ora").await?;
+        assert_native_ownership(&native_sessions, "claude_code", EXTERNAL_ID, "external").await?;
+        Ok(())
+    })
+}
+
+/// A v2 history whose intermediate pre-upgrade rebuild was never recorded remains `Readable`
+/// after a post-upgrade rebuild appends `AgentSwitched` (`from == to`), without fabricating or
+/// backfilling the previously lost id.
+#[test]
+fn backend_keeps_pre_upgrade_unrecorded_rebuilds_readable_without_backfilling_lost_ids()
+-> TestResult {
+    use ora_application::SessionRepository;
+    use ora_db::{
+        DatabaseBootstrapper, DatabaseLocation, SqliteSessionRepository, default_migration_catalog,
+    };
+    use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
+    use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+    run_case(async {
+        const LOST_PRE_UPGRADE_ID: &str = "5b7c3e20-1111-4b1a-9c33-2a1b0c9d8e71";
+        const POST_UPGRADE_ID: &str = "5b7c3e20-2222-4b1a-9c33-2a1b0c9d8e72";
+
+        assert_eq!(SCHEMA_VERSION, 2);
+
+        let setup = DesktopTestSetup::new()?;
+        let claude_root = setup.root().join("claude");
+        write_claude_session_transcript(&claude_root, CLAUDE_SESSION_ID, "2026-11-20T08:00:00Z")?;
+        write_claude_session_transcript(&claude_root, LOST_PRE_UPGRADE_ID, "2026-11-20T09:00:00Z")?;
+        write_claude_session_transcript(&claude_root, POST_UPGRADE_ID, "2026-11-20T10:00:00Z")?;
+        let (backend, native_sessions) = open_native_backend(&setup)?;
+
+        backend.projects().create(CreateProjectRequest {
+            name: "Pre-upgrade rebuild compatibility".to_string(),
+            main_workspace_path: setup.root().to_string_lossy().into_owned(),
+        })?;
+        let workspace_id = backend
+            .workspaces()
+            .list(ListWorkspacesRequest {})?
+            .workspaces
+            .remove(0)
+            .id;
+        let database = setup.backend_paths().app_data_directory.join("ora.sqlite3");
+        let pool = DatabaseBootstrapper::system().bootstrap_repository_pool(
+            &DatabaseLocation::path(&database),
+            &default_migration_catalog()?,
+        )?;
+        let repository = SqliteSessionRepository::new(pool);
+        let claude_ref = AgentRef::parse("official/ora-space.claude")?;
+        let session_id = SessionId::new("session-pre-upgrade-rebuild");
+        // Pre-upgrade row moved CLAUDE_SESSION_ID -> LOST_PRE_UPGRADE_ID without a JSONL record,
+        // and a post-upgrade rebuild then moved it to POST_UPGRADE_ID with AgentSwitched(A->A).
+        repository.create_session(Session::new(
+            session_id.clone(),
+            WorkspaceId::new(workspace_id.clone()),
+            claude_ref.clone(),
+            CLAUDE_SESSION_ID,
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 1, /*is_deleted*/ false),
+        ))?;
+        repository.update_session_binding(
+            &session_id,
+            claude_ref.clone(),
+            LOST_PRE_UPGRADE_ID,
+            2,
+        )?;
+        repository.update_session_binding(&session_id, claude_ref.clone(), POST_UPGRADE_ID, 3)?;
+
+        let sessions_root = setup.backend_paths().app_data_directory.join("sessions");
+        let history_path = ora_history::history_path(&sessions_root, session_id.as_ref())?;
+        fs::create_dir_all(history_path.parent().ok_or("history path has no parent")?)?;
+        let lines = [
+            HistoryLine::new(
+                "2026-11-20T08:00:00+08:00",
+                0,
+                HistoryRecord::Meta(SessionMeta {
+                    schema_version: SCHEMA_VERSION,
+                    session_id: session_id.to_string(),
+                    workspace_id,
+                    agent_ref: claude_ref.clone(),
+                    agent_session_id: CLAUDE_SESSION_ID.into(),
+                    cwd: setup.root().into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T10:00:00+08:00",
+                1,
+                HistoryRecord::AgentSwitched(AgentSwitch {
+                    from: claude_ref.clone(),
+                    to: claude_ref.clone(),
+                    agent_session_id: POST_UPGRADE_ID.into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T10:00:01+08:00",
+                2,
+                HistoryRecord::HandoffDelivered {
+                    agent_session_id: POST_UPGRADE_ID.into(),
+                },
+            ),
+        ];
+        let mut body = String::new();
+        for line in lines {
+            body.push_str(&serde_json::to_string(&line)?);
+            body.push('\n');
+        }
+        fs::write(&history_path, &body)?;
+
+        let bindings = backend
+            .sessions()
+            .bindings(GetSessionBindingsRequest {
+                session_ids: vec![session_id.to_string()],
+            })
+            .await?;
+        assert_eq!(
+            bindings,
+            GetSessionBindingsResponse {
+                sessions: vec![SessionBindings::Available {
+                    session_id: session_id.to_string(),
+                    history: BindingHistoryState::Readable,
+                    segments: vec![
+                        SessionBindingSegment {
+                            key: "history:0".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: CLAUDE_SESSION_ID.into(),
+                            recorded_at: Some("2026-11-20T08:00:00+08:00".into()),
+                            current: false,
+                        },
+                        SessionBindingSegment {
+                            key: "history:1".into(),
+                            agent_ref: claude_ref.to_string(),
+                            agent_session_id: POST_UPGRADE_ID.into(),
+                            recorded_at: Some("2026-11-20T10:00:00+08:00".into()),
+                            current: true,
+                        },
+                    ],
+                }],
+            }
+        );
+        // The lost pre-upgrade id is neither backfilled into the JSONL nor synthesized as a segment.
+        assert_eq!(fs::read_to_string(&history_path)?, body);
+        assert_native_ownership(&native_sessions, "claude_code", CLAUDE_SESSION_ID, "ora").await?;
+        assert_native_ownership(&native_sessions, "claude_code", POST_UPGRADE_ID, "ora").await?;
+        Ok(())
+    })
+}
