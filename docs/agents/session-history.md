@@ -27,8 +27,11 @@ separate live segment with unknown recording time. History timestamps are record
 not provider creation times or recent live activity. Missing, incomplete and unsupported histories
 remain visible alongside known current bindings. Reading never starts or loads a provider.
 
-Queries accept at most 32 distinct sessions, read files serially within a batch with an 8 MiB
-per-file limit, and recheck the session row after IO. A changed row permits one retry; persistent
+Queries accept at most 32 distinct sessions, stream files line-by-line serially within a batch
+(parsing only `Meta`, `AgentSwitched`, and `Gap` while skipping `Update` bodies; bounded by a
+1 MiB line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap
+that reports the session id and relative history file when exceeded), and recheck the session row
+after IO. A changed row permits one retry; persistent
 change returns a retry result. The frontend deduplicates reads without merging execution rows,
 cancels scoped requests on close/switch and keeps failed batches separate from successful ones.
 Provider ids are copied in full and remain outside public `Session` payloads, message bubbles and

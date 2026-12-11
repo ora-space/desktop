@@ -22,11 +22,11 @@ paired with dynamic descriptors so adding new agents requires no frontend enum c
 
 Each agent owns its store. Ora resolves the same locations the agent's CLI uses:
 
-| Agent       | Location                                                                                                 | Format                                                                                     |
-| ----------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Agent       | Location                                                                                                 | Format                                                                                                     |
+| ----------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Claude Code | `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`               | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<id>.jsonl` directory |
-| OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`     |
-| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root |
+| OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`                     |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root   |
 
 A store is discovered on every request rather than cached, so an agent installed while Desktop
 is running appears without a restart. The list response returns `harnesses[]` descriptors with
@@ -56,8 +56,11 @@ session id for the same harness. Directory shape is never used as evidence.
   terminal would double-write it against Ora.
 - Ownership is keyed by the **full source-derived agent reference** (`official/ora-space.claude`,
   `official/ora-space.opencode`); same-identifier plugins from other sources are different
-  plugins and never match. When the binding history cannot be fully read (missing, empty,
-  corrupted, or truncated at its 8 MiB cap), unmatched sessions are marked **ownership unverified**
+  plugins and never match. Binding history is streamed line-by-line (skipping conversation
+  `Update` bodies) with an in-process `(path, len, mtime)` read-only cache, bounded by a 1 MiB
+  line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap. When
+  any visible session's binding history cannot be fully read (missing, empty, corrupted, or
+  hitting one of those caps), unmatched sessions are marked **ownership unverified**
   (`origin: "unknown"`, never "external") and every resume command is refused. A binding under
   an unregistered agent blocks only the sessions whose id equals that binding's session id;
   other sessions stay resumable.
@@ -67,14 +70,14 @@ session id for the same harness. Directory shape is never used as evidence.
 Browsing local history is bounded; exceeding a limit degrades explicitly instead of reading
 without bound:
 
-| Resource                          | Limit                          | Degradation                                                            |
-| --------------------------------- | ------------------------------ | ---------------------------------------------------------------------- |
-| List rows per harness             | 2000, newest activity first    | Older rows dropped; descriptor `truncated: true`; sidebar notice       |
+| Resource                          | Limit                           | Degradation                                                                                                                |
+| --------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncated: true`; sidebar notice                                                           |
 | List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head, last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
-| Total list scan per harness query | 256 MiB, newest files first    | Remaining files dropped; descriptor `truncated: true`; sidebar notice  |
-| Bytes read per JSONL transcript   | 64 MiB tail window             | Window starts at the first complete line; response `truncated: true`; reader notice |
-| SQLite snapshot copy (main + WAL) | 256 MiB combined               | Nothing copied or opened; harness status `read_failed`                 |
-| Transcript entries per page       | 500 (default 200)              | Larger requests rejected                                               |
+| Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncated: true`; sidebar notice                                                      |
+| Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                        |
+| SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                     |
+| Transcript entries per page       | 500 (default 200)               | Larger requests rejected                                                                                                   |
 
 The full history always remains with the owning agent; use its own CLI to read beyond these
 limits.
