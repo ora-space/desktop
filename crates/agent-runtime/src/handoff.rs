@@ -7,13 +7,15 @@ use ora_logging::{ora_debug, ora_warn};
 /// Whether the current provider binding still has to be told the conversation, and whether
 /// settling that debt is something the durable record has to remember.
 ///
-/// The two owed states differ only in bookkeeping, never in what the agent receives. A switch
-/// between agents writes `AgentSwitched` before the transcript is delivered, so an interrupted
-/// delivery is still owed after a restart and its settlement writes a matching delivery line. A
-/// provider session Ora rebuilt under the *same* agent — because the old one could no longer be
-/// restored — writes nothing at all: the rebuilt binding is only persisted once the prompt
-/// carrying the transcript is accepted, so an interrupted delivery leaves the old binding in the
-/// row and the next prompt rebuilds and re-delivers on its own.
+/// The two owed states differ only in bookkeeping before delivery, never in what the agent
+/// receives. A switch between agents writes `AgentSwitched` before the transcript is delivered, so
+/// an interrupted delivery is still owed after a restart and its settlement writes a matching
+/// delivery line. A provider session Ora rebuilt under the *same* agent — because the old one could
+/// no longer be restored — stays in memory until the prompt carrying the transcript is accepted: an
+/// interrupted delivery before acceptance leaves the old binding in the row so the next prompt
+/// rebuilds and re-delivers on its own; once accepted and persisted to the row, the commit appends
+/// `AgentSwitched` (`from == to`) followed by a single `HandoffDelivered` so rotated provider ids
+/// remain traceable in history.
 pub(super) enum HandoffDebt {
     /// Nothing owed: the provider behind this binding already holds the conversation.
     Settled,

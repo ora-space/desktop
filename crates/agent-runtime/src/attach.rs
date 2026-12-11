@@ -40,6 +40,16 @@ pub(crate) enum LoadRestoration {
     Restored,
 }
 
+/// Outcome of attempting to persist a pending rebuilt provider binding after prompt acceptance.
+pub(super) enum RebuiltBindingCommit {
+    /// No rebuilt binding was waiting to commit for this turn.
+    NonePending,
+    /// The session row updated and `AgentSwitched` (`from == to`) was appended to history.
+    Committed,
+    /// Updating the session row failed; nothing was written to history and the binding stays in memory.
+    PersistFailed,
+}
+
 /// A provider session Ora created to replace one it could not restore, before the row knows.
 ///
 /// The binding is deliberately not persisted here. A crash between building this session and
@@ -420,17 +430,18 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
 
     /// Persists a rebuilt binding once the prompt that carried the transcript was accepted.
     ///
-    /// The binding is only released to the row on a successful write. A failed one leaves it in
-    /// memory, which keeps the identity every later frame uses pointing at the session actually
-    /// serving this turn, and leaves its cleanup with the guard for an actor that ends before any
-    /// row names it.
-    pub(super) fn commit_rebuilt_binding(&mut self) {
+    /// The binding is only released to the row on a successful write, after which `AgentSwitched`
+    /// (`from == to`) is appended to history so rotated provider ids stay traceable. A failed row
+    /// write leaves the binding in memory without writing history, keeping the identity every later
+    /// frame uses pointing at the session actually serving this turn, and leaving cleanup with the
+    /// guard for an actor that ends before any row names it.
+    pub(super) fn commit_rebuilt_binding(&mut self) -> RebuiltBindingCommit {
         let Some(agent_session_id) = self
             .rebuilt_binding
             .as_ref()
             .map(|rebuilt| rebuilt.agent_session_id.clone())
         else {
-            return;
+            return RebuiltBindingCommit::NonePending;
         };
         match self.repository.update_session_binding(
             &self.session.id,
@@ -443,12 +454,22 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                 if let Some(rebuilt) = self.rebuilt_binding.take() {
                     rebuilt.release.commit();
                 }
+                let outcome = self.recorder.record_agent_switch(
+                    self.session.agent_ref.clone(),
+                    self.session.agent_ref.clone(),
+                    agent_session_id,
+                );
+                self.settle_record(outcome);
+                RebuiltBindingCommit::Committed
             }
-            Err(error) => ora_warn!(
-                session_id = %self.session.id,
-                error = %error,
-                "failed to persist a rebuilt provider binding; keeping it in memory",
-            ),
+            Err(error) => {
+                ora_warn!(
+                    session_id = %self.session.id,
+                    error = %error,
+                    "failed to persist a rebuilt provider binding; keeping it in memory",
+                );
+                RebuiltBindingCommit::PersistFailed
+            }
         }
     }
 }
