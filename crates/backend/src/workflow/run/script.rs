@@ -251,6 +251,28 @@ pub async fn execute_script_once(
         backend,
         cancel,
         /*snapshot*/ None,
+        /*isolated*/ false,
+    )
+    .await
+}
+
+/// Executes one script attempt in non-local isolated mode for unit tests.
+#[cfg(test)]
+pub(super) async fn execute_script_once_isolated(
+    config: &ScriptConfig,
+    inputs: &Map<String, Value>,
+    workspace_root: &Path,
+    backend: &dyn ScriptExecutionBackend,
+    cancel: CancellationToken,
+) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
+    execute_prepared_script(
+        config,
+        inputs,
+        workspace_root,
+        backend,
+        cancel,
+        /*snapshot*/ None,
+        /*isolated*/ true,
     )
     .await
 }
@@ -263,6 +285,7 @@ async fn execute_prepared_script(
     backend: &dyn ScriptExecutionBackend,
     cancel: CancellationToken,
     snapshot: Option<confirmation::WorkspaceScriptSnapshot>,
+    isolated: bool,
 ) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
     let cwd =
         resolve_working_dir(workspace_root, config.working_dir.as_deref()).map_err(|err| {
@@ -312,6 +335,7 @@ async fn execute_prepared_script(
             workspace_root,
             temp_dir.path(),
             prepared_path.as_deref(),
+            isolated,
         )
         .map_err(map_adapter_error)?;
 
@@ -627,6 +651,7 @@ pub(super) async fn drive_script_node(
             return;
         }
     };
+    let isolated = !context.workflow_origin.is_local();
     match execute_prepared_script(
         config,
         &inputs,
@@ -634,6 +659,7 @@ pub(super) async fn drive_script_node(
         backend,
         cancel.clone(),
         snapshot,
+        isolated,
     )
     .await
     {

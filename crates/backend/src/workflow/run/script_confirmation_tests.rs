@@ -1523,3 +1523,306 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
         );
     });
 }
+
+/// Non-local workflows reject `PYTHON*` (including `PYTHONPYCACHEPREFIX`), `PS4`, `NODE_*`,
+/// `DOTNET_*`, `COMPLUS_*`, and OpenSSL loader overrides (`OPENSSL_CONF`, `OPENSSL_MODULES`,
+/// `OPENSSL_ENGINES`) at preview, confirmation, start, and dispatch.
+#[test]
+fn external_script_confirmation_refuses_python_shell_node_dotnet_and_openssl_overrides() {
+    run_test(async {
+        for (key, value) in [
+            ("PYTHONPYCACHEPREFIX", "pc"),
+            ("pythonpycacheprefix", "pc"),
+            ("PS4", "$(sh ./hook.sh)+ "),
+            ("NODE_EXTRA_CA_CERTS", "./ca.pem"),
+            ("DOTNET_ROOT", "./dotnet"),
+            ("COMPLUS_Version", "v4.0"),
+            ("OPENSSL_CONF", "./openssl.cnf"),
+            ("OPENSSL_MODULES", "./ossl-modules"),
+            ("OPENSSL_ENGINES", "./ossl-engines"),
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let mut env = serde_json::Map::new();
+            env.insert(key.to_string(), json!(value));
+            let graph = inline_script_graph(
+                "javascript",
+                "function main() { return { answer: 1 }; }",
+                None,
+                Value::Object(env),
+                15_000,
+                false,
+            );
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Marketplace);
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    snapshot_id: None,
+                })
+                .unwrap();
+            assert_eq!(
+                preview.scripts[0].restricted_environment_key.as_deref(),
+                Some(key),
+                "preview must report restricted env key {key}"
+            );
+            assert_eq!(preview.scripts[0].fingerprint, None);
+
+            assert_eq!(
+                runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                    run_id: run_id.clone(),
+                    snapshot_id: None,
+                    confirmations: vec![WorkflowScriptNodeConfirmation {
+                        node_id: "s1".to_string(),
+                        fingerprint: "bogus-fp".to_string(),
+                    }],
+                })
+                .unwrap_err()
+                .public_error()
+                .code(),
+                "workflow_script_origin_blocked",
+                "confirm must reject restricted env key {key}"
+            );
+
+            assert_eq!(
+                runs.start(StartWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap_err()
+                .public_error()
+                .code(),
+                "workflow_script_origin_blocked",
+                "start must block restricted env key {key}"
+            );
+
+            let ctx = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
+                .find_execution_context(&WorkflowRunId::new(&run_id))
+                .unwrap()
+                .unwrap();
+            let parsed = WorkflowGraph::parse(&ctx.graph_json).unwrap();
+            let node = parsed.node("s1").unwrap();
+            let gate = ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone());
+            assert!(
+                gate.check_dispatch(&ctx, node).is_err(),
+                "dispatch gate must reject restricted env key {key}"
+            );
+            assert!(
+                prepare_confirmed_script(
+                    runs.pool_for_test(),
+                    &ctx,
+                    node,
+                    node.script_config.as_ref().unwrap(),
+                    temp.path(),
+                )
+                .is_err(),
+                "prepare_confirmed_script must reject restricted env key {key}"
+            );
+        }
+    });
+}
+
+/// End-to-end check that local Python workflows keep user site-packages enabled while confirmed
+/// non-local Python workflows (both inline and workspaceFile) run in isolated UTF-8 mode (`-I -X utf8`).
+#[test]
+fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
+    let Ok(resolved) = super::script::probe_interpreter(ora_application::ScriptRuntime::Python)
+    else {
+        return;
+    };
+    run_test(async {
+        let user_base = tempfile::TempDir::new().unwrap();
+        let probe_output = std::process::Command::new(&resolved.program)
+            .args(&resolved.prefix_args)
+            .args(["-c", "import site; print(site.getusersitepackages())"])
+            .env("PYTHONUSERBASE", user_base.path())
+            .output()
+            .expect("probe python user site-packages");
+        assert!(probe_output.status.success());
+        let user_site = std::path::PathBuf::from(
+            String::from_utf8(probe_output.stdout)
+                .expect("utf8 path")
+                .trim(),
+        );
+        std::fs::create_dir_all(&user_site).unwrap();
+        std::fs::write(user_site.join("ora_e2e_user_pkg.py"), "ANSWER = 77\n").unwrap();
+
+        // 1. Local workflow imports user-site package via PYTHONUSERBASE.
+        {
+            let temp = tempfile::TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let graph = inline_script_graph(
+                "python",
+                "import ora_e2e_user_pkg\ndef main(inputs):\n    return {'answer': ora_e2e_user_pkg.ANSWER}\n",
+                None,
+                json!({ "PYTHONUSERBASE": user_base.path().to_string_lossy() }),
+                15_000,
+                false,
+            );
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .expect("start local python workflow");
+            assert_eq!(
+                wait_for_run_terminal(&backend, &run_id).await,
+                WorkflowRunStatus::Succeeded
+            );
+        }
+
+        // 2. Confirmed non-local inline Python workflow runs with `-I -X utf8`.
+        {
+            let temp = tempfile::TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let graph = inline_script_graph(
+                "python",
+                "import sys\ndef main(inputs):\n    assert sys.flags.isolated == 1 and sys.flags.no_user_site == 1 and sys.flags.ignore_environment == 1 and sys.flags.utf8_mode == 1\n    return {'answer': 1}\n",
+                None,
+                json!({}),
+                15_000,
+                false,
+            );
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Marketplace);
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    snapshot_id: None,
+                })
+                .unwrap();
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: run_id.clone(),
+                snapshot_id: None,
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".to_string(),
+                    fingerprint: preview.scripts[0].fingerprint.clone().unwrap(),
+                }],
+            })
+            .unwrap();
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .expect("start confirmed non-local inline python workflow");
+            assert_eq!(
+                wait_for_run_terminal(&backend, &run_id).await,
+                WorkflowRunStatus::Succeeded
+            );
+        }
+
+        // 3. Confirmed non-local workspaceFile Python workflow runs with `-I -X utf8`.
+        {
+            let temp = tempfile::TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let scripts_dir = temp.path().join("fixture-project").join("scripts");
+            std::fs::create_dir_all(&scripts_dir).unwrap();
+            std::fs::write(
+                scripts_dir.join("check_isolated.py"),
+                "import json, os, sys\nassert sys.flags.isolated == 1 and sys.flags.no_user_site == 1 and sys.flags.ignore_environment == 1 and sys.flags.utf8_mode == 1\nwith open(os.environ['ORA_OUTPUT_FILE'], 'w', encoding='utf-8') as fh:\n    json.dump({'val': 'isolated'}, fh)\n",
+            )
+            .unwrap();
+            let graph = serde_json::json!({
+                "nodes": [
+                    {"id":"start","data":{"kind":"start"}},
+                    {"id":"s1","data":{
+                        "kind":"script",
+                        "title":"Check Isolated Python File",
+                        "scriptConfig":{
+                            "runtime":"python",
+                            "source":{"kind":"workspaceFile","path":"scripts/check_isolated.py","args":[]},
+                            "outputs":[{"name":"val","valueType":"string"}],
+                            "timeoutMs":15000,
+                            "env":{}
+                        }
+                    }},
+                    {"id":"out","data":{"kind":"output"}}
+                ],
+                "edges":[
+                    {"source":"start","target":"s1"},
+                    {"source":"s1","target":"out"}
+                ]
+            })
+            .to_string();
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    snapshot_id: None,
+                })
+                .unwrap();
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: run_id.clone(),
+                snapshot_id: None,
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".to_string(),
+                    fingerprint: preview.scripts[0].fingerprint.clone().unwrap(),
+                }],
+            })
+            .unwrap();
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .expect("start confirmed non-local file python workflow");
+            assert_eq!(
+                wait_for_run_terminal(&backend, &run_id).await,
+                WorkflowRunStatus::Succeeded
+            );
+        }
+    });
+}
