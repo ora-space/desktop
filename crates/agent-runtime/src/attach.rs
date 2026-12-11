@@ -428,7 +428,7 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
         self.channel = Some(channel);
     }
 
-    /// Persists a rebuilt binding once the prompt that carried the transcript was accepted.
+    /// Persists a rebuilt binding once the first handoff-settling prompt was accepted.
     ///
     /// The binding is only released to the row on a successful write, after which `AgentSwitched`
     /// (`from == to`) is appended to history so rotated provider ids stay traceable. A failed row
