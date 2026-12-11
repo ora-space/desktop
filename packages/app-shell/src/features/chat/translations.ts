@@ -341,6 +341,8 @@ export const chatTranslations = {
     "chat.rawData": "原始数据",
     "chat.diffExpand": "展开完整差异",
     "chat.diffCollapse": "收起完整差异",
+    "chat.diffTooLarge":
+      "变更过大（共 {{lines}} 行），已跳过行内差异计算以避免界面卡顿",
     "chat.turnDiff.title": "已编辑 {{count}} 个文件",
     "chat.turnDiff.title_one": "已编辑 {{count}} 个文件",
     "chat.turnDiff.title_other": "已编辑 {{count}} 个文件",
@@ -796,6 +798,8 @@ export const chatTranslations = {
     "chat.rawData": "Raw data",
     "chat.diffExpand": "Show full diff",
     "chat.diffCollapse": "Collapse full diff",
+    "chat.diffTooLarge":
+      "Diff is too large ({{lines}} lines); skipped inline diff calculation to keep the UI responsive",
     "chat.turnDiff.title": "Edited {{count}} files",
     "chat.turnDiff.title_one": "Edited {{count}} file",
     "chat.turnDiff.title_other": "Edited {{count}} files",

@@ -76,6 +76,10 @@ export const nativeSessionsTranslations = {
     "nativeSessions.part.toolResult": "输出结果",
     "nativeSessions.part.toolError": "执行出错",
     "nativeSessions.part.input": "原始参数",
+    "nativeSessions.part.outputTruncated":
+      "输出过长，默认仅显示前 {{shown}} 行（共 {{total}} 行）",
+    "nativeSessions.part.showFullOutput": "展开全部输出",
+    "nativeSessions.part.collapseOutput": "收起输出",
     "nativeSessions.resume": "复制继续会话",
     "nativeSessions.resumeCopied": "已复制命令",
     "nativeSessions.resumePreview": "命令预览与 Shell 切换",
@@ -171,6 +175,10 @@ export const nativeSessionsTranslations = {
     "nativeSessions.part.toolResult": "Output",
     "nativeSessions.part.toolError": "Error",
     "nativeSessions.part.input": "Raw input",
+    "nativeSessions.part.outputTruncated":
+      "Output truncated: showing first {{shown}} of {{total}} lines",
+    "nativeSessions.part.showFullOutput": "Show full output",
+    "nativeSessions.part.collapseOutput": "Collapse output",
     "nativeSessions.resume": "Copy resume command",
     "nativeSessions.resumeCopied": "Command copied",
     "nativeSessions.resumePreview": "Preview command & switch shell",

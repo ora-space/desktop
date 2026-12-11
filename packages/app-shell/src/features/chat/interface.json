@@ -13,6 +13,10 @@
       "exports": ["ComposerContextBar"],
       "purpose": "Workspace places the active conversation context above its composer."
     },
+    "./diff-view": {
+      "exports": ["DiffView"],
+      "purpose": "Native session activity timelines reuse chat's bounded inline diff renderer."
+    },
     "./expand-prompt-role-tokens": {
       "exports": ["expandPromptRoleTokens"],
       "purpose": "Both prompt submission surfaces must expand the same role references."
