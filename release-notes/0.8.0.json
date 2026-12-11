@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "version": "0.8.0",
+  "date": "2026-12-11",
+  "entries": [
+    {
+      "category": "feature",
+      "zh-CN": "工作流新增脚本节点。启动前会检查节点所需的脚本解释器，缺失时提示具体原因。",
+      "en-US": "Workflows support script nodes. Ora checks for the required script interpreter before running and reports when it is missing."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "工作流编辑器支持选择节点后复制粘贴，并检查跨工作流粘贴时的变量引用。",
+      "en-US": "The workflow editor supports copying and pasting selected nodes and checks variable references when pasting across workflows."
+    },
+    {
+      "category": "feature",
+      "zh-CN": "新增诊断日志导出，并支持使用系统代理连接相关服务。",
+      "en-US": "Ora can export diagnostic logs and use the system proxy for supported connections."
+    },
+    {
+      "category": "fix",
+      "zh-CN": "修复工作流自动保存导致节点选中状态丢失的问题。",
+      "en-US": "Fixed a workflow autosave issue that could clear node selection."
+    }
+  ]
+}
