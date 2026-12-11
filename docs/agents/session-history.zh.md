@@ -64,7 +64,7 @@ ACP 不要求 Agent 报告工具的终止状态。对于没有重发的回合，
 - 响应携带新握手的 `availableCommands` 和 `configOptions`。
 - transcript 没有大小预算；超出接收模型上下文的对话会在 provider 那里失败。
 
-Ora 因为 Agent 无法恢复而重建的 provider session（见 [Agent 运行时](agent-runtime.zh.md#会话生命周期)）走同样的注入流程。重建的绑定在携带 transcript 的 prompt 被接受之前不写入行。
+Ora 因为 Agent 无法恢复而重建的 provider session（见 [Agent 运行时](agent-runtime.zh.md#会话生命周期)）走同样的注入流程。重建的绑定在携带 transcript 的 prompt 被接受之前不写入行；接受并成功更新会话行之后，运行时向历史追加 `AgentSwitched`（`from == to`）与恰好一条 `HandoffDelivered`（跨 Agent 切换后重启再重建的路径同样只写一条），在不改变 `SCHEMA_VERSION` 的前提下保留轮换后的旧 provider id。若更新会话行失败，这两条记录都不会写入；若进程恰好在两行之间崩溃，重启后会按安全方向多交一次 transcript。
 
 ## 历史降级
 
