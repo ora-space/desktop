@@ -11,7 +11,9 @@ on-disk packages.
 - Get and list operations expose every visible catalog row and report `availability` from
   the on-disk package. A missing directory, missing root `SKILL.md`, or `SKILL.md` that
   cannot be loaded as YAML front matter marks the skill unavailable instead of deleting
-  it or failing the request.
+  it or failing the request. A package read failure degrades that single skill to `unknown`
+  with a warning instead of failing the whole list; the storage port's `Ok(None)` strictly
+  means the manifest is absent, and metadata failures other than absence surface as errors.
 - Creating or importing the same name as an unavailable skill restores that row's package
   while keeping its identifier. Incomplete leftover directories may be cleared first. A
   complete untracked package is left in place at startup and when renaming onto that name;
@@ -67,7 +69,9 @@ statement, so a slow or network-backed skills root cannot starve unrelated catal
 pool's busy timeout. The cost is that a crash between the promote and the row write leaves a
 recoverable inconsistency on disk rather than an impossible one, which is why every mutation must
 write its journal marker before touching the formal tree and why startup blocks on
-reconciliation before serving requests.
+reconciliation before serving requests. Reconciliation tolerates per-item read failures: a
+package that cannot be read is kept in place with a warning, while unrelated leftovers are
+still reclaimed.
 
 ## Invariants
 

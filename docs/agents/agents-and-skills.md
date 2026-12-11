@@ -37,8 +37,11 @@ Installed Skill plugins can declare public and secret settings for scripts. See
 restart behavior and security boundaries.
 
 - `availability` is computed from the package: a missing directory or an unloadable `SKILL.md`
-  marks the Skill unavailable instead of deleting it or failing the request. Creating or importing
-  the same name restores that row's package and keeps its id.
+  marks the Skill unavailable instead of deleting it or failing the request. A package that
+  cannot be inspected at all (for example an unreadable directory) is reported as `unknown`
+  with a warning: it is not treated as a deletion, the rest of the list still loads, and
+  re-reading availability is the retry. Creating or importing the same name restores that
+  row's package and keeps its id.
 - Create writes the row and a minimal `SKILL.md` together. Update stages a copy, rewrites only the
   manifest (keeping unknown front matter and the body), renames the directory when the name
   changes and keeps unmodified package files. Delete soft-deletes the row and moves the directory
@@ -55,7 +58,9 @@ across a rename, so a slow Skills root cannot starve other writers.
 
 Package files, journal markers and directory promotes are flushed before the row is committed, and
 SQLite runs with `synchronous=FULL`, so the only crash window left is "directory exists, row not
-committed", which startup reconciliation repairs by removing unowned packages. Mutation-time
+committed", which startup reconciliation repairs by removing unowned packages. Packages that
+cannot be read are kept in place with a per-item warning: a read failure neither aborts
+reconciliation nor deletes a directory that may still hold a package. Mutation-time
 directory fsync is a hard error on Unix and best effort on Windows. Startup blocks on this reconciliation before serving requests.
 
 Details are in [`crates/application/src/skill/README.md`](../../crates/application/src/skill/README.md).
