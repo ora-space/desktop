@@ -1,4 +1,8 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type {
   GetNativeResumeCommandRequest,
   NativeResumeShell,
@@ -10,12 +14,51 @@ import { usePlatform } from "../../platform/use-platform";
 export const nativeSessionKeys = {
   all: ["nativeSessions"] as const,
   list: () => ["nativeSessions", "list"] as const,
+  transcripts: () => ["nativeSessions", "transcript"] as const,
   transcript: (harness: string, nativeSessionId: string) =>
     ["nativeSessions", "transcript", harness, nativeSessionId] as const,
+  resumes: () => ["nativeSessions", "resume"] as const,
+  resume: (
+    harness: string,
+    nativeSessionId: string,
+    shell: NativeResumeShell,
+  ) => ["nativeSessions", "resume", harness, nativeSessionId, shell] as const,
 };
 
 /** Number of transcript entries fetched per page; matches the backend's default. */
 const TRANSCRIPT_PAGE = 200;
+
+/**
+ * Refreshes every native-session surface safely:
+ * - invalidates the session list
+ * - resets infinite transcript queries back to page 1 (`offsetEntries: 0`) so refresh
+ *   never replays stale page offsets against live agent files
+ * - evicts inactive resume caches across every shell and resets active ones so changed
+ *   ownership or directory facts are never served from stale cache.
+ */
+export function refreshNativeSessions(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: nativeSessionKeys.list() });
+  void queryClient.resetQueries({ queryKey: nativeSessionKeys.transcripts() });
+  queryClient.removeQueries({
+    queryKey: nativeSessionKeys.resumes(),
+    type: "inactive",
+  });
+  void queryClient.resetQueries({
+    queryKey: nativeSessionKeys.resumes(),
+    type: "active",
+  });
+}
+
+/** Resets one session's transcript infinite query back to page 1 after generation drift. */
+export function resetNativeTranscript(
+  queryClient: QueryClient,
+  harness: string,
+  nativeSessionId: string,
+): void {
+  void queryClient.resetQueries({
+    queryKey: nativeSessionKeys.transcript(harness, nativeSessionId),
+  });
+}
 
 /** Loads the merged native session list and dynamic harness descriptors across this machine. */
 export function useNativeSessions() {
@@ -29,8 +72,8 @@ export function useNativeSessions() {
 }
 
 /**
- * Reads a native transcript page by page. Each page is its own query key so a
- * large session loads incrementally and the first page renders immediately.
+ * Reads a native transcript page by page. Each page carries a generation token so the view
+ * can detect mid-pagination changes and reload cleanly from page 1.
  */
 export function useNativeTranscript(
   harness: string | null,
@@ -44,6 +87,7 @@ export function useNativeTranscript(
     ),
     enabled: harness !== null && nativeSessionId !== null,
     initialPageParam: 0,
+    retry: false,
     queryFn: ({ pageParam }) =>
       client.nativeSession.getTranscript({
         harness: harness ?? "",
@@ -73,23 +117,28 @@ export type NativeResumeTarget = Pick<
   "harness" | "nativeSessionId"
 >;
 
-/** Renders the resume command for the requested shell; the backend owns the directory and all quoting. */
+/**
+ * Renders the resume command on demand for the requested shell; the backend owns the directory
+ * and all quoting. Callers opt in (`enabled: true` or `refetch()`) rather than fetching on select.
+ */
 export function useNativeResumeCommand(
   request: NativeResumeTarget | null,
   shellOverride?: NativeResumeShell,
+  options?: { enabled?: boolean },
 ) {
   const client = useContractsClient();
   const defaultShell = useDefaultResumeShell();
   const shell = shellOverride ?? defaultShell;
   return useQuery({
-    queryKey: [
-      ...nativeSessionKeys.all,
-      "resume",
-      request?.harness,
-      request?.nativeSessionId,
+    queryKey: nativeSessionKeys.resume(
+      request?.harness ?? "",
+      request?.nativeSessionId ?? "",
       shell,
-    ],
-    enabled: request !== null,
+    ),
+    enabled: request !== null && (options?.enabled ?? false),
+    // Backend refusals (Ora ownership, unverified bindings, missing session/cwd) are
+    // deterministic; retrying creates a transient window where stale data looks valid.
+    retry: false,
     queryFn: () =>
       client.nativeSession.getResumeCommand({
         harness: request?.harness ?? "",

@@ -19,10 +19,18 @@ export const nativeSessionsTranslations = {
       "无法完整读取 Ora 绑定历史，暂不能确认该会话是否由 Ora 创建，因此不提供恢复命令",
     "nativeSessions.oraManagedHint":
       "该会话由 Ora 创建，请在对应的 Ora 会话中继续对话，避免与原 CLI 双写",
-    "nativeSessions.listTruncated":
-      "会话过多，列表仅保留每个 Agent 最近的部分会话；可用搜索或筛选缩小范围",
+    "nativeSessions.listTruncatedSessionCap":
+      "{{agents}} 的会话超过数量上限，列表仅保留最近的部分会话；查看更早会话请使用原 Agent CLI",
+    "nativeSessions.listTruncatedScanBudget":
+      "{{agents}} 的历史文件体积超过单次扫描预算，仅扫描了最近修改的部分文件；查看更早会话请使用原 Agent CLI",
+    "nativeSessions.storeReadFailed":
+      "{{agents}} 的本地会话存储读取失败（文件不可读、权限不足或超过安全读取上限）",
+    "nativeSessions.storeUnsupportedLayout":
+      "{{agents}} 的本地会话目录格式暂不支持，未纳入列表",
     "nativeSessions.detail.transcriptTruncated":
       "该会话历史过大，仅显示最近部分消息；完整历史请在原 Agent CLI 中查看",
+    "nativeSessions.detail.generationDrifted":
+      "分页期间该会话在后台发生了更新，已自动从最新视图重新加载",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.statsLowerBound":
       "会话文件过大，统计仅基于头尾有界扫描，为下界（至少）",
@@ -84,6 +92,11 @@ export const nativeSessionsTranslations = {
     "nativeSessions.resumeCopied": "已复制命令",
     "nativeSessions.resumePreview": "命令预览与 Shell 切换",
     "nativeSessions.resumeHint": "粘贴到终端即可使用原 Agent 继续这段对话",
+    "nativeSessions.resumeRejectedInvalid":
+      "无法生成恢复命令：该会话可能由 Ora 创建、归属未确认，或记录的工作目录不可用",
+    "nativeSessions.resumeRejectedNotFound":
+      "无法生成恢复命令：原 Agent 存储中已找不到该会话",
+    "nativeSessions.resumeRejectedFallback": "无法生成恢复命令：{{reason}}",
     "nativeSessions.resumeShell.power_shell": "PowerShell",
     "nativeSessions.resumeShell.posix": "Bash / Zsh",
     "nativeSessions.unavailable.not_installed": "未检测到本地目录",
@@ -118,10 +131,18 @@ export const nativeSessionsTranslations = {
       "Ora binding history could not be fully read, so this session's ownership is unverified and no resume command is offered",
     "nativeSessions.oraManagedHint":
       "Created by Ora; continue it in its Ora session instead of the original CLI",
-    "nativeSessions.listTruncated":
-      "Too many sessions: the list keeps only each agent's most recent ones; search or filter to narrow down",
+    "nativeSessions.listTruncatedSessionCap":
+      "{{agents}} exceeded the session count limit: only the most recent sessions are shown; use the original agent CLI for older history",
+    "nativeSessions.listTruncatedScanBudget":
+      "{{agents}} exceeded the scan size budget: only the most recently modified files were scanned; use the original agent CLI for older history",
+    "nativeSessions.storeReadFailed":
+      "Failed to read local session store for {{agents}} (file unreadable, permission denied, or exceeds safe size limit)",
+    "nativeSessions.storeUnsupportedLayout":
+      "Local session store layout for {{agents}} is not supported and was skipped",
     "nativeSessions.detail.transcriptTruncated":
       "This history is too large: only the most recent messages are shown; use the original agent CLI for the full history",
+    "nativeSessions.detail.generationDrifted":
+      "Session updated while paging; reloaded from the latest view",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.statsLowerBound":
       "Oversized session file: stats come from a bounded head/tail scan and are a lower bound (at least)",
@@ -184,6 +205,12 @@ export const nativeSessionsTranslations = {
     "nativeSessions.resumePreview": "Preview command & switch shell",
     "nativeSessions.resumeHint":
       "Paste into a terminal to continue in the original agent",
+    "nativeSessions.resumeRejectedInvalid":
+      "Cannot build resume command: this session may belong to Ora, have unverified ownership, or record an unavailable working directory",
+    "nativeSessions.resumeRejectedNotFound":
+      "Cannot build resume command: this session is no longer in the agent's store",
+    "nativeSessions.resumeRejectedFallback":
+      "Cannot build resume command: {{reason}}",
     "nativeSessions.resumeShell.power_shell": "PowerShell",
     "nativeSessions.resumeShell.posix": "Bash / Zsh",
     "nativeSessions.unavailable.not_installed": "Not detected",

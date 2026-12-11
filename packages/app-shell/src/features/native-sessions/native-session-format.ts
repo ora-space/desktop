@@ -1,3 +1,4 @@
+import type { UrlTransform } from "react-markdown";
 import type {
   NativeSessionSummary,
   NativeTranscriptEntry,
@@ -469,4 +470,96 @@ export function normalizeTranscript(
   return blocks.filter(
     (block) => block.kind !== "assistant" || block.segments.length > 0,
   );
+}
+
+/**
+ * Restricts `data:image/*` strictly to `<img src>` and permits only `http:`, `https:`, and
+ * `mailto:` on `<a href>`. Every other scheme (`data:` links, `javascript:`, `file:`, etc.)
+ * is stripped before reaching any component (root ADR D4).
+ */
+export const nativeTranscriptUrlTransform: UrlTransform = (url, key, node) => {
+  const trimmed = url.trim();
+  if (key === "src" && (!node || node.tagName === "img")) {
+    return /^data:image\//i.test(trimmed) ? trimmed : "";
+  }
+  if (key === "href") {
+    return /^(https?:|mailto:)/i.test(trimmed) ? trimmed : "";
+  }
+  return "";
+};
+
+/** Structural equality for normalized blocks so memoized turns skip re-rendering across page loads. */
+export function areNormalizedBlocksEqual(
+  left: NormalizedBlock,
+  right: NormalizedBlock,
+): boolean {
+  if (left === right) return true;
+  if (
+    left.kind !== right.kind ||
+    left.timestamp !== right.timestamp ||
+    left.subagentOf !== right.subagentOf
+  ) {
+    return false;
+  }
+  if (left.kind === "user" && right.kind === "user") {
+    if (
+      left.text !== right.text ||
+      left.images.length !== right.images.length
+    ) {
+      return false;
+    }
+    return left.images.every(
+      (img, index) =>
+        img.mimeType === right.images[index]?.mimeType &&
+        img.data === right.images[index]?.data,
+    );
+  }
+  if (left.kind === "assistant" && right.kind === "assistant") {
+    if (
+      left.model !== right.model ||
+      left.segments.length !== right.segments.length
+    ) {
+      return false;
+    }
+    return left.segments.every((seg, index) => {
+      const other = right.segments[index];
+      if (!other || seg.kind !== other.kind) return false;
+      if (seg.kind === "text" && other.kind === "text") {
+        return seg.text === other.text;
+      }
+      if (seg.kind === "image" && other.kind === "image") {
+        return seg.mimeType === other.mimeType && seg.data === other.data;
+      }
+      if (seg.kind === "activity" && other.kind === "activity") {
+        if (seg.steps.length !== other.steps.length) return false;
+        return seg.steps.every((step, stepIndex) => {
+          const otherStep = other.steps[stepIndex];
+          if (!otherStep || step.kind !== otherStep.kind) return false;
+          if (step.kind === "thinking" && otherStep.kind === "thinking") {
+            return step.text === otherStep.text;
+          }
+          if (step.kind === "tool" && otherStep.kind === "tool") {
+            const a = step.tool;
+            const b = otherStep.tool;
+            return (
+              a.id === b.id &&
+              a.name === b.name &&
+              a.kind === b.kind &&
+              a.summary === b.summary &&
+              a.input === b.input &&
+              a.resultText === b.resultText &&
+              a.isError === b.isError &&
+              a.shellCommand === b.shellCommand &&
+              a.diff?.path === b.diff?.path &&
+              a.diff?.oldText === b.diff?.oldText &&
+              a.diff?.newText === b.diff?.newText
+            );
+          }
+          return false;
+        });
+      }
+      return false;
+    });
+  }
+  return false;
 }

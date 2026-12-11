@@ -28,7 +28,7 @@ import {
 } from "@tabler/icons-react";
 import { localizeContractError } from "../../i18n/contract-error";
 import {
-  nativeSessionKeys,
+  refreshNativeSessions,
   useNativeSessions,
 } from "../../state/data/native-sessions";
 import { HarnessDot } from "./harness-badge";
@@ -54,6 +54,88 @@ const BUCKET_ORDER: readonly TimeBucket[] = [
   "week",
   "older",
 ];
+
+/** Top-of-list status notices for unreadable/unsupported agent stores and list truncation. */
+function SidebarStatusNotices({
+  harnesses,
+  locale,
+}: {
+  harnesses: readonly NativeHarnessDescriptor[];
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const separator = locale === "zh-CN" ? "、" : ", ";
+  const readFailedAgents = harnesses
+    .filter((h) => h.status === "read_failed")
+    .map((h) => h.displayName);
+  const unsupportedLayoutAgents = harnesses
+    .filter((h) => h.status === "unsupported_layout")
+    .map((h) => h.displayName);
+  const sessionCapAgents = harnesses
+    .filter((h) => h.truncated && h.truncationReason !== "scan_budget")
+    .map((h) => h.displayName);
+  const scanBudgetAgents = harnesses
+    .filter((h) => h.truncated && h.truncationReason === "scan_budget")
+    .map((h) => h.displayName);
+
+  if (
+    readFailedAgents.length === 0 &&
+    unsupportedLayoutAgents.length === 0 &&
+    sessionCapAgents.length === 0 &&
+    scanBudgetAgents.length === 0
+  ) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      {readFailedAgents.length > 0 && (
+        <p
+          role="status"
+          data-selectable
+          className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] leading-snug text-amber-800 dark:text-amber-200"
+        >
+          {t("nativeSessions.storeReadFailed", {
+            agents: readFailedAgents.join(separator),
+          })}
+        </p>
+      )}
+      {unsupportedLayoutAgents.length > 0 && (
+        <p
+          role="status"
+          data-selectable
+          className="rounded-md border border-border/60 bg-muted/30 px-2 py-1 text-[10.5px] leading-snug text-muted-foreground"
+        >
+          {t("nativeSessions.storeUnsupportedLayout", {
+            agents: unsupportedLayoutAgents.join(separator),
+          })}
+        </p>
+      )}
+      {sessionCapAgents.length > 0 && (
+        <p
+          role="status"
+          data-selectable
+          className="rounded-md border border-border/60 bg-muted/30 px-2 py-1 text-[10.5px] leading-snug text-muted-foreground"
+        >
+          {t("nativeSessions.listTruncatedSessionCap", {
+            agents: sessionCapAgents.join(separator),
+          })}
+        </p>
+      )}
+      {scanBudgetAgents.length > 0 && (
+        <p
+          role="status"
+          data-selectable
+          className="rounded-md border border-border/60 bg-muted/30 px-2 py-1 text-[10.5px] leading-snug text-muted-foreground"
+        >
+          {t("nativeSessions.listTruncatedScanBudget", {
+            agents: scanBudgetAgents.join(separator),
+          })}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** Dynamic multi-select popover over every harness reported by the backend. */
 function AgentFilterPopover({
@@ -329,7 +411,7 @@ function SessionRow({
  * the workspace sidebar so the main pane stays full-width for reading transcripts.
  */
 export function NativeSessionsSidebar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const sessionsQuery = useNativeSessions();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -488,11 +570,9 @@ export function NativeSessionsSidebar() {
             title={t("nativeSessions.refresh")}
             disabled={sessionsQuery.isFetching}
             onClick={() =>
-              // The list, the open transcript and its resume command all read live
-              // agent files, so one refresh refetches every native-session query.
-              void queryClient.invalidateQueries({
-                queryKey: nativeSessionKeys.all,
-              })
+              // Refreshing invalidates the list, resets transcripts to page 1 so stale
+              // offsets are never replayed, and clears cached resume commands across shells.
+              refreshNativeSessions(queryClient)
             }
           >
             <IconRefresh
@@ -561,14 +641,7 @@ export function NativeSessionsSidebar() {
           )}
         </div>
 
-        {harnesses.some((harness) => harness.truncated) && (
-          <p
-            className="rounded-md border border-border/60 bg-muted/30 px-2 py-1 text-[10.5px] leading-snug text-muted-foreground"
-            role="status"
-          >
-            {t("nativeSessions.listTruncated")}
-          </p>
-        )}
+        <SidebarStatusNotices harnesses={harnesses} locale={i18n.language} />
       </div>
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
