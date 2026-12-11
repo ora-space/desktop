@@ -1,3 +1,7 @@
+import {
+  PREVIEW_WITH_SCRIPTS,
+  scriptConfirmationRequired,
+} from "./fixtures/script-confirmation";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -434,6 +438,76 @@ describe("WorkflowRunWorkspace", () => {
 
     runtime.dispose();
   });
+
+  it.each(["pending", "cancelled"] as const)(
+    "confirms scripts before retrying a %s run",
+    async (status) => {
+      const state = seedRun();
+      state.workflowRuns[0].status = status;
+      const handlers = createFixtureHandlers(state);
+      const operation =
+        status === "pending" ? "startWorkflowRun" : "restartWorkflowRun";
+      const attempt = vi
+        .fn(handlers[operation]!)
+        .mockRejectedValueOnce(scriptConfirmationRequired());
+      const confirmScripts = vi.fn(async () => ({ confirmedCount: 2 }));
+      const client = createTestClient({
+        ...handlers,
+        [operation]: attempt,
+        previewWorkflowRunScriptConfirmation: async ({ runId }) => ({
+          ...PREVIEW_WITH_SCRIPTS,
+          runId,
+        }),
+        confirmWorkflowRunScripts: confirmScripts,
+      });
+      const runtime = createMemoryWorkflowRuntime();
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+        runtime,
+      );
+      const user = userEvent.setup();
+      render(
+        <PlatformProvider adapter={createStubPlatform()}>
+          <Wrapper>
+            <WorkflowRunWorkspace runId="run-1" />
+          </Wrapper>
+        </PlatformProvider>,
+      );
+
+      await user.click(
+        await screen.findByRole("button", {
+          name:
+            status === "pending"
+              ? /启动|Start/
+              : /从头重新运行|Run again from start/,
+        }),
+      );
+      const start = await screen.findByRole("dialog");
+      await user.click(
+        within(start).getByRole("button", { name: /启动|Start/ }),
+      );
+      await user.click(
+        await screen.findByRole("button", {
+          name: /确认并继续运行|Confirm & Continue/,
+        }),
+      );
+      await waitFor(() => expect(attempt).toHaveBeenCalledTimes(2));
+      expect(confirmScripts).toHaveBeenCalledExactlyOnceWith(
+        {
+          runId: "run-1",
+          confirmations: [
+            { nodeId: "s1", fingerprint: "fp-s1-abc" },
+            { nodeId: "s2", fingerprint: "fp-s2-def" },
+          ],
+        },
+        undefined,
+      );
+      expect(attempt.mock.calls[1]?.[0]).toEqual({ runId: "run-1" });
+      runtime.dispose();
+    },
+  );
 
   it("keeps the workspace project selected when restarting a run", async () => {
     const state = seedRun();

@@ -271,6 +271,27 @@ export function usePreviewWorkflowRunResume() {
   });
 }
 
+/** Previews script nodes in a non-local workflow run that require explicit user confirmation. */
+export function usePreviewWorkflowRunScriptConfirmation() {
+  const client = useContractsClient();
+  return useMutation({
+    mutationFn: (input: { runId: string; snapshotId?: string }) =>
+      client.workflowRun.previewScriptConfirmation(input),
+  });
+}
+
+/** Persists explicit user confirmations bound to the reviewed script fingerprints of a run. */
+export function useConfirmWorkflowRunScripts() {
+  const client = useContractsClient();
+  return useMutation({
+    mutationFn: (input: {
+      runId: string;
+      snapshotId?: string;
+      confirmations: Array<{ nodeId: string; fingerprint: string }>;
+    }) => client.workflowRun.confirmScripts(input),
+  });
+}
+
 /** Resumes one failed or cancelled workflow run from its failed nodes, keeping succeeded work. */
 export function useResumeWorkflowRun() {
   const client = useContractsClient();

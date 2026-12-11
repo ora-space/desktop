@@ -63,7 +63,9 @@
 
 ### 脚本节点（`script`）
 
-`data.scriptConfig` 配置一次本机脚本执行（`runtime`：`"python" | "javascript" | "bash" | "powershell"`；`source`：内联 `inline` 或工作区相对路径 `workspaceFile`；`inputs` 输入映射、`outputs` 声明式输出、`timeoutMs` 超时、`workingDir` 工作子目录、`env` 显式环境变量，以及默认关闭的自动重试 `retry`）。每次尝试在解析后的工作区目录中以最小环境变量白名单运行，通过 `ORA_INPUTS_FILE` 传入已解析输入，并严格只从 `ORA_OUTPUT_FILE` 读取声明的结构化输出（不做 `stdout` JSON 回退）。无论正常结束、失败、超时还是取消，宿主都会终止整个进程组 / Windows Job、确认进程树退出并在尝试期限内排空管道。工作流带有宿主写入、用户不可编辑的 `origin`（`local`、`file_import`、`package_import`、`marketplace`、`unknown`），复制和发布快照继承来源；在显式首次运行确认落地前，引擎在运行级拒绝所有非 `local` 来源的脚本运行。升级前已有的工作流会被回填为 `unknown` 并继续按 fail-closed 拦截，如需使用脚本节点请在新建的本地工作流中创建。
+`data.scriptConfig` 配置一次本机脚本执行（`runtime`：`"python" | "javascript" | "bash" | "powershell"`；`source`：内联 `inline` 或工作区相对路径 `workspaceFile`；`inputs` 输入映射、`outputs` 声明式输出、`timeoutMs` 超时、`workingDir` 工作子目录、`env` 显式环境变量，以及默认关闭的自动重试 `retry`）。每次尝试在解析后的工作区目录中以最小环境变量白名单运行，通过 `ORA_INPUTS_FILE` 传入已解析输入，并严格只从 `ORA_OUTPUT_FILE` 读取声明的结构化输出（不做 `stdout` JSON 回退）。无论正常结束、失败、超时还是取消，宿主都会终止整个进程组 / Windows Job、确认进程树退出并在尝试期限内排空管道。工作流带有宿主写入、用户不可编辑的 `origin`（`local`、`file_import`、`package_import`、`marketplace`、`unknown`），复制和发布快照继承来源。任何非 `local` 来源（含升级前历史回填的 `unknown`，保持 fail-closed）且包含 `script` 节点的工作流，在启动、重启、失败恢复与运行内局部调试重算前均须通过交互式确认；确认记录按 `(workflow_id, node_id, fingerprint)` 持久化，绑定实际待执行的脚本内容（`inline` 正文或 `workspaceFile` 路径与完整文件字节）及执行配置（`runtime`、`args`、`inputs`、`workingDir`、`env`、`timeoutMs`、`retry`、`executionProfile`），任一变化即自动失效并须重新确认。
+
+非本地工作流的 `workspaceFile` 必须是 UTF-8 文本且不超过 64 KiB，以便完整审阅。每次尝试执行已确认字节的私有副本，`ORA_SCRIPT_PATH` 提供原始文件路径。上游节点生成或修改的文件缺少匹配确认时，宿主会拒绝执行。宿主会拒绝可使解释器或进程加载代码的环境变量覆盖。确认仅绑定入口脚本，它在执行中主动加载的其他文件可以独立变化。
 
 ### 变量聚合器
 
