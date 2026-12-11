@@ -485,3 +485,28 @@ it("exports local catalog IDs as names without changing the draft or losing plug
   ]);
   expect(workflow).toEqual(before);
 });
+
+it("exports a selection-free document from a draft whose node and note are selected", () => {
+  const workflow = createMockWorkflow("en-US");
+  const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
+  agent.selected = true;
+  workflow.annotations = [
+    {
+      id: "note-1",
+      type: "annotation",
+      position: { x: 0, y: 0 },
+      selected: true,
+      data: { text: "check", theme: "yellow" },
+    },
+  ];
+  const before = structuredClone(workflow);
+
+  const exported = workflowExportDocument(workflow, null);
+
+  expect(JSON.stringify(exported)).not.toContain('"selected"');
+  expect(exported.nodes.find((node) => node.id === agent.id)?.data).toEqual(
+    agent.data,
+  );
+  // Export shaping never mutates the live editor graph.
+  expect(workflow).toEqual(before);
+});
