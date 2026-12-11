@@ -562,3 +562,55 @@ fn a_completed_final_turn_ignores_a_child_sessions_conclusion() {
         Some("QA_VERDICT: pass".to_string())
     );
 }
+
+#[test]
+fn describes_a_same_agent_rebuild_without_claiming_a_cross_agent_move() {
+    let claude = agent_ref("official/ora-space.claude");
+    let opencode = agent_ref("official/ora-space.opencode");
+    let rendered = render_handoff(&history(vec![
+        meta(claude.clone()),
+        user("start work"),
+        assistant("step one"),
+        turn_ended(StopReason::EndTurn),
+        user("continue"),
+        switched(claude.clone(), claude.clone()),
+        delivered(),
+        assistant("step two"),
+        turn_ended(StopReason::EndTurn),
+        switched(claude.clone(), opencode),
+    ]))
+    .expect("transcript should render");
+
+    assert!(rendered.contains(
+        "_The provider session was rebuilt under official/ora-space.claude at this point._"
+    ));
+    assert!(!rendered.contains(
+        "The conversation moved from official/ora-space.claude to official/ora-space.claude"
+    ));
+    assert!(rendered.contains(
+        "_The conversation moved from official/ora-space.claude to official/ora-space.opencode at this point._"
+    ));
+}
+
+#[test]
+fn unpaired_same_agent_rebuild_switch_still_owes_handoff_until_delivered() {
+    let claude = agent_ref("official/ora-space.claude");
+    let crashed = history(vec![
+        meta(claude.clone()),
+        user("hello"),
+        turn_ended(StopReason::EndTurn),
+        user("after rebuild"),
+        switched(claude.clone(), claude.clone()),
+    ]);
+    assert_eq!(binding_needs_handoff(&crashed), true);
+
+    let settled = history(vec![
+        meta(claude.clone()),
+        user("hello"),
+        turn_ended(StopReason::EndTurn),
+        user("after rebuild"),
+        switched(claude.clone(), claude),
+        delivered(),
+    ]);
+    assert_eq!(binding_needs_handoff(&settled), false);
+}
