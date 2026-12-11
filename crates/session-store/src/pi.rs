@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{JsonlFile, parse_line};
+use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::{
     HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, MAX_LIST_SCAN_WINDOW_BYTES,
     NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry, NativeUsage,
@@ -115,11 +117,11 @@ fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
             source,
         })?;
         let path = entry.path();
-        if path.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        if is_real_file(&path) && path.extension().is_some_and(|ext| ext == "jsonl") {
             files.push(path);
             continue;
         }
-        if !path.is_dir() {
+        if !is_real_dir(&path) {
             continue;
         }
         for child in fs::read_dir(&path).map_err(|source| SessionStoreError::Io {
@@ -131,7 +133,8 @@ fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
                 source,
             })?;
             let child_path = child.path();
-            if child_path.is_file() && child_path.extension().is_some_and(|ext| ext == "jsonl") {
+            if is_real_file(&child_path) && child_path.extension().is_some_and(|ext| ext == "jsonl")
+            {
                 files.push(child_path);
             }
         }
@@ -163,8 +166,12 @@ struct EntryLink {
 /// Files up to [`MAX_LIST_SCAN_FILE_BYTES`] are scanned whole; larger files are read as a head
 /// window (identity columns) plus a tail window (last activity). Counts, usage and branch
 /// leaves accumulated across the windows are lower bounds, marked `stats_truncated`.
+///
+/// When windowed, only entries observed inside the tail window (which runs to EOF) are counted
+/// as candidate leaves: head-window nodes may have children in the unread middle, so counting
+/// them could overcount branches rather than forming a lower bound.
 fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
-    let len = fs::metadata(path)
+    let len = fs::symlink_metadata(path)
         .map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
@@ -186,26 +193,30 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
         source_path: path.to_string_lossy().into_owned(),
         stats_truncated: false,
     };
-    let mut entry_ids: HashSet<String> = HashSet::new();
+    let mut candidate_leaf_ids: HashSet<String> = HashSet::new();
     let mut parent_ids: HashSet<String> = HashSet::new();
     let windowed = len > MAX_LIST_SCAN_FILE_BYTES;
     if windowed {
         let mut head = JsonlFile::open(path)?;
+        // Head nodes may have children in the unread middle, so do not record them as candidate
+        // leaves; keep their `parentId` references in case they link earlier nodes.
         scan_window(
             &mut head,
             path,
             &mut summary,
-            &mut entry_ids,
+            /*entry_ids*/ None,
             &mut parent_ids,
             MAX_LIST_SCAN_WINDOW_BYTES,
             /*identity*/ true,
         )?;
         let (mut tail, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
+        // Tail runs to EOF: any tail entry with no child in the tail is provably a leaf of the
+        // full append-only tree, making the count a true lower bound (`<= actual_branch_count`).
         scan_window(
             &mut tail,
             path,
             &mut summary,
-            &mut entry_ids,
+            Some(&mut candidate_leaf_ids),
             &mut parent_ids,
             u64::MAX,
             /*identity*/ false,
@@ -216,7 +227,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
             &mut file,
             path,
             &mut summary,
-            &mut entry_ids,
+            Some(&mut candidate_leaf_ids),
             &mut parent_ids,
             MAX_LIST_SCAN_FILE_BYTES,
             /*identity*/ true,
@@ -226,7 +237,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     if summary.native_session_id.is_empty() && summary.created_at.is_none() {
         return Ok(None);
     }
-    let leaf_count = entry_ids
+    let leaf_count = candidate_leaf_ids
         .iter()
         .filter(|id| !parent_ids.contains(*id))
         .count();
@@ -235,13 +246,13 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
 }
 
 /// Scans complete lines into the summary until `byte_budget` is consumed, skipped malformed
-/// lines included; identity columns are only read while `identity` is set. Entry/parent links
-/// accumulate across windows so a tail pass continues the head pass without double-counting ids.
+/// lines included; identity columns are only read while `identity` is set. Pass `entry_ids`
+/// as `None` for head windows whose nodes may have children in the unread middle.
 fn scan_window(
     file: &mut JsonlFile,
     path: &Path,
     summary: &mut NativeSessionSummary,
-    entry_ids: &mut HashSet<String>,
+    mut entry_ids: Option<&mut HashSet<String>>,
     parent_ids: &mut HashSet<String>,
     byte_budget: u64,
     identity: bool,
@@ -271,17 +282,20 @@ fn scan_window(
                 summary.message_count += 1;
             }
             if let Ok(link) = serde_json::from_str::<EntryLink>(line.trim_end()) {
-                if let Some(id) = link.id {
-                    entry_ids.insert(id);
+                if let Some(id) = link.id
+                    && let Some(ids) = entry_ids.as_deref_mut()
+                {
+                    ids.insert(id);
                 }
                 if let Some(parent) = link.parent_id {
                     parent_ids.insert(parent);
                 }
                 if let Some(ts) = link.timestamp {
+                    let normalized = normalize_utc_rfc3339(&ts);
                     if summary.created_at.is_none() {
-                        summary.created_at = Some(ts.clone());
+                        summary.created_at = Some(normalized.clone());
                     }
-                    summary.updated_at = Some(ts);
+                    summary.updated_at = Some(normalized);
                 }
             }
             if bytes >= byte_budget {
@@ -293,13 +307,16 @@ fn scan_window(
         if identity && summary.first_prompt.is_none() && line.contains("\"role\":\"user\"") {
             if let Some(Value::Object(record)) = parse_line(line) {
                 if let Some(ts) = record.get("timestamp").and_then(Value::as_str) {
+                    let normalized = normalize_utc_rfc3339(ts);
                     if summary.created_at.is_none() {
-                        summary.created_at = Some(ts.to_owned());
+                        summary.created_at = Some(normalized.clone());
                     }
-                    summary.updated_at = Some(ts.to_owned());
+                    summary.updated_at = Some(normalized);
                 }
-                if let Some(id) = record.get("id").and_then(Value::as_str) {
-                    entry_ids.insert(id.to_owned());
+                if let Some(id) = record.get("id").and_then(Value::as_str)
+                    && let Some(ids) = entry_ids.as_deref_mut()
+                {
+                    ids.insert(id.to_owned());
                 }
                 if let Some(parent) = record.get("parentId").and_then(Value::as_str) {
                     parent_ids.insert(parent.to_owned());
@@ -322,16 +339,18 @@ fn scan_window(
             continue;
         };
         if let Some(ts) = record.timestamp {
+            let normalized = normalize_utc_rfc3339(&ts);
             if summary.created_at.is_none() {
-                summary.created_at = Some(ts.clone());
+                summary.created_at = Some(normalized.clone());
             }
-            summary.updated_at = Some(ts);
+            summary.updated_at = Some(normalized);
         }
         let rec_type = record.record_type.as_deref();
         if let Some(id) = record.id.as_deref()
             && rec_type != Some("session")
+            && let Some(ids) = entry_ids.as_deref_mut()
         {
-            entry_ids.insert(id.to_owned());
+            ids.insert(id.to_owned());
         }
         if let Some(parent) = record.parent_id {
             parent_ids.insert(parent);
@@ -450,7 +469,7 @@ pub fn list_sessions_with_budget(
     let mut spent = 0u64;
     let mut truncated = false;
     for path in files {
-        let charge = fs::metadata(&path)
+        let charge = fs::symlink_metadata(&path)
             .map(|meta| meta.len().min(MAX_LIST_SCAN_FILE_BYTES))
             .unwrap_or(0);
         if spent.saturating_add(charge) > total_budget {
@@ -462,7 +481,9 @@ pub fn list_sessions_with_budget(
             summaries.push(summary);
         }
     }
-    summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    summaries.sort_by(|left, right| {
+        cmp_optional_timestamp(right.updated_at.as_deref(), left.updated_at.as_deref())
+    });
     Ok(SessionListRead {
         sessions: summaries,
         truncated,
@@ -476,24 +497,56 @@ struct TreeNode {
     record: serde_json::Map<String, Value>,
 }
 
-/// Locates the JSONL file owning `native_session_id`, trying filename match before header scan.
+/// Reads the authoritative `id` from a Pi file's leading `session` header within the head-window
+/// byte cap, returning `None` when the file starts with a non-session record or has no header.
+fn header_session_id(path: &Path, buffer: &mut Vec<u8>) -> Result<Option<String>, SessionStoreError> {
+    let mut file = JsonlFile::open(path)?;
+    let mut remaining = MAX_LIST_SCAN_WINDOW_BYTES;
+    while let Some((read, line)) = file.read_complete_line(path, buffer, remaining)? {
+        remaining = remaining.saturating_sub(read as u64);
+        let Some(Value::Object(header)) = parse_line(line) else {
+            continue;
+        };
+        if header.get("type").and_then(Value::as_str) == Some("session")
+            && let Some(id) = header
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        {
+            return Ok(Some(id.to_owned()));
+        }
+        return Ok(None);
+    }
+    Ok(None)
+}
+
+/// Locates the JSONL file owning `native_session_id`.
+///
+/// The `session` header `id` is authoritative (matching `summarize`): a file whose filename ends
+/// with `native_session_id` is only accepted when its header either matches `native_session_id`
+/// or has no `session` header at all. Files with a conflicting header id are skipped so lookup
+/// never returns another session's summary or transcript.
 fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, SessionStoreError> {
     let files = session_files(root)?;
-    if let Some(matched) = files
-        .iter()
-        .find(|path| id_from_filename(path).as_deref() == Some(native_session_id))
-    {
-        return Ok(matched.clone());
+    let mut buffer = Vec::new();
+    let mut checked_filename_matches = HashSet::new();
+    for (idx, path) in files.iter().enumerate() {
+        if id_from_filename(path).as_deref() != Some(native_session_id) {
+            continue;
+        }
+        checked_filename_matches.insert(idx);
+        match header_session_id(path, &mut buffer)? {
+            Some(header_id) if header_id == native_session_id => return Ok(path.clone()),
+            Some(_) => continue,
+            None => return Ok(path.clone()),
+        }
     }
     // Fallback for sessions whose filename does not end with their header id.
-    let mut buffer = Vec::new();
-    for path in files {
-        let mut file = JsonlFile::open(&path)?;
-        if let Some((_, line)) = file.read_complete_line(&path, &mut buffer, u64::MAX)?
-            && let Some(Value::Object(header)) = parse_line(line)
-            && header.get("type").and_then(Value::as_str) == Some("session")
-            && header.get("id").and_then(Value::as_str) == Some(native_session_id)
-        {
+    for (idx, path) in files.into_iter().enumerate() {
+        if checked_filename_matches.contains(&idx) {
+            continue;
+        }
+        if header_session_id(&path, &mut buffer)?.as_deref() == Some(native_session_id) {
             return Ok(path);
         }
     }
@@ -513,7 +566,7 @@ pub(super) fn session_summary(
         Err(SessionStoreError::UnsupportedLayout { .. }) => return Ok(None),
         Err(error) => return Err(error),
     };
-    summarize(&path)
+    Ok(summarize(&path)?.filter(|summary| summary.native_session_id == native_session_id))
 }
 
 /// Reads one page of the active branch of a Pi session transcript.
@@ -572,7 +625,7 @@ pub(super) fn read_transcript(
         let timestamp = record
             .get("timestamp")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(normalize_utc_rfc3339);
         match record_type {
             "usage" => {
                 if let Some(u) = record.get("usage") {
@@ -882,5 +935,163 @@ mod tests {
         assert_eq!(read.transcript.entries[1].role, "assistant");
         assert_eq!(read.transcript.entries[2].role, "tool");
         assert_eq!(read.transcript.usage.input_tokens, 100);
+    }
+
+    /// Mixed timezone offsets in Pi JSONL normalize to UTC RFC 3339 and sort chronologically.
+    #[test]
+    fn normalizes_mixed_timezone_timestamps_to_utc() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        // 2026-01-01T02:00:00+08:00 == 2025-12-31T18:00:00Z (older)
+        std::fs::write(
+            project.join("2026-01-01T02-00-00_plus8.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"plus8","timestamp":"2026-01-01T02:00:00+08:00","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T02:01:00+08:00","message":{"role":"user","content":"earlier"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        // 2025-12-31T20:00:00-05:00 == 2026-01-01T01:00:00Z (newer)
+        std::fs::write(
+            project.join("2025-12-31T20-00-00_minus5.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"minus5","timestamp":"2025-12-31T20:00:00-05:00","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u2","parentId":null,"timestamp":"2025-12-31T20:05:00-05:00","message":{"role":"user","content":"later"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].native_session_id, "minus5");
+        assert_eq!(listed[0].created_at.as_deref(), Some("2026-01-01T01:00:00Z"));
+        assert_eq!(listed[0].updated_at.as_deref(), Some("2026-01-01T01:05:00Z"));
+        assert_eq!(listed[1].native_session_id, "plus8");
+        assert_eq!(listed[1].created_at.as_deref(), Some("2025-12-31T18:00:00Z"));
+        assert_eq!(listed[1].updated_at.as_deref(), Some("2025-12-31T18:01:00Z"));
+
+        let transcript = read_transcript(dir.path(), "minus5", 0, 10).unwrap();
+        assert_eq!(
+            transcript.transcript.entries[0].timestamp.as_deref(),
+            Some("2026-01-01T01:05:00Z")
+        );
+    }
+
+    /// A Pi file whose filename ends with a different id than its `session` header id must never
+    /// be returned for the filename id; the header id is authoritative across list, summary, and
+    /// transcript reads.
+    #[test]
+    fn filename_id_mismatch_uses_authoritative_header_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        // Filename suggests `filename-id`, but the authoritative session header declares `header-id`.
+        std::fs::write(
+            project.join("2026-11-29T11-26-53-957Z_filename-id.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"header-id","timestamp":"2026-11-29T11:26:53Z","cwd":"C:\\repo-a"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-29T11:26:54Z","message":{"role":"user","content":"from header-id"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "header-id");
+
+        // Looking up the filename id must NOT return `header-id`'s summary or transcript.
+        assert_eq!(super::session_summary(dir.path(), "filename-id").unwrap(), None);
+        assert!(read_transcript(dir.path(), "filename-id", 0, 10).is_err());
+
+        // Looking up the authoritative header id succeeds.
+        let summary = super::session_summary(dir.path(), "header-id")
+            .unwrap()
+            .expect("header-id summary");
+        assert_eq!(summary.native_session_id, "header-id");
+        assert_eq!(summary.cwd, "C:\\repo-a");
+        let transcript = read_transcript(dir.path(), "header-id", 0, 10).unwrap();
+        assert_eq!(transcript.transcript.entries.len(), 1);
+
+        // When another file actually owns `filename-id` in its header, lookup skips the
+        // mismatched filename and finds the real owner.
+        std::fs::write(
+            project.join("2026-11-29T12-00-00-000Z_other-name.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"filename-id","timestamp":"2026-11-29T12:00:00Z","cwd":"C:\\repo-b"}"#,
+                "\n",
+                r#"{"type":"message","id":"u2","parentId":null,"timestamp":"2026-11-29T12:00:01Z","message":{"role":"user","content":"real filename-id"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let found = super::session_summary(dir.path(), "filename-id")
+            .unwrap()
+            .expect("real filename-id summary");
+        assert_eq!(found.native_session_id, "filename-id");
+        assert_eq!(found.cwd, "C:\\repo-b");
+    }
+
+    /// Directories named `*.jsonl` under the Pi root or project folders are safely skipped.
+    #[test]
+    fn skips_directories_named_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("top-fake.jsonl")).unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(project.join("nested-fake.jsonl")).unwrap();
+        std::fs::write(
+            project.join("2026-11-29T11-26-53-957Z_real.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"real","timestamp":"2026-11-29T11:26:53Z","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-29T11:26:54Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "real");
+    }
+
+    /// Symlinked directories and `*.jsonl` files under the Pi store root are skipped.
+    #[test]
+    fn skips_symlinked_dirs_and_session_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("2026-11-29T11-26-53-957Z_escaped.jsonl");
+        std::fs::write(
+            &outside_file,
+            r#"{"type":"session","version":3,"id":"escaped","timestamp":"2026-11-29T11:26:53Z","cwd":"C:\\outside"}"#,
+        )
+        .unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        let link_file = project.join("2026-11-29T11-26-53-957Z_escaped.jsonl");
+        let link_dir = dir.path().join("linked-project");
+        #[cfg(windows)]
+        let file_res = std::os::windows::fs::symlink_file(&outside_file, &link_file);
+        #[cfg(unix)]
+        let file_res = std::os::unix::fs::symlink(&outside_file, &link_file);
+        if let Err(err) = file_res {
+            if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1314)
+            {
+                return;
+            }
+            panic!("unexpected symlink error: {err}");
+        }
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(outside.path(), &link_dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
+
+        assert_eq!(list_sessions(dir.path()).unwrap().sessions, Vec::new());
     }
 }

@@ -7,10 +7,14 @@
 //! creates, mutates, or locks those files.
 
 mod claude;
+mod fs_util;
 mod json;
 mod opencode;
 mod pi;
 mod sqlite;
+mod timestamp;
+
+pub use timestamp::cmp_optional_timestamp;
 
 use std::path::{Path, PathBuf};
 
@@ -272,7 +276,7 @@ pub struct SessionListRead {
 pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
     files.sort_by(|left, right| {
         let modified = |path: &Path| {
-            std::fs::metadata(path)
+            std::fs::symlink_metadata(path)
                 .and_then(|meta| meta.modified())
                 .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
         };
@@ -282,7 +286,9 @@ pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
 
 /// Sorts summaries newest-first and applies the per-harness list cap (root ADR D6).
 pub(crate) fn cap_list(mut sessions: Vec<NativeSessionSummary>) -> SessionListRead {
-    sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    sessions.sort_by(|left, right| {
+        cmp_optional_timestamp(right.updated_at.as_deref(), left.updated_at.as_deref())
+    });
     let truncated = sessions.len() > MAX_LIST_SESSIONS;
     sessions.truncate(MAX_LIST_SESSIONS);
     SessionListRead {
