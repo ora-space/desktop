@@ -72,6 +72,7 @@ interface ScriptNodeDetailsProps {
   header: ReactNode;
   onUpdate: (node: Node<WorkflowNodeData, "workflow">) => void;
   variableCatalog: WorkflowVariableCatalogEntry[];
+  workflowId?: string;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }
 
@@ -81,6 +82,7 @@ export function ScriptNodeDetails({
   header,
   onUpdate,
   variableCatalog,
+  workflowId,
   workspaces,
 }: ScriptNodeDetailsProps) {
   const { t } = useTranslation();
@@ -567,7 +569,8 @@ export function ScriptNodeDetails({
 
       {/* Single-node mock dry-run & output Schema sync */}
       <ScriptDryRunPanel
-        nodeId={node.id}
+        key={JSON.stringify([workflowId, node.id])}
+        workflowId={workflowId}
         config={config}
         workspaces={workspaces}
         onSyncOutputs={(outputs) => patchConfig({ ...config, outputs })}

@@ -34,10 +34,10 @@ export interface ScriptDryRunWorkspaceOption {
   label: string;
 }
 
-const SANDBOX_WORKSPACE_VALUE = "__sandbox__";
+const TEMPORARY_WORKSPACE_VALUE = "__temporary_cwd__";
 
 interface ScriptDryRunPanelProps {
-  nodeId: string;
+  workflowId?: string;
   config: WorkflowScriptConfig;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
   onSyncOutputs: (outputs: WorkflowScriptOutputField[]) => void;
@@ -108,7 +108,7 @@ function fieldStatusStyle(status: ScriptDryRunFieldStatus): string {
 
 /** Stateless single-node mock dry-run and output Schema sync panel for `script` nodes. */
 export function ScriptDryRunPanel({
-  nodeId,
+  workflowId,
   config,
   workspaces = [],
   onSyncOutputs,
@@ -116,25 +116,16 @@ export function ScriptDryRunPanel({
   const { t } = useTranslation();
   const client = useOptionalContractsClient();
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(
-    SANDBOX_WORKSPACE_VALUE,
+    TEMPORARY_WORKSPACE_VALUE,
   );
-  const [mockInputsDraft, setMockInputsDraft] = useState<{
-    nodeId: string;
-    value: string;
-  } | null>(null);
-  const [running, setRunning] = useState(false);
+  const [mockInputsDraft, setMockInputsDraft] = useState<string | null>(null);
+  const [runningClient, setRunningClient] = useState<typeof client>(null);
   const [resultState, setResultState] = useState<{
-    nodeId: string;
+    revision: number;
     response: DryRunWorkflowScriptResponse;
   } | null>(null);
-  const [errorState, setErrorState] = useState<{
-    nodeId: string;
-    message: string;
-  } | null>(null);
-  const [syncNotice, setSyncNotice] = useState<{
-    nodeId: string;
-    text: string;
-  } | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const activeDryRunIdRef = useRef<string | null>(null);
   const requestSeqRef = useRef(0);
@@ -143,22 +134,31 @@ export function ScriptDryRunPanel({
     () => buildMockInputsTemplate(config),
     [config],
   );
-  const mockInputsText =
-    mockInputsDraft?.nodeId === nodeId
-      ? mockInputsDraft.value
-      : defaultTemplate;
-  const result = resultState?.nodeId === nodeId ? resultState.response : null;
-  const errorMessage = errorState?.nodeId === nodeId ? errorState.message : null;
-  const activeSyncNotice = syncNotice?.nodeId === nodeId ? syncNotice.text : null;
+  const mockInputsText = mockInputsDraft ?? defaultTemplate;
+  const result = resultState?.response ?? null;
+  const running = runningClient !== null && runningClient === client;
 
   const requiresWorkspace =
     config.source.kind === "workspaceFile" ||
     Boolean(config.workingDir && config.workingDir.trim().length > 0);
   const resolvedWorkspaceId =
-    selectedWorkspaceId !== SANDBOX_WORKSPACE_VALUE &&
+    selectedWorkspaceId !== TEMPORARY_WORKSPACE_VALUE &&
     workspaces.some((item) => item.id === selectedWorkspaceId)
       ? selectedWorkspaceId
       : undefined;
+
+  const scriptConfig = JSON.stringify(config);
+  const draftKey = JSON.stringify([
+    scriptConfig,
+    mockInputsText,
+    resolvedWorkspaceId,
+  ]);
+  const [draft, setDraft] = useState({ key: draftKey, revision: 0 });
+  // A result stays stale even if the author later restores the same inputs or settings.
+  if (draft.key !== draftKey) {
+    setDraft({ key: draftKey, revision: draft.revision + 1 });
+  }
+  const canSyncResult = !running && resultState?.revision === draft.revision;
 
   // Cancel any in-flight dry-run when switching nodes or unmounting the inspector so a
   // background process never leaks and stale responses never overwrite another node's view.
@@ -173,12 +173,15 @@ export function ScriptDryRunPanel({
           .catch(() => {});
       }
     };
-  }, [client, nodeId]);
+  }, [client]);
 
   const syncableFields = useMemo(
     () =>
       (result?.schemaValidation.fields ?? []).filter(
-        (field) => field.syncable && field.inferredType !== null,
+        (field) =>
+          (field.status === "extra" || field.status === "type_mismatch") &&
+          field.syncable &&
+          field.inferredType !== null,
       ),
     [result],
   );
@@ -191,15 +194,12 @@ export function ScriptDryRunPanel({
   );
 
   async function handleRun() {
-    if (client === null || running) return;
+    if (client === null || activeDryRunIdRef.current !== null) return;
     setSyncNotice(null);
-    setErrorState(null);
+    setErrorMessage(null);
 
     if (!isValidMockInputsObject(mockInputsText)) {
-      setErrorState({
-        nodeId,
-        message: t("settings.workflow.script.dryRunInvalidInputsJson"),
-      });
+      setErrorMessage(t("settings.workflow.script.dryRunInvalidInputsJson"));
       return;
     }
 
@@ -207,29 +207,27 @@ export function ScriptDryRunPanel({
     const seq = requestSeqRef.current + 1;
     requestSeqRef.current = seq;
     activeDryRunIdRef.current = dryRunId;
-    setRunning(true);
+    setRunningClient(client);
 
     try {
       const response = await client.workflowRun.dryRunScript({
         dryRunId,
+        workflowId,
         workspaceId: resolvedWorkspaceId,
-        scriptConfig: JSON.stringify(config),
+        scriptConfig,
         mockInputs: mockInputsText.trim() === "" ? "{}" : mockInputsText,
       });
       if (requestSeqRef.current !== seq) return;
-      setResultState({ nodeId, response });
+      setResultState({ revision: draft.revision, response });
     } catch (error) {
       if (requestSeqRef.current !== seq) return;
-      setErrorState({
-        nodeId,
-        message: localizeContractError(error, t),
-      });
+      setErrorMessage(localizeContractError(error, t));
     } finally {
       if (activeDryRunIdRef.current === dryRunId) {
         activeDryRunIdRef.current = null;
       }
       if (requestSeqRef.current === seq) {
-        setRunning(false);
+        setRunningClient(null);
       }
     }
   }
@@ -245,26 +243,40 @@ export function ScriptDryRunPanel({
   }
 
   function handleSyncOutputs() {
-    if (syncableFields.length === 0) return;
-    const nextOutputs: WorkflowScriptOutputField[] = syncableFields.map(
-      (field) => ({
-        name: field.name,
-        valueType: field.inferredType as WorkflowVariableValueType,
-      }),
+    if (!canSyncResult || syncableFields.length === 0) return;
+    const typeChanges = new Map(
+      syncableFields
+        .filter((field) => field.status === "type_mismatch")
+        .map((field) => [
+          field.name,
+          field.inferredType as WorkflowVariableValueType,
+        ]),
     );
+    const nextOutputs = config.outputs.map((field) => {
+      const valueType = typeChanges.get(field.name.trim());
+      return valueType === undefined ? field : { ...field, valueType };
+    });
+    for (const field of syncableFields) {
+      if (field.status === "extra") {
+        nextOutputs.push({
+          name: field.name,
+          valueType: field.inferredType as WorkflowVariableValueType,
+        });
+      }
+    }
     onSyncOutputs(nextOutputs);
 
     const syncedText = t("settings.workflow.script.dryRunSyncedNotice", {
-      count: nextOutputs.length,
+      count: syncableFields.length,
     });
     if (skippedFields.length > 0) {
       const skippedText = t("settings.workflow.script.dryRunSkippedNotice", {
         count: skippedFields.length,
         names: skippedFields.map((field) => field.name).join(", "),
       });
-      setSyncNotice({ nodeId, text: `${syncedText} · ${skippedText}` });
+      setSyncNotice(`${syncedText} · ${skippedText}`);
     } else {
-      setSyncNotice({ nodeId, text: syncedText });
+      setSyncNotice(syncedText);
     }
   }
 
@@ -339,7 +351,7 @@ export function ScriptDryRunPanel({
           {t("settings.workflow.script.dryRunWorkspace")}
         </Label>
         <Select
-          value={resolvedWorkspaceId ?? SANDBOX_WORKSPACE_VALUE}
+          value={resolvedWorkspaceId ?? TEMPORARY_WORKSPACE_VALUE}
           onValueChange={(value) => {
             if (value !== null) setSelectedWorkspaceId(value);
           }}
@@ -348,8 +360,8 @@ export function ScriptDryRunPanel({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={SANDBOX_WORKSPACE_VALUE}>
-              {t("settings.workflow.script.dryRunSandbox")}
+            <SelectItem value={TEMPORARY_WORKSPACE_VALUE}>
+              {t("settings.workflow.script.dryRunTemporaryDirectory")}
             </SelectItem>
             {workspaces.map((workspace) => (
               <SelectItem key={workspace.id} value={workspace.id}>
@@ -376,9 +388,7 @@ export function ScriptDryRunPanel({
             variant="ghost"
             size="sm"
             className="h-6 px-1.5 text-[11px]"
-            onClick={() =>
-              setMockInputsDraft({ nodeId, value: defaultTemplate })
-            }
+            onClick={() => setMockInputsDraft(defaultTemplate)}
           >
             <IconRefresh className="mr-1 size-3" />
             {t("settings.workflow.script.dryRunResetInputs")}
@@ -387,9 +397,7 @@ export function ScriptDryRunPanel({
         <Textarea
           aria-label={t("settings.workflow.script.dryRunMockInputs")}
           value={mockInputsText}
-          onChange={(event) =>
-            setMockInputsDraft({ nodeId, value: event.target.value })
-          }
+          onChange={(event) => setMockInputsDraft(event.target.value)}
           rows={4}
           spellCheck={false}
           className="font-mono text-xs leading-5"
@@ -511,6 +519,11 @@ export function ScriptDryRunPanel({
                       <span className={fieldStatusStyle(field.status)}>
                         {fieldStatusLabel(field.status)}
                       </span>
+                      {field.skipReason !== null ? (
+                        <span className="text-muted-foreground">
+                          {field.skipReason}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 ))}
@@ -523,6 +536,7 @@ export function ScriptDryRunPanel({
                 variant="secondary"
                 size="sm"
                 className="h-7 w-full text-xs"
+                disabled={!canSyncResult}
                 onClick={handleSyncOutputs}
               >
                 <IconSparkles className="mr-1 size-3.5" />
@@ -530,9 +544,16 @@ export function ScriptDryRunPanel({
               </Button>
             ) : null}
 
-            {activeSyncNotice !== null ? (
+            {syncNotice !== null ? (
               <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                {activeSyncNotice}
+                {syncNotice}
+              </p>
+            ) : null}
+            {syncNotice === null &&
+            syncableFields.length > 0 &&
+            resultState?.revision !== draft.revision ? (
+              <p className="text-[11px] text-muted-foreground">
+                {t("settings.workflow.script.dryRunStaleResult")}
               </p>
             ) : null}
           </div>

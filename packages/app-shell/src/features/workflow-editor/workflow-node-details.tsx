@@ -62,6 +62,7 @@ interface WorkflowNodeDetailsLayoutProps {
   /** Workflow-wide declarations used when resolving graph-owned selector types. */
   globalVariables?: WorkflowGlobalVariable[];
   /** Active local workspaces available for single-node script dry-run. */
+  workflowId?: string;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }
 
@@ -81,6 +82,7 @@ export function WorkflowNodeDetailsLayout({
   variableCatalog,
   graphNodes,
   globalVariables,
+  workflowId,
   workspaces,
 }: WorkflowNodeDetailsLayoutProps) {
   switch (node.data.kind) {
@@ -184,6 +186,7 @@ export function WorkflowNodeDetailsLayout({
           }
           onUpdate={onUpdate}
           variableCatalog={variableCatalog}
+          workflowId={workflowId}
           workspaces={workspaces}
         />
       );

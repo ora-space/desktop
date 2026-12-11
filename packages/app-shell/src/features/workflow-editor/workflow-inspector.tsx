@@ -84,6 +84,7 @@ interface WorkflowInspectorProps {
   /** Workflow-wide declarations used by graph-aware detail panels. */
   globalVariables?: WorkflowGlobalVariable[];
   /** Active local workspaces available for single-node script dry-run. */
+  workflowId?: string;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }
 
@@ -113,6 +114,7 @@ export function WorkflowInspector(props: WorkflowInspectorProps) {
       graphNodes={props.graphNodes}
       executionNodes={props.executionNodes}
       globalVariables={props.globalVariables}
+      workflowId={props.workflowId}
       workspaces={props.workspaces}
     />
   );
@@ -167,6 +169,7 @@ function WorkflowNodeInspector({
   graphNodes,
   executionNodes,
   globalVariables,
+  workflowId,
   workspaces,
 }: {
   node: Node<WorkflowNodeData, "workflow">;
@@ -190,6 +193,7 @@ function WorkflowNodeInspector({
   /** Nodes included by backend reachability analysis, for launch conflict hints only. */
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   globalVariables?: WorkflowGlobalVariable[];
+  workflowId?: string;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }) {
   const { t } = useTranslation();
@@ -415,6 +419,7 @@ function WorkflowNodeInspector({
           onClose={onClose}
           graphNodes={graphNodes}
           globalVariables={globalVariables}
+          workflowId={workflowId}
           workspaces={workspaces}
         />
       )}

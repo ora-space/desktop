@@ -3381,6 +3381,7 @@ function WorkflowEditorContent({
             >
               <WorkflowInspector
                 node={selectedNode}
+                workflowId={workflow?.id}
                 capabilities={capabilities}
                 variableCatalog={variableCatalog}
                 graphNodes={workflow?.nodes ?? []}

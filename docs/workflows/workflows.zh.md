@@ -65,6 +65,8 @@
 
 `data.scriptConfig` 配置一次本机脚本执行（`runtime`：`"python" | "javascript" | "bash" | "powershell"`；`source`：内联 `inline` 或工作区相对路径 `workspaceFile`；`inputs` 输入映射、`outputs` 声明式输出、`timeoutMs` 超时、`workingDir` 工作子目录、`env` 显式环境变量，以及默认关闭的自动重试 `retry`）。每次尝试在解析后的工作区目录中以最小环境变量白名单运行，通过 `ORA_INPUTS_FILE` 传入已解析输入，并严格只从 `ORA_OUTPUT_FILE` 读取声明的结构化输出（不做 `stdout` JSON 回退）。无论正常结束、失败、超时还是取消，宿主都会终止整个进程组 / Windows Job、确认进程树退出并在尝试期限内排空管道。工作流带有宿主写入、用户不可编辑的 `origin`（`local`、`file_import`、`package_import`、`marketplace`、`unknown`），复制和发布快照继承来源；在显式首次运行确认落地前，引擎在运行级拒绝所有非 `local` 来源的脚本运行。升级前已有的工作流会被回填为 `unknown` 并继续按 fail-closed 拦截，如需使用脚本节点请在新建的本地工作流中创建。
 
+在编辑器里，用「试跑节点」为当前脚本草稿传入 JSON 格式的 Mock 输入。使用工作区脚本文件或工作子目录时，需先选择工作区。未选择工作区的内联脚本在临时工作目录中执行，文件系统权限和 Desktop 一致。外部导入或来源未知的工作流仅允许试跑内联脚本，并禁用解释器加载类环境变量。使用最新试跑结果同步输出定义时，可以添加符合规则的字段并修正类型，本次样本未返回的字段仍会保留。
+
 ### 变量聚合器
 
 `data.aggregatorConfig.variables` 是一个有序的根选择器列表 `["nodeId", "root"]`。按声明顺序第一个**已赋值**的候选原样传出为 `{agg}.output`；已赋值指 key 存在于变量池中，所以 `null`、`false`、`0`、`""`、`[]` 和 `{}` 都算。一个都没有赋值时，运行以 `aggregator_no_match` 失败。每个候选都必须由静态的传递前驱产生（兄弟分支也算）或者是全局变量，所有候选共享一个声明类型。节点从不读取 Condition 的决定；分支选择由现有的分支投影加变量池事实表达。不支持分组、嵌套路径和类型转换。

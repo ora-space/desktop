@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockWorkflowNode } from "@ora/workflow-mock";
@@ -59,10 +65,11 @@ describe("ScriptNodeDetails", () => {
       dryRunWorkflowScript: async (req) => {
         capturedRequests.push(req);
         return {
-          dryRunId: req.dryRunId ?? "dry-1",
+          dryRunId: req.dryRunId,
           status: "schema_mismatch",
           failureKind: "script_output_schema_mismatch",
-          failureMessage: "structured output at $.result has type number, expected string",
+          failureMessage:
+            "structured output at $.result has type number, expected string",
           stdout: "hello from stdout\n",
           stderr: "minor warning\n",
           stdoutTruncated: false,
@@ -76,7 +83,8 @@ describe("ScriptNodeDetails", () => {
           ),
           schemaValidation: {
             status: "invalid",
-            message: "structured output at $.result has type number, expected string",
+            message:
+              "structured output at $.result has type number, expected string",
             fields: [
               {
                 name: "result",
@@ -84,6 +92,14 @@ describe("ScriptNodeDetails", () => {
                 declaredType: "string",
                 inferredType: "number",
                 syncable: true,
+                skipReason: null,
+              },
+              {
+                name: "optionalResult",
+                status: "missing",
+                declaredType: "boolean",
+                inferredType: null,
+                syncable: false,
                 skipReason: null,
               },
               {
@@ -115,11 +131,21 @@ describe("ScriptNodeDetails", () => {
       locale: "en-US",
     });
 
+    const config = node.data.scriptConfig;
+    if (config === undefined) throw new Error("Expected a script node config");
+    node.data.scriptConfig = {
+      ...config,
+      outputs: [
+        { name: "optionalResult", valueType: "boolean" },
+        { name: "result", valueType: "string" },
+      ],
+    };
     render(
       <AppI18nProvider>
         <ContractsClientContext.Provider value={client}>
           <ScriptNodeDetails
             node={node}
+            workflowId="editor-workflow"
             header={<div>Header</div>}
             onUpdate={onUpdate}
             variableCatalog={[]}
@@ -140,22 +166,38 @@ describe("ScriptNodeDetails", () => {
     expect(screen.getByText(/minor warning/)).toBeInTheDocument();
     expect(screen.getByText(/24 ms/)).toBeInTheDocument();
     expect(screen.getByText("Type mismatch")).toBeInTheDocument();
-    expect(capturedRequests).toHaveLength(1);
-
-    await user.click(
-      screen.getByRole("button", {
-        name: /sync returned fields to output definitions/i,
+    expect(screen.getByText(/missing from this run/i)).toBeInTheDocument();
+    expect(capturedRequests).toEqual([
+      expect.objectContaining({
+        workflowId: "editor-workflow",
+        dryRunId: expect.any(String),
       }),
-    );
+    ]);
+
+    const syncButton = screen.getByRole("button", {
+      name: /sync returned fields to output definitions/i,
+    });
+    expect(syncButton).toBeEnabled();
+    fireEvent.change(mockInputsBox, { target: { value: "{}" } });
+    expect(syncButton).toBeDisabled();
+    expect(screen.getByText("Schema mismatch")).toBeInTheDocument();
+    fireEvent.change(mockInputsBox, { target: { value: '{"query":"ora"}' } });
+    expect(syncButton).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /run node/i }));
+    await waitFor(() => expect(syncButton).toBeEnabled());
+    await user.click(syncButton);
 
     expect(onUpdate).toHaveBeenCalledTimes(1);
     const updated = onUpdate.mock.calls[0][0];
     expect(updated.data.scriptConfig?.outputs).toEqual([
+      { name: "optionalResult", valueType: "boolean" },
       { name: "result", valueType: "number" },
       { name: "tags", valueType: "array[string]" },
     ]);
     expect(
-      screen.getByText(/Synced 2 output fields · Skipped 1 non-syncable fields \(stdout\)/),
+      screen.getByText(
+        /Synced 2 output fields · Skipped 1 non-syncable fields \(stdout\)/,
+      ),
     ).toBeInTheDocument();
   });
 

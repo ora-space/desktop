@@ -123,6 +123,13 @@ Executable Loop graphs use `schemaVersion: 2`; flat snapshots keep their origina
 
 `data.scriptConfig` configures a local script attempt (`runtime`: `"python" | "javascript" | "bash" | "powershell"`, `source`: inline `code` or workspace-relative `workspaceFile`, `inputs`, `outputs`, `timeoutMs`, `workingDir`, `env`, and opt-in `retry`, disabled by default). Each attempt runs in the run's resolved workspace directory with a minimal host environment allowlist, passes resolved inputs via `ORA_INPUTS_FILE`, and reads declared structured outputs strictly from `ORA_OUTPUT_FILE` (with no `stdout` JSON fallback). On every attempt exit (success, failure, timeout, or cancellation), the host terminates the entire process group / Windows Job and confirms tree exit while draining pipes under the attempt deadline. Workflows carry a host-written, non-editable `origin` (`local`, `file_import`, `package_import`, `marketplace`, `unknown`); copies and published snapshots inherit it, and the engine refuses script runs at run level for all non-`local` origins until explicit first-run confirmation is supported. Workflows that existed before upgrading to script-node support are backfilled to `unknown` and remain fail-closed; create a new local workflow to use script nodes.
 
+In the editor, use **Run node** to try the current script draft with JSON mock inputs. Select a
+workspace to use a workspace file or working subdirectory. Inline scripts without a selected
+workspace run with a temporary working directory, with the same filesystem permissions as Desktop.
+Imported workflows and workflows with unknown origin can try inline code only, with interpreter
+startup environment variables blocked. To update output definitions, sync a fresh result. Sync
+adds eligible fields and corrects types while keeping fields absent from this sample.
+
 ### Variable aggregator
 
 `data.aggregatorConfig.variables` is an ordered list of root selectors `["nodeId", "root"]`. The
