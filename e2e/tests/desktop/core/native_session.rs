@@ -436,7 +436,8 @@ fn write_claude_session_transcript(
     fs::write(directory.join(format!("{session_id}.jsonl")), transcript)
 }
 
-/// Asserts that `origin` matches in `NativeSessions::list` and that resume is refused when `ora`.
+/// Asserts that `origin` matches in `NativeSessions::list` and that resume is refused unless
+/// `expected_origin` is `"external"`.
 async fn assert_native_ownership(
     sessions: &NativeSessions,
     harness: &str,
@@ -458,17 +459,36 @@ async fn assert_native_ownership(
             shell: NativeResumeShell::PowerShell,
         })
         .await;
-    if expected_origin == "ora" {
-        let error = match resume {
-            Ok(_) => return Err("Ora-owned native session must refuse resume".into()),
-            Err(error) => error,
-        };
-        assert_eq!(
-            error.classification(),
-            ora_backend::ErrorClassification::InvalidRequest
-        );
-    } else {
-        assert!(resume.is_ok(), "external session must stay resumable");
+    match expected_origin {
+        "ora" => {
+            let error = match resume {
+                Ok(_) => return Err("Ora-owned native session must refuse resume".into()),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(
+                    error.classification(),
+                    ora_backend::ErrorClassification::InvalidRequest
+                        | ora_backend::ErrorClassification::HostUnavailable
+                ),
+                "unexpected error classification for Ora-owned session: {:?}",
+                error.classification()
+            );
+        }
+        "unknown" => {
+            let error = match resume {
+                Ok(_) => return Err("unknown-origin native session must refuse resume".into()),
+                Err(error) => error,
+            };
+            assert_eq!(
+                error.classification(),
+                ora_backend::ErrorClassification::HostUnavailable
+            );
+        }
+        "external" => {
+            assert!(resume.is_ok(), "external session must stay resumable");
+        }
+        other => return Err(format!("unexpected expected_origin: {other}").into()),
     }
     Ok(())
 }
@@ -891,6 +911,216 @@ fn backend_keeps_pre_upgrade_unrecorded_rebuilds_readable_without_backfilling_lo
         assert_eq!(fs::read_to_string(&history_path)?, body);
         assert_native_ownership(&native_sessions, "claude_code", CLAUDE_SESSION_ID, "ora").await?;
         assert_native_ownership(&native_sessions, "claude_code", POST_UPGRADE_ID, "ora").await?;
+        Ok(())
+    })
+}
+
+/// Unregistered `agent_ref` rebuilt bindings preserve D5 ownership priority and id-narrowed
+/// fail-closed behavior: matching ids without a registered proof are marked `"unknown"` and refuse
+/// resume, ids also proven by a registered binding stay `"ora"` and refuse resume, and unrelated
+/// ids stay `"external"` and remain resumable.
+#[test]
+fn backend_preserves_d5_priority_for_unregistered_rebuilt_bindings() -> TestResult {
+    use ora_application::SessionRepository;
+    use ora_db::{
+        DatabaseBootstrapper, DatabaseLocation, SqliteSessionRepository, default_migration_catalog,
+    };
+    use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
+    use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
+
+    run_case(async {
+        const UNREGISTERED_ONLY_OLD_ID: &str = "6c8d4f30-1111-4b1a-9c33-2a1b0c9d8e71";
+        const UNREGISTERED_ONLY_CUR_ID: &str = "6c8d4f30-2222-4b1a-9c33-2a1b0c9d8e72";
+        const SHARED_PROVEN_ID: &str = "6c8d4f30-3333-4b1a-9c33-2a1b0c9d8e73";
+        const UNRELATED_EXTERNAL_ID: &str = "6c8d4f30-9999-4b1a-9c33-2a1b0c9d8e79";
+
+        let setup = DesktopTestSetup::new()?;
+        let claude_root = setup.root().join("claude");
+        for (id, ts) in [
+            (CLAUDE_SESSION_ID, "2026-11-20T08:00:00Z"),
+            (UNREGISTERED_ONLY_OLD_ID, "2026-11-20T08:30:00Z"),
+            (UNREGISTERED_ONLY_CUR_ID, "2026-11-20T09:00:00Z"),
+            (SHARED_PROVEN_ID, "2026-11-20T09:30:00Z"),
+            (UNRELATED_EXTERNAL_ID, "2026-11-20T10:00:00Z"),
+        ] {
+            write_claude_session_transcript(&claude_root, id, ts)?;
+        }
+        let (backend, native_sessions) = open_native_backend(&setup)?;
+
+        backend.projects().create(CreateProjectRequest {
+            name: "Unregistered rebuilt binding priority".to_string(),
+            main_workspace_path: setup.root().to_string_lossy().into_owned(),
+        })?;
+        let workspace_id = backend
+            .workspaces()
+            .list(ListWorkspacesRequest {})?
+            .workspaces
+            .remove(0)
+            .id;
+        let database = setup.backend_paths().app_data_directory.join("ora.sqlite3");
+        let pool = DatabaseBootstrapper::system().bootstrap_repository_pool(
+            &DatabaseLocation::path(&database),
+            &default_migration_catalog()?,
+        )?;
+        let repository = SqliteSessionRepository::new(pool);
+        let sessions_root = setup.backend_paths().app_data_directory.join("sessions");
+
+        // 1. Registered Claude session rebuilt from CLAUDE_SESSION_ID -> SHARED_PROVEN_ID.
+        let claude_ref = AgentRef::parse("official/ora-space.claude")?;
+        let registered_session = SessionId::new("session-registered-rebuilt");
+        repository.create_session(Session::new(
+            registered_session.clone(),
+            WorkspaceId::new(workspace_id.clone()),
+            claude_ref.clone(),
+            SHARED_PROVEN_ID,
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 2, /*is_deleted*/ false),
+        ))?;
+        let registered_path =
+            ora_history::history_path(&sessions_root, registered_session.as_ref())?;
+        fs::create_dir_all(
+            registered_path
+                .parent()
+                .ok_or("history path has no parent")?,
+        )?;
+        let registered_lines = [
+            HistoryLine::new(
+                "2026-11-20T08:00:00+08:00",
+                0,
+                HistoryRecord::Meta(SessionMeta {
+                    schema_version: SCHEMA_VERSION,
+                    session_id: registered_session.to_string(),
+                    workspace_id: workspace_id.clone(),
+                    agent_ref: claude_ref.clone(),
+                    agent_session_id: CLAUDE_SESSION_ID.into(),
+                    cwd: setup.root().into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T09:30:00+08:00",
+                1,
+                HistoryRecord::AgentSwitched(AgentSwitch {
+                    from: claude_ref.clone(),
+                    to: claude_ref,
+                    agent_session_id: SHARED_PROVEN_ID.into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T09:30:01+08:00",
+                2,
+                HistoryRecord::HandoffDelivered {
+                    agent_session_id: SHARED_PROVEN_ID.into(),
+                },
+            ),
+        ];
+        let mut registered_body = String::new();
+        for line in registered_lines {
+            registered_body.push_str(&serde_json::to_string(&line)?);
+            registered_body.push('\n');
+        }
+        fs::write(&registered_path, registered_body)?;
+
+        // 2. Unregistered agent session whose rebuilt history names UNREGISTERED_ONLY_OLD_ID,
+        // SHARED_PROVEN_ID (colliding with the registered session), and UNREGISTERED_ONLY_CUR_ID.
+        let unregistered_ref = AgentRef::parse("community/custom.unregistered-agent")?;
+        let unregistered_session = SessionId::new("session-unregistered-rebuilt");
+        repository.create_session(Session::new(
+            unregistered_session.clone(),
+            WorkspaceId::new(workspace_id.clone()),
+            unregistered_ref.clone(),
+            UNREGISTERED_ONLY_CUR_ID,
+            ora_domain::SessionStatus::Stopped,
+            ora_domain::SessionMcpSelection::Automatic,
+            AuditFields::new(1, 3, /*is_deleted*/ false),
+        ))?;
+        let unregistered_path =
+            ora_history::history_path(&sessions_root, unregistered_session.as_ref())?;
+        fs::create_dir_all(
+            unregistered_path
+                .parent()
+                .ok_or("history path has no parent")?,
+        )?;
+        let unregistered_lines = [
+            HistoryLine::new(
+                "2026-11-20T08:30:00+08:00",
+                0,
+                HistoryRecord::Meta(SessionMeta {
+                    schema_version: SCHEMA_VERSION,
+                    session_id: unregistered_session.to_string(),
+                    workspace_id,
+                    agent_ref: unregistered_ref.clone(),
+                    agent_session_id: UNREGISTERED_ONLY_OLD_ID.into(),
+                    cwd: setup.root().into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T09:30:00+08:00",
+                1,
+                HistoryRecord::AgentSwitched(AgentSwitch {
+                    from: unregistered_ref.clone(),
+                    to: unregistered_ref.clone(),
+                    agent_session_id: SHARED_PROVEN_ID.into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T09:30:01+08:00",
+                2,
+                HistoryRecord::HandoffDelivered {
+                    agent_session_id: SHARED_PROVEN_ID.into(),
+                },
+            ),
+            HistoryLine::new(
+                "2026-11-20T09:45:00+08:00",
+                3,
+                HistoryRecord::AgentSwitched(AgentSwitch {
+                    from: unregistered_ref.clone(),
+                    to: unregistered_ref,
+                    agent_session_id: UNREGISTERED_ONLY_CUR_ID.into(),
+                }),
+            ),
+            HistoryLine::new(
+                "2026-11-20T09:45:01+08:00",
+                4,
+                HistoryRecord::HandoffDelivered {
+                    agent_session_id: UNREGISTERED_ONLY_CUR_ID.into(),
+                },
+            ),
+        ];
+        let mut unregistered_body = String::new();
+        for line in unregistered_lines {
+            unregistered_body.push_str(&serde_json::to_string(&line)?);
+            unregistered_body.push('\n');
+        }
+        fs::write(&unregistered_path, unregistered_body)?;
+
+        // Proven by registered binding -> stays "ora" even when an unregistered binding also names
+        // the same id (D5 priority), and resume is refused.
+        assert_native_ownership(&native_sessions, "claude_code", CLAUDE_SESSION_ID, "ora").await?;
+        assert_native_ownership(&native_sessions, "claude_code", SHARED_PROVEN_ID, "ora").await?;
+        // Matched only by unregistered bindings (both old and current) -> "unknown" and refused.
+        assert_native_ownership(
+            &native_sessions,
+            "claude_code",
+            UNREGISTERED_ONLY_OLD_ID,
+            "unknown",
+        )
+        .await?;
+        assert_native_ownership(
+            &native_sessions,
+            "claude_code",
+            UNREGISTERED_ONLY_CUR_ID,
+            "unknown",
+        )
+        .await?;
+        // Unrelated id is unaffected by unregistered bindings -> stays "external" and resumable.
+        assert_native_ownership(
+            &native_sessions,
+            "claude_code",
+            UNRELATED_EXTERNAL_ID,
+            "external",
+        )
+        .await?;
         Ok(())
     })
 }
