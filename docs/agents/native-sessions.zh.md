@@ -12,11 +12,11 @@ Ora 可以集中展示 Claude Code、OpenCode 与 Pi Agent 在本机留下的全
 
 每个 Agent 拥有自己的存储，Ora 按与各自 CLI 一致的优先级解析：
 
-| Agent       | 位置                                                                                                     | 格式                                                                             |
-| ----------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录 |
+| Agent       | 位置                                                                                                     | 格式                                                                                      |
+| ----------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录           |
 | OpenCode    | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message` |
-| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数 |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数          |
 
 存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、本次返回的会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`，以及截断标记 `truncated`），供侧栏下拉筛选器动态渲染。
 
@@ -31,20 +31,20 @@ Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，
 
 - Ora 创建的会话保留在列表中并显示 **Ora** 徽章，不隐藏。
 - 它们**没有恢复命令**：后端拒绝为其生成，阅读器改为提示到对应 Ora 会话中继续。在终端里恢复这类会话会与 Ora 双写同一会话。
-- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史无法完整读取（缺失、为空、损坏或达到 8 MiB 上限截断）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
+- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史采用流式逐行投影（跳过 `Update` 对话正文）与进程内 `(path, len, mtime)` 只读缓存，受 1 MiB 单行缓冲、8 MiB 匹配绑定记录总量与 1 GiB 异常文件保护上限约束；超长非绑定行在常量内存内校验（UTF-8、对象开头、嵌套与顶层 token 有界），违反即失败关闭。绑定历史无法完整读取（缺失、为空、损坏或触发上述上限）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
 
 ## 资源硬上限
 
 浏览本机历史有界；超限按声明的方式显式降级，而不是无界读取：
 
-| 资源                     | 上限                    | 降级方式                                             |
-| ------------------------ | ----------------------- | ---------------------------------------------------- |
-| 单 harness 列表条数      | 2000 条，按最近活动倒序 | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示     |
-| 单个 JSONL 文件的列表元数据扫描 | 8 MiB（头尾各 4 MiB 窗口） | 身份取头窗口、最近活动取尾窗口；计数与用量为下界（`statsTruncated`，显示「至少」） |
-| 单 harness 单次列表总扫描 | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示 |
-| 单个 JSONL 转录读取字节  | 64 MiB 末尾窗口         | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示 |
-| SQLite 快照复制（主库+WAL） | 合计 256 MiB         | 不复制、不打开；该 harness 状态 `read_failed`        |
-| 单页转录条数             | 500 条（默认 200）      | 超限请求直接拒绝                                     |
+| 资源                            | 上限                        | 降级方式                                                                           |
+| ------------------------------- | --------------------------- | ---------------------------------------------------------------------------------- |
+| 单 harness 列表条数             | 2000 条，按最近活动倒序     | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示                                   |
+| 单个 JSONL 文件的列表元数据扫描 | 8 MiB（头尾各 4 MiB 窗口）  | 身份取头窗口、最近活动取尾窗口；计数与用量为下界（`statsTruncated`，显示「至少」） |
+| 单 harness 单次列表总扫描       | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示                       |
+| 单个 JSONL 转录读取字节         | 64 MiB 末尾窗口             | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示                       |
+| SQLite 快照复制（主库+WAL）     | 合计 256 MiB                | 不复制、不打开；该 harness 状态 `read_failed`                                      |
+| 单页转录条数                    | 500 条（默认 200）          | 超限请求直接拒绝                                                                   |
 
 完整历史始终归外部 Agent 所有；超出上限的部分请用其原生 CLI 查阅。
 

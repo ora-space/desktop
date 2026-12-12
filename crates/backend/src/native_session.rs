@@ -45,6 +45,8 @@ pub struct NativeSessions {
 struct OraBindingSource {
     repository: SqliteSessionRepository,
     sessions_root: PathBuf,
+    cache: Arc<crate::session::bindings::BindingProjectionCache>,
+    limits: crate::session::bindings::BindingLimits,
 }
 
 impl std::fmt::Debug for NativeSessions {
@@ -73,6 +75,8 @@ impl NativeSessions {
             bindings: OraBindingSource {
                 repository,
                 sessions_root,
+                cache: Arc::new(crate::session::bindings::BindingProjectionCache::new()),
+                limits: crate::session::bindings::BindingLimits::DEFAULT,
             },
         }
     }
@@ -84,6 +88,16 @@ impl NativeSessions {
         lookup: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
     ) -> Self {
         self.lookup = Arc::new(lookup);
+        self
+    }
+
+    /// Overrides the streaming binding limits for deterministic limit tests without writing 1 GiB files.
+    #[cfg(test)]
+    pub(crate) fn with_binding_limits(
+        mut self,
+        limits: crate::session::bindings::BindingLimits,
+    ) -> Self {
+        self.bindings.limits = limits;
         self
     }
 
@@ -99,79 +113,85 @@ impl NativeSessions {
         let _ = request;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
-            let stores = resolve_stores(&*lookup);
-            let mut found_sessions = Vec::new();
-            let mut outcomes: HashMap<&'static str, (usize, &'static str, bool)> = HashMap::new();
-            for store in &stores {
-                match store.list_sessions() {
-                    Ok(found) => {
-                        let count = found.sessions.len();
-                        found_sessions.extend(found.sessions);
-                        outcomes.insert(store.harness_id(), (count, "available", found.truncated));
+            tracing::dispatcher::with_default(&dispatch, || {
+                let stores = resolve_stores(&*lookup);
+                let mut found_sessions = Vec::new();
+                let mut outcomes: HashMap<&'static str, (usize, &'static str, bool)> =
+                    HashMap::new();
+                for store in &stores {
+                    match store.list_sessions() {
+                        Ok(found) => {
+                            let count = found.sessions.len();
+                            found_sessions.extend(found.sessions);
+                            outcomes
+                                .insert(store.harness_id(), (count, "available", found.truncated));
+                        }
+                        Err(error) => {
+                            outcomes
+                                .insert(store.harness_id(), (0, unavailable_reason(&error), false));
+                        }
                     }
+                }
+                // Ownership comes from Ora's binding facts, never from directory shape. When the
+                // projection is unreadable or incomplete, unmatched rows are marked "unknown"
+                // (never "external": no match found is not proof of external ownership), and
+                // resume generation fails closed separately.
+                let projection = match owned_projection(&bindings) {
+                    Ok(projection) => projection,
                     Err(error) => {
-                        outcomes.insert(store.harness_id(), (0, unavailable_reason(&error), false));
+                        ora_warn!(
+                            error = %error,
+                            "native session ownership projection unavailable; marking unknown"
+                        );
+                        OwnershipProjection {
+                            owned: HashSet::new(),
+                            complete: false,
+                            blocked_ids: HashSet::new(),
+                        }
                     }
+                };
+                let mut sessions: Vec<NativeSessionSummary> = found_sessions
+                    .into_iter()
+                    .map(|summary| {
+                        let origin = if projection
+                            .owned
+                            .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
+                        {
+                            "ora"
+                        } else if !projection.complete
+                            || projection.blocked_ids.contains(&summary.native_session_id)
+                        {
+                            "unknown"
+                        } else {
+                            "external"
+                        };
+                        summary_dto(summary, origin)
+                    })
+                    .collect();
+                sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+                let harnesses = known_harnesses()
+                    .iter()
+                    .map(|descriptor| {
+                        let (session_count, status, truncated) = outcomes
+                            .get(descriptor.id)
+                            .copied()
+                            .unwrap_or((0, "not_installed", false));
+                        NativeHarnessDescriptor {
+                            id: descriptor.id.to_owned(),
+                            display_name: descriptor.display_name.to_owned(),
+                            session_count,
+                            status: status.to_owned(),
+                            truncated,
+                        }
+                    })
+                    .collect();
+                ListNativeSessionsResponse {
+                    sessions,
+                    harnesses,
                 }
-            }
-            // Ownership comes from Ora's binding facts, never from directory shape. When the
-            // projection is unreadable or incomplete, unmatched rows are marked "unknown"
-            // (never "external": no match found is not proof of external ownership), and
-            // resume generation fails closed separately.
-            let projection = match owned_projection(&bindings) {
-                Ok(projection) => projection,
-                Err(error) => {
-                    ora_warn!(
-                        error = %error,
-                        "native session ownership projection unavailable; marking unknown"
-                    );
-                    OwnershipProjection {
-                        owned: HashSet::new(),
-                        complete: false,
-                        blocked_ids: HashSet::new(),
-                    }
-                }
-            };
-            let mut sessions: Vec<NativeSessionSummary> = found_sessions
-                .into_iter()
-                .map(|summary| {
-                    let origin = if projection
-                        .owned
-                        .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
-                    {
-                        "ora"
-                    } else if !projection.complete
-                        || projection.blocked_ids.contains(&summary.native_session_id)
-                    {
-                        "unknown"
-                    } else {
-                        "external"
-                    };
-                    summary_dto(summary, origin)
-                })
-                .collect();
-            sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-            let harnesses = known_harnesses()
-                .iter()
-                .map(|descriptor| {
-                    let (session_count, status, truncated) = outcomes
-                        .get(descriptor.id)
-                        .copied()
-                        .unwrap_or((0, "not_installed", false));
-                    NativeHarnessDescriptor {
-                        id: descriptor.id.to_owned(),
-                        display_name: descriptor.display_name.to_owned(),
-                        session_count,
-                        status: status.to_owned(),
-                        truncated,
-                    }
-                })
-                .collect();
-            ListNativeSessionsResponse {
-                sessions,
-                harnesses,
-            }
+            })
         })
         .await
         .map_err(|error| BackendError::internal("native session listing worker failed", error))
@@ -235,58 +255,64 @@ impl NativeSessions {
         let shell = request.shell;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
-            let stores = resolve_stores(&*lookup);
-            let store = stores
-                .iter()
-                .find(|store| store.harness_id() == harness)
-                .ok_or_else(|| missing_store(&harness))?;
-            let summary = store
-                .session_summary(&native_session_id)
-                .map_err(|error| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                let stores = resolve_stores(&*lookup);
+                let store = stores
+                    .iter()
+                    .find(|store| store.harness_id() == harness)
+                    .ok_or_else(|| missing_store(&harness))?;
+                let summary = store
+                    .session_summary(&native_session_id)
+                    .map_err(|error| {
+                        BackendError::with_source(
+                            error_classification(&error),
+                            PublicError::InternalError(EmptyErrorParams {}),
+                            "failed to read the native session's record",
+                            error,
+                        )
+                    })?
+                    .ok_or_else(|| missing_session(&harness, &native_session_id))?;
+                let cwd = resume_directory(&summary.cwd)?;
+                let projection = owned_projection(&bindings).map_err(|error| {
                     BackendError::with_source(
-                        error_classification(&error),
-                        PublicError::InternalError(EmptyErrorParams {}),
-                        "failed to read the native session's record",
+                        ErrorClassification::HostUnavailable,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "cannot verify whether this native session belongs to Ora; resume refused",
                         error,
                     )
-                })?
-                .ok_or_else(|| missing_session(&harness, &native_session_id))?;
-            let cwd = resume_directory(&summary.cwd)?;
-            let projection = owned_projection(&bindings).map_err(|error| {
-                BackendError::with_source(
-                    ErrorClassification::HostUnavailable,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "cannot verify whether this native session belongs to Ora; resume refused",
-                    error,
-                )
-            })?;
-            if !projection.complete {
-                return Err(BackendError::new(
-                    ErrorClassification::HostUnavailable,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "Ora binding history is incomplete; resume refused until ownership is verifiable"
-                        .to_owned(),
-                ));
-            }
-            if projection.blocked_ids.contains(&native_session_id) {
-                return Err(BackendError::new(
-                    ErrorClassification::HostUnavailable,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "this session's id matches a binding under an unregistered agent; resume refused until ownership is verifiable"
-                        .to_owned(),
-                ));
-            }
-            if projection.owned.contains(&(harness.clone(), native_session_id.clone())) {
-                return Err(BackendError::new(
-                    ErrorClassification::InvalidRequest,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "this native session was created by Ora; continue it in its Ora session"
-                        .to_owned(),
-                ));
-            }
-            Ok(GetNativeResumeCommandResponse {
-                command: render_resume_command(&harness, &native_session_id, &cwd, shell)?,
+                })?;
+                if !projection.complete {
+                    return Err(BackendError::new(
+                        ErrorClassification::HostUnavailable,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "Ora binding history is incomplete; resume refused until ownership is verifiable"
+                            .to_owned(),
+                    ));
+                }
+                if projection.blocked_ids.contains(&native_session_id) {
+                    return Err(BackendError::new(
+                        ErrorClassification::HostUnavailable,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "this session's id matches a binding under an unregistered agent; resume refused until ownership is verifiable"
+                            .to_owned(),
+                    ));
+                }
+                if projection
+                    .owned
+                    .contains(&(harness.clone(), native_session_id.clone()))
+                {
+                    return Err(BackendError::new(
+                        ErrorClassification::InvalidRequest,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "this native session was created by Ora; continue it in its Ora session"
+                            .to_owned(),
+                    ));
+                }
+                Ok(GetNativeResumeCommandResponse {
+                    command: render_resume_command(&harness, &native_session_id, &cwd, shell)?,
+                })
             })
         })
         .await
@@ -303,10 +329,20 @@ impl NativeSessions {
 fn owned_projection(
     bindings: &OraBindingSource,
 ) -> Result<OwnershipProjection, ora_application::RepositoryError> {
-    let owned = crate::session::bindings::owned_agent_session_ids(
+    let owned = crate::session::bindings::owned_agent_session_ids_with_limits(
         &bindings.repository,
         &bindings.sessions_root,
+        &bindings.cache,
+        bindings.limits,
     )?;
+    for (session_id, limit) in &owned.oversized_files {
+        ora_warn!(
+            session_id = %session_id,
+            history_file = %limit.history_file,
+            max_bytes = limit.max_bytes,
+            "session binding history exceeded abnormal file protection limit; ownership projection failed closed",
+        );
+    }
     let complete = owned.complete;
     let mut set = HashSet::new();
     let mut blocked_ids = HashSet::new();

@@ -20,6 +20,8 @@ export const chatTranslations = {
     "chat.bindingNotFound": "会话不存在或已删除",
     "chat.bindingHistory_unavailable": "历史不可用；不能确认是否存在旧绑定",
     "chat.bindingHistory_incomplete": "历史不完整；仅显示可验证的绑定",
+    "chat.bindingHistoryFileLimitExceeded":
+      "会话 {{sessionId}} 的历史文件 {{historyFile}} 超过异常保护上限（{{limit}}），已停止扫描；仅显示可验证的绑定。",
     "chat.bindingHistory_unsupported": "历史格式不受支持",
     "chat.bindingCurrent": "当前",
     "chat.bindingUnrecorded": "当前行绑定，尚无对应历史记录；时间未知",
@@ -429,6 +431,8 @@ export const chatTranslations = {
       "History unavailable; earlier bindings may be missing",
     "chat.bindingHistory_incomplete":
       "History incomplete; showing verified bindings only",
+    "chat.bindingHistoryFileLimitExceeded":
+      "History file {{historyFile}} for session {{sessionId}} exceeded the abnormal-file protection limit ({{limit}}); scanning stopped and only verified bindings are shown.",
     "chat.bindingHistory_unsupported": "Unsupported history format",
     "chat.bindingCurrent": "Current",
     "chat.bindingUnrecorded":
