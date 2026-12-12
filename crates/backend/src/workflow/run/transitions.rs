@@ -9,7 +9,8 @@
 //! nothing.
 
 use super::attention::{
-    DroppedAttention, NodeAttentionPublisher, ParkAttention, parked_node_attention,
+    DeferredAttention, DroppedAttention, NodeAttentionPublisher, ParkAttention,
+    parked_node_attention,
 };
 use crate::clock::SystemClock;
 use crate::git_cleanup::KeyedResourceLocks;
@@ -17,7 +18,6 @@ use ora_application::{
     AdvanceWorkflowRunResult, Clock, RepositoryError, WorkflowRunEngineRepository,
     WorkflowRunInvalidationPublisher,
 };
-use ora_contracts::AttentionFact;
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ pub(crate) struct WorkflowRunTransitions {
 pub(crate) struct Parked {
     pub result: AdvanceWorkflowRunResult,
     /// Set only for a committed park asked to `Defer` its fact.
-    pub deferred: Option<AttentionFact>,
+    pub deferred: Option<DeferredAttention>,
 }
 
 impl WorkflowRunTransitions {
@@ -66,9 +66,35 @@ impl WorkflowRunTransitions {
         self
     }
 
-    /// Announces a fact a park deferred, once its caller decided the node is still waiting.
-    pub(crate) fn publish_attention(&self, fact: AttentionFact) {
-        self.attention.publish_attention(fact);
+    /// Announces a fact a park deferred, once auto-accept left the node waiting, but only if the
+    /// node still waits in that same park. Returns whether it announced.
+    ///
+    /// Auto-accept decides outside the per-run gate: a cancel, a manual completion or the next
+    /// turn can commit before it reports, and announcing then would remind about a node that no
+    /// longer waits. The node is re-read under the gate, and the park is identified by
+    /// recomputing the fact's key from the committed payload, so a later park of the same node
+    /// does not count. Takes the gate, so callers must be in a blocking context.
+    pub(crate) fn publish_deferred_attention(
+        &self,
+        deferred: &DeferredAttention,
+    ) -> Result<bool, RepositoryError> {
+        let _gate = self.run_locks.acquire_exclusive(deferred.run_id.as_ref());
+        let repository = SqliteWorkflowRunEngineRepository::new(self.pool.clone());
+        let still_parked = repository
+            .find_node_run_by_id(&deferred.node_run_id)?
+            .is_some_and(|node_run| {
+                let payload = node_run
+                    .payload
+                    .as_deref()
+                    .and_then(|payload| serde_json::from_str(payload).ok())
+                    .unwrap_or(serde_json::Value::Null);
+                node_run.status == WorkflowNodeStatus::Pending
+                    && parked_node_attention(&node_run, &payload).key == deferred.fact.key
+            });
+        if still_parked {
+            self.attention.publish_attention(deferred.fact.clone());
+        }
+        Ok(still_parked)
     }
 
     /// Commits one guarded node-run status transition, publishing the owning run's
@@ -136,7 +162,13 @@ impl WorkflowRunTransitions {
             let fact = parked_node_attention(&node_run, completion);
             match attention {
                 ParkAttention::Publish => self.attention.publish_attention(fact),
-                ParkAttention::Defer => deferred = Some(fact),
+                ParkAttention::Defer => {
+                    deferred = Some(DeferredAttention {
+                        run_id: node_run.run_id,
+                        node_run_id: node_run.id,
+                        fact,
+                    });
+                }
             }
         }
         Ok(Parked { result, deferred })
@@ -155,7 +187,7 @@ impl WorkflowRunTransitions {
 mod tests {
     use super::{Parked, WorkflowRunTransitions};
     use crate::git_cleanup::KeyedResourceLocks;
-    use crate::workflow::run::attention::ParkAttention;
+    use crate::workflow::run::attention::{DeferredAttention, ParkAttention};
     use crate::workflow::run::test_fixture::{
         AGENT_GRAPH, RecordingInvalidations, attention_transitions, bootstrap, run_test,
         started_run,
@@ -468,17 +500,86 @@ mod tests {
                 (
                     Parked {
                         result: ora_application::AdvanceWorkflowRunResult::Advanced,
-                        deferred: Some(AttentionFact {
-                            key: format!("node:{}:turn2", row.id),
-                            target: AttentionTarget::WorkflowNode {
-                                run_id,
-                                node_id: "agent".to_string(),
+                        deferred: Some(DeferredAttention {
+                            run_id: row.run_id.clone(),
+                            node_run_id: row.id.clone(),
+                            fact: AttentionFact {
+                                key: format!("node:{}:turn2", row.id),
+                                target: AttentionTarget::WorkflowNode {
+                                    run_id,
+                                    node_id: "agent".to_string(),
+                                },
+                                kind: AttentionKind::NodeAwaitingInput,
                             },
-                            kind: AttentionKind::NodeAwaitingInput,
                         }),
                     },
                     Vec::new(),
                 )
+            );
+        });
+    }
+
+    /// A deferred fact is announced only while its node still waits in the park that deferred
+    /// it: a cancel, or a later turn that parked the node again, makes it stale (review of
+    /// ora-space/desktop#934, P2-2).
+    #[test]
+    fn a_deferred_fact_is_announced_only_while_its_park_still_waits() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
+            let (transitions, recording) = attention_transitions(&pool);
+            let completion = |ended_seq: u64| {
+                serde_json::json!({
+                    "completion": {
+                        "turnKey": { "userSeq": ended_seq - 1, "endedSeq": ended_seq },
+                        "blockers": []
+                    }
+                })
+            };
+            let park = |ended_seq| {
+                transitions
+                    .park_node_run(
+                        &run_id,
+                        &agent.id,
+                        &completion(ended_seq),
+                        ParkAttention::Defer,
+                    )
+                    .unwrap()
+                    .deferred
+                    .unwrap()
+            };
+
+            let first = park(2);
+            let while_waiting = transitions.publish_deferred_attention(&first).unwrap();
+            // The next turn starts and parks the node again.
+            transitions
+                .transition_node_run_status(
+                    &agent.id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Running,
+                )
+                .unwrap();
+            let second = park(4);
+            let after_next_park = transitions.publish_deferred_attention(&first).unwrap();
+            // The user cancels while auto-accept is still deciding about the second park.
+            transitions
+                .transition_node_run_status(
+                    &agent.id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Cancelled,
+                )
+                .unwrap();
+            let after_cancel = transitions.publish_deferred_attention(&second).unwrap();
+
+            assert_eq!(
+                (
+                    while_waiting,
+                    after_next_park,
+                    after_cancel,
+                    recording.published.lock().unwrap().clone()
+                ),
+                (true, false, false, vec![first.fact.clone()])
             );
         });
     }

@@ -1,6 +1,6 @@
 //! Workflow-owned admission and cleanup around a session's human prompt stream.
 
-use super::super::attention::{AutoAcceptOutcome, ParkAttention};
+use super::super::attention::{AutoAcceptOutcome, DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{CompletionPolicy, StopCause};
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
@@ -12,7 +12,7 @@ use crate::git_cleanup::KeyedResourceLocks;
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_agent_runtime::PromptEndReport;
-use ora_contracts::{AttentionFact, PromptSessionEvent, PromptSessionRequest};
+use ora_contracts::{PromptSessionEvent, PromptSessionRequest};
 use ora_db::RepositoryPool;
 use ora_domain::{PromptInactivityPolicy, WorkflowNodeRunId};
 use std::path::{Path, PathBuf};
@@ -175,10 +175,20 @@ impl WorkflowSessionTurns {
                 let node_run_id = node_run_id.clone();
                 tokio::spawn(async move {
                     let outcome = runs.auto_complete_node(&node_run_id).await;
-                    if let Some(fact) = deferred
+                    if let Some(deferred) = deferred
                         && AutoAcceptOutcome::leaves_node_waiting(&outcome)
                     {
-                        transitions.publish_attention(fact);
+                        // The re-check takes the per-run gate, which blocks.
+                        let checked = tokio::task::spawn_blocking(move || {
+                            transitions.publish_deferred_attention(&deferred)
+                        })
+                        .await;
+                        if let Ok(Err(error)) = checked {
+                            ora_logging::ora_warn!(
+                                message = "deferred node attention was not re-checked",
+                                error = %error
+                            );
+                        }
                     }
                 });
             }
@@ -205,7 +215,7 @@ pub(super) async fn park_ended_turn(
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
     attention: ParkAttention,
-) -> Result<Option<AttentionFact>, BackendError> {
+) -> Result<Option<DeferredAttention>, BackendError> {
     let stop_cause = StopCause::of_prompt_end(end_report.and_then(|report| report.recorded()));
     crate::workflow::run::interactive::end_human_turn_with_signal(
         pool,

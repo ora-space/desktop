@@ -14,7 +14,7 @@ use ora_application::{
     AdvanceWorkflowRunResult, AgentCompletion, AgentOutputContract, ApplicationError,
     RepositoryError, WorkflowGraph, WorkflowRunEngineRepository, WorkflowRunPayload,
 };
-use ora_contracts::{AttentionFact, WorkflowRunLocale};
+use ora_contracts::WorkflowRunLocale;
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{
     PromptInactivityPolicy, SessionId, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId,
@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::attention::ParkAttention;
+use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, CompletionSnapshot, StopCause, TurnOrigin,
     completion_payload_with_meta, derive_completion_snapshot, unknown_completion_snapshot,
@@ -240,7 +240,7 @@ pub(crate) async fn end_human_turn_with_signal(
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
     attention: ParkAttention,
-) -> Result<Option<AttentionFact>, BackendError> {
+) -> Result<Option<DeferredAttention>, BackendError> {
     let context = {
         let pool = pool.clone();
         let baselines_root = baselines_root.to_path_buf();

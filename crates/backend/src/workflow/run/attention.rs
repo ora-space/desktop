@@ -7,7 +7,7 @@
 //! that attempt, which is the same code that decides whether the node is still waiting.
 
 use ora_contracts::{AppEvent, AttentionFact, AttentionKind, AttentionTarget};
-use ora_domain::WorkflowNodeRun;
+use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowRunId};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -44,6 +44,18 @@ pub(crate) enum ParkAttention {
     /// Return the fact unannounced; the caller publishes it once auto-accept has left the node
     /// waiting, so a node that completes on its own is never announced.
     Defer,
+}
+
+/// A park's fact held back while auto-accept decides, with the node run it belongs to.
+///
+/// Auto-accept runs outside the per-run gate, so by the time it reports a cancel, a manual
+/// completion or the next turn may already have moved the node on. The fact is announced only
+/// after re-reading the node under the gate (`WorkflowRunTransitions::publish_deferred_attention`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeferredAttention {
+    pub(crate) run_id: WorkflowRunId,
+    pub(crate) node_run_id: WorkflowNodeRunId,
+    pub(crate) fact: AttentionFact,
 }
 
 /// The part of a committed completion snapshot that identifies and classifies the park.
