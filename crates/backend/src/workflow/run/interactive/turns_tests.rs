@@ -82,6 +82,7 @@ fn a_workflow_turn_records_the_reported_end_cause_in_its_parked_snapshot() {
                 false,
                 None,
                 None,
+                crate::workflow::run::attention::ParkAttention::Publish,
             )
             .await
             .unwrap();

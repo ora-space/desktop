@@ -216,6 +216,13 @@ mod tests {
             Ok(self.sessions.lock().unwrap().clone())
         }
 
+        fn session_owner(
+            &self,
+            _session_id: &SessionId,
+        ) -> Result<crate::SessionOwner, RepositoryError> {
+            Ok(crate::SessionOwner::Standalone)
+        }
+
         fn update_session_title(
             &self,
             session_id: &SessionId,

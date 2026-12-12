@@ -26,6 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, CompletionSnapshot, StopCause, TurnOrigin,
     completion_payload_with_meta, derive_completion_snapshot, unknown_completion_snapshot,
@@ -216,11 +217,16 @@ pub(crate) async fn end_human_turn(
         false,
         None,
         None,
+        ParkAttention::Publish,
     )
     .await
+    .map(|_deferred| ())
 }
 
 /// Parks a human turn with the completion policy and optional agent attempt it was admitted for.
+///
+/// Returns the park's attention fact when `attention` deferred it, so the caller can announce it
+/// only if auto-accept leaves the node waiting.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn end_human_turn_with_signal(
     pool: &RepositoryPool,
@@ -233,7 +239,8 @@ pub(crate) async fn end_human_turn_with_signal(
     auto_accept: bool,
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
-) -> Result<(), BackendError> {
+    attention: ParkAttention,
+) -> Result<Option<DeferredAttention>, BackendError> {
     let context = {
         let pool = pool.clone();
         let baselines_root = baselines_root.to_path_buf();
@@ -247,7 +254,7 @@ pub(crate) async fn end_human_turn_with_signal(
         })??
     };
     let Some(context) = context else {
-        return Ok(());
+        return Ok(None);
     };
     let snapshot = match context.session_id.as_ref() {
         Some(session_id) => {
@@ -294,10 +301,10 @@ pub(crate) async fn end_human_turn_with_signal(
     let node_run_id = node_run_id.clone();
     let run_id = context.run_id.clone();
     tokio::task::spawn_blocking(move || {
-        transitions
-            .park_node_run(&run_id, &node_run_id, &completion)
+        let parked = transitions
+            .park_node_run(&run_id, &node_run_id, &completion, attention)
             .map_err(repository_error)?;
-        Ok(())
+        Ok(parked.deferred)
     })
     .await
     .map_err(|source| BackendError::internal("repository operation did not complete", source))?

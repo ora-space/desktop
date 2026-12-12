@@ -549,6 +549,34 @@ pub(crate) fn recording_transitions(
     (transitions, recording)
 }
 
+/// Captures the attention facts parks announce, for tests of the notification fact channel.
+#[derive(Default)]
+pub(crate) struct RecordingAttention {
+    pub(crate) published: Mutex<Vec<ora_contracts::AttentionFact>>,
+}
+
+impl super::attention::NodeAttentionPublisher for RecordingAttention {
+    fn publish_attention(&self, fact: ora_contracts::AttentionFact) {
+        self.published.lock().unwrap().push(fact);
+    }
+}
+
+/// Builds a transition sink over the fixture pool whose attention facts are recorded.
+pub(crate) fn attention_transitions(
+    pool: &RepositoryPool,
+) -> (Arc<WorkflowRunTransitions>, Arc<RecordingAttention>) {
+    let attention = Arc::new(RecordingAttention::default());
+    let transitions = Arc::new(
+        WorkflowRunTransitions::new(
+            pool.clone(),
+            Arc::new(RecordingInvalidations::default()),
+            KeyedResourceLocks::new(),
+        )
+        .with_attention(attention.clone()),
+    );
+    (transitions, attention)
+}
+
 /// A single interactive agent node, which parks awaiting input instead of completing its turn.
 pub(crate) const INTERACTIVE_AGENT_GRAPH: &str = r#"{"nodes":[
     {"id":"start","data":{"kind":"start"}},

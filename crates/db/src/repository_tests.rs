@@ -1,10 +1,11 @@
 use ora_application::{
     BindWorkflowNodeSessionResult, CancelWorkflowRunResult, ConflictSkipCommit, FileChange,
     NewImportedWorkflow, NodeFailure, NodeFailureKind, NodeRunToStart, ProjectRepository,
-    RestartWorkflowRunResult, ResumeWorkflowRunResult, SessionRepository, SkillNameClaimedError,
-    SkillRepository, SourcePrecondition, StartWorkflowRunResult, WorkflowDocumentSource,
-    WorkflowDocumentSourceRepository, WorkflowRepository, WorkflowRunCreateOutcome,
-    WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowRunRepository, WorkflowVariablePool,
+    RestartWorkflowRunResult, ResumeWorkflowRunResult, SessionOwner, SessionRepository,
+    SkillNameClaimedError, SkillRepository, SourcePrecondition, StartWorkflowRunResult,
+    WorkflowDocumentSource, WorkflowDocumentSourceRepository, WorkflowRepository,
+    WorkflowRunCreateOutcome, WorkflowRunEngineRepository, WorkflowRunPayload,
+    WorkflowRunRepository, WorkflowVariablePool,
 };
 use ora_contracts::WorkflowRunLocale;
 use ora_domain::{
@@ -387,6 +388,15 @@ fn standalone_session_list_excludes_workflow_node_sessions() {
     assert_eq!(
         session_repository.list_standalone_sessions().unwrap(),
         vec![standalone.clone()]
+    );
+    assert_eq!(
+        [
+            session_repository.session_owner(&standalone.id).unwrap(),
+            session_repository
+                .session_owner(&workflow_session.id)
+                .unwrap(),
+        ],
+        [SessionOwner::Standalone, SessionOwner::WorkflowNode]
     );
     assert_eq!(
         session_repository

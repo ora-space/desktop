@@ -12,7 +12,47 @@ export type AppEvent =
   | { "type": "agent_models_invalidated"; agent_ref: string }
   | { "type": "mcp_health_changed"; plugin_id: string }
   | { "type": "workflow_run_invalidated"; run_id: string }
-  | { "type": "scheduled_task" } & ScheduledTaskEvent;
+  | { "type": "scheduled_task" } & ScheduledTaskEvent
+  | { "type": "attention_required" } & AttentionFact;
+
+/**
+ * One "needs the user" fact published after its history line or node row committed.
+ */
+export type AttentionFact = {
+  /**
+   * Identical when the same fact is delivered again and distinct across facts, so a client
+   * reminds at most once per fact.
+   */
+  key: string;
+  /**
+   * Where a reminder for this fact navigates.
+   */
+  target: AttentionTarget;
+  /**
+   * Which outcome the user is being told about.
+   */
+  kind: AttentionKind;
+};
+
+/**
+ * The outcome behind an attention fact; it selects the reminder text, never a model output.
+ */
+export type AttentionKind =
+  | "turn_completed"
+  | "turn_truncated"
+  | "turn_refused"
+  | "turn_failed"
+  | "node_awaiting_input"
+  | "node_parked_abnormally";
+
+/**
+ * The object a reminder navigates to.
+ */
+export type AttentionTarget = { "kind": "session"; sessionId: string } | {
+  "kind": "workflow_node";
+  runId: string;
+  nodeId: string;
+};
 
 /**
  * Opens the application event stream without filtering or ownership metadata.

@@ -194,12 +194,11 @@ pub(crate) fn build_workflow_run_engine(
     // transitions, and the interactive chain's direct commits (parking an awaiting node,
     // human turns beginning and ending) publish through the same bridge via the transitions
     // sink (ADR "node runtime orchestration" D7).
-    let invalidations = Arc::new(WorkflowRunInvalidations::new(app_events));
-    let transitions = Arc::new(WorkflowRunTransitions::new(
-        pool.clone(),
-        invalidations.clone(),
-        run_locks.clone(),
-    ));
+    let invalidations = Arc::new(WorkflowRunInvalidations::new(app_events.clone()));
+    let transitions = Arc::new(
+        WorkflowRunTransitions::new(pool.clone(), invalidations.clone(), run_locks.clone())
+            .with_attention(Arc::new(app_events)),
+    );
     #[cfg(feature = "test-support")]
     let owner_stream_drop = Arc::new(OwnerStreamDropControl::default());
     let script_attempts = Arc::new(super::script::ScriptAttemptRegistry::default());

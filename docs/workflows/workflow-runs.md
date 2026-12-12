@@ -196,6 +196,15 @@ continue or a confirmed forced completion; the bottom-right action is enabled on
 Older snapshots without these fields keep their previous paused/unknown display, and a repaired
 provisional snapshot keeps the turn origin and stop cause it was parked with.
 
+A committed park also publishes one `AttentionRequired` fact for the node:
+`node_parked_abnormally` for an `abnormal` park, `node_awaiting_input` for any other, including
+the user's own stop. Its key is `node:{nodeRunId}:turn{endedSeq}` for the settled turn that parked
+the node, or `node:{nodeRunId}:at{updatedAt}` for a snapshot without one. A rejected park, and
+restoring a turn that never started, publish nothing. The opening turn never auto-accepts, so it
+publishes at once. A human turn whose node may auto-accept holds the fact until the attempt reports:
+a completed node is never announced; any other outcome announces it, but only if the node is still
+`pending` in the same park, so a cancel, a manual completion or the next turn in between drops it.
+
 A turn whose stream dropped before its stop reason became durable parks provisionally from the last
 readable history: the snapshot keeps the `userSeq` it describes and a `turn_not_settled` warning, and
 a later completion attempt repairs it once the turn settles for that same user message. A node that

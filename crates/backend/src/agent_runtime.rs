@@ -6,6 +6,9 @@
 //! against the bootstrap path base. Runtime failures cross back into Desktop as [`BackendError`]
 //! unchanged, so callers observe exactly the errors they did before the runtime was shared.
 
+mod events;
+#[cfg(test)]
+mod events_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
@@ -21,14 +24,15 @@ use crate::session_setup::{
 use crate::skill_catalog::DesktopSkillCatalog;
 use crate::skill_revision::SkillRevision;
 use crate::task::resolve_workspace_cwd;
+pub(crate) use events::{DesktopRuntimeEvents, LateRuntimeHandle};
 use ora_agent_runtime::{
     AgentAttach, AgentPluginAttachment, AgentRuntimeHost, AgentSessionMcpCapabilities,
-    RuntimeError, RuntimeEvents, SessionMcpRevision, SessionMcpSnapshot, SessionSetup,
-    SessionStore, WorkspaceDirectory,
+    RuntimeError, SessionMcpRevision, SessionMcpSnapshot, SessionSetup, SessionStore,
+    WorkspaceDirectory,
 };
 use ora_application::{RepositoryError, SessionRepository};
 use ora_contracts::{
-    AppEvent, DiscoverAgentRequest, DiscoverAgentResponse, GetAgentRuntimeStatusRequest,
+    DiscoverAgentRequest, DiscoverAgentResponse, GetAgentRuntimeStatusRequest,
     GetAgentRuntimeStatusResponse, InstalledPluginContribution, ListInstalledPluginsRequest,
     StopPluginRequest,
 };
@@ -37,7 +41,6 @@ use ora_domain::{
     AgentRef, HistoryState, PluginId, Session, SessionId, SessionMcpSelection, SessionStatus,
     SessionTitle, WorkspaceId,
 };
-use ora_history::HistoryLine;
 use ora_plugin_lifecycle::{ConnectionError, PluginLifecycleError};
 use ora_scheduler::Scheduler;
 use std::future::Future;
@@ -93,7 +96,7 @@ impl AgentRuntimeHost for DesktopRuntimeHost {
     type Attach = PluginApi;
     type Setup = SessionMcpHost;
     type Skills = DesktopSkillCatalog;
-    type Events = AppEventPublisher;
+    type Events = DesktopRuntimeEvents;
     type Directory = DesktopWorkspaceDirectory;
 }
 
@@ -109,6 +112,9 @@ pub(crate) struct AgentRuntimeSetup {
     pub sessions_root: PathBuf,
     pub scheduler: Scheduler,
     pub app_events: AppEventPublisher,
+    /// Lets the runtime's events see which workflow sessions it has not yet bound; the caller
+    /// attaches the manager once it is built.
+    pub runtime_handle: LateRuntimeHandle,
     /// Host-owned MCP servers delivered beside the selected plugin servers.
     pub host_mcp_servers: Vec<agent_client_protocol_schema::v1::McpServer>,
 }
@@ -127,6 +133,7 @@ pub(crate) fn open_agent_runtime(
         sessions_root,
         scheduler,
         app_events,
+        runtime_handle,
         host_mcp_servers,
     } = setup;
     let skill_catalog =
@@ -140,10 +147,10 @@ pub(crate) fn open_agent_runtime(
             store: DesktopSessionStore { pool: pool.clone() },
             skill_catalog,
             directory: DesktopWorkspaceDirectory {
-                pool,
+                pool: pool.clone(),
                 relative_path_base,
             },
-            events: app_events,
+            events: DesktopRuntimeEvents::new(app_events, pool, runtime_handle),
             home_directory,
             sessions_root,
             scheduler,
@@ -320,29 +327,6 @@ impl SessionSetup for SessionMcpHost {
 /// Reports a Session MCP failure with the public error Desktop has always returned for it.
 fn mcp_runtime_error(error: SessionMcpError) -> RuntimeError {
     RuntimeError::from(crate::session_setup::mcp_into_backend(error))
-}
-
-impl RuntimeEvents for AppEventPublisher {
-    fn session_title_updated(&self, session_id: &SessionId) {
-        self.try_publish(AppEvent::SessionTitleUpdated {
-            session_id: session_id.to_string(),
-        });
-    }
-
-    fn session_options_changed(&self, session_id: &SessionId) {
-        self.try_publish(AppEvent::SessionOptionsChanged {
-            session_id: session_id.to_string(),
-        });
-    }
-
-    fn agent_models_invalidated(&self, agent_ref: &AgentRef) {
-        self.try_publish(AppEvent::AgentModelsInvalidated {
-            agent_ref: agent_ref.to_string(),
-        });
-    }
-
-    /// Desktop clients read the history file itself, so there is no mirror to update.
-    fn record_settled(&self, _session_id: &SessionId, _line: &HistoryLine) {}
 }
 
 /// Resolves a Workspace's local directory against the bootstrap path base.
