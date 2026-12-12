@@ -855,3 +855,100 @@ fn oversized_subagent_file_reads_its_own_tail_window_without_dropping_siblings()
         vec![None, Some("agent-a1"), Some("agent-a2")]
     );
 }
+
+/// A windowed Claude session whose head window cannot reach any record stays listed: `cwd` falls
+/// back to the tail window and the row is flagged `stats_truncated` instead of silently
+/// disappearing (root ADR D6: truncation is an explicit state, never a silent drop).
+#[test]
+fn windowed_session_falls_back_to_tail_window_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    // The first record alone exceeds the 4 MiB head window, so the head pass reads nothing.
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}
+    });
+    // Padding pushes the trailing records into the tail window only.
+    let padding = serde_json::json!({
+        "type": "assistant", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_pad", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    let tail_user = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "user", "content": "tail question"}
+    });
+    let tail_assistant = serde_json::json!({
+        "type": "assistant", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+    });
+    let mut body = String::new();
+    for line in [huge, padding, tail_user, tail_assistant] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("headless.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "headless");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "/tmp/proj");
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
+    // Identity columns that only the head window can supply stay unknown rather than guessed.
+    assert_eq!(summary.first_prompt, None);
+}
+
+/// Even when no scanned record carries a `cwd`, a windowed session stays listed under its
+/// file-name id with `stats_truncated`, because D6 forbids dropping a truncated session.
+#[test]
+fn windowed_session_without_any_cwd_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "nocwd",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"id": "m_huge", "model": "m",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}]}
+    });
+    let padding = serde_json::json!({
+        "type": "assistant", "sessionId": "nocwd",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_pad", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    let tail = serde_json::json!({
+        "type": "assistant", "sessionId": "nocwd",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+    });
+    let mut body = String::new();
+    for line in [huge, padding, tail] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("nocwd.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "nocwd");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "");
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:02Z"));
+}
