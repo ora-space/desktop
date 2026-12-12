@@ -15,9 +15,10 @@ use serde_json::Value;
 
 use crate::json::{JsonlFile, parse_line};
 use crate::{
-    HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, MAX_LIST_SCAN_WINDOW_BYTES,
-    NativePart, NativeSessionSummary, NativeTranscript, NativeTranscriptEntry, NativeUsage,
-    SessionListRead, SessionStoreError, TranscriptRead, user_prompt_line,
+    HARNESS_PI, ListTruncationReason, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
+    MAX_LIST_SCAN_WINDOW_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
+    NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError, TranscriptRead,
+    user_prompt_line,
 };
 
 /// Minimal typed view of a Pi JSONL line used during list summarization.
@@ -463,6 +464,7 @@ pub fn list_sessions_with_budget(
     Ok(SessionListRead {
         sessions: summaries,
         truncated,
+        truncation_reason: truncated.then_some(ListTruncationReason::ScanBudget),
     })
 }
 
@@ -556,6 +558,11 @@ pub(super) fn read_transcript(
     }
 
     let branch_indices = active_branch(&nodes, &index_by_id, &has_children);
+    let leaf_id = branch_indices
+        .last()
+        .map(|&idx| nodes[idx].id.as_str())
+        .unwrap_or("");
+    let generation = format!("pi:{}:{leaf_id}", crate::file_stamp(&path)?);
     let mut entries = Vec::new();
     let mut usage = NativeUsage::default();
     let mut skipped_entries = 0usize;
@@ -607,6 +614,7 @@ pub(super) fn read_transcript(
         },
         has_more,
         next_offset: has_more.then_some(end),
+        generation,
     })
 }
 
@@ -879,5 +887,24 @@ mod tests {
         assert_eq!(read.transcript.entries[1].role, "assistant");
         assert_eq!(read.transcript.entries[2].role, "tool");
         assert_eq!(read.transcript.usage.input_tokens, 100);
+        assert!(read.generation.ends_with(":tr_1"));
+
+        // Appending a new branch leaf changes the active leaf and generation token.
+        let mut extended = lines.to_vec();
+        extended.push(
+            r#"{"type":"message","id":"a_branch2","parentId":"u1","timestamp":"2026-11-29T11:27:00Z","message":{"role":"assistant","model":"glm-5.4","content":[{"type":"text","text":"new branch"}]}}"#,
+        );
+        std::fs::write(&file, format!("{}\n", extended.join("\n"))).unwrap();
+        let after = read_transcript(dir.path(), id, 0, 50).unwrap();
+        assert_ne!(read.generation, after.generation);
+        assert!(after.generation.ends_with(":a_branch2"));
+
+        // Exhausting the list scan budget reports `ScanBudget`.
+        let capped = super::list_sessions_with_budget(dir.path(), 10).unwrap();
+        assert!(capped.truncated);
+        assert_eq!(
+            capped.truncation_reason,
+            Some(crate::ListTruncationReason::ScanBudget)
+        );
     }
 }

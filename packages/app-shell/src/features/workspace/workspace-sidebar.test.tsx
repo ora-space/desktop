@@ -256,6 +256,7 @@ beforeEach(() => {
     deleteTarget: null,
     workflowEditorOpen: false,
     scheduledTasksOpen: false,
+    nativeSessionsOpen: false,
   });
   useWorkflowEditorStore.setState({
     selectedWorkflowId: null,
@@ -2217,5 +2218,53 @@ describe("WorkspaceSidebar", () => {
     expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
     expect(useWorkspaceSelectionStore.getState().selection).toEqual(selection);
     expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+  });
+
+  it("opens Local sessions from the action stack, returns with Back, and suppresses Cmd/Ctrl+N", async () => {
+    const user = userEvent.setup();
+    await act(() => appI18n.changeLanguage("en-US"));
+    useWorkspaceSelectionStore
+      .getState()
+      .selectSession(SESSION.id, TASK.id, PROJECT.id);
+    const state = workspaceWithOneSession();
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      listNativeSessions: async () => ({ sessions: [], harnesses: [] }),
+    });
+    renderSidebar(state, undefined, client);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Local sessions|本地会话/,
+      }),
+    );
+
+    expect(useUiStore.getState()).toMatchObject({
+      nativeSessionsOpen: true,
+      scheduledTasksOpen: false,
+      workflowEditorOpen: false,
+    });
+    // Wait for NativeSessionsSidebar query to settle so no pending updates escape act.
+    expect(
+      await screen.findByText(/No local sessions found\.|没有找到本地会话。/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText(/Search workspace|搜索工作区/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Back|返回/ })).toBeEnabled();
+
+    const selection = useWorkspaceSelectionStore.getState().selection;
+    fireEvent.keyDown(window, { key: "n", metaKey: true });
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    expect(useDraftSessionsStore.getState().drafts).toHaveLength(0);
+    expect(useWorkspaceSelectionStore.getState().selection).toEqual(selection);
+    expect(useUiStore.getState().nativeSessionsOpen).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: /Back|返回/ }));
+
+    expect(useUiStore.getState().nativeSessionsOpen).toBe(false);
+    expect(
+      await screen.findByRole("button", { name: /New chat|新建对话/ }),
+    ).toBeInTheDocument();
   });
 });

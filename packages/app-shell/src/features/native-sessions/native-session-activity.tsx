@@ -1,6 +1,5 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { diffLines } from "diff";
 import {
   Button,
   Collapsible,
@@ -21,153 +20,94 @@ import {
   IconTool,
   IconWorld,
 } from "@tabler/icons-react";
+import { DiffView } from "../chat/diff-view";
 import type {
   ActivityStep,
-  NativeToolDiff,
   NativeToolKind,
   PairedToolCall,
 } from "./native-session-format";
 
-interface DiffDisplayLine {
-  kind: "context" | "added" | "removed" | "separator";
-  oldLine: number | null;
-  newLine: number | null;
-  text: string;
+/** Default cap on rendered lines and characters for tool output / raw input blocks. */
+const MAX_TOOL_OUTPUT_LINES = 400;
+const MAX_TOOL_OUTPUT_CHARS = 64_000;
+
+interface BoundedTextResult {
+  preview: string;
+  truncated: boolean;
+  shownLines: number;
+  totalLines: number;
 }
 
-const CONTEXT_LINES = 3;
-
-/** Builds unified line diff rows using the workspace's maintained `diff` package. */
-function buildDiffLines(oldText: string, newText: string): DiffDisplayLine[] {
-  const result: DiffDisplayLine[] = [];
-  let oldLine = 1;
-  let newLine = 1;
-  for (const part of diffLines(oldText, newText)) {
-    const rawLines = part.value.split(/\r?\n/);
-    if (rawLines.at(-1) === "") rawLines.pop();
-    for (const text of rawLines) {
-      if (part.added) {
-        result.push({ kind: "added", oldLine: null, newLine: newLine++, text });
-      } else if (part.removed) {
-        result.push({
-          kind: "removed",
-          oldLine: oldLine++,
-          newLine: null,
-          text,
-        });
-      } else {
-        result.push({
-          kind: "context",
-          oldLine: oldLine++,
-          newLine: newLine++,
-          text,
-        });
+/** Bounds large tool outputs by line count and character count without freezing the DOM. */
+function boundToolText(text: string): BoundedTextResult {
+  if (text.length === 0) {
+    return { preview: "", truncated: false, shownLines: 0, totalLines: 0 };
+  }
+  const lines = text.split(/\r?\n/);
+  const totalLines = lines.length;
+  if (
+    totalLines <= MAX_TOOL_OUTPUT_LINES &&
+    text.length <= MAX_TOOL_OUTPUT_CHARS
+  ) {
+    return {
+      preview: text,
+      truncated: false,
+      shownLines: totalLines,
+      totalLines,
+    };
+  }
+  const kept: string[] = [];
+  let chars = 0;
+  for (const line of lines) {
+    if (kept.length >= MAX_TOOL_OUTPUT_LINES) break;
+    const nextChars = chars + line.length + (kept.length > 0 ? 1 : 0);
+    if (nextChars > MAX_TOOL_OUTPUT_CHARS) {
+      if (kept.length === 0) {
+        kept.push(line.slice(0, MAX_TOOL_OUTPUT_CHARS));
       }
+      break;
     }
+    kept.push(line);
+    chars = nextChars;
   }
-  return result;
+  return {
+    preview: kept.join("\n"),
+    truncated: true,
+    shownLines: kept.length,
+    totalLines,
+  };
 }
 
-/** Keeps changed hunks and surrounding context lines, inserting ellipsis separators between gaps. */
-function selectChangedHunks(lines: DiffDisplayLine[]): DiffDisplayLine[] {
-  const visible = new Set<number>();
-  lines.forEach((line, index) => {
-    if (line.kind === "context") return;
-    const start = Math.max(0, index - CONTEXT_LINES);
-    const end = Math.min(lines.length - 1, index + CONTEXT_LINES);
-    for (let i = start; i <= end; i += 1) visible.add(i);
-  });
-  if (visible.size === 0 || visible.size === lines.length) return lines;
-  const compact: DiffDisplayLine[] = [];
-  let prev = -1;
-  for (const idx of [...visible].sort((a, b) => a - b)) {
-    if (prev !== -1 && idx > prev + 1) {
-      compact.push({
-        kind: "separator",
-        oldLine: null,
-        newLine: null,
-        text: "…",
-      });
-    }
-    compact.push(lines[idx]!);
-    prev = idx;
-  }
-  return compact;
-}
-
-/** Colored inline unified diff view for edit/write tool calls. */
-function ToolDiffView({ diff }: { diff: NativeToolDiff }) {
+/** Preformatted output block capped by default with an explicit notice and on-demand expand. */
+function BoundedPre({ text, className }: { text: string; className: string }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const lines = useMemo(
-    () => buildDiffLines(diff.oldText, diff.newText),
-    [diff.oldText, diff.newText],
-  );
-  const compact = useMemo(() => selectChangedHunks(lines), [lines]);
-  const additions = lines.filter((l) => l.kind === "added").length;
-  const deletions = lines.filter((l) => l.kind === "removed").length;
-  const visible = expanded ? lines : compact;
+  const bounded = useMemo(() => boundToolText(text), [text]);
+  const display = expanded || !bounded.truncated ? text : bounded.preview;
 
   return (
-    <div className="overflow-hidden rounded-md border border-border bg-background">
-      <div className="flex items-center gap-2 border-b border-border bg-muted/40 px-2.5 py-1.5 text-[11px]">
-        <span
-          data-selectable
-          className="min-w-0 flex-1 truncate font-mono"
-          title={diff.path}
-        >
-          {diff.path}
-        </span>
-        <span className="font-mono text-emerald-600 dark:text-emerald-400">
-          +{additions}
-        </span>
-        <span className="font-mono text-red-600 dark:text-red-400">
-          -{deletions}
-        </span>
-      </div>
-      <div className="max-h-72 overflow-auto font-mono text-[11px] leading-5">
-        {visible.map((line, index) => (
-          <div
-            key={index}
-            className={cn(
-              "flex min-w-max",
-              line.kind === "added" &&
-                "bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
-              line.kind === "removed" &&
-                "bg-red-500/10 text-red-950 dark:text-red-100",
-              line.kind === "separator" && "bg-muted/40 text-muted-foreground",
-              line.kind === "context" && "text-muted-foreground",
-            )}
-          >
-            <span className="w-9 shrink-0 select-none border-r border-border/50 px-1.5 text-right text-muted-foreground/60">
-              {line.oldLine ?? ""}
-            </span>
-            <span className="w-9 shrink-0 select-none border-r border-border/50 px-1.5 text-right text-muted-foreground/60">
-              {line.newLine ?? ""}
-            </span>
-            <span className="w-4 shrink-0 select-none text-center">
-              {line.kind === "added"
-                ? "+"
-                : line.kind === "removed"
-                  ? "-"
-                  : " "}
-            </span>
-            <span data-selectable className="pr-3 whitespace-pre">
-              {line.text}
-            </span>
-          </div>
-        ))}
-      </div>
-      {compact.length < lines.length && (
-        <div className="border-t border-border px-2 py-1">
+    <div className="flex flex-col">
+      <pre data-selectable className={className}>
+        {display}
+      </pre>
+      {bounded.truncated && (
+        <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+          <span role="status">
+            {t("nativeSessions.part.outputTruncated", {
+              shown: bounded.shownLines,
+              total: bounded.totalLines,
+            })}
+          </span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 text-[11px]"
+            className="h-6 px-2 text-[11px]"
             onClick={() => setExpanded((current) => !current)}
           >
-            {expanded ? t("chat.diffCollapse") : t("chat.diffExpand")}
+            {expanded
+              ? t("nativeSessions.part.collapseOutput")
+              : t("nativeSessions.part.showFullOutput")}
           </Button>
         </div>
       )}
@@ -199,12 +139,13 @@ function ToolStepRow({ tool }: { tool: PairedToolCall }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(tool.diff !== null);
   const rawInput = useMemo(() => {
+    if (!open || tool.diff !== null || tool.shellCommand !== null) return "";
     try {
       return JSON.stringify(tool.input, null, 2);
     } catch {
       return String(tool.input);
     }
-  }, [tool.input]);
+  }, [open, tool.diff, tool.shellCommand, tool.input]);
 
   return (
     <Collapsible
@@ -240,7 +181,12 @@ function ToolStepRow({ tool }: { tool: PairedToolCall }) {
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-2 border-t border-border/60 px-2.5 py-2">
         {tool.diff ? (
-          <ToolDiffView diff={tool.diff} />
+          <DiffView
+            path={tool.diff.path}
+            oldText={tool.diff.oldText}
+            newText={tool.diff.newText}
+            maxHeightClassName="max-h-72"
+          />
         ) : tool.shellCommand ? (
           <div className="overflow-hidden rounded-md border border-border bg-muted/40">
             <pre
@@ -250,12 +196,10 @@ function ToolStepRow({ tool }: { tool: PairedToolCall }) {
               $ {tool.shellCommand}
             </pre>
             {tool.resultText && (
-              <pre
-                data-selectable
+              <BoundedPre
+                text={tool.resultText}
                 className="max-h-64 overflow-auto border-t border-border/70 px-2.5 py-1.5 font-mono text-[11px] whitespace-pre-wrap break-words leading-relaxed text-muted-foreground"
-              >
-                {tool.resultText}
-              </pre>
+              />
             )}
           </div>
         ) : (
@@ -264,12 +208,10 @@ function ToolStepRow({ tool }: { tool: PairedToolCall }) {
               <summary className="cursor-pointer select-none text-[11px] text-muted-foreground hover:text-foreground">
                 {t("nativeSessions.part.input")}
               </summary>
-              <pre
-                data-selectable
+              <BoundedPre
+                text={rawInput}
                 className="mt-1 max-h-56 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed"
-              >
-                {rawInput}
-              </pre>
+              />
             </details>
             {tool.resultText !== null && tool.resultText.length > 0 && (
               <div>
@@ -285,23 +227,19 @@ function ToolStepRow({ tool }: { tool: PairedToolCall }) {
                     ? t("nativeSessions.part.toolError")
                     : t("nativeSessions.part.toolResult")}
                 </div>
-                <pre
-                  data-selectable
+                <BoundedPre
+                  text={tool.resultText}
                   className="max-h-64 overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-[11px] whitespace-pre-wrap break-words leading-relaxed text-foreground/90"
-                >
-                  {tool.resultText}
-                </pre>
+                />
               </div>
             )}
           </>
         )}
         {tool.diff && tool.isError && tool.resultText && (
-          <pre
-            data-selectable
+          <BoundedPre
+            text={tool.resultText}
             className="max-h-40 overflow-auto rounded-md border border-amber-500/30 bg-amber-500/5 p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground/90"
-          >
-            {tool.resultText}
-          </pre>
+          />
         )}
       </CollapsibleContent>
     </Collapsible>
@@ -354,7 +292,7 @@ function ThinkingStepRow({ text }: { text: string }) {
  * Collapsible timeline matching Ora's chat `ActivityGroup` language: summarizes consecutive
  * thinking blocks and paired tool invocations into one compact bar, expandable on demand.
  */
-export function NativeActivityGroup({
+export const NativeActivityGroup = memo(function NativeActivityGroup({
   steps,
 }: {
   steps: readonly ActivityStep[];
@@ -434,4 +372,4 @@ export function NativeActivityGroup({
       </CollapsibleContent>
     </Collapsible>
   );
-}
+});

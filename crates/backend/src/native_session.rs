@@ -10,8 +10,8 @@ use ora_contracts::*;
 use ora_db::SqliteSessionRepository;
 use ora_logging::ora_warn;
 use ora_session_store::{
-    NativeSessionStore, TranscriptRead, known_harnesses, process_env_lookup, resolve_stores,
-    resume_cli_command,
+    ListTruncationReason, NativeSessionStore, TranscriptRead, known_harnesses, process_env_lookup,
+    resolve_stores, resume_cli_command,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -118,19 +118,35 @@ impl NativeSessions {
             tracing::dispatcher::with_default(&dispatch, || {
                 let stores = resolve_stores(&*lookup);
                 let mut found_sessions = Vec::new();
-                let mut outcomes: HashMap<&'static str, (usize, &'static str, bool)> =
-                    HashMap::new();
+                let mut outcomes: HashMap<
+                    &'static str,
+                    (
+                        usize,
+                        &'static str,
+                        bool,
+                        Option<NativeListTruncationReason>,
+                    ),
+                > = HashMap::new();
                 for store in &stores {
                     match store.list_sessions() {
                         Ok(found) => {
                             let count = found.sessions.len();
                             found_sessions.extend(found.sessions);
-                            outcomes
-                                .insert(store.harness_id(), (count, "available", found.truncated));
+                            outcomes.insert(
+                                store.harness_id(),
+                                (
+                                    count,
+                                    "available",
+                                    found.truncated,
+                                    found.truncation_reason.map(truncation_reason_dto),
+                                ),
+                            );
                         }
                         Err(error) => {
-                            outcomes
-                                .insert(store.harness_id(), (0, unavailable_reason(&error), false));
+                            outcomes.insert(
+                                store.harness_id(),
+                                (0, unavailable_reason(&error), false, None),
+                            );
                         }
                     }
                 }
@@ -174,16 +190,17 @@ impl NativeSessions {
                 let harnesses = known_harnesses()
                     .iter()
                     .map(|descriptor| {
-                        let (session_count, status, truncated) = outcomes
+                        let (session_count, status, truncated, truncation_reason) = outcomes
                             .get(descriptor.id)
                             .copied()
-                            .unwrap_or((0, "not_installed", false));
+                            .unwrap_or((0, "not_installed", false, None));
                         NativeHarnessDescriptor {
                             id: descriptor.id.to_owned(),
                             display_name: descriptor.display_name.to_owned(),
                             session_count,
                             status: status.to_owned(),
                             truncated,
+                            truncation_reason,
                         }
                     })
                     .collect();
@@ -227,7 +244,7 @@ impl NativeSessions {
                 .map_err(|error| {
                     BackendError::with_source(
                         error_classification(&error),
-                        PublicError::InternalError(EmptyErrorParams {}),
+                        store_public_error(&error),
                         "failed to read the native transcript",
                         error,
                     )
@@ -268,7 +285,7 @@ impl NativeSessions {
                     .map_err(|error| {
                         BackendError::with_source(
                             error_classification(&error),
-                            PublicError::InternalError(EmptyErrorParams {}),
+                            store_public_error(&error),
                             "failed to read the native session's record",
                             error,
                         )
@@ -503,6 +520,14 @@ fn summary_dto(
     }
 }
 
+/// Converts one store truncation reason into the contract enum.
+fn truncation_reason_dto(reason: ListTruncationReason) -> NativeListTruncationReason {
+    match reason {
+        ListTruncationReason::SessionCap => NativeListTruncationReason::SessionCap,
+        ListTruncationReason::ScanBudget => NativeListTruncationReason::ScanBudget,
+    }
+}
+
 /// Converts one transcript page into the contract response.
 fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
     GetNativeTranscriptResponse {
@@ -521,6 +546,7 @@ fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
         usage: usage_dto(read.transcript.usage),
         next_offset: read.next_offset,
         truncated: read.transcript.truncated,
+        generation: read.generation,
     }
 }
 
@@ -586,11 +612,31 @@ fn error_classification(error: &ora_session_store::SessionStoreError) -> ErrorCl
     }
 }
 
+/// Maps a store failure onto the public contract error code so the UI can distinguish
+/// missing sessions, oversized stores, and transient unprocessable reads from internal faults.
+fn store_public_error(error: &ora_session_store::SessionStoreError) -> PublicError {
+    use ora_session_store::SessionStoreError;
+    match error {
+        SessionStoreError::UnsupportedLayout { .. } => {
+            PublicError::NativeSessionNotFound(EmptyErrorParams {})
+        }
+        SessionStoreError::StoreTooLarge { .. } => {
+            PublicError::NativeSessionStoreTooLarge(EmptyErrorParams {})
+        }
+        SessionStoreError::Parse { .. } | SessionStoreError::SnapshotInconsistent { .. } => {
+            PublicError::NativeSessionUnprocessable(EmptyErrorParams {})
+        }
+        SessionStoreError::Io { .. } | SessionStoreError::Sqlite { .. } => {
+            PublicError::InternalError(EmptyErrorParams {})
+        }
+    }
+}
+
 /// Builds the error for a harness whose store is not present on this machine.
 fn missing_store(harness: &str) -> BackendError {
     BackendError::new(
         ErrorClassification::NotFound,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::NativeSessionNotFound(EmptyErrorParams {}),
         format!("no native session store is installed for {harness}"),
     )
 }
@@ -599,7 +645,7 @@ fn missing_store(harness: &str) -> BackendError {
 fn missing_session(harness: &str, native_session_id: &str) -> BackendError {
     BackendError::new(
         ErrorClassification::NotFound,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::NativeSessionNotFound(EmptyErrorParams {}),
         format!("no native session {native_session_id} in the {harness} store"),
     )
 }
@@ -642,7 +688,8 @@ fn powershell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, unavailable_reason,
+        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, store_public_error,
+        unavailable_reason,
     };
     use crate::error::ErrorClassification;
     use crate::test_backend::backend_paths;
@@ -1125,6 +1172,67 @@ mod tests {
             limit_bytes: 1,
         };
         assert_eq!(unavailable_reason(&too_large), "read_failed");
+        assert_eq!(
+            store_public_error(&too_large),
+            ora_contracts::PublicError::NativeSessionStoreTooLarge(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        let inconsistent = SessionStoreError::SnapshotInconsistent {
+            path: PathBuf::from("/x"),
+        };
+        assert_eq!(
+            store_public_error(&inconsistent),
+            ora_contracts::PublicError::NativeSessionUnprocessable(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        assert_eq!(
+            store_public_error(&unsupported),
+            ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
+        assert_eq!(
+            store_public_error(&io),
+            ora_contracts::PublicError::InternalError(ora_contracts::EmptyErrorParams {})
+        );
+    }
+
+    /// Transcript responses carry a non-empty generation token that changes when the store grows,
+    /// and missing sessions return `NativeSessionNotFound`.
+    #[test]
+    fn transcript_carries_generation_and_missing_returns_not_found_public_error() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session("gen-1", "/repo");
+        let first =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "gen-1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 10,
+                    },
+                ))
+                .expect("transcript");
+        assert!(!first.generation.is_empty());
+
+        let missing =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "absent".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 10,
+                    },
+                ))
+                .expect_err("missing session");
+        assert_eq!(
+            missing.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
     }
 
     /// A transcript page request above the hard cap is rejected before any store read.

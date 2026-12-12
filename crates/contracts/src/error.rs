@@ -514,6 +514,9 @@ pub enum PublicError {
     WorkflowDebugRequestConflict(EmptyErrorParams),
     WorkflowDebugPatchInvalid(WorkflowDebugPatchInvalidParams),
     WorkflowDebugTargetRejected(WorkflowDebugTargetRejectedParams),
+    NativeSessionNotFound(EmptyErrorParams),
+    NativeSessionStoreTooLarge(EmptyErrorParams),
+    NativeSessionUnprocessable(EmptyErrorParams),
 }
 
 impl PublicError {
@@ -679,6 +682,9 @@ impl PublicError {
             Self::WorkflowDebugRequestConflict(_) => "workflow_debug_request_conflict",
             Self::WorkflowDebugPatchInvalid(_) => "workflow_debug_patch_invalid",
             Self::WorkflowDebugTargetRejected(_) => "workflow_debug_target_rejected",
+            Self::NativeSessionNotFound(_) => "native_session_not_found",
+            Self::NativeSessionStoreTooLarge(_) => "native_session_store_too_large",
+            Self::NativeSessionUnprocessable(_) => "native_session_unprocessable",
         }
     }
 }
@@ -994,6 +1000,9 @@ mod tests {
             PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
             PublicError::WorkflowRunCancelTeardownPending(EmptyErrorParams {}),
             PublicError::WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams {}),
+            PublicError::NativeSessionNotFound(EmptyErrorParams {}),
+            PublicError::NativeSessionStoreTooLarge(EmptyErrorParams {}),
+            PublicError::NativeSessionUnprocessable(EmptyErrorParams {}),
         ];
 
         for error in &samples {
@@ -1144,7 +1153,10 @@ mod tests {
                 | PublicError::WorkflowDebugOperationActive(_)
                 | PublicError::WorkflowDebugRequestConflict(_)
                 | PublicError::WorkflowDebugPatchInvalid(_)
-                | PublicError::WorkflowDebugTargetRejected(_) => {}
+                | PublicError::WorkflowDebugTargetRejected(_)
+                | PublicError::NativeSessionNotFound(_)
+                | PublicError::NativeSessionStoreTooLarge(_)
+                | PublicError::NativeSessionUnprocessable(_) => {}
             }
         }
 
@@ -1155,7 +1167,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 140);
+        assert_eq!(samples.len(), 143);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

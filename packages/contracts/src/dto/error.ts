@@ -249,6 +249,9 @@ export type ContractError =
       "code": "workflow_debug_target_rejected";
       "params": WorkflowDebugTargetRejectedParams;
     }
+    | { "code": "native_session_not_found"; "params": EmptyErrorParams }
+    | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
+    | { "code": "native_session_unprocessable"; "params": EmptyErrorParams }
   );
 
 /**
@@ -536,7 +539,10 @@ export type PublicError =
   | {
     "code": "workflow_debug_target_rejected";
     "params": WorkflowDebugTargetRejectedParams;
-  };
+  }
+  | { "code": "native_session_not_found"; "params": EmptyErrorParams }
+  | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
+  | { "code": "native_session_unprocessable"; "params": EmptyErrorParams };
 
 /**
  * Identifies one Ora request across adapters, spans, responses, and completion events.

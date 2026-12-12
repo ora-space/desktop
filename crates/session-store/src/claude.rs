@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::json::{JsonlFile, parse_line};
 use crate::{
-    HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
+    HARNESS_CLAUDE_CODE, ListTruncationReason, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
     MAX_LIST_SCAN_WINDOW_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
     NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError, TranscriptRead,
     user_prompt_line,
@@ -321,6 +321,7 @@ pub fn list_sessions_with_budget(
     Ok(SessionListRead {
         sessions: summaries,
         truncated,
+        truncation_reason: truncated.then_some(ListTruncationReason::ScanBudget),
     })
 }
 
@@ -332,17 +333,23 @@ pub(super) fn read_transcript(
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
+    let subagents = subagent_files(&path)?;
+    let mut generation = format!("claude:{}", crate::file_stamp(&path)?);
     let mut usage = NativeUsage::default();
     let mut skipped = 0usize;
     let mut entries = Vec::new();
     let mut truncated = read_file(&path, &mut entries, &mut usage, &mut skipped)?;
-    for subagent in subagent_files(&path)? {
+    for subagent in subagents {
         let before = entries.len();
         truncated |= read_file(&subagent, &mut entries, &mut usage, &mut skipped)?;
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
+        generation.push(';');
+        generation.push_str(&agent_id);
+        generation.push('=');
+        generation.push_str(&crate::file_stamp(&subagent)?);
         for entry in entries.iter_mut().skip(before) {
             entry.subagent_of = Some(agent_id.clone());
         }
@@ -368,6 +375,7 @@ pub(super) fn read_transcript(
         },
         has_more: next < total,
         next_offset: (next < total).then_some(next),
+        generation,
     })
 }
 
@@ -830,5 +838,68 @@ mod tests {
     fn unknown_session_is_reported() {
         let root = tempfile::tempdir().unwrap();
         assert!(read_transcript(&root.path(), "missing", 0, 10).is_err());
+    }
+
+    /// Generation stays stable across pages and changes when main or subagent files grow.
+    #[test]
+    fn transcript_generation_changes_on_main_or_subagent_growth() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        let main = project.join("gen.jsonl");
+        write(
+            &main,
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}"#,
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"two"}}"#,
+            ],
+        );
+        let page1 = read_transcript(root.path(), "gen", 0, 1).unwrap();
+        let page2 = read_transcript(root.path(), "gen", 1, 1).unwrap();
+        assert_eq!(page1.generation, page2.generation);
+
+        write(
+            &project.join("gen").join("subagents").join("agent-s1.jsonl"),
+            &[
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"content":"sub"}}"#,
+            ],
+        );
+        let after_subagent = read_transcript(root.path(), "gen", 0, 1).unwrap();
+        assert_ne!(page1.generation, after_subagent.generation);
+
+        write(
+            &main,
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}"#,
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"two"}}"#,
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:03Z","message":{"content":"three"}}"#,
+            ],
+        );
+        let after_main = read_transcript(root.path(), "gen", 0, 1).unwrap();
+        assert_ne!(after_subagent.generation, after_main.generation);
+    }
+
+    /// Exhausting the list scan byte budget marks `ScanBudget` truncation.
+    #[test]
+    fn list_sessions_with_budget_reports_scan_budget_reason() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(
+            &project.join("a.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"first"}}"#,
+            ],
+        );
+        write(
+            &project.join("b.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-02T00:00:00Z","message":{"content":"second"}}"#,
+            ],
+        );
+        let read = super::list_sessions_with_budget(root.path(), 120).unwrap();
+        assert!(read.truncated);
+        assert_eq!(
+            read.truncation_reason,
+            Some(crate::ListTruncationReason::ScanBudget)
+        );
     }
 }
