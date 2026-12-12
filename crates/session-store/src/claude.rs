@@ -144,8 +144,11 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     }
     summary.stats_truncated = windowed;
     // A file with no cwd and no timestamp is not a session transcript (for example a stray
-    // index file); skip it rather than show an empty row.
-    if summary.cwd.is_empty() && summary.created_at.is_none() {
+    // index file); skip it rather than show an empty row. A windowed file is never dropped for
+    // missing identity: its strict head window may not reach the first record at all, and D6
+    // requires truncation to be an explicit state rather than a silent drop, so the row stays
+    // with its file-name id and `stats_truncated`.
+    if !windowed && summary.cwd.is_empty() && summary.created_at.is_none() {
         return Ok(None);
     }
     summary.subagent_count = count_subagents(path)?;
@@ -181,12 +184,15 @@ fn scan_window(
             continue;
         };
         let text = |key: &str| record.get(key).and_then(Value::as_str);
+        // `cwd` is identity data, but a windowed file's head window may never reach the record
+        // carrying it; filling it on every pass (tail window included) keeps the row identifiable
+        // instead of hiding the session (root ADR D6).
+        if summary.cwd.is_empty()
+            && let Some(cwd) = text("cwd")
+        {
+            summary.cwd = cwd.to_owned();
+        }
         if identity && scanned <= SUMMARY_SCAN_LINES {
-            if summary.cwd.is_empty()
-                && let Some(cwd) = text("cwd")
-            {
-                summary.cwd = cwd.to_owned();
-            }
             if summary.created_at.is_none()
                 && let Some(timestamp) = text("timestamp")
             {
