@@ -494,14 +494,30 @@ pub fn list_sessions_with_budget(
     })
 }
 
-/// Reads the authoritative `id` from a Pi file's leading `session` header within the head-window
-/// byte cap, returning `None` when the file starts with a non-session record or has no header.
+/// Reads the authoritative `id` from a Pi file's leading `session` header within the same byte
+/// cap `summarize` scans that file under, returning `None` when the file starts with a non-session
+/// record or has no header.
 fn header_session_id(
     path: &Path,
     buffer: &mut Vec<u8>,
 ) -> Result<Option<String>, SessionStoreError> {
+    let len = fs::symlink_metadata(path)
+        .map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    // A file within the whole-file cap is scanned whole by `summarize`, so the id check must see
+    // the same region: stopping at the head window would miss a header that follows more than
+    // one window of leading malformed lines and hide the session from every id lookup, while
+    // windowed files must stay inside the head window `summarize` reads.
+    let budget = if len > MAX_LIST_SCAN_FILE_BYTES {
+        MAX_LIST_SCAN_WINDOW_BYTES
+    } else {
+        MAX_LIST_SCAN_FILE_BYTES
+    };
     let mut file = JsonlFile::open(path)?;
-    let mut remaining = MAX_LIST_SCAN_WINDOW_BYTES;
+    let mut remaining = budget;
     while let Some((read, line)) = file.read_complete_line(path, buffer, remaining)? {
         remaining = remaining.saturating_sub(read as u64);
         let Some(Value::Object(header)) = parse_line(line) else {
@@ -776,6 +792,52 @@ mod tests {
             .expect("real filename-id summary");
         assert_eq!(found.native_session_id, "filename-id");
         assert_eq!(found.cwd, "C:\\repo-b");
+    }
+
+    /// A file within the whole-file scan cap is scanned whole by `summarize`, so the header id
+    /// check must read as far as `summarize` does: a `session` header that follows more than one
+    /// head window of leading malformed lines must still be found, or the session disappears from
+    /// every id lookup while the list still shows it.
+    #[test]
+    fn header_id_check_scans_the_whole_file_within_the_scan_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        // Leading malformed lines consume more than one head window before the header appears,
+        // while the whole file stays inside `MAX_LIST_SCAN_FILE_BYTES`.
+        let filler = format!("{}\n", "x".repeat(1024));
+        let leading = filler.repeat((crate::MAX_LIST_SCAN_WINDOW_BYTES / 1024 + 512) as usize);
+        assert!(leading.len() as u64 > crate::MAX_LIST_SCAN_WINDOW_BYTES);
+        let body = format!(
+            "{leading}{}\n{}\n",
+            r#"{"type":"session","version":3,"id":"late-header","timestamp":"2026-11-29T11:26:53Z","cwd":"C:\\repo"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-29T11:26:54Z","message":{"role":"user","content":"hi"}}"#,
+        );
+        assert!(body.len() as u64 <= crate::MAX_LIST_SCAN_FILE_BYTES);
+        // The filename id differs from the header id, so only a header read that reaches past the
+        // head window can resolve the authoritative id.
+        std::fs::write(
+            project.join("2026-11-29T11-26-53-957Z_filename-id.jsonl"),
+            body,
+        )
+        .unwrap();
+
+        // The list reads the whole file and already sees the header id.
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "late-header");
+
+        // Id lookup must agree with the list instead of treating the file as header-less.
+        let summary = super::session_summary(dir.path(), "late-header")
+            .unwrap()
+            .expect("late-header summary");
+        assert_eq!(summary.native_session_id, "late-header");
+        assert_eq!(summary.cwd, "C:\\repo");
+        // The filename id stays unusable: the header id is authoritative.
+        assert_eq!(
+            super::session_summary(dir.path(), "filename-id").unwrap(),
+            None
+        );
     }
 
     /// Directories named `*.jsonl` under the Pi root or project folders are safely skipped.
