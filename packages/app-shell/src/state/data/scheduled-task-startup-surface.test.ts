@@ -7,6 +7,11 @@ import {
 } from "../../test/contracts-transport";
 import { createTestQueryClient } from "../../test/hook-harness";
 import type { PlatformAdapter } from "../../platform";
+import { createAppReminderPresenter } from "../notifications/app-reminders";
+import type {
+  FocusSource,
+  ReminderSink,
+} from "../notifications/reminder-presenter";
 import { useUiStore } from "../stores/ui-store";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import {
@@ -14,6 +19,9 @@ import {
   surfaceStartupScheduledFacts,
 } from "./scheduled-task-startup-surface";
 import { surfaceScheduledTaskEvent } from "./scheduled-task-events";
+
+/** The click Sonner hands a toast action; the shell prevents its default close. */
+const viewClick = { preventDefault: () => undefined };
 
 const TASK: ScheduledTask = {
   id: "scheduled-1",
@@ -84,16 +92,37 @@ function failedRun(updatedAt: bigint, id = "run-1"): ScheduledTaskHistoryEntry {
   };
 }
 
-function createPlatform(): {
-  platform: PlatformAdapter;
+/** A focus source the test drives; it starts in the state the presenter was built with. */
+function focusDouble(focused: boolean) {
+  let listener: (next: boolean) => void = () => undefined;
+  const source: FocusSource = {
+    isFocused: async () => focused,
+    onFocusChanged: (next) => {
+      listener = next;
+      return () => undefined;
+    },
+  };
+  return { source, change: (next: boolean) => listener(next) };
+}
+
+/**
+ * The app's real presenter over a host that only has plain notifications, with the main
+ * window in the foreground unless `focused` is false.
+ */
+function createPlatform(focused = true): {
+  reminders: ReminderSink;
   show: ReturnType<typeof vi.fn>;
+  focus: ReturnType<typeof focusDouble>;
 } {
   const show = vi.fn().mockResolvedValue(true);
+  const focus = focusDouble(focused);
+  const platform = {
+    desktopNotifications: { show },
+  } as unknown as PlatformAdapter;
   return {
     show,
-    platform: {
-      desktopNotifications: { show },
-    } as unknown as PlatformAdapter,
+    focus,
+    reminders: createAppReminderPresenter(platform, focus.source, focused),
   };
 }
 
@@ -114,7 +143,9 @@ function spyOnErrorToast() {
 
 interface RecordedToastCall {
   description?: string;
-  action?: { onClick: () => void | Promise<void> };
+  action?: {
+    onClick: (event: typeof viewClick) => void | Promise<void>;
+  };
 }
 
 /** Narrows sonner's broad toast payload to the shape these surfaces emit. */
@@ -145,13 +176,13 @@ describe("startup surface of persisted scheduled task facts", () => {
   });
 
   it("surfaces a missed fact recorded while the shell was closed and advances the baseline", async () => {
-    const { platform, show } = createPlatform();
+    const { reminders, show } = createPlatform();
     const first = harness([missedFact(5_000n)]);
 
     await surfaceStartupScheduledFacts(
       first.client,
       first.queryClient,
-      platform,
+      reminders,
     );
 
     expect(errorToast).toHaveBeenCalledTimes(1);
@@ -159,7 +190,7 @@ describe("startup surface of persisted scheduled task facts", () => {
       "已错过：Desktop 未运行",
     );
     const action = toastCalls(errorToast)[0]?.action;
-    await action?.onClick();
+    await action?.onClick(viewClick);
     expect(useUiStore.getState().scheduledTaskHistoryRequest).toEqual({
       taskId: TASK.id,
     });
@@ -172,13 +203,13 @@ describe("startup surface of persisted scheduled task facts", () => {
     await surfaceStartupScheduledFacts(
       first.client,
       first.queryClient,
-      platform,
+      reminders,
     );
     expect(errorToast).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the workflow editor and skips opening history when its draft cannot be saved", async () => {
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const first = harness([missedFact(5_000n)]);
     useUiStore.setState({ workflowEditorOpen: true });
     const leave = vi.fn().mockResolvedValue(undefined);
@@ -187,11 +218,11 @@ describe("startup surface of persisted scheduled task facts", () => {
     await surfaceStartupScheduledFacts(
       first.client,
       first.queryClient,
-      platform,
+      reminders,
     );
 
     const action = toastCalls(errorToast)[0]?.action;
-    await action?.onClick();
+    await action?.onClick(viewClick);
 
     expect(leave).toHaveBeenCalledTimes(1);
     expect(useUiStore.getState()).toMatchObject({
@@ -203,13 +234,13 @@ describe("startup surface of persisted scheduled task facts", () => {
 
   it("surfaces every unseen fact regardless of the legacy baseline", async () => {
     window.localStorage.setItem("ora.scheduledTaskFactsSeenAt", "3000");
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const storage = harness([failedRun(3_000n), failedRun(4_000n, "run-2")]);
 
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
 
     // Exact-key suppression is the only suppressor: facts the bounded seen map
@@ -226,7 +257,7 @@ describe("startup surface of persisted scheduled task facts", () => {
   });
 
   it("records a live fact before a reconnect can replay it from history", async () => {
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const storage = harness([failedRun(5_000n)]);
 
     await markScheduledTaskHistorySeen(storage.client, storage.queryClient, {
@@ -239,7 +270,7 @@ describe("startup surface of persisted scheduled task facts", () => {
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
 
     expect(errorToast).not.toHaveBeenCalled();
@@ -249,7 +280,7 @@ describe("startup surface of persisted scheduled task facts", () => {
   });
 
   it("claims exactly the run the event names when two failures share a reason", async () => {
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const storage = harness([
       failedRun(5_000n, "run-1"),
       failedRun(6_000n, "run-2"),
@@ -278,20 +309,20 @@ describe("startup surface of persisted scheduled task facts", () => {
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
     expect(errorToast).toHaveBeenCalledTimes(1);
   });
 
   it("adopts existing history as seen on the first run after an upgrade", async () => {
     window.localStorage.clear();
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const storage = harness([failedRun(4_000n, "run-1"), missedFact(5_000n)]);
 
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
 
     expect(errorToast).not.toHaveBeenCalled();
@@ -307,7 +338,7 @@ describe("startup surface of persisted scheduled task facts", () => {
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
     expect(errorToast).not.toHaveBeenCalled();
   });
@@ -315,13 +346,13 @@ describe("startup surface of persisted scheduled task facts", () => {
   it("re-surfaces an evicted legacy fact exactly once and re-marks it seen", async () => {
     window.localStorage.setItem("ora.scheduledTaskFactsSeenAt", "5000");
     window.localStorage.setItem("ora.scheduledTaskFactsSeenInitialized", "1");
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const storage = harness([failedRun(4_000n, "run-1")]);
 
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
 
     // The bounded seen map is the only suppressor: a fact it never recorded
@@ -335,39 +366,30 @@ describe("startup surface of persisted scheduled task facts", () => {
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
     expect(errorToast).toHaveBeenCalledTimes(1);
   });
 
-  it("sends the OS notification while the window is hidden and keeps the entry for refocus", async () => {
-    Object.defineProperty(document, "visibilityState", {
-      value: "hidden",
-      configurable: true,
-    });
-    const { platform, show } = createPlatform();
+  it("sends the OS notification while the window is not in the foreground and keeps the entry for refocus", async () => {
+    const { reminders, show, focus } = createPlatform(false);
     const storage = harness([missedFact(5_000n)]);
 
     await surfaceStartupScheduledFacts(
       storage.client,
       storage.queryClient,
-      platform,
+      reminders,
     );
 
     expect(show).toHaveBeenCalledTimes(1);
-    // While hidden the toast must not fire, or it would expire unseen; the navigation
-    // entry is retained and rendered when the window is visible again.
+    // Out of the foreground the toast must not fire, or it would expire unseen; the
+    // navigation entry is retained and rendered when the window is focused again.
     expect(errorToast).not.toHaveBeenCalled();
     expect(window.localStorage.getItem("ora.scheduledTaskFactsSeenAt")).toBe(
       "5000",
     );
 
-    Object.defineProperty(document, "visibilityState", {
-      value: "visible",
-      configurable: true,
-    });
-    document.dispatchEvent(new Event("visibilitychange"));
-    await Promise.resolve();
+    focus.change(true);
     expect(errorToast).toHaveBeenCalledTimes(1);
     expect(errorToast.mock.calls[0]?.[1]?.description).toContain(
       "已错过：Desktop 未运行",
@@ -387,12 +409,12 @@ describe("startup surface of persisted scheduled task facts", () => {
     };
     const client = createTestClient(handlers);
     const queryClient = createTestQueryClient();
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
 
     const surfacePromise = surfaceStartupScheduledFacts(
       client,
       queryClient,
-      platform,
+      reminders,
     );
     // A live failed fact for task B lands while task A's history read is still in flight.
     // The dedupe write must wait for the in-flight surface pass, or task A's older missed
@@ -439,7 +461,7 @@ describe("startup surface of persisted scheduled task facts", () => {
     };
     const client = createTestClient(handlers);
     const queryClient = createTestQueryClient();
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
     const liveEvent = {
       kind: "run_finished" as const,
       taskId: TASK_B.id,
@@ -448,7 +470,11 @@ describe("startup surface of persisted scheduled task facts", () => {
       failureReason: "timeout" as const,
     };
 
-    const startup = surfaceStartupScheduledFacts(client, queryClient, platform);
+    const startup = surfaceStartupScheduledFacts(
+      client,
+      queryClient,
+      reminders,
+    );
     const live = (async () => {
       const shouldSurface = await markScheduledTaskHistorySeen(
         client,
@@ -457,7 +483,7 @@ describe("startup surface of persisted scheduled task facts", () => {
       );
       if (shouldSurface) {
         await surfaceScheduledTaskEvent(
-          platform,
+          reminders,
           liveEvent,
           queryClient,
           client,
@@ -493,12 +519,12 @@ describe("startup surface of persisted scheduled task facts", () => {
     };
     const client = createTestClient(handlers);
     const queryClient = createTestQueryClient();
-    const { platform } = createPlatform();
+    const { reminders } = createPlatform();
 
     const firstPass = surfaceStartupScheduledFacts(
       client,
       queryClient,
-      platform,
+      reminders,
     );
     // A second ready arrives while the first pass is still running: it queues a follow-up
     // pass instead of reusing the in-flight promise, and awaiting its returned promise
@@ -506,7 +532,7 @@ describe("startup surface of persisted scheduled task facts", () => {
     const secondPass = surfaceStartupScheduledFacts(
       client,
       queryClient,
-      platform,
+      reminders,
     );
     // A fact is persisted for task B during the in-flight first pass.
     entriesB.push(missedFact(6_000n));
@@ -551,9 +577,9 @@ describe("startup surface of persisted scheduled task facts", () => {
       };
       const client = createTestClient(handlers);
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
+      const { reminders } = createPlatform();
 
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(
         window.localStorage.getItem("ora.scheduledTaskFactsSeenInitialized"),
       ).toBeNull();
@@ -563,7 +589,7 @@ describe("startup surface of persisted scheduled task facts", () => {
 
       // The repeat migration pass adopts task A's pre-cutoff fact but must surface the
       // fact recorded after the first pass began instead of silently adopting it.
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(
         window.localStorage.getItem("ora.scheduledTaskFactsSeenInitialized"),
       ).toBe("1");
@@ -578,7 +604,7 @@ describe("startup surface of persisted scheduled task facts", () => {
       expect(seen).toContain("missed:scheduled-1:12000");
       expect(seen).toContain("missed:scheduled-2:9000");
 
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(1);
     });
 
@@ -606,16 +632,16 @@ describe("startup surface of persisted scheduled task facts", () => {
       };
       const client = createTestClient(handlers);
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
+      const { reminders } = createPlatform();
 
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       // The baseline must not race past the late fact: it advances only to the pass's
       // start, not to the newest fact the pass happened to observe.
       expect(window.localStorage.getItem("ora.scheduledTaskFactsSeenAt")).toBe(
         "10000",
       );
 
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(3);
       const descriptions = toastCalls(errorToast).map(
         (call) => call.description ?? "",
@@ -627,7 +653,7 @@ describe("startup surface of persisted scheduled task facts", () => {
         window.localStorage.getItem("ora.scheduledTaskFactsSeen") ?? "",
       ).toContain("missed:scheduled-1:12000");
 
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(3);
     });
 
@@ -658,12 +684,12 @@ describe("startup surface of persisted scheduled task facts", () => {
 
       // The registered trade-off: the unclaimed fact repeats on the next successful
       // startup pass, because a duplicate beats a silent loss.
-      const { platform } = createPlatform();
+      const { reminders } = createPlatform();
       const storage = harness([failedRun(5_000n)]);
       await surfaceStartupScheduledFacts(
         storage.client,
         storage.queryClient,
-        platform,
+        reminders,
       );
       expect(errorToast).toHaveBeenCalledTimes(1);
       expect(toastCalls(errorToast)[0]?.description).toContain(
@@ -682,10 +708,10 @@ describe("startup surface of persisted scheduled task facts", () => {
       };
       const client = createTestClient(handlers);
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
+      const { reminders } = createPlatform();
 
       // The startup pass surfaces and claims the fact first.
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(1);
 
       historyFails = true;
@@ -723,10 +749,10 @@ describe("startup surface of persisted scheduled task facts", () => {
         },
       });
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      const { reminders } = createPlatform();
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       vi.setSystemTime(20_000);
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(1);
       expect(
         window.localStorage.getItem("ora.scheduledTaskFactsFirstPassStartedAt"),
@@ -735,7 +761,7 @@ describe("startup surface of persisted scheduled task facts", () => {
         "15000",
       );
       vi.setSystemTime(30_000);
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(2);
     });
 
@@ -759,24 +785,24 @@ describe("startup surface of persisted scheduled task facts", () => {
         },
       });
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      const { reminders } = createPlatform();
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(2);
       expect(window.localStorage.getItem("ora.scheduledTaskFactsSeenAt")).toBe(
         "10000",
       );
       vi.setSystemTime(20_000);
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(3);
     });
 
     it("surfaces every unseen fact in a descending history batch", async () => {
       const storage = harness([missedAt(6_000n), missedAt(5_000n)]);
-      const { platform } = createPlatform();
+      const { reminders } = createPlatform();
       await surfaceStartupScheduledFacts(
         storage.client,
         storage.queryClient,
-        platform,
+        reminders,
       );
       expect(errorToast).toHaveBeenCalledTimes(2);
     });
@@ -793,10 +819,10 @@ describe("startup surface of persisted scheduled task facts", () => {
         }),
       });
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      const { reminders } = createPlatform();
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(1);
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(2);
     });
 
@@ -816,10 +842,10 @@ describe("startup surface of persisted scheduled task facts", () => {
         },
       });
       const queryClient = createTestQueryClient();
-      const { platform } = createPlatform();
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      const { reminders } = createPlatform();
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(1);
-      await surfaceStartupScheduledFacts(client, queryClient, platform);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
       expect(errorToast).toHaveBeenCalledTimes(2);
     });
   });

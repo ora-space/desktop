@@ -58,7 +58,7 @@ function appChannels(platform: PlatformAdapter | null): ReminderChannels {
             // shown again under the same id while it exits is removed with it; the presenter
             // closes it once navigation succeeds instead.
             event.preventDefault();
-            reminder.onView();
+            return reminder.onView();
           },
         },
       };
@@ -75,9 +75,10 @@ function appChannels(platform: PlatformAdapter | null): ReminderChannels {
 export function createAppReminderPresenter(
   platform: PlatformAdapter | null,
   focus: FocusSource = platform?.windowFocus ?? documentFocus(),
-): ReminderPresenter {
   // The host's answer arrives asynchronously; until then the page's focus is the best guess.
-  const initiallyFocused =
-    typeof document === "undefined" ? true : document.hasFocus();
+  initiallyFocused: boolean = typeof document === "undefined"
+    ? true
+    : document.hasFocus(),
+): ReminderPresenter {
   return new ReminderPresenter(appChannels(platform), focus, initiallyFocused);
 }

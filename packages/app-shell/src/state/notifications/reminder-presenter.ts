@@ -25,7 +25,7 @@ export interface Reminder {
   /** Target identity; a newer reminder for the same target replaces the older one. */
   target: string;
   /** The fact's category; the host groups and replaces system notifications by it. */
-  group: "chat" | "workflow";
+  group: "chat" | "workflow" | "scheduled_task";
   title: string;
   body: string;
   tone: "success" | "error";
@@ -52,7 +52,13 @@ export interface InAppReminder {
    * for a toast raised while the user is in the app.
    */
   lasting: "brief" | "until_closed";
-  onView(): void;
+  /** Settles once the navigation finished or the toast was shown again. */
+  onView(): Promise<void>;
+}
+
+/** Accepts reminders for presentation; the app's `ReminderPresenter` or a test's double. */
+export interface ReminderSink {
+  present(reminder: Reminder): void;
 }
 
 /** What a system notification carries; the host echoes `key` and `target` back on click. */
@@ -98,7 +104,7 @@ export const MAX_CLICKABLE_REMINDERS = 32;
 const REMEMBERED_KEYS = 1_000;
 
 /** Presents reminders by focus and keeps the bounded pending queue. */
-export class ReminderPresenter {
+export class ReminderPresenter implements ReminderSink {
   private readonly seen = new Set<string>();
   /** Insertion order is age: the first entry is the oldest. */
   private readonly pending = new Map<string, Reminder>();
@@ -109,6 +115,8 @@ export class ReminderPresenter {
   private focusKnown = false;
   private readonly unsubscribe: () => void;
   private readonly unsubscribeActivations: () => void;
+  /** A reminder resolved after the stream closed belongs to no subscriber any more. */
+  private disposed = false;
 
   constructor(
     private readonly channels: ReminderChannels,
@@ -133,6 +141,7 @@ export class ReminderPresenter {
 
   /** Stops following focus; pending entries are dropped with the presenter. */
   dispose(): void {
+    this.disposed = true;
     this.unsubscribe();
     this.unsubscribeActivations();
     this.pending.clear();
@@ -141,7 +150,7 @@ export class ReminderPresenter {
 
   /** Presents one reminder unless its key was already presented. */
   present(reminder: Reminder): void {
-    if (this.seen.has(reminder.key)) return;
+    if (this.disposed || this.seen.has(reminder.key)) return;
     this.remember(reminder.key);
 
     if (this.focused) {
@@ -173,7 +182,7 @@ export class ReminderPresenter {
     const reminder = this.clickable.get(target) ?? this.pending.get(target);
     this.clickable.delete(target);
     this.pending.delete(target);
-    if (reminder !== undefined) this.openOrShowAgain(reminder);
+    if (reminder !== undefined) void this.openOrShowAgain(reminder);
   }
 
   /** Records a focus change; regaining focus turns the pending entries into in-app toasts. */
@@ -251,8 +260,8 @@ export class ReminderPresenter {
    * Opens the target. A successful navigation closes the target's toast; a failed one keeps the
    * way back by showing it again until the user closes it.
    */
-  private openOrShowAgain(reminder: Reminder): void {
-    void reminder
+  private openOrShowAgain(reminder: Reminder): Promise<void> {
+    return reminder
       .open()
       .catch(() => false)
       .then((opened) => {

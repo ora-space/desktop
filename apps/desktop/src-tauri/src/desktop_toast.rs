@@ -34,6 +34,7 @@ use windows_toast as platform;
 pub enum ToastGroup {
     Chat,
     Workflow,
+    ScheduledTask,
 }
 
 impl ToastGroup {
@@ -41,6 +42,7 @@ impl ToastGroup {
         match self {
             Self::Chat => "chat",
             Self::Workflow => "workflow",
+            Self::ScheduledTask => "scheduled_task",
         }
     }
 }

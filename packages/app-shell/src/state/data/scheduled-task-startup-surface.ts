@@ -6,12 +6,9 @@ import type {
 } from "@ora/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
-import type { PlatformAdapter } from "../../platform";
+import type { ReminderSink } from "../notifications/reminder-presenter";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
-import {
-  notifyFailedScheduledFact,
-  openTaskHistory,
-} from "./scheduled-task-events";
+import { presentFailedScheduledFact } from "./scheduled-task-events";
 
 const SEEN_STORAGE_KEY = "ora.scheduledTaskFactsSeenAt";
 const SEEN_FACTS_STORAGE_KEY = "ora.scheduledTaskFactsSeen";
@@ -290,18 +287,18 @@ let startupSurfaceQueuedPromise: Promise<void> | null = null;
 export function surfaceStartupScheduledFacts(
   client: ContractsClient,
   queryClient: QueryClient,
-  platform: PlatformAdapter | null,
+  reminders: ReminderSink,
 ): Promise<void> {
   if (startupSurfaceInFlight !== null) {
     if (startupSurfaceQueuedPromise === null) {
       startupSurfaceQueuedPromise = startupSurfaceInFlight.then(() =>
-        surfaceStartupScheduledFacts(client, queryClient, platform),
+        surfaceStartupScheduledFacts(client, queryClient, reminders),
       );
     }
     return startupSurfaceQueuedPromise;
   }
   const surface = serializeBaselineTurn(() =>
-    surfaceStartupScheduledFactsOnce(client, queryClient, platform),
+    surfaceStartupScheduledFactsOnce(client, queryClient, reminders),
   );
   startupSurfaceInFlight = surface;
   void surface.finally(() => {
@@ -314,7 +311,7 @@ export function surfaceStartupScheduledFacts(
 async function surfaceStartupScheduledFactsOnce(
   client: ContractsClient,
   queryClient: QueryClient,
-  platform: PlatformAdapter | null,
+  reminders: ReminderSink,
 ): Promise<void> {
   const t = appI18n.t.bind(appI18n);
   const passStartedAt = Date.now();
@@ -399,12 +396,12 @@ async function surfaceStartupScheduledFactsOnce(
         entry.kind === "missed"
           ? t(`scheduledTask.historyReason.${entry.reason}`)
           : t(`scheduledTask.failureReason.${entry.failureReason}`);
-      await notifyFailedScheduledFact(
-        platform,
+      presentFailedScheduledFact(reminders, {
+        key: `scheduled:${key}`,
+        taskId: task.id,
         title,
-        `${task.name} · ${reason}`,
-        () => openTaskHistory(task.id),
-      );
+        body: `${task.name} · ${reason}`,
+      });
       markSeen(key, factAt);
     }
   }
