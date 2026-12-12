@@ -340,4 +340,47 @@ mod tests {
             buffer.len()
         );
     }
+
+    /// The byte budget is inclusive at its boundary: a line whose length exactly equals the
+    /// remaining budget is still handed out, and one byte less stops the read.
+    #[test]
+    fn line_exactly_at_the_remaining_budget_is_returned() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("exact-budget.jsonl");
+        let first = "{\"a\":1}\n";
+        let second = "{\"a\":2}\n";
+        std::fs::write(&path, format!("{first}{second}")).unwrap();
+
+        // A fresh read whose whole budget equals the first line's length returns that line.
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut buffer = Vec::new();
+        let (read, line) = file
+            .read_complete_line(&path, &mut buffer, first.len() as u64)
+            .unwrap()
+            .expect("a line exactly at the budget must be returned");
+        assert_eq!((read, line.trim_end()), (first.len(), "{\"a\":1}"));
+
+        // One byte short of that line cannot complete it.
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert_eq!(
+            file.read_complete_line(&path, &mut buffer, first.len() as u64 - 1)
+                .unwrap(),
+            None
+        );
+
+        // The remaining budget after the first line is inclusive as well: a caller that spent
+        // part of its budget still reads a line that exactly fills what is left.
+        let mut file = JsonlFile::open(&path).unwrap();
+        let (read_first, _) = file
+            .read_complete_line(&path, &mut buffer, 2 * first.len() as u64)
+            .unwrap()
+            .expect("first line");
+        let remaining = 2 * first.len() as u64 - read_first as u64;
+        assert_eq!(remaining, second.len() as u64);
+        let (read_second, line) = file
+            .read_complete_line(&path, &mut buffer, remaining)
+            .unwrap()
+            .expect("a line exactly filling the remaining budget must be returned");
+        assert_eq!((read_second, line.trim_end()), (second.len(), "{\"a\":2}"));
+    }
 }
