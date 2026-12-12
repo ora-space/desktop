@@ -1388,9 +1388,9 @@ mod tests {
         assert!(allowed.command.contains(free_id));
     }
 
-    /// An old binding that only exists past the 8 MiB history truncation point is unknown, not
-    /// external: the truncated projection fails closed and the rotated native session is neither
-    /// marked external nor resumable.
+    /// An old binding that only exists past the 8 MiB matched binding record budget is unknown,
+    /// not external: once the streamed binding records exceed that budget the projection fails
+    /// closed and the rotated native session is neither marked external nor resumable.
     #[test]
     fn truncated_history_fails_the_projection_closed() {
         use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
@@ -1401,8 +1401,8 @@ mod tests {
         fixture.write_claude_session(old_id, "D:/plain/project");
         fixture.seed_session("session-1", "official/ora-space.claude", current_id);
 
-        // Rebuild the history past the 8 MiB cap: Meta, then enough rotations to push the
-        // switch back to old_id beyond the truncation point.
+        // Rebuild the history past the 8 MiB matched binding record budget: Meta, then enough
+        // rotations to push the switch back to old_id beyond that budget.
         let root = fixture.temporary.path().join("sessions");
         let path = ora_history::history_path(&root, "session-1").unwrap();
         let agent = AgentRef::parse("official/ora-space.claude").unwrap();
@@ -1429,7 +1429,8 @@ mod tests {
         );
         bytes.push('\n');
         let mut seq = 1u32;
-        // Each padded rotation is ~300 bytes; 40000 of them exceed the 8 MiB read cap.
+        // Each padded rotation is ~300 bytes; 40000 of them exceed the 8 MiB matched binding
+        // record budget.
         for index in 0..40_000 {
             let switch = HistoryRecord::AgentSwitched(AgentSwitch {
                 from: agent.clone(),
