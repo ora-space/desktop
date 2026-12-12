@@ -83,6 +83,8 @@ workflow 自己发起的首轮回合本身从不读作 ready：它的 `EndTurn` 
 
 每次停靠都在写入处分类：`parkKind` 为 `awaiting_user` 的包括首轮未确认、等待 agent 信号或确认、用户主动停止和 provisional 快照，超时、截断、拒答、未知终态、会话崩溃、流断开与输出契约失败都是 `abnormal`；`stopCause` 记录 owning prompt 的结束原因（`user_stopped`、`prompt_timed_out`、`stream_dropped`、`session_crashed`、`unknown`）。异常停靠的卡片显示原因，只提供继续或二次确认后的强制完成；右下角按钮只对 ready 的回合启用。缺这些字段的旧快照沿用原来的「已暂停／状态未知」展示，provisional 快照被修复时保留它停靠时的 origin 与 stop cause。
 
+停靠提交后还会为该节点发布一条 `AttentionRequired` 事实：`abnormal` 停靠为 `node_parked_abnormally`，其他停靠（包括用户主动停止）为 `node_awaiting_input`。key 为 `node:{nodeRunId}:turn{endedSeq}`，指向停靠它的已定型回合；快照没有已定型回合时为 `node:{nodeRunId}:at{updatedAt}`。被拒绝的停靠，以及恢复一个从未开始的回合，都不发布。首轮从不自动接受，所以立即发布。可能自动接受的节点，其人工回合的事实会先暂存，等这次尝试给出结果：节点已完成就不提醒；其他结果都会提醒，但只在节点仍以同一次停靠处于 `pending` 时发布，期间发生取消、手动完成或下一轮回合都会丢弃它。
+
 如果流在 stop reason 持久化前被 drop，节点按最后一次可读历史写 provisional 快照：保留它描述的 `userSeq`，并带 `turn_not_settled` warning；之后完成时，只要同一 user 消息的回合已经收敛就修复该快照。升级前停靠、完全没有快照的节点由第一次完成尝试在读取会话历史后物化快照，再走同一套 blocker 门禁，所以未完成的回合同样会被拒绝，不会静默推进。
 
 每个人工回合都带一个从冻结图渲染的 `<workflow_step_boundary>` 块：它写明当前步骤与直接后续节点，并声明只完成本步骤；它不承诺运行时会阻止后续节点，而记录给用户的 prompt 仍是用户原文。

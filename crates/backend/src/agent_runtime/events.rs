@@ -84,7 +84,16 @@ impl<U: UnpublishedWorkflowSessions, O: SessionOwners> DesktopRuntimeEvents<U, O
     fn is_ordinary_chat(&self, session_id: &SessionId) -> bool {
         match self.unpublished.contains(session_id) {
             Some(false) => {}
-            Some(true) | None => return false,
+            Some(true) => return false,
+            None => {
+                // Without the runtime the ownership order cannot be trusted, so the fact is
+                // dropped; logged because it silences every chat reminder until startup ends.
+                ora_warn!(
+                    session_id = %session_id,
+                    "agent runtime unavailable; skipping the chat attention fact"
+                );
+                return false;
+            }
         }
         match self.owners.owner(session_id) {
             Ok(SessionOwner::Standalone) => true,

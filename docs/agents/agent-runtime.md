@@ -410,8 +410,8 @@ interfaces; they are generic parameters, so each host gets its own monomorphized
 
 `DesktopRuntimeEvents` forwards title and model-catalog notifications as application events. When an
 ordinary chat session's turn settles, it also publishes one attention fact for that turn. Sessions
-owned by a workflow node or a scheduled run publish none, and neither does a turn that the user
-cancelled.
+owned by a workflow node or a scheduled run publish none, and neither does a cancelled turn that did
+not fail: the user stopping it, or the session ending under it (`SessionEnd`).
 
 On Desktop, `ora-agent-runtime` injects `<available_skills>` (full catalog on a live session's first
 prompt, cold `session/load`, reopened stopped session, or post-compaction reset) and

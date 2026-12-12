@@ -1,10 +1,11 @@
 //! Workflow-owned admission and cleanup around a session's human prompt stream.
 
-use super::super::attention::{AutoAcceptOutcome, DeferredAttention, ParkAttention};
+use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{CompletionPolicy, StopCause};
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
+use super::auto_accept_attention::{announce_after_auto_accept, auto_accept_park};
 use super::session::{HumanTurnAdmission, restore_human_turn};
 use crate::agent_runtime::{AgentRuntimeManager, SessionEventStream};
 use crate::error::BackendError;
@@ -145,13 +146,8 @@ impl WorkflowSessionTurns {
         Ok(stream.attach_cleanup(move || async move {
             // Auto-accept may complete the node as soon as it parks; its fact then waits for the
             // attempt's outcome, so a node that completes on its own is never announced.
-            let auto_completer = auto_completer
-                .filter(|_| auto_accept)
-                .and_then(|weak| weak.upgrade());
-            let attention = match auto_completer {
-                Some(_) => ParkAttention::Defer,
-                None => ParkAttention::Publish,
-            };
+            let (auto_completer, attention) =
+                auto_accept_park(auto_accept, auto_completer.as_ref());
             // The runtime attributes this turn's end while it settles: an explicit stop, the
             // inactivity policy, a dropped stream and a crashed session all end it as `Cancelled`
             // in history, so the park must be told which one it was (ADR D4).
@@ -175,20 +171,24 @@ impl WorkflowSessionTurns {
                 let node_run_id = node_run_id.clone();
                 tokio::spawn(async move {
                     let outcome = runs.auto_complete_node(&node_run_id).await;
-                    if let Some(deferred) = deferred
-                        && AutoAcceptOutcome::leaves_node_waiting(&outcome)
-                    {
-                        // The re-check takes the per-run gate, which blocks.
-                        let checked = tokio::task::spawn_blocking(move || {
-                            transitions.publish_deferred_attention(&deferred)
-                        })
-                        .await;
-                        if let Ok(Err(error)) = checked {
-                            ora_logging::ora_warn!(
-                                message = "deferred node attention was not re-checked",
-                                error = %error
-                            );
-                        }
+                    if deferred.is_none() {
+                        return;
+                    }
+                    // The re-check takes the per-run gate, which blocks.
+                    let checked = tokio::task::spawn_blocking(move || {
+                        announce_after_auto_accept(&transitions, deferred.as_ref(), &outcome)
+                    })
+                    .await;
+                    match checked {
+                        Ok(Ok(_announced)) => {}
+                        Ok(Err(error)) => ora_logging::ora_warn!(
+                            message = "deferred node attention was not re-checked",
+                            error = %error
+                        ),
+                        Err(error) => ora_logging::ora_warn!(
+                            message = "deferred node attention re-check did not complete",
+                            error = %error
+                        ),
                     }
                 });
             }
