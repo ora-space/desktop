@@ -823,6 +823,50 @@ mod tests {
             )
             .unwrap();
         }
+        /// Writes one Claude Code session file with an explicit `timestamp`, so ordering tests
+        /// can mix parsable and unparsable values across harnesses.
+        fn write_claude_session_at(&self, native_session_id: &str, cwd: &str, timestamp: &str) {
+            let directory = self
+                .temporary
+                .path()
+                .join("claude")
+                .join("projects")
+                .join("p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let line = serde_json::json!({
+                "type": "user", "cwd": cwd, "sessionId": native_session_id,
+                "timestamp": timestamp,
+                "message": {"role": "user", "content": "hello"}
+            });
+            std::fs::write(
+                directory.join(format!("{native_session_id}.jsonl")),
+                format!("{line}\n"),
+            )
+            .unwrap();
+        }
+
+        /// Writes one Pi session file with an explicit `timestamp` (see
+        /// [`Self::write_claude_session_at`]).
+        fn write_pi_session_at(&self, native_session_id: &str, cwd: &str, timestamp: &str) {
+            let directory = self.temporary.path().join("pi-sessions").join("--p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "version": 3, "id": native_session_id,
+                "timestamp": timestamp, "cwd": cwd
+            });
+            let message = serde_json::json!({
+                "type": "message", "id": "m1", "parentId": null,
+                "timestamp": timestamp,
+                "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+            });
+            std::fs::write(
+                directory.join(format!(
+                    "2026-11-20T08-00-00-000Z_{native_session_id}.jsonl"
+                )),
+                format!("{header}\n{message}\n"),
+            )
+            .unwrap();
+        }
     }
 
     /// A resume request names only the session and shell; the directory comes from the store.
@@ -1263,6 +1307,51 @@ mod tests {
         assert_eq!(
             pi_resume.command,
             "cd -- '/tmp/pi' && pi --session pi-healthy"
+        );
+    }
+
+    /// Cross-harness ordering stays a total order when parsable and unparsable timestamps mix:
+    /// the list must never panic (a cyclic comparator fails every harness at once) and
+    /// unknown-time rows land on one fixed side instead of interleaving with real instants.
+    #[test]
+    fn cross_harness_sort_with_unparsable_timestamps_stays_a_total_order() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session_at("claude-parsable", "/tmp/claude", "2026-11-20T08:00:00Z");
+        fixture.write_claude_session_at(
+            "claude-fraction",
+            "/tmp/claude",
+            "2026-11-20T08:00:00.001Z",
+        );
+        // No offset: unparsable, and lexicographically between the two instants above.
+        fixture.write_claude_session_at(
+            "claude-unparsable",
+            "/tmp/claude",
+            "2026-11-20T08:00:00.5",
+        );
+        fixture.write_pi_session_at("pi-parsable", "/tmp/pi", "2026-11-20T09:00:00Z");
+        fixture.write_pi_session_at("pi-unparsable", "/tmp/pi", "not-a-timestamp");
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("mixed timestamps must not fail the list");
+        assert_eq!(
+            response
+                .sessions
+                .iter()
+                .map(|session| session.native_session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "pi-parsable",
+                "claude-fraction",
+                "claude-parsable",
+                "pi-unparsable",
+                "claude-unparsable",
+            ]
         );
     }
 
