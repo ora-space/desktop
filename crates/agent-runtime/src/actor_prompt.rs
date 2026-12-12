@@ -11,7 +11,7 @@ use super::session_followers::{FollowerOutput, SessionFollowers};
 use super::title_acquisition::PollAttempt;
 use super::tool_timing::ToolTimings;
 use super::*;
-use crate::attach::LoadRestoration;
+use crate::attach::{LoadRestoration, RebuiltBindingCommit};
 use crate::config_changes::TurnChannelEnd;
 use crate::host::SkillCatalogSource;
 use agent_client_protocol_schema::v1::SessionId as AcpSessionId;
@@ -298,16 +298,22 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
             // Accepting the request is the last thing Ora can observe about delivery:
             // past it the frame is on the agent's stdin and what the agent does with
             // it is unobservable. Treating that as delivered keeps a connection lost
-            // mid-turn from re-injecting the whole conversation into an agent that
-            // already holds it — the transcript's preamble, which tells its reader
-            // the work belongs to a *different* agent, would be false if it did.
+            // mid-turn from re-injecting the whole conversation into a provider session
+            // that already holds it — the transcript's preamble, which tells its reader
+            // it is inheriting prior work from an earlier session, would be false if it
+            // did.
             //
             // It is also what earns a rebuilt binding its place in the row: the
-            // provider session is only worth pointing at once it has been told what
-            // the conversation is.
+            // provider session is only worth pointing at once its first handoff-settling
+            // prompt has been accepted (even when history was empty and carried no
+            // transcript).
             let debt = std::mem::replace(&mut self.handoff, HandoffDebt::Settled);
-            self.commit_rebuilt_binding();
-            if let HandoffDebt::Recorded = debt {
+            let record_delivery = match self.commit_rebuilt_binding() {
+                RebuiltBindingCommit::Committed => true,
+                RebuiltBindingCommit::NonePending => matches!(debt, HandoffDebt::Recorded(_)),
+                RebuiltBindingCommit::PersistFailed => false,
+            };
+            if record_delivery {
                 // Recording can itself fail, which degrades the session and leaves no
                 // delivery line behind. The next actor then reads the binding as still
                 // owing a handoff and sends it again, the harmless direction to be wrong in.

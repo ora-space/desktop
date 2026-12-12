@@ -1,24 +1,30 @@
 use super::RuntimeActor;
 use crate::AgentRuntimeHost;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
-use ora_history::{read_session_history, read_session_history_up_to, render_handoff};
+use ora_history::{
+    HandoffReason, pending_handoff_reason, read_session_history, read_session_history_up_to,
+    render_handoff,
+};
 use ora_logging::{ora_debug, ora_warn};
 
-/// Whether the current provider binding still has to be told the conversation, and whether
-/// settling that debt is something the durable record has to remember.
+/// Whether the current provider binding still has to be told the conversation, why it is owed,
+/// and whether settling that debt is something the durable record has to remember.
 ///
-/// The two owed states differ only in bookkeeping, never in what the agent receives. A switch
-/// between agents writes `AgentSwitched` before the transcript is delivered, so an interrupted
-/// delivery is still owed after a restart and its settlement writes a matching delivery line. A
-/// provider session Ora rebuilt under the *same* agent — because the old one could no longer be
-/// restored — writes nothing at all: the rebuilt binding is only persisted once the prompt
-/// carrying the transcript is accepted, so an interrupted delivery leaves the old binding in the
-/// row and the next prompt rebuilds and re-delivers on its own.
+/// A switch between agents writes `AgentSwitched` before the transcript is delivered, so an
+/// interrupted delivery is still owed after a restart and its settlement writes a matching
+/// delivery line (`Recorded(CrossAgentSwitch)`). A crash between a rebuilt `AgentSwitched`
+/// (`from == to`) and `HandoffDelivered` likewise restarts as `Recorded(SameAgentRebuild)`.
+/// A provider session Ora rebuilt under the *same* agent without an unsettled cross-agent switch
+/// stays in memory until the first handoff-settling prompt is accepted (`Ephemeral`): an
+/// interrupted delivery before acceptance leaves the old binding in the row so the next prompt
+/// rebuilds and re-delivers on its own; once accepted and persisted to the row, the commit appends
+/// `AgentSwitched` (`from == to`) followed by a single `HandoffDelivered` so rotated provider ids
+/// remain traceable in history.
 pub(super) enum HandoffDebt {
     /// Nothing owed: the provider behind this binding already holds the conversation.
     Settled,
     /// Owed, and an `AgentSwitched` line is waiting for its `HandoffDelivered`.
-    Recorded,
+    Recorded(HandoffReason),
     /// Owed in memory only, for a provider session rebuilt under the same agent.
     Ephemeral,
 }
@@ -56,9 +62,10 @@ pub(super) fn rebuild_prompt<H: AgentRuntimeHost>(
 ) -> Option<AgentPrompt> {
     let history =
         read_session_history_up_to(&actor.sessions_root, actor.session.id.as_ref(), cutoff).ok()?;
+    let reason = pending_handoff_reason(&history).unwrap_or(HandoffReason::SameAgentRebuild);
     let mut blocks = Vec::with_capacity(prompt.len() + 1);
     let mut prefix_len = 0;
-    if let Some(transcript) = render_handoff(&history) {
+    if let Some(transcript) = render_handoff(&history, reason) {
         blocks.push(ContentBlock::Text(TextContent::new(transcript)));
         prefix_len = 1;
     }
@@ -75,13 +82,17 @@ pub(super) fn prompt_for_agent<H: AgentRuntimeHost>(
     actor: &RuntimeActor<H>,
     prompt: &[ContentBlock],
 ) -> AgentPrompt {
-    if let HandoffDebt::Settled = actor.handoff {
-        return AgentPrompt {
-            blocks: prompt.to_vec(),
-            settles_handoff: false,
-            prefix_len: 0,
-        };
-    }
+    let reason = match actor.handoff {
+        HandoffDebt::Settled => {
+            return AgentPrompt {
+                blocks: prompt.to_vec(),
+                settles_handoff: false,
+                prefix_len: 0,
+            };
+        }
+        HandoffDebt::Recorded(reason) => reason,
+        HandoffDebt::Ephemeral => HandoffReason::SameAgentRebuild,
+    };
     let history = match read_session_history(&actor.sessions_root, actor.session.id.as_ref()) {
         Ok(history) => history,
         Err(error) => {
@@ -99,8 +110,8 @@ pub(super) fn prompt_for_agent<H: AgentRuntimeHost>(
             };
         }
     };
-    // Nothing recorded means the session was switched before it was ever prompted.
-    let Some(transcript) = render_handoff(&history) else {
+    // Nothing recorded means the session was switched or rebuilt before it was ever prompted.
+    let Some(transcript) = render_handoff(&history, reason) else {
         return AgentPrompt {
             blocks: prompt.to_vec(),
             settles_handoff: true,

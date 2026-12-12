@@ -77,12 +77,14 @@ pub enum HistoryRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<TurnFailure>,
     },
-    /// Records that the conversation moved to a different agent CLI.
+    /// Records that the conversation rebound onto a new provider session, either on a different
+    /// agent CLI or after a same-agent rebuild (`from == to`).
     AgentSwitched(AgentSwitch),
-    /// Records that the agent bound by the preceding switch was given the record.
+    /// Records that the provider binding named by the preceding switch or rebuild settled its
+    /// handoff.
     ///
-    /// Written only once the provider accepted the prompt carrying the
-    /// transcript, which is what separates it from the user turn recorded just
+    /// Written only once the provider accepted the first handoff-settling prompt (which may carry
+    /// no transcript when the history was empty), separating it from the user turn recorded just
     /// before that prompt was sent. Ora records a prompt before sending it, so a
     /// user turn following a switch proves only that Ora meant to hand the
     /// transcript over — this proves it did.
@@ -104,13 +106,13 @@ pub struct SessionMeta {
     pub cwd: PathBuf,
 }
 
-/// Rebinds the conversation onto a new provider session on a different agent.
+/// Rebinds the conversation onto a new provider session (cross-agent switch or same-agent rebuild).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSwitch {
     pub from: AgentRef,
     pub to: AgentRef,
-    /// The provider session the conversation continues on after the switch.
+    /// The provider session the conversation continues on after the switch or rebuild.
     pub agent_session_id: String,
 }
 

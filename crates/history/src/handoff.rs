@@ -12,7 +12,20 @@ use std::fmt::Write as _;
 const OPEN_MARKER: &str = "<ora_session_handoff>";
 const CLOSE_MARKER: &str = "</ora_session_handoff>";
 
-/// Renders one session's history as the block handed to a different agent.
+/// Why a session history is being rendered into a handoff transcript.
+///
+/// The history file alone cannot distinguish a first same-agent rebuild (whose
+/// `AgentSwitched` is written only after the prompt is accepted) from a cross-agent
+/// switch, so the caller states why the transcript is being delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffReason {
+    /// Moving onto a different coding agent, or settling an unsettled cross-agent switch.
+    CrossAgentSwitch,
+    /// Rebuilding a provider session under the same agent with no unsettled cross-agent switch.
+    SameAgentRebuild,
+}
+
+/// Renders one session's history as the handoff block handed to a new provider binding.
 ///
 /// ACP has no way to install a conversation into an agent: `session/new` takes no
 /// context and `session/prompt` takes one user turn. Every turn Ora recorded
@@ -20,13 +33,15 @@ const CLOSE_MARKER: &str = "</ora_session_handoff>";
 /// transcript it is being shown rather than one it took part in. The preamble
 /// exists to say so — without it the agent reads the transcript as a request.
 ///
-/// Returns `None` when there is nothing to hand over, so a session switched
-/// before it was ever prompted sends the user's message alone.
+/// `reason` determines the opening preamble: a cross-agent handoff tells the
+/// successor the work came from a different coding agent (named from the record),
+/// while a same-agent rebuild states only that the current provider session was
+/// rebuilt and introduces the prior conversation without claiming a different
+/// agent or attributing the whole transcript to the receiving agent.
 ///
-/// Which agent produced the work is read from the record rather than supplied by
-/// the caller: the file already states it, and a caller re-deriving it is a
-/// second answer that can disagree with the transcript it introduces.
-pub fn render_handoff(history: &SessionHistory) -> Option<String> {
+/// Returns `None` when there is nothing to hand over, so a session switched or
+/// rebuilt before it was ever prompted sends the user's message alone.
+pub fn render_handoff(history: &SessionHistory, reason: HandoffReason) -> Option<String> {
     let turns = collect_turns(history);
     if turns.is_empty() && history.integrity == HistoryIntegrity::Complete {
         return None;
@@ -34,29 +49,59 @@ pub fn render_handoff(history: &SessionHistory) -> Option<String> {
 
     let mut rendered = String::with_capacity(4096);
     rendered.push_str(OPEN_MARKER);
-    rendered.push_str("\nThis conversation was previously handled by a different coding agent");
-    if let Some(previous) = previous_agent(history) {
-        let _ = write!(rendered, " ({previous})");
-    }
-    match history.integrity {
-        HistoryIntegrity::Complete => rendered.push_str(
-            ". The transcript below is its complete history, and the work it describes has \
-             already been done — build on it instead of repeating it. Tool calls are listed \
-             by name and outcome only; their inputs and outputs are not included. Continue \
-             from where the conversation left off. The user's new message follows this block.\n",
-        ),
-        HistoryIntegrity::Damaged { unreadable_lines } => {
-            let count = unreadable_lines.get();
-            let noun = if count == 1 { "record" } else { "records" };
-            let _ = writeln!(
-                rendered,
-                ". This transcript is incomplete: {count} history {noun} could not be decoded, \
-                 and the original positions are unknown. Do not assume continuity. The surviving \
-                 work has already been done — build on it instead of repeating it. Tool calls are \
-                 listed by name and outcome only; their inputs and outputs are not included. \
-                 Continue from where the conversation left off. The user's new message follows \
-                 this block.",
-            );
+    match reason {
+        HandoffReason::CrossAgentSwitch => {
+            rendered
+                .push_str("\nThis conversation was previously handled by a different coding agent");
+            if let Some(previous) = previous_agent(history) {
+                let _ = write!(rendered, " ({previous})");
+            }
+            match history.integrity {
+                HistoryIntegrity::Complete => rendered.push_str(
+                    ". The transcript below is its complete history, and the work it describes has \
+                     already been done — build on it instead of repeating it. Tool calls are listed \
+                     by name and outcome only; their inputs and outputs are not included. Continue \
+                     from where the conversation left off. The user's new message follows this block.\n",
+                ),
+                HistoryIntegrity::Damaged { unreadable_lines } => {
+                    let count = unreadable_lines.get();
+                    let noun = if count == 1 { "record" } else { "records" };
+                    let _ = writeln!(
+                        rendered,
+                        ". This transcript is incomplete: {count} history {noun} could not be decoded, \
+                         and the original positions are unknown. Do not assume continuity. The surviving \
+                         work has already been done — build on it instead of repeating it. Tool calls are \
+                         listed by name and outcome only; their inputs and outputs are not included. \
+                         Continue from where the conversation left off. The user's new message follows \
+                         this block.",
+                    );
+                }
+            }
+        }
+        HandoffReason::SameAgentRebuild => {
+            rendered.push_str("\nThe current provider session was rebuilt");
+            match history.integrity {
+                HistoryIntegrity::Complete => rendered.push_str(
+                    ". The transcript below is the conversation's complete prior history, and the \
+                     work it describes has already been done — build on it instead of repeating it. \
+                     Tool calls are listed by name and outcome only; their inputs and outputs are \
+                     not included. Continue from where the conversation left off. The user's new \
+                     message follows this block.\n",
+                ),
+                HistoryIntegrity::Damaged { unreadable_lines } => {
+                    let count = unreadable_lines.get();
+                    let noun = if count == 1 { "record" } else { "records" };
+                    let _ = writeln!(
+                        rendered,
+                        ". This transcript of the prior conversation is incomplete: {count} history \
+                         {noun} could not be decoded, and the original positions are unknown. Do not \
+                         assume continuity. The surviving work has already been done — build on it \
+                         instead of repeating it. Tool calls are listed by name and outcome only; \
+                         their inputs and outputs are not included. Continue from where the \
+                         conversation left off. The user's new message follows this block.",
+                    );
+                }
+            }
         }
     }
 
@@ -71,6 +116,13 @@ pub fn render_handoff(history: &SessionHistory) -> Option<String> {
 
 /// Reports whether the session's current provider binding has yet to be given the history.
 ///
+/// Equivalent to `pending_handoff_reason(history).is_some()`.
+pub fn binding_needs_handoff(history: &SessionHistory) -> bool {
+    pending_handoff_reason(history).is_some()
+}
+
+/// Reports whether the session's current provider binding still owes a handoff and why.
+///
 /// Switching agents replaces the binding eagerly but injects the transcript
 /// lazily, so this is the question "has the agent now serving this conversation
 /// been shown what came before it". It is answered from the record rather than a
@@ -78,22 +130,27 @@ pub fn render_handoff(history: &SessionHistory) -> Option<String> {
 /// restart discards while the debt it tracked survives.
 ///
 /// The two records it reads are the only ones that can settle the question, and
-/// the most recent of them wins: `HandoffDelivered` is written after a provider
-/// accepted the transcript, and `AgentSwitched` opens a debt that nothing has
-/// paid yet. A user turn deliberately settles nothing — Ora records a prompt
-/// before sending it, so one sitting after a switch is equally consistent with a
-/// delivered transcript and with a `session/prompt` that never left the process.
+/// the most recent `HandoffDelivered` closes every switch before it. A user turn
+/// deliberately settles nothing — Ora records a prompt before sending it, so one
+/// sitting after a switch is equally consistent with a delivered transcript and
+/// with a `session/prompt` that never left the process.
 ///
-/// A switch whose delivery the file cannot prove therefore reads as still owed,
-/// which is the safe direction: handing a transcript over twice costs the
-/// successor a repeated history, while skipping it leaves the agent answering a
-/// conversation it cannot see. Reaching the start of the file is not that case —
-/// a session that never switched has no binding to bring up to date.
-pub fn binding_needs_handoff(history: &SessionHistory) -> bool {
+/// Every unsettled `AgentSwitched` after the last `HandoffDelivered` is examined:
+/// if any of them moved between different agents (`from != to`), the pending
+/// handoff is [`HandoffReason::CrossAgentSwitch`] (even if a later same-agent
+/// rebuild also crashed before delivery); if all unsettled switches are same-agent
+/// rebuilds (`from == to`), it is [`HandoffReason::SameAgentRebuild`].
+pub fn pending_handoff_reason(history: &SessionHistory) -> Option<HandoffReason> {
+    let mut reason = None;
     for line in history.lines.iter().rev() {
         match &line.record {
-            HistoryRecord::HandoffDelivered { .. } => return false,
-            HistoryRecord::AgentSwitched(_) => return true,
+            HistoryRecord::HandoffDelivered { .. } => break,
+            HistoryRecord::AgentSwitched(switch) => {
+                if switch.from != switch.to {
+                    return Some(HandoffReason::CrossAgentSwitch);
+                }
+                reason = Some(HandoffReason::SameAgentRebuild);
+            }
             HistoryRecord::Meta(_)
             | HistoryRecord::Update { .. }
             | HistoryRecord::TurnEnded { .. }
@@ -101,22 +158,28 @@ pub fn binding_needs_handoff(history: &SessionHistory) -> bool {
             | HistoryRecord::Gap { .. } => {}
         }
     }
-    false
+    reason
 }
 
-/// Names the agent whose work the transcript describes.
+/// Names the agent whose work a cross-agent handoff transcript describes.
 ///
-/// The most recent switch says which agent was handling the conversation before
-/// it; a session that never switched has only the agent it opened on.
+/// The most recent cross-agent switch (`from != to`) says which agent was
+/// handling the conversation before it; same-agent rebuilds (`from == to`) are
+/// skipped so a crash between a cross-agent switch and a rebuild still credits
+/// the agent being left rather than the receiving agent. A session that never
+/// switched between agents has only the agent it opened on.
 fn previous_agent(history: &SessionHistory) -> Option<AgentRef> {
     history
         .lines
         .iter()
         .rev()
         .find_map(|line| match &line.record {
-            HistoryRecord::AgentSwitched(switch) => Some(switch.from.clone()),
+            HistoryRecord::AgentSwitched(switch) if switch.from != switch.to => {
+                Some(switch.from.clone())
+            }
             HistoryRecord::Meta(meta) => Some(meta.agent_ref.clone()),
-            HistoryRecord::Update { .. }
+            HistoryRecord::AgentSwitched(_)
+            | HistoryRecord::Update { .. }
             | HistoryRecord::TurnEnded { .. }
             | HistoryRecord::HandoffDelivered { .. }
             | HistoryRecord::PromptRetried
@@ -215,11 +278,17 @@ fn collect_turns(history: &SessionHistory) -> Vec<HandoffTurn> {
                     current = HandoffTurn::default();
                 }
             }
-            HistoryRecord::AgentSwitched(switch) => current.notes.push(format!(
-                "The conversation moved from {from} to {to} at this point.",
-                from = switch.from,
-                to = switch.to,
-            )),
+            HistoryRecord::AgentSwitched(switch) => {
+                let note = if switch.from == switch.to {
+                    let agent = &switch.to;
+                    format!("The provider session was rebuilt under {agent} at this point.")
+                } else {
+                    let from = &switch.from;
+                    let to = &switch.to;
+                    format!("The conversation moved from {from} to {to} at this point.")
+                };
+                current.notes.push(note);
+            }
             HistoryRecord::Gap { reason } => current.notes.push(format!(
                 "Part of the conversation is missing here because it could not be recorded ({reason})."
             )),
