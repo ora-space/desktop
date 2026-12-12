@@ -569,10 +569,13 @@ pub(super) fn session_summary(
 
 #[cfg(test)]
 mod tests {
-    use super::{list_sessions, read_transcript, sessions_dir};
-    use crate::{HARNESS_PI, NativePart};
-    use pretty_assertions::assert_eq;
+    use std::collections::HashSet;
     use std::ffi::OsString;
+    use std::path::Path;
+
+    use super::{JsonlFile, list_sessions, read_transcript, scan_window, sessions_dir};
+    use crate::{HARNESS_PI, NativePart, NativeSessionSummary, NativeUsage};
+    use pretty_assertions::assert_eq;
 
     /// Directory precedence honours `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR`,
     /// then the user's home directory.
@@ -812,5 +815,143 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
 
         assert_eq!(list_sessions(dir.path()).unwrap().sessions, Vec::new());
+    }
+
+    /// A symlinked `*.jsonl` file directly under the sessions root is skipped rather than
+    /// followed outside the store.
+    #[test]
+    fn skips_symlinked_top_level_session_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside
+            .path()
+            .join("2026-11-29T11-26-53-957Z_escaped.jsonl");
+        std::fs::write(
+            &outside_file,
+            r#"{"type":"session","version":3,"id":"escaped","timestamp":"2026-11-29T11:26:53Z","cwd":"C:\\outside"}"#,
+        )
+        .unwrap();
+        let link = dir.path().join("2026-11-29T11-26-53-957Z_escaped.jsonl");
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_file(&outside_file, &link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(&outside_file, &link);
+        if let Err(err) = result {
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314)
+            {
+                return;
+            }
+            panic!("unexpected symlink error: {err}");
+        }
+
+        assert_eq!(list_sessions(dir.path()).unwrap().sessions, Vec::new());
+    }
+
+    /// The window budget charges the bytes already scanned: a line that fits the whole window
+    /// but not what is left of it must stay unread, so a scan can never run past its budget.
+    #[test]
+    fn scan_window_charges_already_scanned_bytes_against_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("budget.jsonl");
+        let header = r#"{"type":"session","version":3,"id":"budget","timestamp":"2026-01-01T00:00:00Z","cwd":"C:\\repo"}"#;
+        let header_len = header.len() as u64 + 1;
+        let budget = header_len + 400;
+        let remaining = budget - header_len;
+        let second = assistant_line_of_len(remaining + 10);
+        let second_len = second.len() as u64 + 1;
+        assert!(second_len > remaining, "second line must overflow the rest");
+        assert!(
+            second_len <= budget,
+            "second line must fit the whole window"
+        );
+        std::fs::write(&path, format!("{header}\n{second}\n")).unwrap();
+
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut summary = summary_for(&path);
+        let mut entry_ids = HashSet::new();
+        let mut parent_ids = HashSet::new();
+        scan_window(
+            &mut file,
+            &path,
+            &mut summary,
+            Some(&mut entry_ids),
+            &mut parent_ids,
+            budget,
+            /*identity*/ true,
+        )
+        .unwrap();
+        assert_eq!(summary.cwd, "C:\\repo");
+        assert_eq!(summary.message_count, 0);
+        assert_eq!(summary.usage, NativeUsage::default());
+    }
+
+    /// A line that exactly fills the remaining budget is still scanned: the boundary is
+    /// inclusive, so an off-by-one budget check cannot drop the last in-window line.
+    #[test]
+    fn scan_window_reads_a_line_that_exactly_fills_the_remaining_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exact.jsonl");
+        let header = r#"{"type":"session","version":3,"id":"exact","timestamp":"2026-01-01T00:00:00Z","cwd":"C:\\repo"}"#;
+        let header_len = header.len() as u64 + 1;
+        let budget = header_len + 400;
+        let second = assistant_line_of_len(budget - header_len);
+        std::fs::write(&path, format!("{header}\n{second}\n")).unwrap();
+
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut summary = summary_for(&path);
+        let mut entry_ids = HashSet::new();
+        let mut parent_ids = HashSet::new();
+        scan_window(
+            &mut file,
+            &path,
+            &mut summary,
+            Some(&mut entry_ids),
+            &mut parent_ids,
+            budget,
+            /*identity*/ true,
+        )
+        .unwrap();
+        assert_eq!(summary.message_count, 1);
+        assert_eq!(summary.usage.input_tokens, 11);
+    }
+
+    /// Builds a Pi assistant message line whose serialized length is exactly `len` bytes
+    /// including its trailing newline, carrying usage so a read can be observed.
+    fn assistant_line_of_len(len: u64) -> String {
+        let build = |filler: usize| {
+            serde_json::json!({
+                "type": "message", "id": "a1", "parentId": null,
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {"role": "assistant", "model": "m",
+                    "content": [{"type": "text", "text": "x".repeat(filler)}],
+                    "usage": {"input": 11, "output": 0}}
+            })
+            .to_string()
+        };
+        let base = build(0).len() as u64 + 1;
+        let line = build((len - base) as usize);
+        assert_eq!(line.len() as u64 + 1, len);
+        line
+    }
+
+    /// An empty summary for `path`, matching the state `summarize` starts from.
+    fn summary_for(path: &Path) -> NativeSessionSummary {
+        NativeSessionSummary {
+            harness: HARNESS_PI.to_owned(),
+            native_session_id: "budget".to_owned(),
+            cwd: String::new(),
+            title: None,
+            first_prompt: None,
+            model: None,
+            created_at: None,
+            updated_at: None,
+            usage: NativeUsage::default(),
+            subagent_count: 0,
+            message_count: 0,
+            branch_count: 1,
+            source_path: path.to_string_lossy().into_owned(),
+            stats_truncated: false,
+        }
     }
 }

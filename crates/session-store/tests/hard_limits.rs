@@ -465,8 +465,9 @@ fn oversized_claude_list_stats_use_head_and_tail_windows() {
 }
 
 /// Valid UTF-8 lines that do not deserialize as Pi `SummaryRecord` still spend the head window
-/// budget after earlier valid lines have consumed part of it. This catches both an unlimited
-/// head budget and forgetting to subtract prior head bytes from the remaining budget.
+/// budget after earlier valid lines have consumed part of it. This catches an unlimited head
+/// budget; the remaining-budget arithmetic itself is covered by the unit test
+/// `pi::tests::scan_window_charges_already_scanned_bytes_against_the_budget`.
 #[test]
 fn pi_non_summary_lines_spend_remaining_head_budget() {
     let root = tempfile::tempdir().unwrap();

@@ -602,10 +602,11 @@ fn accumulate_usage(message_usage: &Value, usage: &mut NativeUsage) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::Path;
 
-    use super::{list_sessions, read_transcript};
-    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeUsage};
+    use super::{JsonlFile, list_sessions, read_transcript, scan_window};
+    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeSessionSummary, NativeUsage};
     use pretty_assertions::assert_eq;
 
     /// Writes a session file under a project directory. Like the agent's own files, every line
@@ -982,5 +983,207 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
 
         assert_eq!(list_sessions(root.path()).unwrap().sessions, Vec::new());
+    }
+
+    /// Symlinked subagent directories and subagent files are skipped rather than followed
+    /// outside the store, so an outside transcript is never merged into a session or counted.
+    #[test]
+    fn skips_symlinked_subagent_directories_and_files() {
+        const MAIN_LINE: &str = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"hi"}}"#;
+        let outside = tempfile::tempdir().unwrap();
+        let outside_session = outside.path().join("session-dir");
+        let outside_subagents = outside_session.join("subagents");
+        std::fs::create_dir_all(&outside_subagents).unwrap();
+        let outside_file = outside_subagents.join("agent-outside.jsonl");
+        write(
+            &outside_file,
+            &[
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"secret"}}"#,
+            ],
+        );
+        // No subagent may reach the outside file, whichever link the store plants.
+        let assert_no_subagents = |root: &Path, id: &str| {
+            let sessions = list_sessions(root).unwrap().sessions;
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].subagent_count, 0);
+            let read = read_transcript(root, id, 0, 10).unwrap();
+            assert_eq!(read.transcript.entries.len(), 1);
+            assert!(
+                read.transcript
+                    .entries
+                    .iter()
+                    .all(|entry| entry.subagent_of.is_none())
+            );
+        };
+
+        // The `<session-uuid>` directory itself is a symlink.
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(&project.join("s1.jsonl"), &[MAIN_LINE]);
+        if !try_symlink_dir(&outside_session, &project.join("s1")) {
+            return;
+        }
+        assert_no_subagents(root.path(), "s1");
+
+        // A real session directory whose `subagents` directory is a symlink.
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(&project.join("s2.jsonl"), &[MAIN_LINE]);
+        std::fs::create_dir_all(project.join("s2")).unwrap();
+        if !try_symlink_dir(&outside_subagents, &project.join("s2").join("subagents")) {
+            return;
+        }
+        assert_no_subagents(root.path(), "s2");
+
+        // A real `subagents` directory holding a symlinked subagent file.
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(&project.join("s3.jsonl"), &[MAIN_LINE]);
+        let subagents = project.join("s3").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        if !try_symlink_file(&outside_file, &subagents.join("agent-link.jsonl")) {
+            return;
+        }
+        assert_no_subagents(root.path(), "s3");
+    }
+
+    /// The window budget charges the bytes already scanned: a line that fits the whole window
+    /// but not what is left of it must stay unread.
+    #[test]
+    fn scan_window_charges_already_scanned_bytes_against_the_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("budget.jsonl");
+        let first = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"q"}}"#;
+        let first_len = first.len() as u64 + 1;
+        let budget = first_len + 400;
+        let remaining = budget - first_len;
+        let second = assistant_line_of_len(remaining + 10);
+        let second_len = second.len() as u64 + 1;
+        assert!(second_len > remaining, "second line must overflow the rest");
+        assert!(
+            second_len <= budget,
+            "second line must fit the whole window"
+        );
+        std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut summary = summary_for(&path);
+        let mut counted = HashSet::new();
+        scan_window(
+            &mut file,
+            &path,
+            &mut summary,
+            &mut counted,
+            budget,
+            /*identity*/ true,
+        )
+        .unwrap();
+        assert_eq!(summary.message_count, 1);
+        assert_eq!(summary.usage, NativeUsage::default());
+    }
+
+    /// A line that exactly fills the remaining budget is still scanned: the boundary is
+    /// inclusive, so an off-by-one budget check cannot drop the last in-window line.
+    #[test]
+    fn scan_window_reads_a_line_that_exactly_fills_the_remaining_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("exact.jsonl");
+        let first = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"q"}}"#;
+        let first_len = first.len() as u64 + 1;
+        let budget = first_len + 400;
+        let second = assistant_line_of_len(budget - first_len);
+        assert_eq!(second.len() as u64 + 1, budget - first_len);
+        std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut summary = summary_for(&path);
+        let mut counted = HashSet::new();
+        scan_window(
+            &mut file,
+            &path,
+            &mut summary,
+            &mut counted,
+            budget,
+            /*identity*/ true,
+        )
+        .unwrap();
+        assert_eq!(summary.message_count, 2);
+        assert_eq!(summary.usage.input_tokens, 11);
+    }
+
+    /// Builds an assistant record whose serialized line is exactly `len` bytes including its
+    /// trailing newline, carrying usage so a read can be observed.
+    fn assistant_line_of_len(len: u64) -> String {
+        let build = |filler: usize| {
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {"id": "m1", "model": "m",
+                    "content": [{"type": "text", "text": "x".repeat(filler)}],
+                    "usage": {"input_tokens": 11, "output_tokens": 0}}
+            })
+            .to_string()
+        };
+        let base = build(0).len() as u64 + 1;
+        let line = build((len - base) as usize);
+        assert_eq!(line.len() as u64 + 1, len);
+        line
+    }
+
+    /// An empty summary for `path`, matching the state `summarize` starts from.
+    fn summary_for(path: &Path) -> NativeSessionSummary {
+        NativeSessionSummary {
+            harness: HARNESS_CLAUDE_CODE.to_owned(),
+            native_session_id: "budget".to_owned(),
+            cwd: String::new(),
+            title: None,
+            first_prompt: None,
+            model: None,
+            created_at: None,
+            updated_at: None,
+            usage: NativeUsage::default(),
+            subagent_count: 0,
+            message_count: 0,
+            branch_count: 1,
+            source_path: path.to_string_lossy().into_owned(),
+            stats_truncated: false,
+        }
+    }
+
+    /// Creates a directory symlink, reporting whether the host allowed it: Windows without
+    /// Developer Mode returns 1314, and the case is skipped rather than failed.
+    fn try_symlink_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(target, link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(target, link);
+        match result {
+            Ok(()) => true,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) =>
+            {
+                false
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
+    }
+
+    /// Creates a file symlink, reporting whether the host allowed it (see [`try_symlink_dir`]).
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_file(target, link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(target, link);
+        match result {
+            Ok(()) => true,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) =>
+            {
+                false
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
     }
 }
