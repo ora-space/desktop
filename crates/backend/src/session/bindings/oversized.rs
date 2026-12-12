@@ -29,7 +29,7 @@ pub(crate) const MAX_NESTING_DEPTH: usize = 128;
 pub(crate) const MAX_TOP_LEVEL_STRING_BYTES: usize = 64 * 1024;
 /// Maximum length of one number token in an oversized line; serde_json accumulates long numeric
 /// literals into its scratch buffer, so digits are bounded in the reader as well.
-const MAX_NUMBER_TOKEN_BYTES: usize = 1024;
+pub(crate) const MAX_NUMBER_TOKEN_BYTES: usize = 1024;
 
 /// Outcome of streaming JSON syntax and header validation across one oversized line.
 pub(super) enum OversizedOutcome {
@@ -42,9 +42,10 @@ pub(super) enum OversizedOutcome {
 /// Validation outcome plus observable resource usage of one oversized-line validation.
 pub(super) struct OversizedValidation {
     pub outcome: OversizedOutcome,
-    /// Upper bound on parser-side allocation: the longest top-level string or number token seen
-    /// (serde_json's scratch holds one token at a time) plus the deepest nesting level (about one
-    /// byte of parser state per level). Bounded by the reader's caps regardless of line length.
+    /// Upper bound on parser-side allocation, derived from the reader-enforced caps rather than
+    /// measured: the longest top-level string or number token seen (serde_json's scratch holds one
+    /// token at a time) plus the deepest nesting level (about one byte of parser state per level).
+    /// Bounded by the reader's caps regardless of line length.
     pub peak_bytes: usize,
     /// Total bytes examined by newline searches while streaming the tail. Stays O(tail length);
     /// a regression to whole-buffer searches per one-byte read would multiply this by the buffer
@@ -150,13 +151,14 @@ impl<R: BufRead> Read for OversizedLineReader<'_, R> {
         }
         self.passed_prefix.set(true);
         // Only search as far as this call can return: serde_json reads one byte at a time, and
-        // scanning the whole buffered chunk per byte made tail validation quadratic.
-        let search_len = available.len().min(out.len());
-        self.newline_search_bytes = self.newline_search_bytes.saturating_add(search_len as u64);
-        let newline_pos = available[..search_len]
-            .iter()
-            .position(|&byte| byte == b'\n');
-        let chunk_len = newline_pos.map_or(search_len, |pos| pos + 1);
+        // scanning the whole buffered chunk per byte made tail validation quadratic. The searched
+        // slice is bound once so the observable counter cannot drift from the work actually done.
+        let searched = &available[..available.len().min(out.len())];
+        self.newline_search_bytes = self
+            .newline_search_bytes
+            .saturating_add(searched.len() as u64);
+        let newline_pos = searched.iter().position(|&byte| byte == b'\n');
+        let chunk_len = newline_pos.map_or(searched.len(), |pos| pos + 1);
         let budget_left = self
             .remaining_file_bytes
             .saturating_sub(self.bytes_read_from_reader);
@@ -235,7 +237,9 @@ impl LineStructureGuard {
                 self.seen_non_whitespace = true;
             }
             if self.in_string {
-                if self.depth == 1 {
+                // Only string content counts: the unescaped closing quote terminates the token and
+                // is not buffered by serde_json, while an escaped quote is content.
+                if self.depth == 1 && (byte != b'"' || self.escaped) {
                     self.string_len += 1;
                     if self.string_len > MAX_TOP_LEVEL_STRING_BYTES {
                         return false;
@@ -285,7 +289,8 @@ impl LineStructureGuard {
         true
     }
 
-    /// Upper bound on parser-side allocation: one buffered token plus the nesting stack.
+    /// Upper bound on parser-side allocation, derived from the reader's caps: one buffered token
+    /// plus the nesting stack.
     fn peak_bytes(&self) -> usize {
         self.max_token_len + self.max_depth
     }

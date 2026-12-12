@@ -49,8 +49,9 @@ pub(crate) struct ScanStats {
     pub line_buffer_high_water: usize,
     /// Total raw bytes consumed from the stream, including discarded non-binding lines.
     pub scanned_bytes: u64,
-    /// Peak parser-side allocation estimate across oversized-line validations (longest buffered
-    /// top-level token plus deepest nesting); bounded by the validator's reader-enforced caps.
+    /// Upper bound on parser-side allocation across oversized-line validations, derived from the
+    /// validator's reader-enforced caps rather than measured: longest buffered top-level token plus
+    /// deepest nesting, so it stays within those caps whatever the line length.
     pub validator_peak_bytes: usize,
     /// Total bytes examined by newline searches while streaming oversized tails; stays O(tail
     /// length) so a regression to whole-buffer searches per one-byte read is observable.

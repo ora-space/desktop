@@ -8,8 +8,8 @@ use super::*;
 use crate::error::ErrorClassification;
 use crate::native_session::NativeSessions;
 use crate::session::bindings::{
-    BindingLimits, MAX_NESTING_DEPTH, MAX_TOP_LEVEL_STRING_BYTES, read_with_limits,
-    scan_history_file, scan_opened_history_file, scan_stream,
+    BindingLimits, MAX_NESTING_DEPTH, MAX_NUMBER_TOKEN_BYTES, MAX_TOP_LEVEL_STRING_BYTES,
+    read_with_limits, scan_history_file, scan_opened_history_file, scan_stream,
 };
 use ora_history::{history_path, relative_history_file};
 use pretty_assertions::assert_eq;
@@ -105,6 +105,11 @@ fn oversized_tail_validation_is_linear_and_reports_bounded_validator_memory() {
     assert_eq!(scan.stats.scanned_bytes, bytes.len() as u64);
     assert_eq!(scan.stats.line_buffer_high_water, 1024 * 1024);
     let tail_bytes = (oversized.len() + 1 - BindingLimits::DEFAULT.max_line_bytes) as u64;
+    assert!(
+        scan.stats.tail_newline_search_bytes >= tail_bytes,
+        "newline search must cover every tail byte: searched {} bytes for a {tail_bytes}-byte tail",
+        scan.stats.tail_newline_search_bytes
+    );
     assert!(
         scan.stats.tail_newline_search_bytes <= 2 * tail_bytes,
         "newline search must stay O(tail): searched {} bytes for a {tail_bytes}-byte tail",
@@ -395,5 +400,148 @@ fn seq_range_set_overflow_fails_closed_for_later_binding_records() {
             }
         ));
         assert_resume_fail_closed(&native, BindingLimits::DEFAULT).await;
+    });
+}
+
+/// The guard's escape tracking decides where strings end: an escaped quote keeps the following
+/// `[` bytes inside the string (so a legal update stays `Readable`), while a top-level key that
+/// opens with an escaped quote is still measured to the cap and fails closed. Without `\` handling
+/// both cases flip: the first is misjudged as over-deep nesting, the second is let through.
+#[test]
+fn oversized_validator_tracks_escapes_when_measuring_strings_and_depth() {
+    run_test(async {
+        let (fixture, path, meta_line, native) = validator_fixture();
+        let session_row = fixture
+            .sessions
+            .repository
+            .find_session(&SessionId::new("session-1"))
+            .unwrap()
+            .unwrap();
+        let header = "{\"at\":\"2026-12-10T10:01:00+08:00\",\"seq\":1,\"type\":\"update\",";
+        let scan_with = |line: &str| {
+            std::fs::write(&path, format!("{meta_line}\n{line}")).unwrap();
+            scan_history_file(&path, &session_row, TIGHT_LINE_LIMITS)
+        };
+
+        // 300 `[` bytes inside a top-level string, right after an escaped quote: depth never grows.
+        let escaped_brackets = format!(
+            "{header}\"payload\":\"\\\"{}{}\"}}\n",
+            "[".repeat(300),
+            "p".repeat(300)
+        );
+        let legal = scan_with(&escaped_brackets);
+        assert_eq!(legal.state, BindingHistoryState::Readable);
+        assert_eq!(legal.file_limit_exceeded, None);
+        assert!(
+            legal.stats.validator_peak_bytes <= VALIDATOR_PEAK_BOUND,
+            "validator peak {} exceeds declared bound {VALIDATOR_PEAK_BOUND}",
+            legal.stats.validator_peak_bytes
+        );
+
+        // A 70 KiB top-level key that opens with an escaped quote is still one token past the cap.
+        let escaped_long_key = format!("{header}\"\\\"{}\":1}}\n", "k".repeat(70 * 1024));
+        let rejected = scan_with(&escaped_long_key);
+        assert_eq!(rejected.state, BindingHistoryState::Incomplete);
+        assert_eq!(rejected.file_limit_exceeded, None);
+        assert!(
+            rejected.stats.validator_peak_bytes <= VALIDATOR_PEAK_BOUND,
+            "validator peak {} exceeds declared bound {VALIDATOR_PEAK_BOUND}",
+            rejected.stats.validator_peak_bytes
+        );
+        assert_resume_fail_closed(&native, TIGHT_LINE_LIMITS).await;
+    });
+}
+
+/// Exact boundaries of the reader-enforced caps (only oversized lines reach them): nesting depth
+/// 128/129, top-level string content 65,536/65,537 bytes (the unescaped closing quote is not
+/// content), number token 1024/1025 bytes, and the two UTF-8 sequences serde_json would skip
+/// inside an ignored string (overlong `E0 80 AF`, surrogate `ED A0 80`).
+#[test]
+fn oversized_validator_caps_are_exact_at_the_declared_boundaries() {
+    run_test(async {
+        let (fixture, path, meta_line, native) = validator_fixture();
+        let session_row = fixture
+            .sessions
+            .repository
+            .find_session(&SessionId::new("session-1"))
+            .unwrap()
+            .unwrap();
+        let header = "{\"at\":\"2026-12-10T10:01:00+08:00\",\"seq\":1,\"type\":\"update\",";
+        let scan_bytes = |line: &[u8]| {
+            let mut bytes = format!("{meta_line}\n").into_bytes();
+            bytes.extend_from_slice(line);
+            std::fs::write(&path, bytes).unwrap();
+            scan_history_file(&path, &session_row, TIGHT_LINE_LIMITS)
+        };
+        // The top-level object counts as depth 1, so `nested` arrays inside it reach `nested + 1`.
+        let depth_line = |nested: usize| {
+            format!(
+                "{header}\"payload\":{}{},\"padding\":\"{}\"}}\n",
+                "[".repeat(nested),
+                "]".repeat(nested),
+                "p".repeat(300)
+            )
+            .into_bytes()
+        };
+        let string_line = |content: usize| {
+            format!("{header}\"padding\":\"{}\"}}\n", "p".repeat(content)).into_bytes()
+        };
+        let number_line =
+            |digits: usize| format!("{header}\"padding\":{}}}\n", "9".repeat(digits)).into_bytes();
+        let invalid_utf8_line = |sequence: [u8; 3]| {
+            let mut line = header.as_bytes().to_vec();
+            line.extend_from_slice(b"\"payload\":\"");
+            line.extend_from_slice(&sequence);
+            line.extend(std::iter::repeat_n(b'x', 600));
+            line.extend_from_slice(b"\"}\n");
+            line
+        };
+
+        for (line, label) in [
+            (
+                depth_line(MAX_NESTING_DEPTH - 1),
+                "nesting exactly at the depth cap",
+            ),
+            (
+                string_line(MAX_TOP_LEVEL_STRING_BYTES),
+                "top-level string exactly at the cap",
+            ),
+            (
+                number_line(MAX_NUMBER_TOKEN_BYTES),
+                "number token exactly at the cap",
+            ),
+        ] {
+            let scan = scan_bytes(&line);
+            assert_eq!(scan.state, BindingHistoryState::Readable, "{label}");
+            assert_eq!(scan.file_limit_exceeded, None, "{label}");
+        }
+
+        for (line, label) in [
+            (
+                depth_line(MAX_NESTING_DEPTH),
+                "nesting one past the depth cap",
+            ),
+            (
+                string_line(MAX_TOP_LEVEL_STRING_BYTES + 1),
+                "top-level string one byte past the cap",
+            ),
+            (
+                number_line(MAX_NUMBER_TOKEN_BYTES + 1),
+                "number token one byte past the cap",
+            ),
+            (
+                invalid_utf8_line([0xE0, 0x80, 0xAF]),
+                "overlong UTF-8 sequence in an ignored string",
+            ),
+            (
+                invalid_utf8_line([0xED, 0xA0, 0x80]),
+                "surrogate UTF-8 sequence in an ignored string",
+            ),
+        ] {
+            let scan = scan_bytes(&line);
+            assert_eq!(scan.state, BindingHistoryState::Incomplete, "{label}");
+            assert_eq!(scan.file_limit_exceeded, None, "{label}");
+            assert_resume_fail_closed(&native, TIGHT_LINE_LIMITS).await;
+        }
     });
 }
