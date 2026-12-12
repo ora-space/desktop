@@ -8,12 +8,9 @@ use serde_json::Value;
 use super::find_session_file;
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::normalize_utc_rfc3339;
-use crate::transcript_cache::{
-    CachedTranscript, TranscriptCacheKey, collect_file_stamps, get_or_parse,
-};
 use crate::{
-    HARNESS_PI, MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeTranscript, NativeTranscriptEntry,
-    NativeUsage, SessionStoreError, TranscriptRead,
+    HARNESS_PI, NativePart, NativeTranscript, NativeTranscriptEntry, NativeUsage, ParsedTranscript,
+    SessionStoreError, TranscriptRead,
 };
 
 /// One parsed tree node kept while reconstructing the active branch of a Pi session.
@@ -23,8 +20,7 @@ struct TreeNode {
     record: serde_json::Map<String, Value>,
 }
 
-/// Reads one page of the active branch of a Pi session transcript, reusing a short-lived
-/// in-memory parsed cache across consecutive page requests.
+/// Reads one page of the active branch of a Pi session transcript.
 pub(crate) fn read_transcript(
     root: &Path,
     native_session_id: &str,
@@ -32,15 +28,12 @@ pub(crate) fn read_transcript(
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
-    let stamps = collect_file_stamps([path.as_path()])?;
-    let key = TranscriptCacheKey {
-        harness: HARNESS_PI,
-        root: root.to_path_buf(),
-        native_session_id: native_session_id.to_owned(),
-        byte_budget: MAX_TRANSCRIPT_FILE_BYTES,
-    };
-    let (cached, _) = get_or_parse(key, stamps, || parse_transcript(&path))?;
-    let total = cached.entries.len();
+    // Stamp before parsing so a write landing during the read still changes the token the next
+    // page compares against (circus#1925); the active leaf id names the branch actually read.
+    let stamp = crate::file_stamp(&path)?;
+    let (parsed, leaf_id) = parse_transcript(&path)?;
+    let generation = format!("pi:{stamp}:{leaf_id}");
+    let total = parsed.entries.len();
     let start = offset_entries.min(total);
     let end = start.saturating_add(max_entries).min(total);
     let has_more = end < total;
@@ -48,19 +41,20 @@ pub(crate) fn read_transcript(
         transcript: NativeTranscript {
             harness: HARNESS_PI.to_owned(),
             native_session_id: native_session_id.to_owned(),
-            entries: cached.entries[start..end].to_vec(),
-            usage: cached.usage.clone(),
-            skipped_entries: cached.skipped_entries,
-            truncated: cached.truncated,
+            entries: parsed.entries[start..end].to_vec(),
+            usage: parsed.usage,
+            skipped_entries: parsed.skipped_entries,
+            truncated: parsed.truncated,
         },
         has_more,
         next_offset: has_more.then_some(end),
-        generation: cached.generation.clone(),
+        generation,
     })
 }
 
-/// Parses one Pi session file's active branch within [`MAX_TRANSCRIPT_FILE_BYTES`].
-fn parse_transcript(path: &Path) -> Result<CachedTranscript, SessionStoreError> {
+/// Parses one Pi session file's active branch within its own transcript byte cap, returning the
+/// parsed transcript and the active leaf id naming the branch that was read.
+fn parse_transcript(path: &Path) -> Result<(ParsedTranscript, String), SessionStoreError> {
     // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
     // fall outside the window become roots of their own branch (root ADR D6).
     let (mut file, truncated) = JsonlFile::open_capped(path)?;
@@ -100,7 +94,6 @@ fn parse_transcript(path: &Path) -> Result<CachedTranscript, SessionStoreError> 
         .last()
         .map(|&idx| nodes[idx].id.as_str())
         .unwrap_or("");
-    let generation = format!("pi:{}:{leaf_id}", crate::file_stamp(path)?);
     let mut entries = Vec::new();
     let mut usage = NativeUsage::default();
     let mut skipped_entries = 0usize;
@@ -137,13 +130,15 @@ fn parse_transcript(path: &Path) -> Result<CachedTranscript, SessionStoreError> 
         }
     }
 
-    Ok(CachedTranscript {
-        entries,
-        usage,
-        skipped_entries,
-        truncated,
-        generation,
-    })
+    Ok((
+        ParsedTranscript {
+            entries,
+            usage,
+            skipped_entries,
+            truncated,
+        },
+        leaf_id.to_owned(),
+    ))
 }
 
 /// Walks from the latest conversation leaf back to the root, yielding node indices in chronological

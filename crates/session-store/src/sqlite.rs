@@ -4,19 +4,16 @@
 //! would create `-shm` sidecars and could fail with `SQLITE_BUSY` across a WSL share. The
 //! connection here is therefore opened with `immutable=1`, which takes no locks and writes
 //! nothing, when there is no pending WAL; otherwise the database and its WAL are copied to a
-//! private snapshot directory first and reused briefly while the source fingerprint is unchanged.
-
-mod cache;
+//! private snapshot directory first, and that directory is removed as soon as the connection
+//! closes so a read never leaves a copy of the user's database behind (root ADR D3).
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use rusqlite::Connection;
 
-use self::cache::{CachedSnapshot, global_cache};
 use crate::{MAX_SNAPSHOT_BYTES, SessionStoreError};
 
 /// An open read-only connection plus the temporary snapshot backing it, if one was taken.
@@ -25,18 +22,18 @@ use crate::{MAX_SNAPSHOT_BYTES, SessionStoreError};
 /// temporary directory can be removed on drop (required on Windows).
 pub(super) struct UntouchedConnection {
     connection: Connection,
-    /// Shared handle to the private snapshot directory so it outlives every open connection.
-    _snapshot: Option<Arc<CachedSnapshot>>,
+    /// Removed when dropped so snapshots never accumulate (root ADR D3).
+    _snapshot: Option<tempfile::TempDir>,
 }
 
-/// Full consistency and cache-validation fingerprint of a live SQLite database plus its WAL.
+/// Full consistency fingerprint of a live SQLite database plus its WAL.
 ///
 /// Beyond sizes and modification times, this captures the SQLite main header's change counter
 /// (`24..28`) and `version-valid-for` (`92..96`) as well as the 32-byte WAL header's magic
 /// (`0..4`), checkpoint sequence (`12..16`), salt-1 (`16..20`), and salt-2 (`20..24`). A
 /// checkpoint followed by a WAL restart can preserve `db_len`, `change_counter`, and `wal_len`,
 /// so WAL salt and checkpoint sequence are essential to detect lost updates.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SnapshotFingerprint {
     pub(super) db_len: u64,
     pub(super) db_modified: Option<SystemTime>,
@@ -72,11 +69,7 @@ impl UntouchedConnection {
         };
         let has_wal = wal_metadata.is_some_and(|meta| meta.len() > 0);
         if !has_wal {
-            // The live agent checkpointed and removed its WAL; reclaim any stale snapshot copy.
-            if let Ok(mut cache) = global_cache().lock() {
-                cache.invalidate(path);
-            }
-            let connection = Self::open_immutable(path, path, metadata.len())?;
+            let connection = Self::open_immutable(path, metadata.len())?;
             return Ok(Self {
                 connection,
                 _snapshot: None,
@@ -85,30 +78,25 @@ impl UntouchedConnection {
         Self::open_snapshot(path, &wal_path)
     }
 
-    /// Opens `open_path` with `immutable=1`: no locking, no shared-memory file. Errors are
-    /// reported against `error_path` so snapshot callers still surface the original store path.
+    /// Opens `path` with `immutable=1`: no locking, no shared-memory file.
     ///
     /// A zero-byte file means the agent created the database but has not written its schema
     /// yet, and a file that is not a SQLite database at all is a layout this crate does not
     /// know; both are reported as an unsupported layout so the caller shows the reason
     /// instead of an empty list or a read failure (root ADR D3).
-    fn open_immutable(
-        open_path: &Path,
-        error_path: &Path,
-        file_len: u64,
-    ) -> Result<Connection, SessionStoreError> {
+    fn open_immutable(path: &Path, file_len: u64) -> Result<Connection, SessionStoreError> {
         if file_len == 0 {
             return Err(SessionStoreError::UnsupportedLayout {
-                path: error_path.to_path_buf(),
+                path: path.to_path_buf(),
             });
         }
-        let uri = sqlite_immutable_uri(open_path);
+        let uri = sqlite_immutable_uri(path);
         let connection = Connection::open_with_flags(
             &uri,
             rusqlite::OpenFlags::SQLITE_OPEN_URI | rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|source| SessionStoreError::Sqlite {
-            path: error_path.to_path_buf(),
+            path: path.to_path_buf(),
             source,
         })?;
         // Opening is lazy; probe the schema so a malformed file fails here, where the caller
@@ -118,9 +106,9 @@ impl UntouchedConnection {
                 row.get::<_, i64>(0)
             })
             .map_err(|source| {
-                unsupported_layout_error(error_path, &source).unwrap_or_else(|| {
+                unsupported_layout_error(path, &source).unwrap_or_else(|| {
                     SessionStoreError::Sqlite {
-                        path: error_path.to_path_buf(),
+                        path: path.to_path_buf(),
                         source,
                     }
                 })
@@ -128,69 +116,40 @@ impl UntouchedConnection {
         Ok(connection)
     }
 
-    /// Reuses a fresh cached snapshot when the source fingerprint matches, or copies the
-    /// database and its WAL into a private directory, materializes the copy, and caches it.
+    /// Copies the database and its WAL into a private directory, then opens the copy.
+    ///
+    /// The private copy is read through this connection only, and its directory is removed when
+    /// the connection drops, so no snapshot survives the read that needed it (root ADR D3).
     fn open_snapshot(path: &Path, wal_path: &Path) -> Result<Self, SessionStoreError> {
-        let before = snapshot_fingerprint(path, wal_path)?;
-        if before.db_len.saturating_add(before.wal_len) > MAX_SNAPSHOT_BYTES {
-            return Err(SessionStoreError::StoreTooLarge {
-                path: path.to_path_buf(),
-                limit_bytes: MAX_SNAPSHOT_BYTES,
-            });
-        }
-        let now = Instant::now();
-        if let Ok(mut cache) = global_cache().lock()
-            && let Some(cached) = cache.get(path, &before, now)
-        {
-            let snapshot_len = fs::metadata(cached.db_path())
-                .map_err(|source| SessionStoreError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                })?
-                .len();
-            let connection = Self::open_immutable(cached.db_path(), path, snapshot_len)?;
-            return Ok(Self {
-                connection,
-                _snapshot: Some(cached),
-            });
-        }
-
-        let (cached, fingerprint) = take_snapshot(path, wal_path, || {})?;
-        let snapshot_len = fs::metadata(cached.db_path())
-            .map_err(|source| SessionStoreError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?
-            .len();
-        let connection = Self::open_immutable(cached.db_path(), path, snapshot_len)?;
-        if let Ok(mut cache) = global_cache().lock() {
-            cache.insert(path.to_path_buf(), fingerprint, Arc::clone(&cached), now);
-        }
-        Ok(Self {
-            connection,
-            _snapshot: Some(cached),
-        })
+        let (snapshot, snapshot_db) = take_snapshot(path, wal_path, || {})?;
+        Self::open_snapshot_copy(snapshot, &snapshot_db)
     }
 
-    /// Snapshot copy with a test hook between the two file copies, bypassing the cache so the
-    /// consistency guard can always be exercised against a source that changes mid-copy.
+    /// Snapshot copy with a test hook between the two file copies, so the consistency guard can
+    /// be exercised against a source that changes mid-copy.
     #[cfg(test)]
     pub(super) fn open_snapshot_with_hook(
         path: &Path,
         wal_path: &Path,
         between_copies: impl FnOnce(),
     ) -> Result<Self, SessionStoreError> {
-        let (cached, _) = take_snapshot(path, wal_path, between_copies)?;
-        let snapshot_len = fs::metadata(cached.db_path())
-            .map_err(|source| SessionStoreError::Io {
-                path: path.to_path_buf(),
+        let (snapshot, snapshot_db) = take_snapshot(path, wal_path, between_copies)?;
+        Self::open_snapshot_copy(snapshot, &snapshot_db)
+    }
+
+    /// Opens the private copy; the snapshot directory stays owned by the returned connection.
+    fn open_snapshot_copy(
+        snapshot: tempfile::TempDir,
+        snapshot_db: &Path,
+    ) -> Result<Self, SessionStoreError> {
+        let connection =
+            Connection::open(snapshot_db).map_err(|source| SessionStoreError::Sqlite {
+                path: snapshot_db.to_path_buf(),
                 source,
-            })?
-            .len();
-        let connection = Self::open_immutable(cached.db_path(), path, snapshot_len)?;
+            })?;
         Ok(Self {
             connection,
-            _snapshot: Some(cached),
+            _snapshot: Some(snapshot),
         })
     }
 
@@ -202,26 +161,27 @@ impl UntouchedConnection {
         operation(&self.connection)
     }
 
-    /// Returns the path of the materialized private snapshot database when a snapshot backs this
-    /// connection, or `None` when opened directly with `immutable=1`.
+    /// Returns the path of the private snapshot database when a snapshot backs this connection,
+    /// or `None` when opened directly with `immutable=1`.
     #[cfg(test)]
     pub(super) fn snapshot_db_path(&self) -> Option<&Path> {
-        self._snapshot.as_deref().map(CachedSnapshot::db_path)
+        self._snapshot.as_ref().map(tempfile::TempDir::path)
     }
 }
 
-/// Copies the live database and its WAL into a private temporary directory, verifies the source
-/// fingerprint did not change mid-copy, and folds the WAL into the private copy so cached readers
-/// can open it with `immutable=1` and zero lock contention.
+/// Copies the live database and its WAL into a private temporary directory and verifies the
+/// source fingerprint did not change mid-copy.
+///
+/// The two copies are not atomic: an external checkpoint or WAL restart between them could mix
+/// generations, so both files are fingerprinted before and after and an inconsistent copy is
+/// refused instead of served.
 fn take_snapshot(
     path: &Path,
     wal_path: &Path,
     between_copies: impl FnOnce(),
-) -> Result<(Arc<CachedSnapshot>, SnapshotFingerprint), SessionStoreError> {
+) -> Result<(tempfile::TempDir, PathBuf), SessionStoreError> {
     let _ = symlink_checked_metadata(path)?;
     let _ = symlink_checked_metadata(wal_path)?;
-    // The two copies are not atomic: an external checkpoint or WAL restart between them could
-    // mix generations. Fingerprint both files before and after and refuse an inconsistent copy.
     let before = snapshot_fingerprint(path, wal_path)?;
     if before.db_len.saturating_add(before.wal_len) > MAX_SNAPSHOT_BYTES {
         return Err(SessionStoreError::StoreTooLarge {
@@ -267,43 +227,7 @@ fn take_snapshot(
             path: path.to_path_buf(),
         });
     }
-    materialize_private_snapshot(path, &snapshot_db)?;
-    Ok((Arc::new(CachedSnapshot::new(snapshot, snapshot_db)), after))
-}
-
-/// Folds the copied WAL into the private snapshot copy and switches the copy out of WAL mode so
-/// every reader can open it strictly read-only via `immutable=1`.
-fn materialize_private_snapshot(
-    original_path: &Path,
-    snapshot_db: &Path,
-) -> Result<(), SessionStoreError> {
-    let connection = Connection::open(snapshot_db).map_err(|source| SessionStoreError::Sqlite {
-        path: original_path.to_path_buf(),
-        source,
-    })?;
-    let checkpoint = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    if let Err(source) = checkpoint {
-        return Err(
-            unsupported_layout_error(original_path, &source).unwrap_or_else(|| {
-                SessionStoreError::Sqlite {
-                    path: original_path.to_path_buf(),
-                    source,
-                }
-            }),
-        );
-    }
-    let journal = connection.pragma_update(/*schema_name*/ None, "journal_mode", "DELETE");
-    if let Err(source) = journal {
-        return Err(
-            unsupported_layout_error(original_path, &source).unwrap_or_else(|| {
-                SessionStoreError::Sqlite {
-                    path: original_path.to_path_buf(),
-                    source,
-                }
-            }),
-        );
-    }
-    Ok(())
+    Ok((snapshot, snapshot_db))
 }
 
 /// Returns file metadata after verifying `path` is a real regular file and not a symlink.
@@ -405,7 +329,7 @@ fn be_u32(bytes: &[u8], offset: usize) -> u32 {
 }
 
 /// Computes the full fingerprint of a live database plus its WAL to detect concurrent writes,
-/// checkpoints, and WAL restarts while a snapshot copy is taken or cached.
+/// checkpoints, and WAL restarts while the snapshot copy is taken.
 fn snapshot_fingerprint(
     path: &Path,
     wal_path: &Path,
@@ -570,10 +494,10 @@ mod tests {
         ));
     }
 
-    /// Consecutive opens against an unchanged live WAL reuse the same private snapshot directory,
-    /// and a new WAL write invalidates the cached snapshot and replaces it with a fresh copy.
+    /// Every read takes its own private snapshot and removes it when the connection drops, so a
+    /// run never leaves copies of the user's database in the OS temp directory (root ADR D3).
     #[test]
-    fn reuses_wal_snapshot_until_source_changes() {
+    fn snapshot_is_private_per_read_and_removed_on_drop() {
         let root = tempfile::tempdir().unwrap();
         let db = root.path().join("opencode.db");
         let writer = Connection::open(&db).unwrap();
@@ -601,29 +525,20 @@ mod tests {
             .unwrap();
         assert_eq!(count_first, 1);
         drop(first);
-
-        let second = UntouchedConnection::open(&db).unwrap();
-        assert_eq!(
-            second.snapshot_db_path().expect("reused snapshot"),
-            first_snapshot.as_path()
+        assert!(
+            !first_snapshot.exists(),
+            "the snapshot must be removed as soon as its connection drops"
         );
-        drop(second);
 
-        // Mutate the live WAL: the next open must invalidate the old snapshot and see both rows.
+        // A second read never reuses a snapshot: it copies the source again, so a WAL write
+        // between reads can never be served from a stale copy.
         writer
             .execute("INSERT INTO items VALUES ('two')", [])
             .unwrap();
-        let third = UntouchedConnection::open(&db).unwrap();
-        let third_snapshot = third
-            .snapshot_db_path()
-            .expect("fresh snapshot")
-            .to_path_buf();
-        assert_ne!(third_snapshot, first_snapshot);
-        assert!(
-            !first_snapshot.exists(),
-            "invalidated snapshot must be cleaned up"
-        );
-        let count_third: i64 = third
+        let second = UntouchedConnection::open(&db).unwrap();
+        let second_snapshot = second.snapshot_db_path().expect("snapshot").to_path_buf();
+        assert_ne!(second_snapshot, first_snapshot);
+        let count_second: i64 = second
             .with(|conn| {
                 conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
                     .map_err(|source| SessionStoreError::Sqlite {
@@ -632,7 +547,9 @@ mod tests {
                     })
             })
             .unwrap();
-        assert_eq!(count_third, 2);
+        assert_eq!(count_second, 2);
+        drop(second);
+        assert!(!second_snapshot.exists());
     }
 
     /// Symlinked database or WAL files (and non-regular paths) are refused rather than followed
