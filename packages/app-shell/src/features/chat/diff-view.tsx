@@ -30,7 +30,10 @@ const MAX_INLINE_DIFF_CHARS = 100_000;
 /** Counts newline-delimited lines in linear time without allocating an array. */
 function countLines(text: string): number {
   if (text.length === 0) return 0;
-  let lines = 1;
+  // `buildDisplayLines` drops the empty segment after a trailing newline, so the count
+  // must not add one for it either: two 400-line files ending in a newline render 800
+  // rows, not 802.
+  let lines = text.endsWith("\n") ? 0 : 1;
   for (let i = 0; i < text.length; i += 1) {
     if (text.charCodeAt(i) === 10) lines += 1;
   }

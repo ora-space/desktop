@@ -86,6 +86,70 @@ describe("NativeActivityGroup diff and tool output bounds", () => {
     expect(screen.queryByText("new-1999")).not.toBeInTheDocument();
   });
 
+  it("keeps a diff at the line limit when both sides end with a newline", async () => {
+    const user = userEvent.setup();
+    // Two 400-line files that each end with a newline render 800 rows in total, which
+    // is exactly the limit; counting the empty segment after the final newline would
+    // report 802 and hide a diff the view can still render.
+    const oldSide = `${Array.from({ length: 400 }, (_, i) => `old-${i}`).join("\n")}\n`;
+    const newSide = `${Array.from({ length: 400 }, (_, i) => `new-${i}`).join("\n")}\n`;
+    renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t4",
+          name: "Edit",
+          kind: "edit",
+          summary: "src/generated.ts",
+          input: {},
+          resultText: null,
+          isError: false,
+          diff: {
+            path: "src/generated.ts",
+            oldText: oldSide,
+            newText: newSide,
+          },
+          shellCommand: null,
+        },
+      },
+    ]);
+
+    await user.click(screen.getByText(/1 step/i));
+    expect(screen.queryByText(/Diff is too large/i)).not.toBeInTheDocument();
+    expect(await screen.findByText("new-399")).toBeInTheDocument();
+  });
+
+  it("counts rendered lines for the notice when both sides end with a newline", async () => {
+    const user = userEvent.setup();
+    const oldSide = `${Array.from({ length: 500 }, (_, i) => `old-${i}`).join("\n")}\n`;
+    const newSide = `${Array.from({ length: 500 }, (_, i) => `new-${i}`).join("\n")}\n`;
+    renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t5",
+          name: "Edit",
+          kind: "edit",
+          summary: "src/generated.ts",
+          input: {},
+          resultText: null,
+          isError: false,
+          diff: {
+            path: "src/generated.ts",
+            oldText: oldSide,
+            newText: newSide,
+          },
+          shellCommand: null,
+        },
+      },
+    ]);
+
+    await user.click(screen.getByText(/1 step/i));
+    expect(
+      await screen.findByText(/Diff is too large \(1000 lines\)/i),
+    ).toBeInTheDocument();
+  });
+
   it("truncates oversized tool output by default and lets the user expand it on demand", async () => {
     const user = userEvent.setup();
     const longOutput = Array.from(
