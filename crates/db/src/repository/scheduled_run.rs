@@ -610,7 +610,7 @@ mod tests {
         ProjectRepository, ScheduledOccurrenceCandidate, ScheduledOccurrenceRepository,
         ScheduledOccurrenceResolution, ScheduledRunLifecycleRepository,
         ScheduledRunTransitionResolution, ScheduledTaskHistoryRepository, ScheduledTaskRepository,
-        ScheduledTaskUpdateResolution,
+        ScheduledTaskUpdateResolution, SessionOwner, SessionRepository,
     };
     use ora_domain::{
         AgentRef, AuditFields, Project, ProjectId, ScheduledMissReason, ScheduledMissedOccurrence,
@@ -703,6 +703,49 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A session a Scheduled Run started is owned by that run, so it never counts as a chat the
+    /// user drives; an unbound session stays standalone.
+    #[test]
+    fn a_started_run_owns_its_session() {
+        let (temp_dir, pool) = bootstrapped_pool();
+        seed_definition(&pool, temp_dir.path());
+        let repository = SqliteScheduledRunRepository::new(pool.clone());
+        let sessions = crate::SqliteSessionRepository::new(pool);
+        repository
+            .resolve_scheduled_occurrence(ScheduledOccurrenceCandidate::run(
+                ScheduledRun::accepted(
+                    ScheduledRunId::new("run-owner"),
+                    occurrence(90),
+                    &scheduled_task(),
+                    91,
+                ),
+            ))
+            .expect("admit run");
+        repository
+            .transition_scheduled_run(
+                &ScheduledRunId::new("run-owner"),
+                ScheduledRunTransition::Start {
+                    session_id: SessionId::new("session-scheduled"),
+                    worktree_path: "worktrees/run-owner".to_string(),
+                    worktree_task_id: TaskId::new("task-owner"),
+                },
+                100,
+            )
+            .expect("start run");
+
+        assert_eq!(
+            [
+                sessions
+                    .session_owner(&SessionId::new("session-scheduled"))
+                    .expect("scheduled owner"),
+                sessions
+                    .session_owner(&SessionId::new("session-chat"))
+                    .expect("standalone owner"),
+            ],
+            [SessionOwner::ScheduledRun, SessionOwner::Standalone]
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Workflow-owned admission and cleanup around a session's human prompt stream.
 
+use super::super::attention::{AutoAcceptOutcome, ParkAttention};
 use super::super::completion_snapshot::{CompletionPolicy, StopCause};
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
@@ -11,7 +12,7 @@ use crate::git_cleanup::KeyedResourceLocks;
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_agent_runtime::PromptEndReport;
-use ora_contracts::{PromptSessionEvent, PromptSessionRequest};
+use ora_contracts::{AttentionFact, PromptSessionEvent, PromptSessionRequest};
 use ora_db::RepositoryPool;
 use ora_domain::{PromptInactivityPolicy, WorkflowNodeRunId};
 use std::path::{Path, PathBuf};
@@ -142,10 +143,19 @@ impl WorkflowSessionTurns {
         let agent_signals = self.agent_signals.clone();
         let auto_completer = self.auto_completer.clone();
         Ok(stream.attach_cleanup(move || async move {
+            // Auto-accept may complete the node as soon as it parks; its fact then waits for the
+            // attempt's outcome, so a node that completes on its own is never announced.
+            let auto_completer = auto_completer
+                .filter(|_| auto_accept)
+                .and_then(|weak| weak.upgrade());
+            let attention = match auto_completer {
+                Some(_) => ParkAttention::Defer,
+                None => ParkAttention::Publish,
+            };
             // The runtime attributes this turn's end while it settles: an explicit stop, the
             // inactivity policy, a dropped stream and a crashed session all end it as `Cancelled`
             // in history, so the park must be told which one it was (ADR D4).
-            park_ended_turn(
+            let deferred = park_ended_turn(
                 &pool,
                 &sessions_root,
                 &baselines_root,
@@ -156,14 +166,20 @@ impl WorkflowSessionTurns {
                 auto_accept,
                 Some(agent_signals),
                 attempt_id,
+                attention,
             )
             .await?;
-            if auto_accept && let Some(runs) = auto_completer.and_then(|weak| weak.upgrade()) {
+            if let Some(runs) = auto_completer {
                 // Run outside the cleanup future: completing the node stops its session, and
                 // waiting for that stop from inside the stream's own cleanup could deadlock.
                 let node_run_id = node_run_id.clone();
                 tokio::spawn(async move {
-                    let _ = runs.auto_complete_node(&node_run_id).await;
+                    let outcome = runs.auto_complete_node(&node_run_id).await;
+                    if let Some(fact) = deferred
+                        && AutoAcceptOutcome::leaves_node_waiting(&outcome)
+                    {
+                        transitions.publish_attention(fact);
+                    }
                 });
             }
             Ok(())
@@ -188,7 +204,8 @@ pub(super) async fn park_ended_turn(
     auto_accept: bool,
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
-) -> Result<(), BackendError> {
+    attention: ParkAttention,
+) -> Result<Option<AttentionFact>, BackendError> {
     let stop_cause = StopCause::of_prompt_end(end_report.and_then(|report| report.recorded()));
     crate::workflow::run::interactive::end_human_turn_with_signal(
         pool,
@@ -201,6 +218,7 @@ pub(super) async fn park_ended_turn(
         auto_accept,
         agent_signals,
         attempt_id,
+        attention,
     )
     .await
 }

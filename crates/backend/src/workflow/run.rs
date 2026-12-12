@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod aggregator_persistence_tests;
 mod api;
+pub(crate) mod attention;
 mod checkpoint;
 mod completion_snapshot;
 mod debug;

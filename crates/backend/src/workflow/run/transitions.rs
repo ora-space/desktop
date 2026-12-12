@@ -8,12 +8,16 @@
 //! commits. A rejected guard is an idempotent no-op that commits nothing and publishes
 //! nothing.
 
+use super::attention::{
+    DroppedAttention, NodeAttentionPublisher, ParkAttention, parked_node_attention,
+};
 use crate::clock::SystemClock;
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
     AdvanceWorkflowRunResult, Clock, RepositoryError, WorkflowRunEngineRepository,
     WorkflowRunInvalidationPublisher,
 };
+use ora_contracts::AttentionFact;
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use std::sync::Arc;
@@ -29,6 +33,16 @@ pub(crate) struct WorkflowRunTransitions {
     events: Arc<dyn WorkflowRunInvalidationPublisher>,
     /// The same per-run gate the engine and the completion path take (ADR root D2).
     run_locks: Arc<KeyedResourceLocks>,
+    /// Announces a node that parked waiting for the user.
+    attention: Arc<dyn NodeAttentionPublisher>,
+}
+
+/// What one park committed, and the attention fact it left for the caller to announce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parked {
+    pub result: AdvanceWorkflowRunResult,
+    /// Set only for a committed park asked to `Defer` its fact.
+    pub deferred: Option<AttentionFact>,
 }
 
 impl WorkflowRunTransitions {
@@ -42,7 +56,19 @@ impl WorkflowRunTransitions {
             pool,
             events,
             run_locks,
+            attention: Arc::new(DroppedAttention),
         }
+    }
+
+    /// Announces parked nodes through `attention`; without it parks announce nothing.
+    pub(crate) fn with_attention(mut self, attention: Arc<dyn NodeAttentionPublisher>) -> Self {
+        self.attention = attention;
+        self
+    }
+
+    /// Announces a fact a park deferred, once its caller decided the node is still waiting.
+    pub(crate) fn publish_attention(&self, fact: AttentionFact) {
+        self.attention.publish_attention(fact);
     }
 
     /// Commits one guarded node-run status transition, publishing the owning run's
@@ -83,13 +109,18 @@ impl WorkflowRunTransitions {
     /// and the next scheduling wave instead of relying on the guard alone.
     ///
     /// A rejected guard (a cancel or completion won the race) is an idempotent no-op: no payload
-    /// is written and no invalidation is published.
+    /// is written and no invalidation or attention fact is published.
+    ///
+    /// A committed park also yields the node's attention fact (ADR "desktop notification" D2):
+    /// published here for `ParkAttention::Publish`, or returned in `Parked::deferred` for the
+    /// caller to publish once auto-accept left the node waiting.
     pub(crate) fn park_node_run(
         &self,
         run_id: &WorkflowRunId,
         node_run_id: &WorkflowNodeRunId,
         completion: &serde_json::Value,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+        attention: ParkAttention,
+    ) -> Result<Parked, RepositoryError> {
         let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
         let repository = SqliteWorkflowRunEngineRepository::new(self.pool.clone());
         let result = repository.park_node_run(
@@ -97,12 +128,18 @@ impl WorkflowRunTransitions {
             completion,
             SystemClock.now_timestamp_millis(),
         )?;
+        let mut deferred = None;
         if matches!(result, AdvanceWorkflowRunResult::Advanced)
             && let Some(node_run) = repository.find_node_run_by_id(node_run_id)?
         {
             self.events.publish_run_invalidated(&node_run.run_id);
+            let fact = parked_node_attention(&node_run, completion);
+            match attention {
+                ParkAttention::Publish => self.attention.publish_attention(fact),
+                ParkAttention::Defer => deferred = Some(fact),
+            }
         }
-        Ok(result)
+        Ok(Parked { result, deferred })
     }
 
     /// Publishes one run invalidation after a commit that happened outside this sink.
@@ -116,12 +153,15 @@ impl WorkflowRunTransitions {
 
 #[cfg(test)]
 mod tests {
-    use super::WorkflowRunTransitions;
+    use super::{Parked, WorkflowRunTransitions};
     use crate::git_cleanup::KeyedResourceLocks;
+    use crate::workflow::run::attention::ParkAttention;
     use crate::workflow::run::test_fixture::{
-        AGENT_GRAPH, RecordingInvalidations, bootstrap, run_test, started_run,
+        AGENT_GRAPH, RecordingInvalidations, attention_transitions, bootstrap, run_test,
+        started_run,
     };
     use ora_application::WorkflowRunRepository;
+    use ora_contracts::{AttentionFact, AttentionKind, AttentionTarget};
     use ora_db::SqliteWorkflowRunRepository;
     use ora_domain::WorkflowNodeStatus;
     use pretty_assertions::assert_eq;
@@ -222,10 +262,16 @@ mod tests {
             });
 
             let result = transitions
-                .park_node_run(&run_id, &agent.id, &snapshot)
+                .park_node_run(&run_id, &agent.id, &snapshot, ParkAttention::Publish)
                 .unwrap();
 
-            assert_eq!(result, ora_application::AdvanceWorkflowRunResult::Advanced);
+            assert_eq!(
+                result,
+                Parked {
+                    result: ora_application::AdvanceWorkflowRunResult::Advanced,
+                    deferred: None,
+                }
+            );
             assert_eq!(
                 *recording.published.lock().unwrap(),
                 vec![run_id.to_string()]
@@ -279,12 +325,16 @@ mod tests {
                     &run_id,
                     &agent.id,
                     &serde_json::json!({ "completion": { "blockers": [] } }),
+                    ParkAttention::Defer,
                 )
                 .unwrap();
 
             assert_eq!(
                 result,
-                ora_application::AdvanceWorkflowRunResult::NotRunning
+                Parked {
+                    result: ora_application::AdvanceWorkflowRunResult::NotRunning,
+                    deferred: None,
+                }
             );
             assert!(recording.published.lock().unwrap().is_empty());
             let after = SqliteWorkflowRunRepository::new(pool)
@@ -295,6 +345,173 @@ mod tests {
                 .unwrap()
                 .payload;
             assert_eq!(after, before);
+        });
+    }
+
+    /// Parks the fixture's agent node with `completion` and returns what the park reported.
+    fn park_agent(
+        attention: ParkAttention,
+        completion: serde_json::Value,
+    ) -> (
+        Parked,
+        Vec<AttentionFact>,
+        String,
+        ora_domain::WorkflowNodeRun,
+    ) {
+        let (temp, pool) = bootstrap();
+        let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+        let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
+        let (transitions, recording) = attention_transitions(&pool);
+        let parked = transitions
+            .park_node_run(&run_id, &agent.id, &completion, attention)
+            .unwrap();
+        let row = SqliteWorkflowRunRepository::new(pool)
+            .list_node_runs(&run_id)
+            .unwrap()
+            .into_iter()
+            .find(|n| n.node_id == "agent")
+            .unwrap();
+        let published = recording.published.lock().unwrap().clone();
+        (parked, published, run_id.to_string(), row)
+    }
+
+    /// A committed park announces one fact whose kind follows the committed park kind and whose
+    /// key pins the settled turn; restoring or rejecting a park never reaches this path.
+    #[test]
+    fn a_committed_park_announces_its_attention_fact() {
+        run_test(async {
+            let (_, awaiting, run_id, row) = park_agent(
+                ParkAttention::Publish,
+                serde_json::json!({
+                    "completion": {
+                        "turnKey": { "userSeq": 1, "endedSeq": 4 },
+                        "parkKind": "awaiting_user",
+                        "blockers": []
+                    }
+                }),
+            );
+            assert_eq!(
+                awaiting,
+                vec![AttentionFact {
+                    key: format!("node:{}:turn4", row.id),
+                    target: AttentionTarget::WorkflowNode {
+                        run_id: run_id.clone(),
+                        node_id: "agent".to_string(),
+                    },
+                    kind: AttentionKind::NodeAwaitingInput,
+                }]
+            );
+
+            let (_, abnormal, run_id, row) = park_agent(
+                ParkAttention::Publish,
+                serde_json::json!({
+                    "completion": {
+                        "turnKey": { "userSeq": 1, "endedSeq": 6 },
+                        "parkKind": "abnormal",
+                        "blockers": []
+                    }
+                }),
+            );
+            assert_eq!(
+                abnormal,
+                vec![AttentionFact {
+                    key: format!("node:{}:turn6", row.id),
+                    target: AttentionTarget::WorkflowNode {
+                        run_id,
+                        node_id: "agent".to_string(),
+                    },
+                    kind: AttentionKind::NodeParkedAbnormally,
+                }]
+            );
+        });
+    }
+
+    /// A park without a settled turn (provisional or unknown) still announces, keyed by the
+    /// committed row's update time.
+    #[test]
+    fn a_park_without_a_settled_turn_is_keyed_by_its_commit() {
+        run_test(async {
+            let (_, published, run_id, row) = park_agent(
+                ParkAttention::Publish,
+                serde_json::json!({ "completion": { "blockers": [] } }),
+            );
+            assert_eq!(
+                published,
+                vec![AttentionFact {
+                    key: format!("node:{}:at{}", row.id, row.audit_fields.updated_at),
+                    target: AttentionTarget::WorkflowNode {
+                        run_id,
+                        node_id: "agent".to_string(),
+                    },
+                    kind: AttentionKind::NodeAwaitingInput,
+                }]
+            );
+        });
+    }
+
+    /// A deferred park announces nothing itself and hands the fact back, so the auto-accept
+    /// path can drop it when the node completes on its own.
+    #[test]
+    fn a_deferred_park_returns_its_fact_unannounced() {
+        run_test(async {
+            let (parked, published, run_id, row) = park_agent(
+                ParkAttention::Defer,
+                serde_json::json!({
+                    "completion": {
+                        "turnKey": { "userSeq": 1, "endedSeq": 2 },
+                        "blockers": []
+                    }
+                }),
+            );
+            assert_eq!(
+                (parked, published),
+                (
+                    Parked {
+                        result: ora_application::AdvanceWorkflowRunResult::Advanced,
+                        deferred: Some(AttentionFact {
+                            key: format!("node:{}:turn2", row.id),
+                            target: AttentionTarget::WorkflowNode {
+                                run_id,
+                                node_id: "agent".to_string(),
+                            },
+                            kind: AttentionKind::NodeAwaitingInput,
+                        }),
+                    },
+                    Vec::new(),
+                )
+            );
+        });
+    }
+
+    /// A rejected park announces nothing, and restoring a turn that never started is a plain
+    /// status transition that announces nothing either.
+    #[test]
+    fn rejected_parks_and_restores_announce_nothing() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
+            let (transitions, recording) = attention_transitions(&pool);
+
+            // The restore path's transition: Running back to Pending.
+            transitions
+                .transition_node_run_status(
+                    &agent.id,
+                    WorkflowNodeStatus::Running,
+                    WorkflowNodeStatus::Pending,
+                )
+                .unwrap();
+            // The node no longer runs, so this park's guard rejects it.
+            transitions
+                .park_node_run(
+                    &run_id,
+                    &agent.id,
+                    &serde_json::json!({ "completion": { "blockers": [] } }),
+                    ParkAttention::Publish,
+                )
+                .unwrap();
+
+            assert_eq!(*recording.published.lock().unwrap(), Vec::new());
         });
     }
 }

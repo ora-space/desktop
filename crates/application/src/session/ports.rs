@@ -1,6 +1,17 @@
 use crate::RepositoryError;
 use ora_domain::{AgentRef, HistoryState, Session, SessionId, SessionStatus, SessionTitle};
 
+/// Names which feature owns a session row, as recorded by the owners' own binding tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionOwner {
+    /// A conversation the user created and drives directly.
+    Standalone,
+    /// A session bound to a workflow node run, including runs soft-deleted on restart.
+    WorkflowNode,
+    /// A session started by a Scheduled Run.
+    ScheduledRun,
+}
+
 /// Supplies application-owned persistence operations for session CRUD use cases.
 ///
 /// Implementations are expected to hide storage details such as soft-delete columns
@@ -20,6 +31,14 @@ pub trait SessionRepository {
     /// Workflow node sessions remain individually addressable for Theater and history replay, but
     /// ordinary conversation surfaces must not project them as user-created chats.
     fn list_standalone_sessions(&self) -> Result<Vec<Session>, RepositoryError>;
+
+    /// Reports which feature owns a session according to the workflow and Scheduled Run binding
+    /// tables, without loading either owner's row.
+    ///
+    /// Ownership lives in those binding tables rather than on the session row, so this reads them
+    /// instead of keeping a second copy. A session with no binding row is `Standalone`, including
+    /// one that does not exist.
+    fn session_owner(&self, session_id: &SessionId) -> Result<SessionOwner, RepositoryError>;
 
     /// Updates only the durable display title and returns the complete current row.
     fn update_session_title(

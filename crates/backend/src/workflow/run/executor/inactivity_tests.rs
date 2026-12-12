@@ -106,6 +106,7 @@ fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries(
             sessions_root: temp.path().join("sessions"),
             scheduler: scheduler.clone(),
             app_events: events.publisher(),
+            runtime_handle: Default::default(),
             host_mcp_servers: Vec::new(),
         })
         .unwrap();

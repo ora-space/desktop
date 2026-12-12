@@ -1,6 +1,7 @@
 //! Workflow-run use cases own scheduling gates, manual completion, and session cleanup.
 
 use super::api::WorkflowRunApi;
+use super::attention::AutoAcceptOutcome;
 use super::debug::WorkflowDebugCoordinator;
 use super::engine::{ConcreteWorkflowRunControl, ConcreteWorkflowRunEngine};
 use super::interactive::{
@@ -468,11 +469,12 @@ impl WorkflowRuns {
     ///
     /// Runs after the turn parks, so the snapshot and signal are already durable. A no-op when the
     /// policy, signal or auto-accept flag is absent; a failed auto-completion is logged and left to
-    /// the user rather than failing the turn's cleanup.
+    /// the user rather than failing the turn's cleanup. The outcome tells the caller whether the
+    /// node still waits for the user.
     pub(crate) async fn auto_complete_node(
         &self,
         node_run_id: &ora_domain::WorkflowNodeRunId,
-    ) -> Result<(), BackendError> {
+    ) -> Result<AutoAcceptOutcome, BackendError> {
         let pool = self.pool.clone();
         let node_run_id = node_run_id.clone();
         let node_run = spawn_repository_work(move || {
@@ -482,7 +484,7 @@ impl WorkflowRuns {
         })
         .await?;
         let Some(node_run) = node_run else {
-            return Ok(());
+            return Ok(AutoAcceptOutcome::NotEligible);
         };
         let meta = crate::workflow::run::completion_snapshot::CompletionMeta::from_payload(
             node_run.payload.as_deref(),
@@ -490,10 +492,10 @@ impl WorkflowRuns {
         if meta.policy != crate::workflow::run::completion_snapshot::CompletionPolicy::Agent
             || !meta.auto_accept
         {
-            return Ok(());
+            return Ok(AutoAcceptOutcome::NotEligible);
         }
         let Some(signal) = meta.agent_signal else {
-            return Ok(());
+            return Ok(AutoAcceptOutcome::NotEligible);
         };
         let request = CompleteWorkflowNodeRequest {
             node_run_id: Some(node_run.id.to_string()),
@@ -506,14 +508,17 @@ impl WorkflowRuns {
             }),
             requester: None,
         };
-        if let Err(error) = self.complete_node_with_auto(request, true).await {
-            ora_warn!(
-                node_run_id = %node_run.id,
-                error = %error,
-                "auto-accept completion failed; leaving the node for the user"
-            );
+        match self.complete_node_with_auto(request, true).await {
+            Ok(_response) => Ok(AutoAcceptOutcome::Completed),
+            Err(error) => {
+                ora_warn!(
+                    node_run_id = %node_run.id,
+                    error = %error,
+                    "auto-accept completion failed; leaving the node for the user"
+                );
+                Ok(AutoAcceptOutcome::Failed)
+            }
         }
-        Ok(())
     }
 
     /// Completes one node with an explicit auto-confirm flag for the headless auto-accept path.

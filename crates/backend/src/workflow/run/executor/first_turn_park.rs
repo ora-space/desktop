@@ -102,7 +102,13 @@ pub(super) async fn park_first_interactive_turn(
         };
         let snapshot = snapshot.with_agent_signal_gate(&meta);
         transitions
-            .park_node_run(&run_id, &node_run_id, &completion_payload_with_meta(&snapshot, &meta))
+            // The opening turn never auto-accepts (completion-signal ADR D4), so it announces now.
+            .park_node_run(
+                &run_id,
+                &node_run_id,
+                &completion_payload_with_meta(&snapshot, &meta),
+                crate::workflow::run::attention::ParkAttention::Publish,
+            )
             .map_err(NodeExecutionError::from)
     })
     .await
