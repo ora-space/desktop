@@ -280,14 +280,19 @@ fn sqlite_immutable_uri(path: &Path) -> String {
 }
 
 /// Encodes a filesystem path for a SQLite `file:` URI per SQLite URI filename rules:
-/// `%` -> `%25`, `?` -> `%3F`, `#` -> `%23`; on Windows, converts `\` to `/` and strips the
-/// `\\?\` extended-length prefix so `?` is not misread as a URI authority or query.
+/// `%` -> `%25`, `?` -> `%3F`, `#` -> `%23`. On Windows, backslashes become `/`, the `\\?\`
+/// extended-length prefix is stripped, and a UNC path keeps four leading slashes
+/// (`file:////server/share/…`): the bundled SQLite build is compiled without
+/// `SQLITE_ALLOW_URI_AUTHORITY`, so `file://server/share/…` fails with `invalid uri authority`.
 fn encode_sqlite_uri_path(raw: &str, windows: bool) -> String {
     let normalized = if windows {
         if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-            format!("//{}", rest.replace('\\', "/"))
+            format!("////{}", rest.replace('\\', "/"))
         } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
             rest.replace('\\', "/")
+        } else if let Some(rest) = raw.strip_prefix(r"\\") {
+            // A plain UNC path must not turn `server` into a URI authority either.
+            format!("////{}", rest.replace('\\', "/"))
         } else {
             raw.replace('\\', "/")
         }
@@ -414,10 +419,22 @@ mod tests {
             encode_sqlite_uri_path(r"\\?\C:\dir\a#1%2\opencode.db", /*windows*/ true),
             "C:/dir/a%231%252/opencode.db"
         );
-        assert_eq!(
-            encode_sqlite_uri_path(r"\\?\UNC\server\share\a#1\db", /*windows*/ true),
-            "//server/share/a%231/db"
-        );
+    }
+
+    /// A Windows UNC path becomes an authority-free `file:////server/share/…` URI. The bundled
+    /// SQLite build rejects `file://server/share/…` with `invalid uri authority: server`, so the
+    /// extra slashes are what keeps a network share readable.
+    #[test]
+    fn encodes_unc_paths_without_a_uri_authority() {
+        for raw in [r"\\server\share\a#1\db", r"\\?\UNC\server\share\a#1\db"] {
+            let encoded = encode_sqlite_uri_path(raw, /*windows*/ true);
+            assert_eq!(encoded, "////server/share/a%231/db", "{raw}");
+            assert_eq!(
+                format!("file:{encoded}?mode=ro&immutable=1"),
+                "file:////server/share/a%231/db?mode=ro&immutable=1",
+                "{raw}"
+            );
+        }
     }
 
     /// Opening a real SQLite database whose path contains `#` and `%20` succeeds with
