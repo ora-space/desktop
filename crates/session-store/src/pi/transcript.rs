@@ -1,0 +1,329 @@
+//! Active-branch transcript projection for Pi Agent v3 tree-structured JSONL files.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use serde_json::Value;
+
+use super::find_session_file;
+use crate::json::{JsonlFile, parse_line};
+use crate::timestamp::normalize_utc_rfc3339;
+use crate::{
+    HARNESS_PI, NativePart, NativeTranscript, NativeTranscriptEntry, NativeUsage, ParsedTranscript,
+    SessionStoreError, TranscriptRead,
+};
+
+/// One parsed tree node kept while reconstructing the active branch of a Pi session.
+struct TreeNode {
+    id: String,
+    parent_id: Option<String>,
+    record: serde_json::Map<String, Value>,
+}
+
+/// Reads one page of the active branch of a Pi session transcript.
+pub(crate) fn read_transcript(
+    root: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+) -> Result<TranscriptRead, SessionStoreError> {
+    let path = find_session_file(root, native_session_id)?;
+    let parsed = parse_transcript(&path)?;
+    let total = parsed.entries.len();
+    let start = offset_entries.min(total);
+    let end = start.saturating_add(max_entries).min(total);
+    let has_more = end < total;
+    Ok(TranscriptRead {
+        transcript: NativeTranscript {
+            harness: HARNESS_PI.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            entries: parsed.entries[start..end].to_vec(),
+            usage: parsed.usage,
+            skipped_entries: parsed.skipped_entries,
+            truncated: parsed.truncated,
+        },
+        has_more,
+        next_offset: has_more.then_some(end),
+    })
+}
+
+/// Parses one Pi session file's active branch within its own transcript byte cap.
+fn parse_transcript(path: &Path) -> Result<ParsedTranscript, SessionStoreError> {
+    // Over the byte cap the tree is rebuilt from the tail window only; nodes whose parents
+    // fall outside the window become roots of their own branch (root ADR D6).
+    let (mut file, truncated) = JsonlFile::open_capped(path)?;
+    let mut buffer = Vec::new();
+    let mut nodes: Vec<TreeNode> = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    let mut has_children: HashSet<String> = HashSet::new();
+
+    while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
+        let Some(Value::Object(record)) = parse_line(line) else {
+            continue;
+        };
+        if record.get("type").and_then(Value::as_str) == Some("session") {
+            continue;
+        }
+        let Some(id) = record.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let parent_id = record
+            .get("parentId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(parent) = &parent_id {
+            has_children.insert(parent.clone());
+        }
+        let idx = nodes.len();
+        index_by_id.insert(id.clone(), idx);
+        nodes.push(TreeNode {
+            id,
+            parent_id,
+            record,
+        });
+    }
+
+    let branch_indices = active_branch(&nodes, &index_by_id, &has_children);
+    let mut entries = Vec::new();
+    let mut usage = NativeUsage::default();
+    let mut skipped_entries = 0usize;
+
+    for idx in branch_indices {
+        let record = &nodes[idx].record;
+        let record_type = record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let timestamp = record
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(normalize_utc_rfc3339);
+        match record_type {
+            "usage" => {
+                if let Some(u) = record.get("usage") {
+                    accumulate_usage(u, &mut usage);
+                }
+                skipped_entries += 1;
+            }
+            "message" => {
+                let Some(message) = record.get("message") else {
+                    skipped_entries += 1;
+                    continue;
+                };
+                if let Some(entry) = map_message(message, timestamp, &mut usage) {
+                    entries.push(entry);
+                } else {
+                    skipped_entries += 1;
+                }
+            }
+            _ => skipped_entries += 1,
+        }
+    }
+
+    Ok(ParsedTranscript {
+        entries,
+        usage,
+        skipped_entries,
+        truncated,
+    })
+}
+
+/// Walks from the latest conversation leaf back to the root, yielding node indices in chronological
+/// order. Preferring a `message` leaf avoids truncating the conversation if an extension appended
+/// a trailing `custom` record attached to an older node.
+fn active_branch(
+    nodes: &[TreeNode],
+    index_by_id: &HashMap<String, usize>,
+    has_children: &HashSet<String>,
+) -> Vec<usize> {
+    let leaf_idx = nodes
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, node)| {
+            !has_children.contains(&node.id)
+                && node.record.get("type").and_then(Value::as_str) == Some("message")
+        })
+        .or_else(|| {
+            nodes
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, node)| !has_children.contains(&node.id))
+        })
+        .map(|(idx, _)| idx);
+    let Some(leaf_idx) = leaf_idx else {
+        return (0..nodes.len()).collect();
+    };
+    let mut chain = Vec::new();
+    let mut visited = HashSet::new();
+    let mut cursor = Some(leaf_idx);
+    while let Some(idx) = cursor {
+        if !visited.insert(idx) {
+            break;
+        }
+        chain.push(idx);
+        cursor = nodes[idx]
+            .parent_id
+            .as_deref()
+            .and_then(|parent| index_by_id.get(parent).copied());
+    }
+    chain.reverse();
+    chain
+}
+
+/// Maps one Pi `message` payload into a transcript entry; `system` rows return `None`.
+fn map_message(
+    message: &Value,
+    timestamp: Option<String>,
+    usage: &mut NativeUsage,
+) -> Option<NativeTranscriptEntry> {
+    match message.get("role").and_then(Value::as_str)? {
+        "user" => {
+            let parts = content_parts(message.get("content"));
+            (!parts.is_empty()).then_some(NativeTranscriptEntry {
+                role: "user".to_owned(),
+                timestamp,
+                model: None,
+                parts,
+                subagent_of: None,
+            })
+        }
+        "assistant" => {
+            if let Some(u) = message.get("usage") {
+                accumulate_usage(u, usage);
+            }
+            let parts = content_parts(message.get("content"));
+            (!parts.is_empty()).then_some(NativeTranscriptEntry {
+                role: "assistant".to_owned(),
+                timestamp,
+                model: message
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                parts,
+                subagent_of: None,
+            })
+        }
+        "toolResult" => {
+            let tool_use_id = message
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let is_error = message
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut parts = vec![NativePart::ToolResult {
+                tool_use_id,
+                text: collect_text(message.get("content")),
+                is_error,
+            }];
+            parts.extend(collect_images(message.get("content")));
+            Some(NativeTranscriptEntry {
+                role: "tool".to_owned(),
+                timestamp,
+                model: None,
+                parts,
+                subagent_of: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Converts Pi message `content` (string or typed array) into displayable `NativePart`s.
+fn content_parts(content: Option<&Value>) -> Vec<NativePart> {
+    let Some(content) = content else {
+        return Vec::new();
+    };
+    match content {
+        Value::String(text) if !text.trim().is_empty() => {
+            vec![NativePart::Text { text: text.clone() }]
+        }
+        Value::Array(items) => items.iter().filter_map(content_part).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Converts one Pi content block into a `NativePart`.
+fn content_part(item: &Value) -> Option<NativePart> {
+    match item.get("type").and_then(Value::as_str)? {
+        "text" => item
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| NativePart::Text {
+                text: text.to_owned(),
+            }),
+        "thinking" => item
+            .get("thinking")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| NativePart::Thinking {
+                text: text.to_owned(),
+            }),
+        "toolCall" => Some(NativePart::ToolUse {
+            id: item.get("id").and_then(Value::as_str)?.to_owned(),
+            name: item.get("name").and_then(Value::as_str)?.to_owned(),
+            input: item.get("arguments").cloned().unwrap_or(Value::Null),
+        }),
+        "image" => Some(NativePart::Image {
+            mime_type: item
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png")
+                .to_owned(),
+            data: item.get("data").and_then(Value::as_str)?.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+/// Joins all text blocks inside a Pi `toolResult` content array.
+fn collect_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| {
+                (item.get("type").and_then(Value::as_str) == Some("text"))
+                    .then(|| item.get("text").and_then(Value::as_str))
+                    .flatten()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Extracts any inline image attachments embedded inside a Pi `toolResult`.
+fn collect_images(content: Option<&Value>) -> Vec<NativePart> {
+    let Some(Value::Array(items)) = content else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(content_part)
+        .collect()
+}
+
+/// Accumulates Pi's camelCase usage object (including nested `cost.total`) into `total`.
+fn accumulate_usage(usage: &Value, total: &mut NativeUsage) {
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    total.input_tokens = total.input_tokens.saturating_add(count("input"));
+    total.output_tokens = total.output_tokens.saturating_add(count("output"));
+    total.reasoning_tokens = total.reasoning_tokens.saturating_add(count("reasoning"));
+    total.cache_read_tokens = total.cache_read_tokens.saturating_add(count("cacheRead"));
+    total.cache_write_tokens = total.cache_write_tokens.saturating_add(count("cacheWrite"));
+    if let Some(cost) = usage
+        .get("cost")
+        .and_then(|c| c.get("total"))
+        .and_then(Value::as_f64)
+        && cost > 0.0
+    {
+        total.cost_usd = Some(total.cost_usd.unwrap_or(0.0) + cost);
+    }
+}

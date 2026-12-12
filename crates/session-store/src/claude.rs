@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{JsonlFile, parse_line};
+use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::{
     HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
     MAX_LIST_SCAN_WINDOW_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
-    NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError, TranscriptRead,
-    user_prompt_line,
+    NativeTranscriptEntry, NativeUsage, ParsedTranscript, SessionListRead, SessionStoreError,
+    TranscriptRead, user_prompt_line,
 };
 
 /// Number of leading lines scanned to derive list columns without reading whole transcripts.
@@ -54,7 +56,7 @@ fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
             source,
         })?;
         let project_path = project.path();
-        if !project_path.is_dir() {
+        if !is_real_dir(&project_path) {
             continue;
         }
         for entry in fs::read_dir(&project_path).map_err(|source| SessionStoreError::Io {
@@ -66,7 +68,7 @@ fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
                 source,
             })?;
             let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "jsonl") && path.is_file() {
+            if path.extension().is_some_and(|ext| ext == "jsonl") && is_real_file(&path) {
                 files.push(path);
             }
         }
@@ -82,7 +84,7 @@ fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
 /// activity); counts and usage accumulated across the two windows are lower bounds and the
 /// summary is marked `stats_truncated`.
 fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
-    let len = fs::metadata(path)
+    let len = fs::symlink_metadata(path)
         .map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
@@ -142,8 +144,11 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     }
     summary.stats_truncated = windowed;
     // A file with no cwd and no timestamp is not a session transcript (for example a stray
-    // index file); skip it rather than show an empty row.
-    if summary.cwd.is_empty() && summary.created_at.is_none() {
+    // index file); skip it rather than show an empty row. A windowed file is never dropped for
+    // missing identity: its strict head window may not reach the first record at all, and D6
+    // requires truncation to be an explicit state rather than a silent drop, so the row stays
+    // with its file-name id and `stats_truncated`.
+    if !windowed && summary.cwd.is_empty() && summary.created_at.is_none() {
         return Ok(None);
     }
     summary.subagent_count = count_subagents(path)?;
@@ -179,16 +184,19 @@ fn scan_window(
             continue;
         };
         let text = |key: &str| record.get(key).and_then(Value::as_str);
+        // `cwd` is identity data, but a windowed file's head window may never reach the record
+        // carrying it; filling it on every pass (tail window included) keeps the row identifiable
+        // instead of hiding the session (root ADR D6).
+        if summary.cwd.is_empty()
+            && let Some(cwd) = text("cwd")
+        {
+            summary.cwd = cwd.to_owned();
+        }
         if identity && scanned <= SUMMARY_SCAN_LINES {
-            if summary.cwd.is_empty()
-                && let Some(cwd) = text("cwd")
-            {
-                summary.cwd = cwd.to_owned();
-            }
             if summary.created_at.is_none()
                 && let Some(timestamp) = text("timestamp")
             {
-                summary.created_at = Some(timestamp.to_owned());
+                summary.created_at = Some(normalize_utc_rfc3339(timestamp));
             }
             match text("type") {
                 // Claude Code stores the title it generated for the session in `ai-title`
@@ -215,7 +223,7 @@ fn scan_window(
         }
         // The newest timestamp and the usage total are tracked across the scanned windows.
         if let Some(timestamp) = text("timestamp") {
-            summary.updated_at = Some(timestamp.to_owned());
+            summary.updated_at = Some(normalize_utc_rfc3339(timestamp));
         }
         // `cost-state` is a running snapshot of the whole session's cost; the last one wins.
         if text("type") == Some("cost-state")
@@ -255,35 +263,25 @@ fn first_text(message: Option<&Value>) -> Option<String> {
     }
 }
 
-/// Counts subagent transcripts beside a session, excluding internal compaction runs.
+/// Counts subagent transcripts beside a session, excluding internal compaction runs and
+/// symlinks.
 fn count_subagents(session_path: &Path) -> Result<usize, SessionStoreError> {
-    let directory = subagents_dir(session_path);
-    let Ok(entries) = fs::read_dir(&directory) else {
-        return Ok(0);
-    };
-    Ok(entries
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with("agent-")
-                && !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("agent-acompact-")
-        })
-        .count())
+    Ok(subagent_files(session_path)?.len())
 }
 
-/// Builds the `<session-uuid>/subagents` directory for a session file.
-fn subagents_dir(session_path: &Path) -> PathBuf {
+/// Returns the `<session-uuid>/subagents` directory when both segments are real directories
+/// (never following a symlinked session directory or subagents directory outside the store).
+fn real_subagents_dir(session_path: &Path) -> Option<PathBuf> {
     let stem = session_path
         .file_stem()
         .map(PathBuf::from)
         .unwrap_or_default();
-    session_path
-        .parent()
-        .unwrap_or(session_path)
-        .join(stem)
-        .join("subagents")
+    let session_dir = session_path.parent().unwrap_or(session_path).join(stem);
+    if !is_real_dir(&session_dir) {
+        return None;
+    }
+    let directory = session_dir.join("subagents");
+    is_real_dir(&directory).then_some(directory)
 }
 
 /// Summarizes every session file under the projects root within the total scan budget.
@@ -304,7 +302,7 @@ pub fn list_sessions_with_budget(
     let mut spent = 0u64;
     let mut truncated = false;
     for path in files {
-        let charge = fs::metadata(&path)
+        let charge = fs::symlink_metadata(&path)
             .map(|meta| meta.len().min(MAX_LIST_SCAN_FILE_BYTES))
             .unwrap_or(0);
         if spent.saturating_add(charge) > total_budget {
@@ -317,7 +315,9 @@ pub fn list_sessions_with_budget(
         }
     }
     // Newest activity first, which is how the session list is presented.
-    summaries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    summaries.sort_by(|left, right| {
+        cmp_optional_timestamp(right.updated_at.as_deref(), left.updated_at.as_deref())
+    });
     Ok(SessionListRead {
         sessions: summaries,
         truncated,
@@ -325,6 +325,9 @@ pub fn list_sessions_with_budget(
 }
 
 /// Reads one page of a session's transcript, merging subagent transcripts alongside the parent.
+///
+/// Every file carries its own [`crate::MAX_TRANSCRIPT_FILE_BYTES`] tail window (root ADR D6), so
+/// an oversized subagent file loses only its own older entries and no sibling file is dropped.
 pub(super) fn read_transcript(
     root: &Path,
     native_session_id: &str,
@@ -332,13 +335,37 @@ pub(super) fn read_transcript(
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
+    let parsed = parse_transcript(&path, &subagent_files(&path)?)?;
+    let total = parsed.entries.len();
+    let start = offset_entries.min(total);
+    let end = start.saturating_add(max_entries).min(total);
+    let has_more = end < total;
+    Ok(TranscriptRead {
+        transcript: NativeTranscript {
+            harness: HARNESS_CLAUDE_CODE.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            entries: parsed.entries[start..end].to_vec(),
+            usage: parsed.usage,
+            skipped_entries: parsed.skipped_entries,
+            truncated: parsed.truncated,
+        },
+        has_more,
+        next_offset: has_more.then_some(end),
+    })
+}
+
+/// Parses the main session file and every subagent file, each under its own transcript byte cap.
+fn parse_transcript(
+    path: &Path,
+    subagents: &[PathBuf],
+) -> Result<ParsedTranscript, SessionStoreError> {
     let mut usage = NativeUsage::default();
     let mut skipped = 0usize;
     let mut entries = Vec::new();
-    let mut truncated = read_file(&path, &mut entries, &mut usage, &mut skipped)?;
-    for subagent in subagent_files(&path)? {
+    let mut truncated = read_file(path, &mut entries, &mut usage, &mut skipped)?;
+    for subagent in subagents {
         let before = entries.len();
-        truncated |= read_file(&subagent, &mut entries, &mut usage, &mut skipped)?;
+        truncated |= read_file(subagent, &mut entries, &mut usage, &mut skipped)?;
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -349,25 +376,14 @@ pub(super) fn read_transcript(
     }
     // Subagent entries carry their own timestamps; a stable sort interleaves them with the
     // parent by time while keeping each file's internal order for equal timestamps.
-    entries.sort_by(|left, right| left.timestamp.cmp(&right.timestamp));
-    let total = entries.len();
-    let page: Vec<NativeTranscriptEntry> = entries
-        .into_iter()
-        .skip(offset_entries)
-        .take(max_entries)
-        .collect();
-    let next = offset_entries + page.len();
-    Ok(TranscriptRead {
-        transcript: NativeTranscript {
-            harness: HARNESS_CLAUDE_CODE.to_owned(),
-            native_session_id: native_session_id.to_owned(),
-            entries: page,
-            usage,
-            skipped_entries: skipped,
-            truncated,
-        },
-        has_more: next < total,
-        next_offset: (next < total).then_some(next),
+    entries.sort_by(|left, right| {
+        cmp_optional_timestamp(left.timestamp.as_deref(), right.timestamp.as_deref())
+    });
+    Ok(ParsedTranscript {
+        entries,
+        usage,
+        skipped_entries: skipped,
+        truncated,
     })
 }
 
@@ -399,16 +415,20 @@ pub(super) fn session_summary(
     summarize(&path)
 }
 
-/// Lists subagent transcript files beside a session, excluding internal compaction runs.
+/// Lists subagent transcript files beside a session, excluding internal compaction runs and
+/// skipping symlinks or non-file entries.
 fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
-    let Ok(entries) = fs::read_dir(subagents_dir(session_path)) else {
+    let Some(directory) = real_subagents_dir(session_path) else {
+        return Ok(Vec::new());
+    };
+    let Ok(entries) = fs::read_dir(directory) else {
         return Ok(Vec::new());
     };
     let mut files = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file()
+            is_real_file(path)
                 && path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with("agent-"))
@@ -422,7 +442,7 @@ fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SessionStoreError
 }
 
 /// Reads one JSONL file into ordered transcript entries, pairing tool uses with their results.
-/// Returns whether the file exceeded the transcript byte cap and only its tail was read.
+/// Returns whether the file exceeded its own transcript byte cap and only its tail was read.
 fn read_file(
     path: &Path,
     entries: &mut Vec<NativeTranscriptEntry>,
@@ -446,7 +466,7 @@ fn read_file(
             record
                 .get("timestamp")
                 .and_then(Value::as_str)
-                .map(str::to_owned)
+                .map(normalize_utc_rfc3339)
         };
         match record_type {
             "assistant" => {
@@ -582,10 +602,11 @@ fn accumulate_usage(message_usage: &Value, usage: &mut NativeUsage) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::Path;
 
-    use super::{list_sessions, read_transcript};
-    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeUsage};
+    use super::{JsonlFile, list_sessions, read_transcript, scan_window};
+    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeSessionSummary, NativeUsage};
     use pretty_assertions::assert_eq;
 
     /// Writes a session file under a project directory. Like the agent's own files, every line
@@ -830,5 +851,339 @@ mod tests {
     fn unknown_session_is_reported() {
         let root = tempfile::tempdir().unwrap();
         assert!(read_transcript(&root.path(), "missing", 0, 10).is_err());
+    }
+
+    /// Timestamps with mixed timezone offsets normalize to UTC RFC 3339 and sort chronologically
+    /// even when their raw strings would sort in the opposite order.
+    #[test]
+    fn normalizes_mixed_timezone_timestamps_to_utc_and_sorts_chronologically() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        // 2026-01-01T02:00:00+08:00 == 2025-12-31T18:00:00Z (older chronologically, larger raw string)
+        write(
+            &project.join("plus8.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T02:00:00+08:00","message":{"content":"earlier"}}"#,
+            ],
+        );
+        // 2025-12-31T20:00:00-05:00 == 2026-01-01T01:00:00Z (newer chronologically, smaller raw string)
+        write(
+            &project.join("minus5.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2025-12-31T20:00:00-05:00","message":{"content":"later"}}"#,
+            ],
+        );
+        write(
+            &project
+                .join("minus5")
+                .join("subagents")
+                .join("agent-tz.jsonl"),
+            &[
+                // 2026-01-01T08:30:00+08:00 == 2026-01-01T00:30:00Z (before parent's 01:00:00Z)
+                r#"{"type":"assistant","timestamp":"2026-01-01T08:30:00+08:00","message":{"content":"sub earlier"}}"#,
+            ],
+        );
+
+        let sessions = list_sessions(root.path()).unwrap().sessions;
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].native_session_id, "minus5");
+        assert_eq!(
+            sessions[0].created_at.as_deref(),
+            Some("2026-01-01T01:00:00Z")
+        );
+        assert_eq!(
+            sessions[0].updated_at.as_deref(),
+            Some("2026-01-01T01:00:00Z")
+        );
+        assert_eq!(sessions[1].native_session_id, "plus8");
+        assert_eq!(
+            sessions[1].updated_at.as_deref(),
+            Some("2025-12-31T18:00:00Z")
+        );
+
+        let transcript = read_transcript(root.path(), "minus5", 0, 10).unwrap();
+        assert_eq!(
+            transcript
+                .transcript
+                .entries
+                .iter()
+                .map(|entry| entry.timestamp.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("2026-01-01T00:30:00Z"), Some("2026-01-01T01:00:00Z")]
+        );
+    }
+
+    /// A directory named `*.jsonl` (or a directory inside `subagents/`) is safely skipped instead
+    /// of causing an I/O error.
+    #[test]
+    fn skips_directories_named_jsonl() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        std::fs::create_dir_all(project.join("fake-session.jsonl")).unwrap();
+        write(
+            &project.join("real.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"ok"}}"#,
+            ],
+        );
+        std::fs::create_dir_all(
+            project
+                .join("real")
+                .join("subagents")
+                .join("agent-dir.jsonl"),
+        )
+        .unwrap();
+
+        let sessions = list_sessions(root.path()).unwrap().sessions;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].native_session_id, "real");
+        assert_eq!(sessions[0].subagent_count, 0);
+        assert_eq!(
+            read_transcript(root.path(), "real", 0, 10)
+                .unwrap()
+                .transcript
+                .entries
+                .len(),
+            1
+        );
+    }
+
+    /// Symlinked directories and `*.jsonl` files under the projects root are skipped rather than
+    /// followed outside the store.
+    #[test]
+    fn skips_symlinked_dirs_and_session_files() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("escaped.jsonl");
+        write(
+            &outside_file,
+            &[
+                r#"{"type":"user","cwd":"/outside","timestamp":"2026-01-01T00:00:00Z","message":{"content":"secret"}}"#,
+            ],
+        );
+        let project = root.path().join("-tmp-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let link_file = project.join("escaped.jsonl");
+        let link_dir = root.path().join("linked-project");
+        #[cfg(windows)]
+        let file_res = std::os::windows::fs::symlink_file(&outside_file, &link_file);
+        #[cfg(unix)]
+        let file_res = std::os::unix::fs::symlink(&outside_file, &link_file);
+        if let Err(err) = file_res {
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314)
+            {
+                return;
+            }
+            panic!("unexpected symlink error: {err}");
+        }
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(outside.path(), &link_dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
+
+        assert_eq!(list_sessions(root.path()).unwrap().sessions, Vec::new());
+    }
+
+    /// Symlinked subagent directories and subagent files are skipped rather than followed
+    /// outside the store, so an outside transcript is never merged into a session or counted.
+    #[test]
+    fn skips_symlinked_subagent_directories_and_files() {
+        const MAIN_LINE: &str = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"hi"}}"#;
+        let outside = tempfile::tempdir().unwrap();
+        let outside_session = outside.path().join("session-dir");
+        let outside_subagents = outside_session.join("subagents");
+        std::fs::create_dir_all(&outside_subagents).unwrap();
+        let outside_file = outside_subagents.join("agent-outside.jsonl");
+        write(
+            &outside_file,
+            &[
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"secret"}}"#,
+            ],
+        );
+        // No subagent may reach the outside file, whichever link the store plants.
+        let assert_no_subagents = |root: &Path, id: &str| {
+            let sessions = list_sessions(root).unwrap().sessions;
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].subagent_count, 0);
+            let read = read_transcript(root, id, 0, 10).unwrap();
+            assert_eq!(read.transcript.entries.len(), 1);
+            assert!(
+                read.transcript
+                    .entries
+                    .iter()
+                    .all(|entry| entry.subagent_of.is_none())
+            );
+        };
+
+        // The `<session-uuid>` directory itself is a symlink.
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(&project.join("s1.jsonl"), &[MAIN_LINE]);
+        if !try_symlink_dir(&outside_session, &project.join("s1")) {
+            return;
+        }
+        assert_no_subagents(root.path(), "s1");
+
+        // A real session directory whose `subagents` directory is a symlink.
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(&project.join("s2.jsonl"), &[MAIN_LINE]);
+        std::fs::create_dir_all(project.join("s2")).unwrap();
+        if !try_symlink_dir(&outside_subagents, &project.join("s2").join("subagents")) {
+            return;
+        }
+        assert_no_subagents(root.path(), "s2");
+
+        // A real `subagents` directory holding a symlinked subagent file.
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(&project.join("s3.jsonl"), &[MAIN_LINE]);
+        let subagents = project.join("s3").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        if !try_symlink_file(&outside_file, &subagents.join("agent-link.jsonl")) {
+            return;
+        }
+        assert_no_subagents(root.path(), "s3");
+    }
+
+    /// The window budget charges the bytes already scanned: a line that fits the whole window
+    /// but not what is left of it must stay unread.
+    #[test]
+    fn scan_window_charges_already_scanned_bytes_against_the_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("budget.jsonl");
+        let first = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"q"}}"#;
+        let first_len = first.len() as u64 + 1;
+        let budget = first_len + 400;
+        let remaining = budget - first_len;
+        let second = assistant_line_of_len(remaining + 10);
+        let second_len = second.len() as u64 + 1;
+        assert!(second_len > remaining, "second line must overflow the rest");
+        assert!(
+            second_len <= budget,
+            "second line must fit the whole window"
+        );
+        std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut summary = summary_for(&path);
+        let mut counted = HashSet::new();
+        scan_window(
+            &mut file,
+            &path,
+            &mut summary,
+            &mut counted,
+            budget,
+            /*identity*/ true,
+        )
+        .unwrap();
+        assert_eq!(summary.message_count, 1);
+        assert_eq!(summary.usage, NativeUsage::default());
+    }
+
+    /// A line that exactly fills the remaining budget is still scanned: the boundary is
+    /// inclusive, so an off-by-one budget check cannot drop the last in-window line.
+    #[test]
+    fn scan_window_reads_a_line_that_exactly_fills_the_remaining_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("exact.jsonl");
+        let first = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"q"}}"#;
+        let first_len = first.len() as u64 + 1;
+        let budget = first_len + 400;
+        let second = assistant_line_of_len(budget - first_len);
+        assert_eq!(second.len() as u64 + 1, budget - first_len);
+        std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+
+        let mut file = JsonlFile::open(&path).unwrap();
+        let mut summary = summary_for(&path);
+        let mut counted = HashSet::new();
+        scan_window(
+            &mut file,
+            &path,
+            &mut summary,
+            &mut counted,
+            budget,
+            /*identity*/ true,
+        )
+        .unwrap();
+        assert_eq!(summary.message_count, 2);
+        assert_eq!(summary.usage.input_tokens, 11);
+    }
+
+    /// Builds an assistant record whose serialized line is exactly `len` bytes including its
+    /// trailing newline, carrying usage so a read can be observed.
+    fn assistant_line_of_len(len: u64) -> String {
+        let build = |filler: usize| {
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {"id": "m1", "model": "m",
+                    "content": [{"type": "text", "text": "x".repeat(filler)}],
+                    "usage": {"input_tokens": 11, "output_tokens": 0}}
+            })
+            .to_string()
+        };
+        let base = build(0).len() as u64 + 1;
+        let line = build((len - base) as usize);
+        assert_eq!(line.len() as u64 + 1, len);
+        line
+    }
+
+    /// An empty summary for `path`, matching the state `summarize` starts from.
+    fn summary_for(path: &Path) -> NativeSessionSummary {
+        NativeSessionSummary {
+            harness: HARNESS_CLAUDE_CODE.to_owned(),
+            native_session_id: "budget".to_owned(),
+            cwd: String::new(),
+            title: None,
+            first_prompt: None,
+            model: None,
+            created_at: None,
+            updated_at: None,
+            usage: NativeUsage::default(),
+            subagent_count: 0,
+            message_count: 0,
+            branch_count: 1,
+            source_path: path.to_string_lossy().into_owned(),
+            stats_truncated: false,
+        }
+    }
+
+    /// Creates a directory symlink, reporting whether the host allowed it: Windows without
+    /// Developer Mode returns 1314, and the case is skipped rather than failed.
+    fn try_symlink_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(target, link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(target, link);
+        match result {
+            Ok(()) => true,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) =>
+            {
+                false
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
+    }
+
+    /// Creates a file symlink, reporting whether the host allowed it (see [`try_symlink_dir`]).
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_file(target, link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(target, link);
+        match result {
+            Ok(()) => true,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) =>
+            {
+                false
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
     }
 }

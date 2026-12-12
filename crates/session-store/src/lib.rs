@@ -7,10 +7,14 @@
 //! creates, mutates, or locks those files.
 
 mod claude;
+mod fs_util;
 mod json;
 mod opencode;
 mod pi;
 mod sqlite;
+mod timestamp;
+
+pub use timestamp::cmp_optional_timestamp;
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +78,10 @@ const KNOWN_HARNESSES: &[HarnessDescriptor] = &[
 /// Boundary-test seam: Claude list scan with an explicit total byte budget. Production
 /// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
 pub use claude::list_sessions_with_budget as claude_list_sessions_with_budget;
+
+/// Boundary-test seam: Pi list scan with an explicit total byte budget. Production
+/// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub use pi::list_sessions_with_budget as pi_list_sessions_with_budget;
 
 /// Returns metadata for every harness supported by this crate.
 pub fn known_harnesses() -> &'static [HarnessDescriptor] {
@@ -246,6 +254,15 @@ pub struct NativeTranscript {
     pub truncated: bool,
 }
 
+/// One fully parsed transcript before paging: entries in order plus the usage accumulated over
+/// the whole session and whether any source file exceeded its own byte cap.
+pub(crate) struct ParsedTranscript {
+    pub(crate) entries: Vec<NativeTranscriptEntry>,
+    pub(crate) usage: NativeUsage,
+    pub(crate) skipped_entries: usize,
+    pub(crate) truncated: bool,
+}
+
 /// A transcript page plus paging state for callers that read large sessions in chunks.
 #[derive(Clone, Debug)]
 pub struct TranscriptRead {
@@ -272,7 +289,7 @@ pub struct SessionListRead {
 pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
     files.sort_by(|left, right| {
         let modified = |path: &Path| {
-            std::fs::metadata(path)
+            std::fs::symlink_metadata(path)
                 .and_then(|meta| meta.modified())
                 .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
         };
@@ -282,7 +299,9 @@ pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
 
 /// Sorts summaries newest-first and applies the per-harness list cap (root ADR D6).
 pub(crate) fn cap_list(mut sessions: Vec<NativeSessionSummary>) -> SessionListRead {
-    sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    sessions.sort_by(|left, right| {
+        cmp_optional_timestamp(right.updated_at.as_deref(), left.updated_at.as_deref())
+    });
     let truncated = sessions.len() > MAX_LIST_SESSIONS;
     sessions.truncate(MAX_LIST_SESSIONS);
     SessionListRead {

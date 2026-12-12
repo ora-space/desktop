@@ -1,0 +1,194 @@
+//! Core "never writes" guarantee for every native session store reader.
+//!
+//! Asserts that listing, single-session lookup, and transcript reads leave the original store
+//! directory's file set and every file's byte-for-byte contents completely unchanged, including
+//! sibling credential sentinel files, across OpenCode's private WAL snapshot path and its
+//! `immutable=1` (no-WAL) path as well as Claude Code and Pi Agent JSONL stores.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ora_session_store::{NativeSessionStore, NativeStore, resolve_stores};
+use pretty_assertions::assert_eq;
+use rusqlite::Connection;
+
+const T0: i64 = 1_767_225_600_000;
+
+/// Captures every file relative to `root` and its exact byte contents so any created sidecar,
+/// removed file, or mutated byte fails the assertion.
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    collect_tree(root, root, &mut files);
+    files
+}
+
+fn collect_tree(base: &Path, current: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(current)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.file_type().is_dir() {
+            collect_tree(base, &path, out);
+        } else {
+            let rel = path.strip_prefix(base).unwrap().to_path_buf();
+            out.insert(rel, fs::read(&path).unwrap());
+        }
+    }
+}
+
+/// Populates a minimal OpenCode 2.x schema and one parent session.
+fn seed_opencode_v2(path: &Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+                title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER,
+                tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+                tokens_cache_write INTEGER, cost REAL, model TEXT);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+             INSERT INTO session_v2 VALUES ('ses_base', NULL, '/repo', 'Base', {T0}, {T0},
+                10, 5, 0, 0, 0, NULL, NULL);
+             INSERT INTO session_message VALUES ('m1', 'ses_base', 'user', 0, {T0}, {T0},
+                '{{\"text\":\"hello\"}}');"
+        ))
+        .unwrap();
+}
+
+/// Both OpenCode's WAL snapshot path and its `immutable=1` no-WAL path leave the original store
+/// directory's file set and every byte (including a sibling credential sentinel) untouched.
+#[test]
+fn opencode_never_writes_on_wal_snapshot_or_immutable_paths() {
+    // 1. WAL snapshot path: create a real WAL-mode DB + live uncheckpointed row in staging,
+    //    then copy only `opencode.db` and `opencode.db-wal` (no `-shm`) into the store dir.
+    let staging = tempfile::tempdir().unwrap();
+    let staged_db = staging.path().join("opencode.db");
+    seed_opencode_v2(&staged_db);
+    let writer = Connection::open(&staged_db).unwrap();
+    writer
+        .pragma_update(/*schema_name*/ None, "journal_mode", "WAL")
+        .unwrap();
+    writer
+        .execute_batch(&format!(
+            "PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO session_v2 VALUES ('ses_wal', NULL, '/repo', 'WAL row', {T0}, {T0},
+                0, 0, 0, 0, 0, NULL, NULL);
+             INSERT INTO session_message VALUES ('m2', 'ses_wal', 'user', 0, {T0}, {T0},
+                '{{\"text\":\"from wal\"}}');"
+        ))
+        .unwrap();
+
+    let wal_root = tempfile::tempdir().unwrap();
+    let wal_db = wal_root.path().join("opencode.db");
+    fs::copy(&staged_db, &wal_db).unwrap();
+    fs::copy(
+        staging.path().join("opencode.db-wal"),
+        wal_root.path().join("opencode.db-wal"),
+    )
+    .unwrap();
+    fs::write(
+        wal_root.path().join(".credentials.json"),
+        b"{\"token\":\"do-not-touch\"}",
+    )
+    .unwrap();
+    drop(writer);
+
+    let wal_before = snapshot_tree(wal_root.path());
+    let wal_store = NativeStore::OpenCode { database: wal_db };
+    let listed = wal_store.list_sessions().unwrap();
+    assert_eq!(listed.sessions.len(), 2);
+    assert!(wal_store.session_summary("ses_wal").unwrap().is_some());
+    let transcript = wal_store.read_transcript("ses_wal", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 1);
+    assert_eq!(snapshot_tree(wal_root.path()), wal_before);
+
+    // 2. `immutable=1` (no-WAL) path: plain rollback-journal DB without any WAL sidecar.
+    let imm_root = tempfile::tempdir().unwrap();
+    let imm_db = imm_root.path().join("opencode.db");
+    seed_opencode_v2(&imm_db);
+    fs::write(
+        imm_root.path().join(".credentials.json"),
+        b"{\"token\":\"do-not-touch\"}",
+    )
+    .unwrap();
+
+    let imm_before = snapshot_tree(imm_root.path());
+    let imm_store = NativeStore::OpenCode { database: imm_db };
+    let listed = imm_store.list_sessions().unwrap();
+    assert_eq!(listed.sessions.len(), 1);
+    assert!(imm_store.session_summary("ses_base").unwrap().is_some());
+    let transcript = imm_store.read_transcript("ses_base", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 1);
+    assert_eq!(snapshot_tree(imm_root.path()), imm_before);
+}
+
+/// Claude Code and Pi Agent stores (including sibling credential sentinel files) stay
+/// byte-for-byte unchanged across store discovery, listing, lookup, and transcript reads.
+#[test]
+fn claude_and_pi_never_write_or_touch_credential_sentinels() {
+    let root = tempfile::tempdir().unwrap();
+    let claude_cfg = root.path().join("claude");
+    let claude_proj = claude_cfg.join("projects").join("-repo");
+    fs::create_dir_all(claude_proj.join("s1").join("subagents")).unwrap();
+    fs::write(
+        claude_cfg.join(".credentials.json"),
+        b"{\"claudeAiOauth\":\"secret\"}",
+    )
+    .unwrap();
+    fs::write(
+        claude_proj.join("s1.jsonl"),
+        concat!(
+            r#"{"type":"user","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z","message":{"content":"hi"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        claude_proj
+            .join("s1")
+            .join("subagents")
+            .join("agent-a1.jsonl"),
+        concat!(
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"sub"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let pi_agent = root.path().join("pi-agent");
+    let pi_sessions = pi_agent.join("sessions");
+    let pi_proj = pi_sessions.join("--repo--");
+    fs::create_dir_all(&pi_proj).unwrap();
+    fs::write(pi_agent.join("auth.json"), b"{\"apiKey\":\"secret\"}").unwrap();
+    fs::write(
+        pi_proj.join("2026-01-01T00-00-00Z_p1.jsonl"),
+        concat!(
+            r#"{"type":"session","version":3,"id":"p1","timestamp":"2026-01-01T00:00:00Z","cwd":"/repo"}"#,
+            "\n",
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"hello"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let before = snapshot_tree(root.path());
+    let stores = resolve_stores(&|name| match name {
+        "CLAUDE_CONFIG_DIR" => Some(claude_cfg.as_os_str().to_os_string()),
+        "PI_CODING_AGENT_DIR" => Some(pi_agent.as_os_str().to_os_string()),
+        _ => None,
+    });
+    assert_eq!(stores.len(), 2);
+    for store in &stores {
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed.sessions.len(), 1);
+        let id = &listed.sessions[0].native_session_id;
+        assert!(store.session_summary(id).unwrap().is_some());
+        let transcript = store.read_transcript(id, 0, 50).unwrap();
+        assert!(!transcript.transcript.entries.is_empty());
+    }
+    assert_eq!(snapshot_tree(root.path()), before);
+}

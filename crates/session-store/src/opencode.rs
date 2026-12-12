@@ -1107,19 +1107,49 @@ mod tests {
         ));
     }
 
-    /// A live WAL is snapshotted rather than opened in place, so the original is untouched.
+    /// A live WAL holding a real uncheckpointed row is snapshotted rather than opened in place,
+    /// so the uncheckpointed row is read while the original directory stays untouched (no `-shm`).
     #[test]
     fn snapshots_a_database_with_wal() {
+        // Produce a real WAL-mode database + live WAL in a staging directory, then copy only the
+        // DB and its `-wal` into the store directory so no `-shm` exists before reading.
+        let staging = tempfile::tempdir().unwrap();
+        let staged_db = staging.path().join("opencode.db");
+        v2_database(&staged_db);
+        let writer = Connection::open(&staged_db).unwrap();
+        writer
+            .pragma_update(/*schema_name*/ None, "journal_mode", "WAL")
+            .unwrap();
+        writer
+            .execute_batch(&format!(
+                "PRAGMA wal_checkpoint(TRUNCATE);
+                 INSERT INTO session_v2 VALUES ('ses_wal_live', NULL, '/home/u/proj', 'Live WAL row',
+                    {T0}, {T0}, 0, 0, 0, 0, 0, NULL, NULL);"
+            ))
+            .unwrap();
+
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("opencode.db");
-        v2_database(&path);
-        std::fs::write(path.with_extension("db-wal"), [0u8; 32]).unwrap();
+        let wal = root.path().join("opencode.db-wal");
+        std::fs::copy(&staged_db, &path).unwrap();
+        std::fs::copy(staging.path().join("opencode.db-wal"), &wal).unwrap();
+        drop(writer);
+
+        let db_before = std::fs::read(&path).unwrap();
+        let wal_before = std::fs::read(&wal).unwrap();
         let sessions = list_sessions(&path).unwrap();
-        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions.len(), 3);
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session.native_session_id == "ses_wal_live")
+        );
         assert!(
             !path.with_extension("db-shm").exists(),
             "must not create -shm beside the store"
         );
+        assert_eq!(std::fs::read(&path).unwrap(), db_before);
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }
 
     /// A WAL sidecar is found by SQLite's own `<name>-wal` rule whatever the database is

@@ -65,6 +65,24 @@ fn list_under_the_cap_is_not_truncated() {
     assert_eq!(read.sessions.len(), 1);
 }
 
+/// Exact boundary: `MAX_LIST_SESSIONS` (2000) sessions fit without truncation, whereas
+/// `MAX_LIST_SESSIONS + 1` (tested above) truncates and sets `truncated = true`.
+#[test]
+fn list_at_exact_cap_is_not_truncated() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    for index in 0..MAX_LIST_SESSIONS {
+        write_claude_session(&project, &format!("e{index}"), index as u32);
+    }
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert!(!read.truncated);
+    assert_eq!(read.sessions.len(), MAX_LIST_SESSIONS);
+}
+
 /// Builds a JSONL file whose first line alone exceeds the transcript byte cap, followed by
 /// two small complete lines. The tail window must start inside the huge line, drop that
 /// fragment, and render only the small trailing records.
@@ -173,7 +191,7 @@ fn cjk_tail_window_starting_mid_character_still_lists() {
     );
     assert_eq!(
         read.sessions[0].updated_at.as_deref(),
-        Some("2026-01-01T00:00:02.000Z")
+        Some("2026-01-01T00:00:02Z")
     );
     assert!(read.sessions[0].stats_truncated);
 }
@@ -211,7 +229,7 @@ fn corrupted_line_in_one_session_does_not_fail_the_list() {
     );
     assert_eq!(
         read.sessions[0].updated_at.as_deref(),
-        Some("2026-01-01T00:00:02.000Z")
+        Some("2026-01-01T00:00:02Z")
     );
     assert_eq!(read.sessions[0].message_count, 2);
     let transcript = store.read_transcript("corrupt", 0, 50).unwrap();
@@ -434,21 +452,95 @@ fn oversized_claude_list_stats_use_head_and_tail_windows() {
     assert!(summary.stats_truncated);
     assert_eq!(summary.cwd, "/tmp/proj");
     assert_eq!(summary.first_prompt.as_deref(), Some("head question"));
-    assert_eq!(
-        summary.created_at.as_deref(),
-        Some("2026-01-01T00:00:00.000Z")
-    );
+    assert_eq!(summary.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
     // Last activity comes from the tail window, not the head.
-    assert_eq!(
-        summary.updated_at.as_deref(),
-        Some("2026-01-01T00:00:03.000Z")
-    );
-    // Head pass reads the user line plus the first huge line (it crosses the head budget);
-    // the tail pass reads the two trailing lines. The second huge line sits outside both
-    // windows and is not counted: 4 messages, usage from m_huge1 + m_tail only.
-    assert_eq!(summary.message_count, 4);
-    assert_eq!(summary.usage.input_tokens, 8);
-    assert_eq!(summary.usage.output_tokens, 10);
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
+    // Head pass reads the user line and stops before reading the 10 MiB line (which exceeds
+    // the 4 MiB head budget); the tail pass reads the two trailing lines. Both huge lines sit
+    // outside the strict head/tail budgets and are not counted: 3 messages, usage from m_tail
+    // only.
+    assert_eq!(summary.message_count, 3);
+    assert_eq!(summary.usage.input_tokens, 7);
+    assert_eq!(summary.usage.output_tokens, 9);
+}
+
+/// Valid UTF-8 lines that do not deserialize as Pi `SummaryRecord` still spend the head window
+/// budget after earlier valid lines have consumed part of it. This catches an unlimited head
+/// budget; the remaining-budget arithmetic itself is covered by the unit test
+/// `pi::tests::scan_window_charges_already_scanned_bytes_against_the_budget`.
+#[test]
+fn pi_non_summary_lines_spend_remaining_head_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let id = "01a2270e-d805-77e5-9ab7-daa76c9cab99";
+    let mut body = String::new();
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": id,
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+    });
+    body.push_str(&header.to_string());
+    body.push('\n');
+    // Consume ~2 MiB of the 4 MiB head budget with a valid assistant line.
+    let valid_assistant = serde_json::json!({
+        "type": "message", "id": "a_head", "parentId": null,
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "a".repeat(2 * 1024 * 1024)}]}
+    });
+    body.push_str(&valid_assistant.to_string());
+    body.push('\n');
+    // Follow with ~3 MiB of valid-UTF-8 non-SummaryRecord lines (JSON arrays, not objects).
+    // 3 MiB alone would fit in 4 MiB, but 2 MiB + 3 MiB = 5 MiB exceeds the 4 MiB head window.
+    let non_record_line = format!("[{}]\n", "1,".repeat(500));
+    let mut non_record_bytes = 0usize;
+    while non_record_bytes < 3 * 1024 * 1024 {
+        body.push_str(&non_record_line);
+        non_record_bytes += non_record_line.len();
+    }
+    let user_line_at = body.len();
+    let hidden_user = serde_json::json!({
+        "type": "message", "id": "u_mid", "parentId": "a_head",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "must not be reached"}]}
+    });
+    body.push_str(&hidden_user.to_string());
+    body.push('\n');
+    // Push the hidden user line outside the 4 MiB tail window as well.
+    let tail_pad = serde_json::json!({
+        "type": "message", "id": "a_pad", "parentId": "u_mid",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    body.push_str(&tail_pad.to_string());
+    body.push('\n');
+    let tail_end = serde_json::json!({
+        "type": "message", "id": "a_end", "parentId": "a_pad",
+        "timestamp": "2026-01-01T00:00:04Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "done"}]}
+    });
+    body.push_str(&tail_end.to_string());
+    body.push('\n');
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    assert!(user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    assert!(body.len() - user_line_at > MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl")),
+        body,
+    )
+    .unwrap();
+
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "C:\\repo");
+    assert_eq!(summary.first_prompt, None);
 }
 
 /// An oversized Pi session file is summarized from head/tail windows with lower-bound stats.
@@ -498,12 +590,137 @@ fn oversized_pi_list_stats_use_head_and_tail_windows() {
     let summary = &read.sessions[0];
     assert!(summary.stats_truncated);
     assert_eq!(summary.cwd, "C:\\repo");
-    assert_eq!(
-        summary.updated_at.as_deref(),
-        Some("2026-01-01T00:00:03.000Z")
-    );
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
     // Branch leaves seen across the windows are a lower bound, never reported as exact.
-    assert!(summary.branch_count >= 1);
+    assert_eq!(summary.branch_count, 1);
+}
+
+/// A windowed Pi session with a single linear chain spanning head -> unread middle -> tail must
+/// report `branch_count == 1` (`<= actual_branch_count`), never counting head-window boundary
+/// nodes whose children sit in the unread middle as extra leaves.
+#[test]
+fn pi_windowed_branch_count_is_a_true_lower_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let linear_id = "01a2270e-d805-77e5-9ab7-daa76c9cab11";
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": linear_id,
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+    });
+    // Head entries: `u_head -> a_head` fit inside the 4 MiB head window; `a_head`'s child sits
+    // inside the unread middle so head scanning cannot see it.
+    let u_head = serde_json::json!({
+        "type": "message", "id": "u_head", "parentId": null,
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "linear start"}]}
+    });
+    let a_head = serde_json::json!({
+        "type": "message", "id": "a_head", "parentId": "u_head",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "head reply"}]}
+    });
+    let mid_1 = serde_json::json!({
+        "type": "message", "id": "mid_1", "parentId": "a_head",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "m".repeat(5 * 1024 * 1024)}]}
+    });
+    let mid_2 = serde_json::json!({
+        "type": "message", "id": "mid_2", "parentId": "mid_1",
+        "timestamp": "2026-01-01T00:00:04Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "n".repeat(5 * 1024 * 1024)}]}
+    });
+    let u_tail = serde_json::json!({
+        "type": "message", "id": "u_tail", "parentId": "mid_2",
+        "timestamp": "2026-01-01T00:00:05Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "linear end"}]}
+    });
+    let a_tail = serde_json::json!({
+        "type": "message", "id": "a_tail", "parentId": "u_tail",
+        "timestamp": "2026-01-01T00:00:06Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "tail reply"}]}
+    });
+    let mut body = String::new();
+    for line in [header, u_head, a_head, mid_1, mid_2, u_tail, a_tail] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{linear_id}.jsonl")),
+        body,
+    )
+    .unwrap();
+
+    // Second oversized file with two real leaves in the tail window: lower bound == 2.
+    let branched_id = "01a2270e-d805-77e5-9ab7-daa76c9cab22";
+    let mut branched = String::new();
+    for line in [
+        serde_json::json!({
+            "type": "session", "version": 3, "id": branched_id,
+            "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+        }),
+        serde_json::json!({
+            "type": "message", "id": "root", "parentId": null,
+            "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "q"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "pad", "parentId": "root",
+            "timestamp": "2026-01-01T00:00:02Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "x".repeat(9 * 1024 * 1024)}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "fork_base", "parentId": "pad",
+            "timestamp": "2026-01-01T00:00:03Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "fork"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "leaf_a", "parentId": "fork_base",
+            "timestamp": "2026-01-01T00:00:04Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "branch a"}]}
+        }),
+        serde_json::json!({
+            "type": "message", "id": "leaf_b", "parentId": "fork_base",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "branch b"}]}
+        }),
+    ] {
+        branched.push_str(&line.to_string());
+        branched.push('\n');
+    }
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{branched_id}.jsonl")),
+        branched,
+    )
+    .unwrap();
+
+    let store = NativeStore::Pi {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    let linear = read
+        .sessions
+        .iter()
+        .find(|s| s.native_session_id == linear_id)
+        .expect("linear session");
+    assert!(linear.stats_truncated);
+    assert_eq!(linear.branch_count, 1);
+
+    let two_branch = read
+        .sessions
+        .iter()
+        .find(|s| s.native_session_id == branched_id)
+        .expect("branched session");
+    assert!(two_branch.stats_truncated);
+    assert_eq!(two_branch.branch_count, 2);
 }
 
 /// The total scan budget keeps the newest-mtime files and flags the dropped remainder.
@@ -541,4 +758,198 @@ fn total_scan_budget_keeps_newest_files_and_flags_truncation() {
             .unwrap();
     assert!(!full.truncated);
     assert_eq!(full.sessions.len(), 3);
+}
+
+/// Pi's single-harness total scan budget keeps the newest-mtime files and flags truncation when
+/// older files exceed the budget (root ADR D6).
+#[test]
+fn pi_total_scan_budget_keeps_newest_files_and_flags_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let mut sizes = Vec::new();
+    for index in 0..3 {
+        let id = format!("pi-b{index}");
+        let path = project.join(format!("2026-01-01T00-00-0{index}Z_{id}.jsonl"));
+        let header = serde_json::json!({
+            "type": "session", "version": 3, "id": id,
+            "timestamp": format!("2026-01-01T00:00:0{index}Z"), "cwd": "C:\\repo"
+        });
+        let msg = serde_json::json!({
+            "type": "message", "id": format!("u{index}"), "parentId": null,
+            "timestamp": format!("2026-01-01T00:00:1{index}Z"),
+            "message": {"role": "user", "content": [{"type": "text", "text": "q"}]}
+        });
+        fs::write(&path, format!("{header}\n{msg}\n")).unwrap();
+        let modified =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60 * (3 - index as u64));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        sizes.push(fs::metadata(&path).unwrap().len());
+    }
+    let budget = sizes[2] + sizes[1];
+    let read = ora_session_store::pi_list_sessions_with_budget(root.path(), budget).unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 2);
+    assert!(read.sessions.iter().all(|s| s.native_session_id != "pi-b0"));
+
+    let full =
+        ora_session_store::pi_list_sessions_with_budget(root.path(), sizes.iter().sum::<u64>())
+            .unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.sessions.len(), 3);
+}
+
+/// Every JSONL file in a Claude transcript carries its own 64 MiB cap: an oversized subagent file
+/// loses only its own older entries, and neither the main file nor a newer subagent is dropped
+/// (root ADR D6).
+#[test]
+fn oversized_subagent_file_reads_its_own_tail_window_without_dropping_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    let subagents = project.join("subcap").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let main_line = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "delegate"}
+    });
+    fs::write(project.join("subcap.jsonl"), format!("{main_line}\n")).unwrap();
+
+    // The oldest subagent is oversized: only its own older entries are unavailable.
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_huge", "model": "m",
+            "content": [{"type": "text", "text": "x".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}]}
+    });
+    let tail = [serde_json::json!({
+        "type": "assistant", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "recent subagent answer"}]}
+    })];
+    write_oversized_jsonl(&subagents.join("agent-a1.jsonl"), huge, &tail);
+
+    // A newer, small subagent must not be dropped because of its sibling's size.
+    let newest = serde_json::json!({
+        "type": "assistant", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"id": "m_new", "model": "m", "content": [{"type": "text", "text": "newest subagent answer"}]}
+    });
+    fs::write(subagents.join("agent-a2.jsonl"), format!("{newest}\n")).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript("subcap", 0, 50).unwrap();
+    assert!(read.transcript.truncated);
+    assert_eq!(
+        read.transcript
+            .entries
+            .iter()
+            .map(|entry| entry.subagent_of.as_deref())
+            .collect::<Vec<_>>(),
+        vec![None, Some("agent-a1"), Some("agent-a2")]
+    );
+}
+
+/// A windowed Claude session whose head window cannot reach any record stays listed: `cwd` falls
+/// back to the tail window and the row is flagged `stats_truncated` instead of silently
+/// disappearing (root ADR D6: truncation is an explicit state, never a silent drop).
+#[test]
+fn windowed_session_falls_back_to_tail_window_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    // The first record alone exceeds the 4 MiB head window, so the head pass reads nothing.
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}
+    });
+    // Padding pushes the trailing records into the tail window only.
+    let padding = serde_json::json!({
+        "type": "assistant", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_pad", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    let tail_user = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "user", "content": "tail question"}
+    });
+    let tail_assistant = serde_json::json!({
+        "type": "assistant", "sessionId": "headless",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+    });
+    let mut body = String::new();
+    for line in [huge, padding, tail_user, tail_assistant] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("headless.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "headless");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "/tmp/proj");
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
+    // Identity columns that only the head window can supply stay unknown rather than guessed.
+    assert_eq!(summary.first_prompt, None);
+}
+
+/// Even when no scanned record carries a `cwd`, a windowed session stays listed under its
+/// file-name id with `stats_truncated`, because D6 forbids dropping a truncated session.
+#[test]
+fn windowed_session_without_any_cwd_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "nocwd",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"id": "m_huge", "model": "m",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}]}
+    });
+    let padding = serde_json::json!({
+        "type": "assistant", "sessionId": "nocwd",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_pad", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    let tail = serde_json::json!({
+        "type": "assistant", "sessionId": "nocwd",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+    });
+    let mut body = String::new();
+    for line in [huge, padding, tail] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("nocwd.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "nocwd");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "");
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:02Z"));
 }
