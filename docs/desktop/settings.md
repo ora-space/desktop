@@ -104,12 +104,17 @@ whether it is visible. A window covered by another application counts as not in 
 | In the foreground | Something else | An in-app notice with **View** |
 | In the foreground | That session, or that workflow run | None |
 
+On Windows, clicking a system notification while it is still on screen brings Ora to the
+foreground and opens the session, or the workflow run with that node on its stage. A newer
+notification for the same session or node replaces the older one on screen. A notification clicked
+from the notification centre after it was put away may not reach Ora; switch back to Ora and use
+the notice in the app. On Linux a system notification never opens its target.
+
 When Ora comes back to the foreground, each kept notice appears in the app unless you are already
-looking at its session or run. Ora keeps at most 20 such notices: a newer one for the same session
-or node replaces the older one, and the oldest is dropped beyond 20. A system notification does not
-open the session or node yet; use the notice in the app. If **View** cannot open the target (it was
-deleted, it could not be read, or the workflow editor could not save its draft), the notice appears
-again.
+looking at its session or run, or its notification was just clicked. Ora keeps at most 20 such
+notices: a newer one for the same session or node replaces the older one, and the oldest is dropped
+beyond 20. If a click or **View** cannot open the target (it was deleted, it could not be read, or
+the workflow editor could not save its draft), the notice appears again.
 
 The notification names the project for a chat, and the run and the node for a workflow. It never
 includes the session title, the reply, tool input or error messages, because system notifications

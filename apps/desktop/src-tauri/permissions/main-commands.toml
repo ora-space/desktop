@@ -160,6 +160,7 @@ commands.allow = [
     "set_runtime_log_level",
     "set_session_config",
     "set_worktree_root",
+    "show_desktop_toast",
     "stage_workspace_changes",
     "start_cloud_login",
     "start_session",

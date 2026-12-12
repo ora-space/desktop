@@ -35,6 +35,7 @@ import {
 import "../../i18n/i18n-instance";
 import { createStubPlatform } from "../../test/stub-platform";
 import { useLocationActionsStore } from "../../state/stores/location-actions-store";
+import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { WorkflowRunWorkspace } from "./workflow-run-workspace";
 
@@ -263,6 +264,67 @@ describe("WorkflowRunWorkspace", () => {
     await waitFor(() => expect(analyzedGraphs).toContain(graph));
     expect(state.workflows[0].published[0].graph).toBe(graph);
     expect(state.workflows[0].draft.graph).toBe(graph);
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens the node a reminder asked for on the stage, once", async () => {
+    const graph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "Start here", description: "" },
+        },
+        {
+          id: "review",
+          type: "workflow",
+          position: { x: 200, y: 0 },
+          data: {
+            kind: "agent",
+            title: "Code review",
+            description: "",
+            agentConfig: {
+              schemaVersion: 3,
+              prompt: "Review prompt",
+              skills: [],
+              mcps: {},
+            },
+          },
+        },
+      ],
+      edges: [{ id: "edge", source: "start", target: "review" }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graph);
+    // A finished run primes the overview; the request must still open the stage.
+    state.workflowRuns[0].status = "succeeded";
+    const client = createTestClient(createFixtureHandlers(state));
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    useRunNodeFocusStore.getState().requestFocus("run-1", "review");
+
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Code review" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(useRunNodeFocusStore.getState().request).toBeNull(),
+    );
     view.unmount();
     runtime.dispose();
   });

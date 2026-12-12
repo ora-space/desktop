@@ -12,6 +12,7 @@ import {
   type TestHandlers,
 } from "../../test/contracts-transport";
 import { createTestQueryClient } from "../../test/hook-harness";
+import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
@@ -176,6 +177,7 @@ describe("attention reminders", () => {
       workflowEditorOpen: false,
     });
     useWorkspaceSelectionStore.getState().clearSelection();
+    useRunNodeFocusStore.setState({ request: null });
   });
 
   afterEach(async () => {
@@ -330,6 +332,7 @@ describe("attention reminders", () => {
       afterChat,
       openedNode,
       useWorkspaceSelectionStore.getState().selection,
+      useRunNodeFocusStore.getState().request,
     ]).toEqual([
       true,
       {
@@ -350,6 +353,7 @@ describe("attention reminders", () => {
         workflowRunId: "run-1",
         draftId: null,
       },
+      { runId: "run-1", nodeId: "review" },
     ]);
   });
 
@@ -381,6 +385,7 @@ describe("attention reminders", () => {
       await goneChat.open(),
       await goneNode.open(),
       useWorkspaceSelectionStore.getState().selection.workflowRunId,
-    ]).toEqual([false, null, false, false, false, null]);
+      useRunNodeFocusStore.getState().request,
+    ]).toEqual([false, null, false, false, false, null, null]);
   });
 });

@@ -157,6 +157,7 @@ desktop_command_registry! {
     commands::settings::set_runtime_log_level,
     commands::session::set_session_config,
     commands::workspace::set_worktree_root,
+    desktop_toast::show_desktop_toast,
     commands::workspace::stage_workspace_changes,
     commands::cloud_connection::start_cloud_login,
     commands::session::start_session,

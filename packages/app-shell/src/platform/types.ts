@@ -301,6 +301,38 @@ export interface DesktopNotificationsCapability {
   show(options: DesktopNotificationOptions): Promise<boolean>;
 }
 
+/** A system notification the host can bring back to the app when it is clicked. */
+export interface NavigableNotification {
+  /** The fact's key, echoed back on click. */
+  key: string;
+  /** The target's identity; a newer notification for the same target replaces the older one. */
+  target: string;
+  group: "chat" | "workflow";
+  title: string;
+  body: string;
+}
+
+/** A click on a navigable notification, delivered before the host focuses the window. */
+export interface NotificationActivation {
+  key: string;
+  target: string;
+}
+
+/**
+ * System notifications whose clicks reach the app (desktop notification ADR D5).
+ *
+ * Windows delivers a click only while the toast is on screen and holds a callback; a click from
+ * the notification centre may not reach the app at all, so callers keep their own way back.
+ */
+export interface NavigableNotificationsCapability {
+  /** Shows one notification; resolves to `false` when the host could not show it. */
+  show(notification: NavigableNotification): Promise<boolean>;
+  /** Calls `listener` for each delivered click; returns the unsubscribe function. */
+  onActivated(
+    listener: (activation: NotificationActivation) => void,
+  ): () => void;
+}
+
 /**
  * Reports whether the host's main window is the foreground window.
  *
@@ -342,6 +374,7 @@ export interface PlatformAdapter {
   readonly diagnosticLogs?: DiagnosticLogsCapability;
   readonly scheduledArtifacts?: ScheduledArtifactsCapability;
   readonly desktopNotifications?: DesktopNotificationsCapability;
+  readonly navigableNotifications?: NavigableNotificationsCapability;
   readonly windowFocus?: WindowFocusCapability;
   selectPath(options: SelectPathOptions): Promise<string | null>;
   /** Opens the native save dialog and returns the chosen path, or null when dismissed. */

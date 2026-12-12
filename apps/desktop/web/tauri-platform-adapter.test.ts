@@ -73,8 +73,55 @@ describe("TauriPlatformAdapter", () => {
     vi.unstubAllGlobals();
   });
 
-  it("offers no window focus without the Tauri bridge", () => {
-    expect(createTauriPlatformAdapter().windowFocus).toBeUndefined();
+  it("offers no window focus or navigable notifications without the Tauri bridge", () => {
+    const adapter = createTauriPlatformAdapter();
+    expect([adapter.windowFocus, adapter.navigableNotifications]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("shows a navigable notification through the host and forwards its clicks until unsubscribed", async () => {
+    const stop = vi.fn();
+    invokeMock.mockResolvedValueOnce({ shown: true });
+    listenMock.mockResolvedValue(stop);
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const { navigableNotifications } = createTauriPlatformAdapter();
+    const notification = {
+      key: "node:n1:turn3",
+      target: "node:run-1:review",
+      group: "workflow" as const,
+      title: "Nightly release",
+      body: "Node is waiting for you",
+    };
+    const listener = vi.fn();
+
+    const shown = await navigableNotifications?.show(notification);
+    const unsubscribe = navigableNotifications?.onActivated(listener);
+    const handler = listenMock.mock.calls[0]?.[1] as (event: {
+      payload: { key: string; target: string };
+    }) => void;
+    handler({
+      payload: { key: notification.key, target: notification.target },
+    });
+    unsubscribe?.();
+    handler({ payload: { key: "later", target: "node:run-1:other" } });
+    await Promise.resolve();
+
+    expect([
+      shown,
+      invokeMock.mock.calls,
+      listenMock.mock.calls[0]?.[0],
+      listener.mock.calls,
+      stop.mock.calls.length,
+    ]).toEqual([
+      true,
+      [["show_desktop_toast", { request: notification }]],
+      "ora-desktop-toast-activated",
+      [[{ key: notification.key, target: notification.target }]],
+      1,
+    ]);
+    vi.unstubAllGlobals();
   });
 
   it("asks the host whether this installation is new", async () => {

@@ -30,8 +30,19 @@ function documentFocus(): FocusSource {
 /** Shows reminders as host notifications and Sonner toasts, the shell's in-app surface. */
 function appChannels(platform: PlatformAdapter | null): ReminderChannels {
   return {
-    system: async (notification) =>
-      platform?.desktopNotifications?.show(notification),
+    system: async (notification) => {
+      const navigable = platform?.navigableNotifications;
+      if (navigable !== undefined) return navigable.show(notification);
+      // Hosts without the navigable path still notify; the pending entry is the way back.
+      return platform?.desktopNotifications?.show({
+        title: notification.title,
+        body: notification.body,
+      });
+    },
+    onSystemActivated: (listener) =>
+      platform?.navigableNotifications?.onActivated((activation) =>
+        listener(activation.target),
+      ) ?? (() => undefined),
     inApp: (reminder) => {
       const options = {
         id: reminder.id,

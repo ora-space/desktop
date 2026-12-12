@@ -18,6 +18,7 @@ import {
   workflowRunKeys,
   type RealWorkflowRunDetail,
 } from "../data/workflow-runs";
+import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
 import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
@@ -204,6 +205,7 @@ async function sessionReminder(
     target: `session:${sessionId}`,
     title: projectName ?? t("notification.chatFallbackTitle"),
     body: t(TURN_BODY[kind]),
+    group: "chat",
     tone: kind === "turn_failed" ? "error" : "success",
     viewing: "silence_while_viewing",
     isViewing: () =>
@@ -255,6 +257,7 @@ async function nodeReminder(
   return {
     key: fact.key,
     target: `node:${runId}:${nodeId}`,
+    group: "workflow",
     title: detail?.run.name || t("notification.workflowFallbackTitle"),
     body,
     tone: awaiting ? "success" : "error",
@@ -279,6 +282,8 @@ async function nodeReminder(
       )?.id;
       if (!(await leaveWorkflowEditor())) return false;
       revealWorkspace(current.projectId, taskId ?? null);
+      // Requested before the run is selected so the run view finds it on its first render.
+      useRunNodeFocusStore.getState().requestFocus(runId, nodeId);
       useWorkspaceSelectionStore
         .getState()
         .selectWorkflowRun(runId, current.projectId, taskId);

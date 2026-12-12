@@ -2,6 +2,10 @@ import { RemoteContractError } from "@ora/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { RunSessionIndex } from "./run-session-index";
 import {
+  useRunNodeFocusStore,
+  type RunNodeFocusRequest,
+} from "../../state/stores/run-node-focus-store";
+import {
   excludedWorkflowNodeIds,
   unrecognizedWorkflowKinds,
   useWorkflowAnalysis,
@@ -444,6 +448,29 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       setViewMode("overview");
     }
   }
+
+  // A reminder opened one node of this run. Applied after priming so the primed mode cannot
+  // override it, and consumed so a later visit to the run starts fresh.
+  const nodeFocusRequest = useRunNodeFocusStore((state) => state.request);
+  const [appliedNodeFocus, setAppliedNodeFocus] =
+    useState<RunNodeFocusRequest | null>(null);
+  if (
+    nodeFocusRequest !== null &&
+    nodeFocusRequest !== appliedNodeFocus &&
+    nodeFocusRequest.runId === runId &&
+    primedRunId === runId
+  ) {
+    setAppliedNodeFocus(nodeFocusRequest);
+    setConversationNodeId(null);
+    setFocusNodeId(nodeFocusRequest.nodeId);
+    setOpenInspectorOnTheaterEnter(false);
+    setViewMode("theater");
+  }
+  useEffect(() => {
+    if (appliedNodeFocus !== null) {
+      useRunNodeFocusStore.getState().consume(appliedNodeFocus);
+    }
+  }, [appliedNodeFocus]);
 
   // Esc from Theater returns to Overview.
   useEffect(() => {
