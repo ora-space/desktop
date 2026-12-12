@@ -2,7 +2,7 @@
 //!
 //! Asserts that listing, single-session lookup, and transcript reads leave the original store
 //! directory's file set and every file's byte-for-byte contents completely unchanged, including
-//! sibling credential sentinel files, across both OpenCode's WAL snapshot path and its
+//! sibling credential sentinel files, across OpenCode's private WAL snapshot path and its
 //! `immutable=1` (no-WAL) path as well as Claude Code and Pi Agent JSONL stores.
 
 use std::collections::BTreeMap;

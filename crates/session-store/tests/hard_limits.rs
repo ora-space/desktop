@@ -803,64 +803,55 @@ fn pi_total_scan_budget_keeps_newest_files_and_flags_truncation() {
     assert_eq!(full.sessions.len(), 3);
 }
 
-/// Combined main + subagent bytes in a Claude transcript are capped within the transcript budget:
-/// once remaining bytes cannot fit the next subagent file, reading stops and `truncated` is set.
+/// Every JSONL file in a Claude transcript carries its own 64 MiB cap: an oversized subagent file
+/// loses only its own older entries, and neither the main file nor a newer subagent is dropped
+/// (root ADR D6).
 #[test]
-fn claude_subagents_exceeding_transcript_budget_stop_and_flag_truncation() {
+fn oversized_subagent_file_reads_its_own_tail_window_without_dropping_siblings() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("-tmp-proj");
     let subagents = project.join("subcap").join("subagents");
     fs::create_dir_all(&subagents).unwrap();
-    let main_path = project.join("subcap.jsonl");
     let main_line = serde_json::json!({
         "type": "user", "cwd": "/tmp/proj", "sessionId": "subcap",
         "timestamp": "2026-01-01T00:00:00Z",
         "message": {"role": "user", "content": "delegate"}
     });
-    fs::write(&main_path, format!("{main_line}\n")).unwrap();
-    let main_len = fs::metadata(&main_path).unwrap().len();
+    fs::write(project.join("subcap.jsonl"), format!("{main_line}\n")).unwrap();
 
-    let mut sub_lens = Vec::new();
-    for index in 1..=3 {
-        let sub_path = subagents.join(format!("agent-a{index}.jsonl"));
-        let line = serde_json::json!({
-            "type": "assistant", "sessionId": "subcap",
-            "timestamp": format!("2026-01-01T00:00:0{index}Z"),
-            "message": {"id": format!("m{index}"), "model": "m",
-                "content": [{"type": "text", "text": format!("sub-{index}-{}", "x".repeat(512))}]}
-        });
-        fs::write(&sub_path, format!("{line}\n")).unwrap();
-        sub_lens.push(fs::metadata(&sub_path).unwrap().len());
-    }
+    // The oldest subagent is oversized: only its own older entries are unavailable.
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_huge", "model": "m",
+            "content": [{"type": "text", "text": "x".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}]}
+    });
+    let tail = [serde_json::json!({
+        "type": "assistant", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "recent subagent answer"}]}
+    })];
+    write_oversized_jsonl(&subagents.join("agent-a1.jsonl"), huge, &tail);
 
-    // Budget fits main + agent-a1, leaving too little room for agent-a2 and agent-a3.
-    let partial_budget = main_len + sub_lens[0] + 10;
-    let partial = ora_session_store::claude_read_transcript_with_budget(
-        root.path(),
-        "subcap",
-        0,
-        50,
-        partial_budget,
-    )
-    .unwrap();
-    assert!(partial.transcript.truncated);
-    assert_eq!(partial.transcript.entries.len(), 2);
-    assert_eq!(partial.transcript.entries[0].subagent_of, None);
+    // A newer, small subagent must not be dropped because of its sibling's size.
+    let newest = serde_json::json!({
+        "type": "assistant", "sessionId": "subcap",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"id": "m_new", "model": "m", "content": [{"type": "text", "text": "newest subagent answer"}]}
+    });
+    fs::write(subagents.join("agent-a2.jsonl"), format!("{newest}\n")).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript("subcap", 0, 50).unwrap();
+    assert!(read.transcript.truncated);
     assert_eq!(
-        partial.transcript.entries[1].subagent_of.as_deref(),
-        Some("agent-a1")
+        read.transcript
+            .entries
+            .iter()
+            .map(|entry| entry.subagent_of.as_deref())
+            .collect::<Vec<_>>(),
+        vec![None, Some("agent-a1"), Some("agent-a2")]
     );
-
-    // Budget covering main + all three subagents reads everything without truncation.
-    let total_budget = main_len + sub_lens.iter().sum::<u64>();
-    let full = ora_session_store::claude_read_transcript_with_budget(
-        root.path(),
-        "subcap",
-        0,
-        50,
-        total_budget,
-    )
-    .unwrap();
-    assert!(!full.transcript.truncated);
-    assert_eq!(full.transcript.entries.len(), 4);
 }

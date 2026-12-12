@@ -13,13 +13,10 @@ use serde_json::Value;
 use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
-use crate::transcript_cache::{
-    CachedTranscript, TranscriptCacheKey, collect_file_stamps, get_or_parse,
-};
 use crate::{
     HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
-    MAX_LIST_SCAN_WINDOW_BYTES, MAX_TRANSCRIPT_FILE_BYTES, NativePart, NativeSessionSummary,
-    NativeTranscript, NativeTranscriptEntry, NativeUsage, SessionListRead, SessionStoreError,
+    MAX_LIST_SCAN_WINDOW_BYTES, NativePart, NativeSessionSummary, NativeTranscript,
+    NativeTranscriptEntry, NativeUsage, ParsedTranscript, SessionListRead, SessionStoreError,
     TranscriptRead, user_prompt_line,
 };
 
@@ -321,124 +318,48 @@ pub fn list_sessions_with_budget(
     })
 }
 
-/// Reads one page of a session's transcript, merging subagent transcripts alongside the parent
-/// within [`MAX_TRANSCRIPT_FILE_BYTES`] and reusing a short-lived in-memory parsed cache across
-/// consecutive page requests.
+/// Reads one page of a session's transcript, merging subagent transcripts alongside the parent.
+///
+/// Every file carries its own [`crate::MAX_TRANSCRIPT_FILE_BYTES`] tail window (root ADR D6), so
+/// an oversized subagent file loses only its own older entries and no sibling file is dropped.
 pub(super) fn read_transcript(
     root: &Path,
     native_session_id: &str,
     offset_entries: usize,
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
-    read_transcript_with_budget(
-        root,
-        native_session_id,
-        offset_entries,
-        max_entries,
-        MAX_TRANSCRIPT_FILE_BYTES,
-    )
-}
-
-/// Reads one page of a Claude session transcript under an explicit combined byte budget across
-/// the main file and its subagent files (root ADR D6). Public for boundary tests; production
-/// callers use [`read_transcript`] with [`MAX_TRANSCRIPT_FILE_BYTES`].
-pub fn read_transcript_with_budget(
-    root: &Path,
-    native_session_id: &str,
-    offset_entries: usize,
-    max_entries: usize,
-    total_budget: u64,
-) -> Result<TranscriptRead, SessionStoreError> {
-    read_transcript_cached(
-        root,
-        native_session_id,
-        offset_entries,
-        max_entries,
-        total_budget,
-    )
-    .map(|(read, _)| read)
-}
-
-/// Core cached transcript reader returning `(page, cache_hit)` so tests can verify cache hits
-/// and immediate invalidation on file modification.
-fn read_transcript_cached(
-    root: &Path,
-    native_session_id: &str,
-    offset_entries: usize,
-    max_entries: usize,
-    total_budget: u64,
-) -> Result<(TranscriptRead, bool), SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
-    let subagents = subagent_files(&path)?;
-    let stamps = collect_file_stamps(
-        std::iter::once(path.as_path()).chain(subagents.iter().map(PathBuf::as_path)),
-    )?;
-    let key = TranscriptCacheKey {
-        harness: HARNESS_CLAUDE_CODE,
-        root: root.to_path_buf(),
-        native_session_id: native_session_id.to_owned(),
-        byte_budget: total_budget,
-    };
-    let (cached, cache_hit) = get_or_parse(key, stamps, || {
-        parse_transcript(&path, &subagents, total_budget)
-    })?;
-    let total = cached.entries.len();
+    let parsed = parse_transcript(&path, &subagent_files(&path)?)?;
+    let total = parsed.entries.len();
     let start = offset_entries.min(total);
     let end = start.saturating_add(max_entries).min(total);
     let has_more = end < total;
-    Ok((
-        TranscriptRead {
-            transcript: NativeTranscript {
-                harness: HARNESS_CLAUDE_CODE.to_owned(),
-                native_session_id: native_session_id.to_owned(),
-                entries: cached.entries[start..end].to_vec(),
-                usage: cached.usage.clone(),
-                skipped_entries: cached.skipped_entries,
-                truncated: cached.truncated,
-            },
-            has_more,
-            next_offset: has_more.then_some(end),
+    Ok(TranscriptRead {
+        transcript: NativeTranscript {
+            harness: HARNESS_CLAUDE_CODE.to_owned(),
+            native_session_id: native_session_id.to_owned(),
+            entries: parsed.entries[start..end].to_vec(),
+            usage: parsed.usage,
+            skipped_entries: parsed.skipped_entries,
+            truncated: parsed.truncated,
         },
-        cache_hit,
-    ))
+        has_more,
+        next_offset: has_more.then_some(end),
+    })
 }
 
-/// Parses the main session file and as many subagent files as fit within `total_budget`.
-///
-/// If a subagent file would exceed the remaining byte budget, further subagent files are skipped
-/// and `truncated` is set to `true` so total bytes read stay strictly bounded (root ADR D6).
+/// Parses the main session file and every subagent file, each under its own transcript byte cap.
 fn parse_transcript(
     path: &Path,
     subagents: &[PathBuf],
-    total_budget: u64,
-) -> Result<CachedTranscript, SessionStoreError> {
-    let main_len = fs::symlink_metadata(path)
-        .map_err(|source| SessionStoreError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .len();
+) -> Result<ParsedTranscript, SessionStoreError> {
     let mut usage = NativeUsage::default();
     let mut skipped = 0usize;
     let mut entries = Vec::new();
-    let mut truncated =
-        read_file_with_budget(path, total_budget, &mut entries, &mut usage, &mut skipped)?;
-    let mut remaining = total_budget.saturating_sub(main_len.min(total_budget));
+    let mut truncated = read_file(path, &mut entries, &mut usage, &mut skipped)?;
     for subagent in subagents {
-        let sub_len = fs::symlink_metadata(subagent)
-            .map_err(|source| SessionStoreError::Io {
-                path: subagent.clone(),
-                source,
-            })?
-            .len();
-        if remaining == 0 || sub_len > remaining {
-            truncated = true;
-            break;
-        }
         let before = entries.len();
-        truncated |=
-            read_file_with_budget(subagent, remaining, &mut entries, &mut usage, &mut skipped)?;
-        remaining = remaining.saturating_sub(sub_len.min(remaining));
+        truncated |= read_file(subagent, &mut entries, &mut usage, &mut skipped)?;
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -452,7 +373,7 @@ fn parse_transcript(
     entries.sort_by(|left, right| {
         cmp_optional_timestamp(left.timestamp.as_deref(), right.timestamp.as_deref())
     });
-    Ok(CachedTranscript {
+    Ok(ParsedTranscript {
         entries,
         usage,
         skipped_entries: skipped,
@@ -514,17 +435,15 @@ fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SessionStoreError
     Ok(files)
 }
 
-/// Reads one JSONL file into ordered transcript entries within `byte_budget`, pairing tool
-/// uses with their results. Returns whether the file exceeded `byte_budget` and only its tail
-/// was read.
-fn read_file_with_budget(
+/// Reads one JSONL file into ordered transcript entries, pairing tool uses with their results.
+/// Returns whether the file exceeded its own transcript byte cap and only its tail was read.
+fn read_file(
     path: &Path,
-    byte_budget: u64,
     entries: &mut Vec<NativeTranscriptEntry>,
     usage: &mut NativeUsage,
     skipped: &mut usize,
 ) -> Result<bool, SessionStoreError> {
-    let (mut file, truncated) = JsonlFile::open_tail(path, byte_budget)?;
+    let (mut file, truncated) = JsonlFile::open_capped(path)?;
     let mut buffer = Vec::new();
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.
@@ -1057,89 +976,5 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
 
         assert_eq!(list_sessions(root.path()).unwrap().sessions, Vec::new());
-    }
-
-    /// Consecutive pagination calls reuse the in-memory transcript cache without re-parsing,
-    /// and modifying either the main file or a subagent file invalidates the cache immediately.
-    #[test]
-    fn caches_parsed_transcript_across_pages_and_invalidates_on_modification() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("-tmp-proj");
-        let main = project.join("cached.jsonl");
-        write(
-            &main,
-            &[
-                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}"#,
-                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"two"}}"#,
-                r#"{"type":"user","timestamp":"2026-01-01T00:00:02Z","message":{"content":"three"}}"#,
-            ],
-        );
-
-        let (page1, hit1) = super::read_transcript_cached(
-            root.path(),
-            "cached",
-            0,
-            2,
-            crate::MAX_TRANSCRIPT_FILE_BYTES,
-        )
-        .unwrap();
-        assert!(!hit1, "first read must parse and populate the cache");
-        assert_eq!(page1.transcript.entries.len(), 2);
-        assert!(page1.has_more);
-
-        // Second page hits the cache directly.
-        let (page2, hit2) = super::read_transcript_cached(
-            root.path(),
-            "cached",
-            2,
-            2,
-            crate::MAX_TRANSCRIPT_FILE_BYTES,
-        )
-        .unwrap();
-        assert!(hit2, "second page must reuse cached transcript");
-        assert_eq!(page2.transcript.entries.len(), 1);
-        assert!(!page2.has_more);
-
-        // Appending a new turn to the main file invalidates the cache immediately.
-        write(
-            &main,
-            &[
-                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}"#,
-                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"two"}}"#,
-                r#"{"type":"user","timestamp":"2026-01-01T00:00:02Z","message":{"content":"three"}}"#,
-                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:03Z","message":{"content":"four"}}"#,
-            ],
-        );
-        let (page3, hit3) = super::read_transcript_cached(
-            root.path(),
-            "cached",
-            0,
-            10,
-            crate::MAX_TRANSCRIPT_FILE_BYTES,
-        )
-        .unwrap();
-        assert!(!hit3, "modified main file must invalidate cache");
-        assert_eq!(page3.transcript.entries.len(), 4);
-
-        // Adding a subagent file also changes the stamp set and invalidates the cache.
-        write(
-            &project
-                .join("cached")
-                .join("subagents")
-                .join("agent-new.jsonl"),
-            &[
-                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:04Z","message":{"content":"sub"}}"#,
-            ],
-        );
-        let (page4, hit4) = super::read_transcript_cached(
-            root.path(),
-            "cached",
-            0,
-            10,
-            crate::MAX_TRANSCRIPT_FILE_BYTES,
-        )
-        .unwrap();
-        assert!(!hit4, "new subagent file must invalidate cache");
-        assert_eq!(page4.transcript.entries.len(), 5);
     }
 }

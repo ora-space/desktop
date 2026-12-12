@@ -13,7 +13,6 @@ mod opencode;
 mod pi;
 mod sqlite;
 mod timestamp;
-mod transcript_cache;
 
 pub use timestamp::cmp_optional_timestamp;
 
@@ -79,11 +78,6 @@ const KNOWN_HARNESSES: &[HarnessDescriptor] = &[
 /// Boundary-test seam: Claude list scan with an explicit total byte budget. Production
 /// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
 pub use claude::list_sessions_with_budget as claude_list_sessions_with_budget;
-
-/// Boundary-test seam: Claude transcript read with an explicit combined main + subagent byte
-/// budget. Production callers go through [`NativeStore::read_transcript`], which applies
-/// [`MAX_TRANSCRIPT_FILE_BYTES`].
-pub use claude::read_transcript_with_budget as claude_read_transcript_with_budget;
 
 /// Boundary-test seam: Pi list scan with an explicit total byte budget. Production
 /// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
@@ -258,6 +252,15 @@ pub struct NativeTranscript {
     /// True when a source file exceeded the byte limit and only its tail window was read;
     /// earlier entries are not available (root ADR D6).
     pub truncated: bool,
+}
+
+/// One fully parsed transcript before paging: entries in order plus the usage accumulated over
+/// the whole session and whether any source file exceeded its own byte cap.
+pub(crate) struct ParsedTranscript {
+    pub(crate) entries: Vec<NativeTranscriptEntry>,
+    pub(crate) usage: NativeUsage,
+    pub(crate) skipped_entries: usize,
+    pub(crate) truncated: bool,
 }
 
 /// A transcript page plus paging state for callers that read large sessions in chunks.
