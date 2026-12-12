@@ -46,6 +46,7 @@ import {
   IconLoader2,
   IconPencil,
   IconPlus,
+  IconRefresh,
   IconRobot,
   IconSearch,
   IconSparkles,
@@ -115,6 +116,10 @@ interface AtomManagerConfig {
   getItemBadge?: (item: AtomRecord) => ReactNode;
   /** Opens pane-owned recovery when an unavailable row is activated. */
   onActivateUnavailable?: (item: AtomRecord) => void;
+  /** Marks rows whose source could not be read; they offer a retry instead of editing. */
+  isItemUnknown?: (item: AtomRecord) => boolean;
+  /** Re-reads source state after a read failure. */
+  onRetryUnknown?: (item: AtomRecord) => void;
   /** Chooses between compact rows and the wider card grid used by Skills. */
   presentation?: "list" | "grid";
 }
@@ -203,13 +208,21 @@ export function SkillsSettings({
   const unavailableCount = skills.filter(
     (skill) => skill.availability === "unavailable",
   ).length;
+  const unknownCount = skills.filter(
+    (skill) => skill.availability === "unknown",
+  ).length;
   const items = useMemo(
     () =>
-      [...skills].sort(
-        (left, right) =>
-          Number(right.availability === "unavailable") -
-          Number(left.availability === "unavailable"),
-      ),
+      [...skills].sort((left, right) => {
+        // Problem rows sink to the bottom; confirmed deletions sort after read failures.
+        const rank = (skill: Skill) =>
+          skill.availability === "unavailable"
+            ? 2
+            : skill.availability === "unknown"
+              ? 1
+              : 0;
+        return rank(left) - rank(right);
+      }),
     [skills],
   );
 
@@ -247,22 +260,38 @@ export function SkillsSettings({
         }
         presentation="grid"
         notice={
-          unavailableCount > 0 ? (
-            <Alert>
-              <IconAlertTriangle />
-              <AlertDescription>
-                {t("settings.skills.unavailableBanner", {
-                  count: unavailableCount,
-                })}
-              </AlertDescription>
-            </Alert>
-          ) : undefined
+          <>
+            {unavailableCount > 0 && (
+              <Alert>
+                <IconAlertTriangle />
+                <AlertDescription>
+                  {t("settings.skills.unavailableBanner", {
+                    count: unavailableCount,
+                  })}
+                </AlertDescription>
+              </Alert>
+            )}
+            {unknownCount > 0 && (
+              <Alert>
+                <IconAlertTriangle />
+                <AlertDescription>
+                  {t("settings.skills.unknownBanner", {
+                    count: unknownCount,
+                  })}
+                </AlertDescription>
+              </Alert>
+            )}
+          </>
         }
         isItemUnavailable={(item) =>
           "availability" in item &&
           item.availability === "unavailable" &&
           item.source.kind === "local"
         }
+        isItemUnknown={(item) =>
+          "availability" in item && item.availability === "unknown"
+        }
+        onRetryUnknown={() => void invalidateSkills(queryClient)}
         isItemReadOnly={(item) =>
           "source" in item && item.source.kind === "plugin"
         }
@@ -458,6 +487,8 @@ function AtomManager({
 
   getItemBadge,
   onActivateUnavailable,
+  isItemUnknown,
+  onRetryUnknown,
   presentation = "list",
 }: AtomManagerConfig) {
   const { t } = useTranslation();
@@ -594,6 +625,7 @@ function AtomManager({
             visibleItems.map((item) => {
               const Icon = icon;
               const unavailable = isItemUnavailable?.(item) === true;
+              const unknown = isItemUnknown?.(item) === true;
               const readOnly = isItemReadOnly?.(item) === true;
 
               const itemBadge = getItemBadge?.(item);
@@ -606,7 +638,7 @@ function AtomManager({
                     presentation === "list"
                       ? "min-h-16 items-center border-b border-border last:border-b-0"
                       : "min-h-28 items-start rounded-lg border bg-background p-3",
-                    unavailable
+                    unavailable || unknown
                       ? "cursor-pointer border-amber-300/80 dark:border-amber-700/80"
                       : "border-border",
                   )}
@@ -629,6 +661,14 @@ function AtomManager({
                             {t(`${tPrefix}.unavailable`)}
                           </Badge>
                         )}
+                        {unknown && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-300"
+                          >
+                            {t(`${tPrefix}.unknown`)}
+                          </Badge>
+                        )}
                       </div>
                       <p
                         className={cn(
@@ -644,25 +684,45 @@ function AtomManager({
                   </div>
                   <div className="flex items-start justify-end gap-1">
                     {itemBadge}
+                    {unknown && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground"
+                        aria-label={t(`${tPrefix}.unknownAction`)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onRetryUnknown?.(item);
+                        }}
+                      >
+                        <IconRefresh />
+                      </Button>
+                    )}
                     {!readOnly && (
                       <>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="text-muted-foreground"
-                          aria-label={
-                            unavailable
-                              ? t(`${tPrefix}.unavailableAction`)
-                              : t("common.edit")
-                          }
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            if (unavailable) onActivateUnavailable?.(item);
-                            else setEditing({ item });
-                          }}
-                        >
-                          {unavailable ? <IconAlertTriangle /> : <IconPencil />}
-                        </Button>
+                        {!unknown && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="text-muted-foreground"
+                            aria-label={
+                              unavailable
+                                ? t(`${tPrefix}.unavailableAction`)
+                                : t("common.edit")
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (unavailable) onActivateUnavailable?.(item);
+                              else setEditing({ item });
+                            }}
+                          >
+                            {unavailable ? (
+                              <IconAlertTriangle />
+                            ) : (
+                              <IconPencil />
+                            )}
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon-sm"

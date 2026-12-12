@@ -10,6 +10,10 @@ use crate::PluginOrigin;
 pub enum SkillAvailability {
     Available,
     Unavailable,
+    /// The package could not be inspected (for example an unreadable directory), so its
+    /// presence is undetermined. This is not a deletion: readers must not run removal or
+    /// restore flows on it, and a retry may resolve it.
+    Unknown,
 }
 
 /// Identifies whether a Skill is user-owned or supplied by an immutable plugin package.

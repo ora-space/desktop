@@ -603,6 +603,61 @@ fn reports_unavailable_skills_and_restores_them_by_same_name() {
 }
 
 #[test]
+fn list_reports_unknown_for_unreadable_packages_without_failing_the_list() {
+    let repository = Rc::new(FakeSkillRepository::with_skills(vec![
+        skill("skill-1", "review", "Reviews", 1, 1, false),
+        skill("skill-2", "kept", "Kept", 1, 1, false),
+    ]));
+    let storage = Rc::new(FakeSkillStorage::with_manifest("kept", "Kept"));
+    storage.make_unreadable("review");
+
+    let listed = ListSkillsHandler::new(
+        repository.clone(),
+        storage.clone(),
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .handle(ListSkillsRequest {})
+    .unwrap();
+
+    assert_eq!(
+        listed
+            .skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.availability))
+            .collect::<Vec<_>>(),
+        vec![
+            ("review", ora_contracts::SkillAvailability::Unknown),
+            ("kept", ora_contracts::SkillAvailability::Available),
+        ]
+    );
+}
+
+#[test]
+fn list_observation_excludes_unreadable_packages() {
+    let repository = Rc::new(FakeSkillRepository::with_skills(vec![
+        skill("skill-1", "review", "Reviews", 1, 1, false),
+        skill("skill-2", "kept", "Kept", 1, 1, false),
+    ]));
+    let storage = Rc::new(FakeSkillStorage::with_manifest("kept", "Kept"));
+    storage.make_unreadable("review");
+    let observed = Rc::new(RefCell::new(Vec::new()));
+
+    ListSkillsHandler::new(
+        repository.clone(),
+        storage.clone(),
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .handle_observed(ListSkillsRequest {}, |available| {
+        observed
+            .borrow_mut()
+            .extend(available.iter().map(|skill| skill.name.clone()));
+    })
+    .unwrap();
+
+    assert_eq!(observed.borrow().clone(), vec!["kept".to_string()]);
+}
+
+#[test]
 fn treats_unreadable_manifests_as_unavailable_and_restores_them() {
     let repository = Rc::new(FakeSkillRepository::with_skills(vec![skill(
         "skill-1", "review", "Reviews", 1, 1, false,
@@ -1051,6 +1106,7 @@ struct FakeSkillStorage {
     next_path: Cell<usize>,
     fail: Cell<bool>,
     fail_swap: Cell<bool>,
+    unreadable: RefCell<Vec<String>>,
 }
 
 impl FakeSkillStorage {
@@ -1070,6 +1126,9 @@ impl FakeSkillStorage {
     }
     fn fail_next_swap(&self) {
         self.fail_swap.replace(true);
+    }
+    fn make_unreadable(&self, name: &str) {
+        self.unreadable.borrow_mut().push(name.to_string());
     }
     fn take_fail(&self) -> Result<(), SkillStorageError> {
         if self.fail.replace(false) {
@@ -1250,6 +1309,11 @@ impl SkillStorage for Rc<FakeSkillStorage> {
         self.formal.borrow().contains_key(name)
     }
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
+        if self.unreadable.borrow().iter().any(|key| key == name) {
+            return Err(SkillStorageError::OperationFailed {
+                message: format!("fake unreadable package: {name}"),
+            });
+        }
         Ok(self.formal.borrow().get(name).cloned())
     }
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {

@@ -16,14 +16,15 @@ Skill 是一条目录行加上磁盘上的包 `<数据根目录>/atoms/skills/<n
 
 已安装的 Skill 插件可以为脚本声明公开与敏感字段。声明方式、启动环境快照、重启生效和安全边界见 [Skill 插件配置](skill-configuration.zh.md)。
 
-- `availability` 根据包计算：目录缺失或 `SKILL.md` 无法加载时，Skill 标为不可用，而不是被删除或让请求失败。新建或导入同名 Skill 会恢复那一行的包并保留它的 id。
+- `availability` 根据包计算：包目录缺失、根 `SKILL.md` 缺失或 manifest 解析失败时，Skill 标为不可用（`unavailable`），而不是被删除或让请求失败；新建或导入同名 Skill 可以恢复那个包并保留它的 id。检查或读取 manifest 时发生 I/O 错误则标为 `unknown`：列表其余部分照常加载，用户可以重试读取。`unknown` 行在包恢复可读之前拒绝同名的新建、导入和更新，避免用重建覆盖可能仍有内容的包。已知边界：Windows 上断开的网络盘仍映射为 `NotFound`，这类包会读成不可用而不是 `unknown`。
+- 会话清单把读不了的包当作未知而不是已删除：包读不了期间，已告知会话的 Skill 不宣告移除，未告知的也不新增。
 - 新建时同时写入行和一个最小的 `SKILL.md`。更新时先暂存一份副本，只改写 manifest（保留未知的 front matter 和正文），名称变化时重命名目录，并保留未修改的包文件。删除时软删除行，并把目录移入事务备份。
 
 ### 包的原子性
 
 SQLite 与文件系统之间的原子性来自日志和启动恢复，而不是一个跨越两者的事务。每次变更都先把包暂存到保留目录 `<Skill 根目录>/.ora-staging`，在 `.ora-journal` 下写一个 `Prepared` 标记，提升正式目录，把日志标为 `Swapped`，写入行，最后才清除日志和备份（`.ora-backup`）。行写入失败会回滚目录。重命名期间从不持有 SQLite 事务，所以一个缓慢的 Skill 根目录不会饿死其他写入方。
 
-包文件、日志标记和目录提升都在行提交之前刷盘，SQLite 又以 `synchronous=FULL` 运行，所以唯一剩下的崩溃窗口是"目录已存在、行尚未提交"，由启动协调删除无主的包来修复。变更时的目录 fsync 在 Unix 上是硬错误，在 Windows 上是尽力而为。启动会等这次协调完成后才开始服务请求。
+包文件、日志标记和目录提升都在行提交之前刷盘，SQLite 又以 `synchronous=FULL` 运行，所以唯一剩下的崩溃窗口是"目录已存在、行尚未提交"，由启动协调删除无主的包来修复。读不了的包逐项告警并原样保留：读取失败既不会中止协调，也不会删除可能仍有内容的目录。变更时的目录 fsync 在 Unix 上是硬错误，在 Windows 上是尽力而为。启动会等这次协调完成后才开始服务请求。
 
 细节见 [`crates/application/src/skill/README.md`](../../crates/application/src/skill/README.md)。
 

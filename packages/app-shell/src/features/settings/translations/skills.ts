@@ -92,6 +92,10 @@ export const skillTranslations = {
     "settings.skills.unavailableAction": "处理",
     "settings.skills.unavailableBanner":
       "{{count}} 个技能的本地文件已丢失，请删除或重新上传。",
+    "settings.skills.unknown": "读取失败",
+    "settings.skills.unknownAction": "重试",
+    "settings.skills.unknownBanner":
+      "{{count}} 个技能的技能包读取失败，请检查磁盘或权限后重试。",
     "settings.skills.importRestoreHint": "请导入名为“{{name}}”的技能包以恢复。",
     "settings.skills.importRestoreMissing":
       "导入内容里没有名为“{{name}}”的技能。",
@@ -239,6 +243,10 @@ export const skillTranslations = {
     "settings.skills.unavailableAction": "Fix",
     "settings.skills.unavailableBanner":
       "{{count}} skill(s) lost local files. Delete or re-upload.",
+    "settings.skills.unknown": "Read failed",
+    "settings.skills.unknownAction": "Retry",
+    "settings.skills.unknownBanner":
+      "{{count}} skill package(s) could not be read. Check disk or permissions, then retry.",
     "settings.skills.importRestoreHint":
       "Import a package named “{{name}}” to restore it.",
     "settings.skills.importRestoreMissing":

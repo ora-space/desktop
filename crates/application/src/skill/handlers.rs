@@ -219,6 +219,8 @@ where
     Origins: PluginOriginSource,
 {
     /// Lists every visible skill and reports whether its formal package is still loadable.
+    ///
+    /// A package that cannot be read is reported as `Unknown` instead of failing the list.
     pub fn handle(
         &self,
         request: ListSkillsRequest,
@@ -244,7 +246,7 @@ where
         let mut mapped = Vec::new();
         let mut available = Vec::new();
         for skill in skills {
-            let availability = package_availability(&self.storage, &skill)?;
+            let availability = package_availability(&self.storage, &skill);
             if availability == SkillAvailability::Available {
                 available.push(skill.clone());
             }

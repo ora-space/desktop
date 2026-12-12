@@ -26,6 +26,8 @@ pub enum SkillStorageReconciliationError {
 /// leftover transaction directories are removed. Visible records whose formal directory or
 /// root `SKILL.md` is missing stay in the catalog as unavailable. Unowned directories
 /// without a root `SKILL.md` are removed; untracked complete packages are left in place.
+/// Packages that cannot be read are kept in place with a per-item warning: a read failure
+/// must neither abort reconciliation nor delete a directory that may still hold a package.
 pub(crate) fn reconcile_skill_storage(
     pool: &RepositoryPool,
     skills_root: &Path,
@@ -48,9 +50,20 @@ pub(crate) fn reconcile_skill_storage(
             continue;
         }
         let has_directory = storage.formal_exists(&skill.name);
-        let manifest = storage
-            .read_manifest(&skill.name)
-            .map_err(operation_failed)?;
+        let manifest = match storage.read_manifest(&skill.name) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                ora_warn!(
+                    message =
+                        "skill package could not be read; keeping its catalog row and directory",
+                    skill_id = skill.id.to_string(),
+                    skill_name = skill.name.clone(),
+                    error = error.to_string(),
+                );
+                claimed.insert(skill.name);
+                continue;
+            }
+        };
         if !has_directory || manifest.is_none() {
             ora_warn!(
                 message = "skill package is missing or incomplete; catalog row stays unavailable",
@@ -80,10 +93,17 @@ pub(crate) fn reconcile_skill_storage(
         if claimed.contains(&name) {
             continue;
         }
-        let has_manifest = storage
-            .read_manifest(&name)
-            .map_err(operation_failed)?
-            .is_some();
+        let has_manifest = match storage.read_manifest(&name) {
+            Ok(manifest) => manifest.is_some(),
+            Err(error) => {
+                ora_warn!(
+                    message = "leaving untracked skill package in place after a read failure",
+                    skill_name = name.clone(),
+                    error = error.to_string(),
+                );
+                continue;
+            }
+        };
         if has_manifest {
             ora_warn!(
                 message = "leaving untracked skill package in place",
@@ -826,6 +846,87 @@ mod tests {
         });
 
         assert!(skills_root.join("stray").join("SKILL.md").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_untracked_package_when_its_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        create_formal(&skills_root, "stray", "untracked body");
+        fs::create_dir_all(skills_root.join("orphan")).unwrap();
+        let stray = skills_root.join("stray");
+        fs::set_permissions(&stray, fs::Permissions::from_mode(0o000)).unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        // Root ignores 0o000 permissions on Unix; only assert when the read actually fails.
+        if fs::read(stray.join("SKILL.md")).is_ok() {
+            let _ = fs::set_permissions(&stray, fs::Permissions::from_mode(0o755));
+            return;
+        }
+        let _restore_perms = RestorePerms(stray.clone());
+
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
+        });
+
+        // The unreadable package stays; unrelated leftovers are still reclaimed.
+        assert!(stray.is_dir());
+        assert!(!skills_root.join("orphan").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_visible_record_when_its_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        create_formal(&skills_root, "locked-dir", "locked body");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "locked-dir",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let locked = skills_root.join("locked-dir");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        // Root ignores 0o000 permissions on Unix; only assert when the read actually fails.
+        if fs::read(locked.join("SKILL.md")).is_ok() {
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+            return;
+        }
+        let _restore_perms = RestorePerms(locked.clone());
+
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+        });
+
+        assert!(
+            repository
+                .find_skill_by_name(&Namespace::local(), "locked-dir")
+                .unwrap()
+                .is_some()
+        );
+        assert!(locked.is_dir());
     }
 
     #[test]
