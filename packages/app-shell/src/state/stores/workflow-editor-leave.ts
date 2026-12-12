@@ -7,13 +7,37 @@ import { useUiStore } from "./ui-store";
  */
 export type WorkflowEditorLeave = () => Promise<void>;
 
-let mountedLeave: WorkflowEditorLeave | null = null;
+/**
+ * One mounted editor's claim on draft flushing. Identity is per registration, so a reopened
+ * editor never inherits the in-flight leave of the editor it replaced.
+ */
+interface Registration {
+  leave: WorkflowEditorLeave;
+}
+
+let mounted: Registration | null = null;
+let inFlight: { registration: Registration; promise: Promise<boolean> } | null =
+  null;
 
 /** Records which mounted editor owns draft flushing, or clears it when the editor unmounts. */
 export function registerWorkflowEditorLeave(
   leave: WorkflowEditorLeave | null,
 ): void {
-  mountedLeave = leave;
+  mounted = leave === null ? null : { leave };
+}
+
+/** Runs one leave flow and reports whether navigation may proceed. */
+async function runLeave(registration: Registration): Promise<boolean> {
+  try {
+    await registration.leave();
+  } catch {
+    // The editor still holds the draft; keep it mounted rather than navigate blind.
+    return false;
+  }
+  // A flush can finish after the user reopened the editor: only the registration that
+  // started this leave may report that the pane it closed is the one still mounted.
+  if (mounted !== registration) return false;
+  return !useUiStore.getState().workflowEditorOpen;
 }
 
 /**
@@ -23,21 +47,31 @@ export function registerWorkflowEditorLeave(
  * reporting), so a caller must not navigate away and unmount it. Returns true when the
  * editor is already closed, when no mounted editor owns a draft, or when the editor's own
  * leave flow closed it.
+ *
+ * Concurrent callers share one in-flight leave per mounted editor, and a leave only reports
+ * success while the registration that started it is still the mounted one: a flush that
+ * finishes after the user reopened the editor never authorizes navigation.
  */
 export async function leaveWorkflowEditor(): Promise<boolean> {
   if (!useUiStore.getState().workflowEditorOpen) return true;
-  const leave = mountedLeave;
-  if (leave === null) {
+  const registration = mounted;
+  if (registration === null) {
     // No mounted editor owns a draft: render recovery or another pane already unmounted
     // it, so only the stale flag is left to clear.
     useUiStore.getState().setWorkflowEditorOpen(false);
     return true;
   }
-  try {
-    await leave();
-  } catch {
-    // The editor still holds the draft; keep it mounted rather than navigate blind.
-    return false;
+  // A second notification click while this editor's save is still running shares the one
+  // in-flight leave instead of forcing a second write that could close a reopened editor.
+  const pending = inFlight;
+  if (pending !== null && pending.registration === registration) {
+    return pending.promise;
   }
-  return !useUiStore.getState().workflowEditorOpen;
+  const promise = runLeave(registration);
+  inFlight = { registration, promise };
+  try {
+    return await promise;
+  } finally {
+    if (inFlight?.promise === promise) inFlight = null;
+  }
 }

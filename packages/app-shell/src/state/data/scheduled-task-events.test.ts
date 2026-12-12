@@ -380,4 +380,72 @@ describe("scheduled task event surfacing", () => {
       taskId: "scheduled-1",
     });
   });
+
+  it("saves the draft once when two notification entries are clicked during one pending flush", async () => {
+    useUiStore.setState({ workflowEditorOpen: true });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const leave = vi.fn(async () => {
+      await gate;
+      useUiStore.getState().setWorkflowEditorOpen(false);
+    });
+    registerWorkflowEditorLeave(leave);
+    const { platform } = createPlatform();
+
+    await surface(platform, {
+      kind: "run_started",
+      taskId: "scheduled-1",
+      sessionId: "session-1",
+      worktreeTaskId: "worktree-task-1",
+      projectId: "project-1",
+    });
+    await surface(platform, {
+      kind: "occurrence_missed",
+      taskId: "scheduled-1",
+      scheduledAt: 1_000n,
+      reason: "app_not_running",
+    });
+
+    const started = successToast.mock.calls[0]?.[1]?.action?.onClick?.();
+    const missed = errorToast.mock.calls[0]?.[1]?.action?.onClick?.();
+    release();
+    await Promise.all([started, missed]);
+
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips navigation when the editor was reopened before the pending save finished", async () => {
+    useUiStore.setState({ workflowEditorOpen: true });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const leave = vi.fn(async () => {
+      await gate;
+      useUiStore.getState().setWorkflowEditorOpen(false);
+    });
+    registerWorkflowEditorLeave(leave);
+    const { platform } = createPlatform();
+
+    await surface(platform, {
+      kind: "occurrence_missed",
+      taskId: "scheduled-1",
+      scheduledAt: 1_000n,
+      reason: "app_not_running",
+    });
+
+    const pending = errorToast.mock.calls[0]?.[1]?.action?.onClick?.();
+    // The user reopens the editor while the first save is still writing.
+    const reopened = vi.fn().mockResolvedValue(undefined);
+    registerWorkflowEditorLeave(reopened);
+    release();
+    await pending;
+
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(reopened).not.toHaveBeenCalled();
+    expect(useUiStore.getState().scheduledTasksOpen).toBe(false);
+    expect(useUiStore.getState().scheduledTaskHistoryRequest).toBeNull();
+  });
 });
