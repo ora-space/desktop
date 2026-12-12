@@ -311,16 +311,63 @@ fn encode_sqlite_uri_path(raw: &str, windows: bool) -> String {
     encoded
 }
 
-/// Reads up to `buf.len()` bytes from `file`, looping past short reads until EOF or full.
-fn read_header_bytes(file: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+/// Reads up to `buf.len()` bytes from `reader`, looping past short reads until EOF or full.
+fn read_header_bytes(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0usize;
     while filled < buf.len() {
-        match file.read(&mut buf[filled..])? {
+        match reader.read(&mut buf[filled..])? {
             0 => break,
             n => filled += n,
         }
     }
     Ok(filled)
+}
+
+/// Which of the two fingerprinted files a header read failed on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HeaderSource {
+    Database,
+    Wal,
+}
+
+/// A header read that failed, naming the file it failed on.
+#[derive(Debug)]
+struct HeaderReadFailure {
+    source: HeaderSource,
+    error: std::io::Error,
+}
+
+/// The header bytes one fingerprint is built from, with how many WAL header bytes were read.
+#[derive(Debug)]
+struct SnapshotHeaders {
+    database: [u8; 100],
+    wal: [u8; 32],
+    wal_len: u8,
+}
+
+/// Reads the database and WAL header bytes one fingerprint is built from.
+///
+/// A failed read is never turned into zeroed header bytes: two different databases would then
+/// fingerprint equal and the consistency guard would let an inconsistent snapshot through.
+fn read_snapshot_headers(
+    database: &mut impl Read,
+    wal: &mut impl Read,
+) -> Result<SnapshotHeaders, HeaderReadFailure> {
+    let mut db_header = [0u8; 100];
+    read_header_bytes(database, &mut db_header).map_err(|error| HeaderReadFailure {
+        source: HeaderSource::Database,
+        error,
+    })?;
+    let mut wal_header = [0u8; 32];
+    let wal_len = read_header_bytes(wal, &mut wal_header).map_err(|error| HeaderReadFailure {
+        source: HeaderSource::Wal,
+        error,
+    })? as u8;
+    Ok(SnapshotHeaders {
+        database: db_header,
+        wal: wal_header,
+        wal_len,
+    })
 }
 
 /// Reads a big-endian `u32` from `bytes[offset..offset + 4]`.
@@ -335,11 +382,14 @@ fn be_u32(bytes: &[u8], offset: usize) -> u32 {
 
 /// Computes the full fingerprint of a live database plus its WAL to detect concurrent writes,
 /// checkpoints, and WAL restarts while the snapshot copy is taken.
+///
+/// A header read that fails is an error, never a zeroed header: a fingerprint built from bytes
+/// that were never read would compare equal for two different databases and let an inconsistent
+/// snapshot through, so both header reads propagate their I/O error.
 fn snapshot_fingerprint(
     path: &Path,
     wal_path: &Path,
 ) -> Result<SnapshotFingerprint, SessionStoreError> {
-    let mut db_header = [0u8; 100];
     let mut db_file = fs::File::open(path).map_err(|source| SessionStoreError::Io {
         path: path.to_path_buf(),
         source,
@@ -348,9 +398,6 @@ fn snapshot_fingerprint(
         path: path.to_path_buf(),
         source,
     })?;
-    let _ = read_header_bytes(&mut db_file, &mut db_header);
-
-    let mut wal_header = [0u8; 32];
     let mut wal_file = fs::File::open(wal_path).map_err(|source| SessionStoreError::Io {
         path: wal_path.to_path_buf(),
         source,
@@ -361,7 +408,19 @@ fn snapshot_fingerprint(
             path: wal_path.to_path_buf(),
             source,
         })?;
-    let wal_header_len = read_header_bytes(&mut wal_file, &mut wal_header).unwrap_or(0) as u8;
+    let SnapshotHeaders {
+        database: db_header,
+        wal: wal_header,
+        wal_len: wal_header_len,
+    } = read_snapshot_headers(&mut db_file, &mut wal_file).map_err(|failure| {
+        SessionStoreError::Io {
+            path: match failure.source {
+                HeaderSource::Database => path.to_path_buf(),
+                HeaderSource::Wal => wal_path.to_path_buf(),
+            },
+            source: failure.error,
+        }
+    })?;
 
     Ok(SnapshotFingerprint {
         db_len: db_meta.len(),
@@ -392,11 +451,13 @@ pub(super) fn table_exists(connection: &Connection, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        UntouchedConnection, encode_sqlite_uri_path, snapshot_fingerprint, table_exists, wal_path,
+        HeaderSource, SnapshotHeaders, UntouchedConnection, encode_sqlite_uri_path,
+        read_snapshot_headers, snapshot_fingerprint, table_exists, wal_path,
     };
     use crate::SessionStoreError;
     use pretty_assertions::assert_eq;
     use rusqlite::Connection;
+    use std::io::Read;
 
     /// SQLite URI encoding escapes `%`, `?`, and `#` in a single pass and converts backslashes on
     /// Windows while preserving them on POSIX.
@@ -626,6 +687,78 @@ mod tests {
             UntouchedConnection::open(&local_db),
             Err(SessionStoreError::UnsupportedLayout { .. })
         ));
+    }
+
+    /// A header read that fails must surface as an I/O error instead of a fingerprint built from
+    /// zeroed header bytes: two different databases would then fingerprint equal and an
+    /// inconsistent snapshot would pass the consistency guard.
+    #[test]
+    fn header_read_failures_are_not_swallowed() {
+        let root = tempfile::tempdir().unwrap();
+        // Directories open successfully on POSIX and fail on the first read (EISDIR); on Windows
+        // the open itself fails. Either way the fingerprint must report an I/O error rather than
+        // a zeroed header.
+        let dir_as_db = root.path().join("dir.db");
+        let dir_as_wal = root.path().join("dir.db-wal");
+        std::fs::create_dir_all(&dir_as_db).unwrap();
+        std::fs::create_dir_all(&dir_as_wal).unwrap();
+
+        assert!(
+            matches!(
+                snapshot_fingerprint(&dir_as_db, &dir_as_wal),
+                Err(SessionStoreError::Io { .. })
+            ),
+            "a failed header read must not be swallowed"
+        );
+
+        // A readable pair still fingerprints: only the failed read changed.
+        let db = root.path().join("opencode.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE session_v2 (id TEXT PRIMARY KEY);")
+            .unwrap();
+        std::fs::write(wal_path(&db), [0u8; 32]).unwrap();
+        assert!(snapshot_fingerprint(&db, &wal_path(&db)).is_ok());
+    }
+
+    /// The header reads name the file that failed, so a fingerprint is never assembled from
+    /// header bytes that were never read. Injected readers cover the failure on every host,
+    /// where no filesystem can be asked for a failing read on demand.
+    #[test]
+    fn header_read_failures_name_the_file_that_failed() {
+        /// A reader whose every read fails.
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "injected header read failure",
+                ))
+            }
+        }
+
+        let mut failing = FailingReader;
+        let mut empty = std::io::empty();
+        let mut other_empty = std::io::empty();
+        assert_eq!(
+            read_snapshot_headers(&mut failing, &mut empty)
+                .unwrap_err()
+                .source,
+            HeaderSource::Database
+        );
+        assert_eq!(
+            read_snapshot_headers(&mut empty, &mut failing)
+                .unwrap_err()
+                .source,
+            HeaderSource::Wal
+        );
+        // Two readable sources still produce both headers and the WAL header length.
+        let SnapshotHeaders {
+            database,
+            wal,
+            wal_len,
+        } = read_snapshot_headers(&mut empty, &mut other_empty).unwrap();
+        assert_eq!((database.len(), wal.len(), wal_len), (100, 32, 0));
     }
 
     /// Creates a filesystem symlink to `target` at `link` on the current platform.
