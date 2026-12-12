@@ -34,9 +34,11 @@ async function runLeave(registration: Registration): Promise<boolean> {
     // The editor still holds the draft; keep it mounted rather than navigate blind.
     return false;
   }
-  // A flush can finish after the user reopened the editor: only the registration that
-  // started this leave may report that the pane it closed is the one still mounted.
-  if (mounted !== registration) return false;
+  // A flush can finish after the user reopened the editor: a *different* mounted editor still
+  // owns a draft, so this leave must not authorize navigation. `null` is not another editor: the
+  // leave that started here normally closes the flag itself, the host unmounts that editor, and
+  // its layout-effect cleanup clears the registration before this continuation runs.
+  if (mounted !== null && mounted !== registration) return false;
   return !useUiStore.getState().workflowEditorOpen;
 }
 
@@ -49,8 +51,8 @@ async function runLeave(registration: Registration): Promise<boolean> {
  * leave flow closed it.
  *
  * Concurrent callers share one in-flight leave per mounted editor, and a leave only reports
- * success while the registration that started it is still the mounted one: a flush that
- * finishes after the user reopened the editor never authorizes navigation.
+ * success while no other editor has taken over the mount: a flush that finishes while the user
+ * has a reopened editor mounted never authorizes navigation.
  */
 export async function leaveWorkflowEditor(): Promise<boolean> {
   if (!useUiStore.getState().workflowEditorOpen) return true;

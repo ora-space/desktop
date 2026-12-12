@@ -24,6 +24,34 @@ describe("workflow editor leave guard", () => {
     return { gate, release };
   }
 
+  /**
+   * One editor inside a host that mounts it only while the pane flag is open, like
+   * `WorkspaceView`: closing the flag unmounts the editor, so its layout-effect cleanup clears
+   * the registration before the guard's continuation runs. An editor that already unmounted
+   * never runs that cleanup a second time, so a late leave from it cannot clear a newer
+   * editor's registration.
+   */
+  function createHostedEditor(flush: () => Promise<void> = async () => {}) {
+    const leave = vi.fn(async () => {
+      await flush();
+      useUiStore.getState().setWorkflowEditorOpen(false);
+      host.unmount();
+    });
+    const host = {
+      mounted: false,
+      mount() {
+        host.mounted = true;
+        registerWorkflowEditorLeave(leave);
+      },
+      unmount() {
+        if (!host.mounted) return;
+        host.mounted = false;
+        registerWorkflowEditorLeave(null);
+      },
+    };
+    return { host, leave };
+  }
+
   it("reports navigation is free without touching a closed editor", async () => {
     const leave = vi.fn().mockResolvedValue(undefined);
     registerWorkflowEditorLeave(leave);
@@ -166,6 +194,42 @@ describe("workflow editor leave guard", () => {
     await expect(stale).resolves.toBe(false);
     expect(leave).toHaveBeenCalledTimes(1);
     expect(reopened).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports success when the host unmounts the editor as the flag closes", async () => {
+    useUiStore.setState({ workflowEditorOpen: true });
+    const editor = createHostedEditor();
+    editor.host.mount();
+
+    // The leave closes the flag, the host unmounts the editor, and its cleanup clears the
+    // registration: all of that happens before this continuation runs.
+    await expect(leaveWorkflowEditor()).resolves.toBe(true);
+
+    expect(editor.leave).toHaveBeenCalledTimes(1);
+    expect(editor.host.mounted).toBe(false);
+    expect(useUiStore.getState().workflowEditorOpen).toBe(false);
+  });
+
+  it("blocks a stale leave while the reopened editor is still mounted", async () => {
+    useUiStore.setState({ workflowEditorOpen: true });
+    const { gate, release } = deferred();
+    const stale = createHostedEditor(async () => {
+      await gate;
+    });
+    stale.host.mount();
+    const pending = leaveWorkflowEditor();
+
+    // Another pane closes the editor and the user reopens it while the first save is writing.
+    stale.host.unmount();
+    const reopened = createHostedEditor();
+    reopened.host.mount();
+    release();
+
+    await expect(pending).resolves.toBe(false);
+    expect(stale.leave).toHaveBeenCalledTimes(1);
+    expect(reopened.leave).not.toHaveBeenCalled();
+    // The reopened editor still owns a draft, so the stale flush must not authorize navigation.
+    expect(reopened.host.mounted).toBe(true);
   });
 
   it("starts a fresh leave after the previous one settled", async () => {
