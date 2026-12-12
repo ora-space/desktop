@@ -953,3 +953,40 @@ fn windowed_session_without_any_cwd_still_lists() {
     assert_eq!(summary.cwd, "");
     assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:02Z"));
 }
+
+/// A timestamp whose UTC conversion leaves the supported range still lists: normalization falls
+/// back to the raw string instead of panicking, because one such record would otherwise fail
+/// every harness list at once.
+#[test]
+fn out_of_range_timestamp_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    // One hour before year 10000 in UTC: valid RFC 3339, but `to_offset(UtcOffset::UTC)` panics.
+    let far_future = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "far-future",
+        "timestamp": "9999-12-31T23:59:59-01:00",
+        "message": {"role": "user", "content": "q"}
+    });
+    fs::write(project.join("far-future.jsonl"), format!("{far_future}\n")).unwrap();
+    write_claude_session(&project, "ordinary", 0);
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(
+        read.sessions
+            .iter()
+            .map(|session| (
+                session.native_session_id.as_str(),
+                session.updated_at.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("far-future", Some("9999-12-31T23:59:59-01:00")),
+            ("ordinary", Some("2026-01-01T00:00:00Z")),
+        ],
+        "the raw string survives normalization and still sorts as the newest instant"
+    );
+}

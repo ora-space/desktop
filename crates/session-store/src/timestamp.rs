@@ -12,11 +12,15 @@ use time::{OffsetDateTime, UtcOffset};
 /// Normalizes an RFC 3339 timestamp string to canonical UTC (`Z`).
 ///
 /// Unparseable strings are returned unchanged so a non-standard timestamp in one record never
-/// drops data or fails a scan.
+/// drops data or fails a scan. So is a timestamp whose UTC conversion leaves the supported year
+/// range: `9999-12-31T23:59:59-01:00` is a valid RFC 3339 instant one hour into year 10000, and
+/// converting it with `to_offset` panics, which would fail every harness list and transcript at
+/// once.
 pub(crate) fn normalize_utc_rfc3339(raw: &str) -> String {
     OffsetDateTime::parse(raw, &Rfc3339)
         .ok()
-        .and_then(|timestamp| timestamp.to_offset(UtcOffset::UTC).format(&Rfc3339).ok())
+        .and_then(|timestamp| timestamp.checked_to_offset(UtcOffset::UTC))
+        .and_then(|utc| utc.format(&Rfc3339).ok())
         .unwrap_or_else(|| raw.to_owned())
 }
 
@@ -81,6 +85,38 @@ mod tests {
         );
         // Unparseable inputs pass through verbatim rather than disappearing.
         assert_eq!(normalize_utc_rfc3339("not-a-timestamp"), "not-a-timestamp");
+    }
+
+    /// A timestamp whose UTC conversion leaves the supported range falls back to the raw string
+    /// instead of panicking, and still orders as a known instant (so the fallback never turns
+    /// into unknown time or re-introduces a cyclic comparator).
+    #[test]
+    fn out_of_range_utc_conversion_falls_back_to_the_raw_string() {
+        use time::OffsetDateTime;
+        use time::format_description::well_known::Rfc3339;
+
+        // Valid RFC 3339 instants that parse, while their UTC conversion leaves the supported
+        // year range (year 10000) and `to_offset(UtcOffset::UTC)` panics on them.
+        let latest = "9999-12-31T23:59:59-01:00";
+        let widest = "9999-12-31T23:59:59-23:59";
+        for raw in [latest, widest] {
+            let parsed = OffsetDateTime::parse(raw, &Rfc3339).expect("must parse as RFC 3339");
+            assert!(
+                parsed.checked_to_offset(super::UtcOffset::UTC).is_none(),
+                "{raw} must leave the supported UTC range"
+            );
+            assert_eq!(normalize_utc_rfc3339(raw), raw);
+        }
+
+        // The fallback stays parsable, so ordering keeps treating it as known time.
+        assert_eq!(
+            cmp_optional_timestamp(Some(latest), Some("2026-01-01T00:00:00Z")),
+            Ordering::Greater
+        );
+        assert_eq!(
+            cmp_optional_timestamp(Some(widest), Some(latest)),
+            Ordering::Greater
+        );
     }
 
     /// Whole-second UTC timestamps sort before sub-second timestamps in the same second.

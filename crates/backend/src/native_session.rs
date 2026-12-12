@@ -1454,6 +1454,8 @@ mod tests {
     /// Cross-harness ordering stays a total order when parsable and unparsable timestamps mix:
     /// the list must never panic (a cyclic comparator fails every harness at once) and
     /// unknown-time rows land on one fixed side instead of interleaving with real instants.
+    /// A timestamp whose UTC conversion leaves the supported range joins them: normalization must
+    /// fall back to the raw string instead of panicking the whole list.
     #[test]
     fn cross_harness_sort_with_unparsable_timestamps_stays_a_total_order() {
         let fixture = Fixture::new();
@@ -1471,6 +1473,12 @@ mod tests {
         );
         fixture.write_pi_session_at("pi-parsable", "/tmp/pi", "2026-11-20T09:00:00Z");
         fixture.write_pi_session_at("pi-unparsable", "/tmp/pi", "not-a-timestamp");
+        // Parsable, but its UTC conversion would leave the supported range and panic.
+        fixture.write_claude_session_at(
+            "claude-out-of-range",
+            "/tmp/claude",
+            "9999-12-31T23:59:59-01:00",
+        );
 
         let response = fixture
             .runtime
@@ -1487,6 +1495,7 @@ mod tests {
                 .map(|session| session.native_session_id.as_str())
                 .collect::<Vec<_>>(),
             vec![
+                "claude-out-of-range",
                 "pi-parsable",
                 "claude-fraction",
                 "claude-parsable",
