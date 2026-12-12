@@ -1,0 +1,310 @@
+import { describe, expect, it } from "vitest";
+import {
+  MAX_PENDING_REMINDERS,
+  ReminderPresenter,
+  type FocusSource,
+  type InAppReminder,
+  type Reminder,
+  type ViewingRule,
+} from "./reminder-presenter";
+
+/** A focus double the test drives; `isFocused` resolves only when the test says so. */
+function focusDouble() {
+  let listener: (focused: boolean) => void = () => undefined;
+  let answer: (focused: boolean) => void = () => undefined;
+  let unsubscribed = false;
+  const source: FocusSource = {
+    isFocused: () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve;
+      }),
+    onFocusChanged: (next) => {
+      listener = next;
+      return () => {
+        unsubscribed = true;
+      };
+    },
+  };
+  return {
+    source,
+    change: (focused: boolean) => listener(focused),
+    answer: (focused: boolean) => answer(focused),
+    unsubscribed: () => unsubscribed,
+  };
+}
+
+/** Records every channel call in order; a system call can be made to fail. */
+function channelsDouble(systemFails = false) {
+  const calls: Array<
+    | { channel: "system"; title: string; body: string }
+    | { channel: "inApp"; id: string; title: string; body: string }
+  > = [];
+  const toasts: InAppReminder[] = [];
+  return {
+    calls,
+    toasts,
+    channels: {
+      system: async (notification: { title: string; body: string }) => {
+        calls.push({ channel: "system", ...notification });
+        if (systemFails) throw new Error("host refused");
+      },
+      inApp: (reminder: InAppReminder) => {
+        toasts.push(reminder);
+        calls.push({
+          channel: "inApp",
+          id: reminder.id,
+          title: reminder.title,
+          body: reminder.body,
+        });
+      },
+    },
+  };
+}
+
+/** Builds a reminder whose viewing state and navigation outcome the test controls. */
+function reminder(
+  key: string,
+  target: string,
+  options: {
+    viewing?: ViewingRule;
+    isViewing?: () => boolean;
+    open?: () => Promise<boolean>;
+  } = {},
+): Reminder {
+  return {
+    key,
+    target,
+    title: `title ${key}`,
+    body: `body ${key}`,
+    tone: "success",
+    viewing: options.viewing ?? "silence_while_viewing",
+    isViewing: options.isViewing ?? (() => false),
+    open: options.open ?? (async () => true),
+  };
+}
+
+/** Lets queued promise callbacks run. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+}
+
+describe("ReminderPresenter", () => {
+  it("shows an in-app toast keyed by target while focused and looking elsewhere", () => {
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(
+      channels,
+      focusDouble().source,
+      true,
+    );
+
+    presenter.present(reminder("k1", "session:a"));
+
+    expect(calls).toEqual([
+      { channel: "inApp", id: "session:a", title: "title k1", body: "body k1" },
+    ]);
+  });
+
+  it("stays silent while looking at a chat or workflow target, but not for scheduled tasks", () => {
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(
+      channels,
+      focusDouble().source,
+      true,
+    );
+
+    presenter.present(reminder("k1", "session:a", { isViewing: () => true }));
+    presenter.present(
+      reminder("k2", "task:t", {
+        viewing: "always_remind",
+        isViewing: () => true,
+      }),
+    );
+
+    expect(calls).toEqual([
+      { channel: "inApp", id: "task:t", title: "title k2", body: "body k2" },
+    ]);
+  });
+
+  it("reminds once per key", () => {
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(
+      channels,
+      focusDouble().source,
+      true,
+    );
+
+    presenter.present(reminder("k1", "session:a"));
+    presenter.present(reminder("k1", "session:a"));
+
+    expect(calls).toHaveLength(1);
+  });
+
+  it("sends a system notification while unfocused and shows the entry when focus returns", () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a"));
+    focus.change(true);
+
+    expect(calls).toEqual([
+      { channel: "system", title: "title k1", body: "body k1" },
+      { channel: "inApp", id: "session:a", title: "title k1", body: "body k1" },
+    ]);
+  });
+
+  it("keeps the entry when the host fails to notify", async () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble(true);
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a"));
+    await settle();
+    focus.change(true);
+
+    expect(calls.map((call) => call.channel)).toEqual(["system", "inApp"]);
+  });
+
+  it("skips pending entries the user is already looking at when focus returns", () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a", { isViewing: () => true }));
+    presenter.present(
+      reminder("k2", "task:t", {
+        viewing: "always_remind",
+        isViewing: () => true,
+      }),
+    );
+    focus.change(true);
+
+    expect(calls.filter((call) => call.channel === "inApp")).toEqual([
+      { channel: "inApp", id: "task:t", title: "title k2", body: "body k2" },
+    ]);
+  });
+
+  it("replaces a target's pending entry with its newest one", () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a"));
+    presenter.present(reminder("k2", "session:b"));
+    presenter.present(reminder("k3", "session:a"));
+    focus.change(true);
+
+    expect(
+      calls
+        .filter((call) => call.channel === "inApp")
+        .map((call) => call.title),
+    ).toEqual(["title k2", "title k3"]);
+  });
+
+  it("evicts the oldest pending entry beyond the bound", () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    for (let i = 0; i <= MAX_PENDING_REMINDERS; i += 1)
+      presenter.present(reminder(`k${i}`, `session:${i}`));
+    focus.change(true);
+
+    const shown = calls
+      .filter((call) => call.channel === "inApp")
+      .map((call) => call.title);
+    expect(shown).toHaveLength(MAX_PENDING_REMINDERS);
+    expect(shown[0]).toBe("title k1");
+    expect(shown.at(-1)).toBe(`title k${MAX_PENDING_REMINDERS}`);
+  });
+
+  it("shows a pending entry only once, and not again on a later focus change", () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a"));
+    focus.change(true);
+    focus.change(false);
+    focus.change(true);
+
+    expect(calls.map((call) => call.channel)).toEqual(["system", "inApp"]);
+  });
+
+  it("shows the toast again when its navigation fails or throws, and not when it succeeds", async () => {
+    const { toasts, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(
+      channels,
+      focusDouble().source,
+      true,
+    );
+    const outcomes = [
+      async () => false,
+      async () => {
+        throw new Error("query failed");
+      },
+      async () => true,
+    ];
+    presenter.present(
+      reminder("k1", "session:a", { open: () => outcomes.shift()!() }),
+    );
+
+    toasts[0]?.onView();
+    await settle();
+    toasts[1]?.onView();
+    await settle();
+    toasts[2]?.onView();
+    await settle();
+
+    expect(toasts.map((toast) => toast.id)).toEqual([
+      "session:a",
+      "session:a",
+      "session:a",
+    ]);
+  });
+
+  it("adopts the host's first focus reading unless an event already arrived", async () => {
+    const first = focusDouble();
+    const firstCalls = channelsDouble();
+    const adopted = new ReminderPresenter(
+      firstCalls.channels,
+      first.source,
+      true,
+    );
+    first.answer(false);
+    await settle();
+    adopted.present(reminder("k1", "session:a"));
+
+    const second = focusDouble();
+    const secondCalls = channelsDouble();
+    const kept = new ReminderPresenter(
+      secondCalls.channels,
+      second.source,
+      false,
+    );
+    second.change(true);
+    second.answer(false);
+    await settle();
+    kept.present(reminder("k1", "session:a"));
+
+    expect([
+      firstCalls.calls.map((call) => call.channel),
+      secondCalls.calls.map((call) => call.channel),
+    ]).toEqual([["system"], ["inApp"]]);
+  });
+
+  it("stops following focus and drops pending entries when disposed", () => {
+    const focus = focusDouble();
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a"));
+    presenter.dispose();
+    focus.change(true);
+
+    expect([focus.unsubscribed(), calls.map((call) => call.channel)]).toEqual([
+      true,
+      ["system"],
+    ]);
+  });
+});

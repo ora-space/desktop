@@ -9,6 +9,7 @@ mod developer_mode;
 mod file_system;
 mod git;
 mod native_session;
+mod notification_preferences;
 mod plugin;
 mod project;
 mod proxy;
@@ -32,6 +33,7 @@ pub(super) fn frontend_endpoints() -> Vec<FrontendEndpoint> {
     [
         project::ENDPOINTS,
         developer_mode::ENDPOINTS,
+        notification_preferences::ENDPOINTS,
         runtime_log_level::ENDPOINTS,
         task::ENDPOINTS,
         scheduled_task::ENDPOINTS,

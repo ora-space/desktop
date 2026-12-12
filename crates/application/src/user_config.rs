@@ -111,6 +111,30 @@ impl FromStr for DeveloperMode {
 #[error("developer mode must be stored as canonical true or false")]
 pub struct ParseDeveloperModeError;
 
+/// Which chat and workflow reminders Desktop shows (desktop notification ADR D7).
+///
+/// The master switch silences both categories without clearing them, so turning it back on
+/// restores the user's earlier choice. Scheduled-task notifications are not covered: their
+/// ADR requires every failure and miss to be announced. Missing fields read as on, the
+/// default, so a value written before a category existed keeps that category enabled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationPreferences {
+    pub chat_and_workflow: bool,
+    pub chat_turns: bool,
+    pub workflow_awaiting: bool,
+}
+
+impl Default for NotificationPreferences {
+    fn default() -> Self {
+        Self {
+            chat_and_workflow: true,
+            chat_turns: true,
+            workflow_awaiting: true,
+        }
+    }
+}
+
 /// Coordinates business-owned preference types over the generic user-configuration module.
 #[derive(Clone)]
 pub struct UserConfigService<R> {
@@ -150,6 +174,33 @@ where
             .set_display(ConfigKey::DeveloperMode, mode)
             .map_err(ApplicationError::from_user_config_repository_error)?;
         Ok(mode)
+    }
+
+    /// Returns the persisted reminder preferences, all on until the user changes one.
+    pub fn notification_preferences(&self) -> Result<NotificationPreferences, ApplicationError> {
+        match self
+            .store
+            .get(ConfigKey::NotificationPreferences)
+            .map_err(ApplicationError::from_user_config_repository_error)?
+        {
+            None => Ok(NotificationPreferences::default()),
+            Some(value) => value
+                .parse_json()
+                .map_err(|error| corrupt_value(ConfigKey::NotificationPreferences, error)),
+        }
+    }
+
+    /// Persists and returns the authoritative reminder preferences.
+    pub fn set_notification_preferences(
+        &self,
+        preferences: NotificationPreferences,
+    ) -> Result<NotificationPreferences, ApplicationError> {
+        self.store
+            .set_json(ConfigKey::NotificationPreferences, &preferences)
+            .map_err(|error| {
+                ApplicationError::from_user_config_repository_error(RepositoryError::new(error))
+            })?;
+        Ok(preferences)
     }
 
     /// Returns the authoritative preferred runtime log level.

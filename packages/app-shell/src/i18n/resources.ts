@@ -7,6 +7,7 @@ import { diffTranslations } from "../features/diff/translations";
 import { filesTranslations } from "../features/files/translations";
 import { sidebarTranslations } from "../features/sidebar/translations";
 import { nativeSessionsTranslations } from "../features/native-sessions/translations";
+import { notificationTranslations } from "../features/notification/translations";
 import { scheduledTaskTranslations } from "../features/scheduled-task/translations";
 import { surfaceTranslations } from "../features/surface/translations";
 import { workspaceTranslations } from "../features/workspace/translations";
@@ -30,6 +31,7 @@ export const featureTranslationResources = {
   releaseNotes: releaseNotesTranslations,
   sidebar: sidebarTranslations,
   nativeSessions: nativeSessionsTranslations,
+  notification: notificationTranslations,
   scheduledTask: scheduledTaskTranslations,
   surface: surfaceTranslations,
   workspace: workspaceTranslations,

@@ -23,6 +23,8 @@ mod git_identity;
 mod native;
 #[path = "bindings/native_session.rs"]
 mod native_session;
+#[path = "bindings/notification_preferences.rs"]
+mod notification_preferences;
 #[path = "bindings/plugin.rs"]
 mod plugin;
 #[path = "bindings/project.rs"]
@@ -53,6 +55,7 @@ pub(crate) fn bindings() -> Vec<Binding> {
     [
         project::BINDINGS,
         developer_mode::BINDINGS,
+        notification_preferences::BINDINGS,
         runtime_log_level::BINDINGS,
         task::BINDINGS,
         scheduled_task::BINDINGS,

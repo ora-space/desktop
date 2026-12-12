@@ -8,15 +8,25 @@ import { PathSelectionInProgressError } from "@ora/app-shell/platform";
 import { RemoteContractError } from "@ora/contracts";
 import { createTauriPlatformAdapter } from "./tauri-platform-adapter";
 
-const { onDragDropEventMock } = vi.hoisted(() => ({
-  onDragDropEventMock: vi.fn(),
-}));
+const { onDragDropEventMock, isFocusedMock, onFocusChangedMock } = vi.hoisted(
+  () => ({
+    onDragDropEventMock: vi.fn(),
+    isFocusedMock: vi.fn(),
+    onFocusChangedMock: vi.fn(),
+  }),
+);
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: onDragDropEventMock }),
+}));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isFocused: isFocusedMock,
+    onFocusChanged: onFocusChangedMock,
+  }),
 }));
 
 const openMock = vi.mocked(open);
@@ -33,6 +43,38 @@ describe("TauriPlatformAdapter", () => {
     invokeMock.mockReset();
     listenMock.mockReset();
     onDragDropEventMock.mockReset();
+    isFocusedMock.mockReset();
+    onFocusChangedMock.mockReset();
+  });
+
+  it("reports the main window's focus and stops forwarding after unsubscribe", async () => {
+    const stop = vi.fn();
+    isFocusedMock.mockResolvedValue(false);
+    onFocusChangedMock.mockResolvedValue(stop);
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const { windowFocus } = createTauriPlatformAdapter();
+    const listener = vi.fn();
+
+    const focused = await windowFocus?.isFocused();
+    const unsubscribe = windowFocus?.onFocusChanged(listener);
+    const handler = onFocusChangedMock.mock.calls[0]?.[0] as (event: {
+      payload: boolean;
+    }) => void;
+    handler({ payload: true });
+    unsubscribe?.();
+    handler({ payload: false });
+    await Promise.resolve();
+
+    expect([focused, listener.mock.calls, stop.mock.calls.length]).toEqual([
+      false,
+      [[true]],
+      1,
+    ]);
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no window focus without the Tauri bridge", () => {
+    expect(createTauriPlatformAdapter().windowFocus).toBeUndefined();
   });
 
   it("asks the host whether this installation is new", async () => {

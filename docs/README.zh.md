@@ -29,7 +29,7 @@
 **Desktop**
 
 - [Desktop 宿主](desktop/desktop-host.zh.md)：启动、命令层、原生命令、持久化路径、更新
-- [设置](desktop/settings.zh.md)：开发者模式、日志级别、网络代理、worktree 根目录
+- [设置](desktop/settings.zh.md)：开发者模式、日志级别、网络代理、通知、worktree 根目录
 
 **Workspace**
 
