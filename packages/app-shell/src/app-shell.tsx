@@ -190,7 +190,10 @@ function AppShellContent({
                     aria-hidden={sidebarCollapsed || undefined}
                     inert={sidebarCollapsed || undefined}
                   >
-                    <WorkspaceSidebar user={user} />
+                    <WorkspaceSidebar
+                      user={user}
+                      followCloudAccount={injectedUser === undefined}
+                    />
                   </div>
                 </ResizablePanel>
                 <ResizableHandle

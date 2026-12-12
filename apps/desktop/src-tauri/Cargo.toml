@@ -67,6 +67,7 @@ tracing = "0.1"
 url = "2"
 urlencoding = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-deep-link = "2"
 
 # The Linux Secret Service (pure-Rust D-Bus, so builds need no libdbus). Windows Credential
 # Manager is written directly through windows-sys so the entry does not roam. Desktop ships for

@@ -6,28 +6,23 @@ import { useOptionalPlatform } from "../../platform";
 import { settingsKeys } from "../data/settings";
 
 /**
- * Loads the host-owned Cloud connection and exposes its use cases. Every host answer, and every
- * change the host announces (a sign-in finishing in the browser, a revoked token), replaces the
- * cached connection, so the panel never derives state the host did not report.
+ * Reads the host-owned Cloud connection and keeps it current: every change the host announces (a
+ * sign-in finishing in the browser, a revoked token) replaces the cached connection, so nothing
+ * derives state the host did not report. Pass `enabled: false` to skip it (an injected test user).
  */
-export function useCloudConnection() {
+export function useCloudConnectionQuery(enabled = true) {
   const client = useContractsClient();
   const platform = useOptionalPlatform();
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: settingsKeys.cloudConnection,
     queryFn: () => client.cloudConnection.get({}),
+    enabled,
   });
-  const adopt = (connection: CloudConnection) =>
-    queryClient.setQueryData(settingsKeys.cloudConnection, connection);
-  // Whether the server confirmed revoking the token the latest sign-out or server change gave up.
-  const [lastRevocation, setLastRevocation] = useState<CloudRevocation | null>(
-    null,
-  );
 
   const cloudConnection = platform?.cloudConnection;
   useEffect(() => {
-    if (cloudConnection === undefined) return;
+    if (!enabled || cloudConnection === undefined) return;
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void cloudConnection
@@ -44,7 +39,25 @@ export function useCloudConnection() {
       disposed = true;
       unsubscribe?.();
     };
-  }, [cloudConnection, queryClient]);
+  }, [enabled, cloudConnection, queryClient]);
+
+  return query;
+}
+
+/**
+ * Loads the host-owned Cloud connection and exposes its use cases. Every host answer replaces the
+ * cached connection, as every announced change does (see {@link useCloudConnectionQuery}).
+ */
+export function useCloudConnection() {
+  const client = useContractsClient();
+  const queryClient = useQueryClient();
+  const query = useCloudConnectionQuery();
+  const adopt = (connection: CloudConnection) =>
+    queryClient.setQueryData(settingsKeys.cloudConnection, connection);
+  // Whether the server confirmed revoking the token the latest sign-out or server change gave up.
+  const [lastRevocation, setLastRevocation] = useState<CloudRevocation | null>(
+    null,
+  );
 
   const setServer = useMutation({
     mutationFn: (server: string | null) =>

@@ -59,6 +59,7 @@ async fn signs_in_restarts_notices_revocation_and_signs_out() {
                 observer: RecordingObserver::default(),
             },
             Timing::default(),
+            None,
             Handle::current(),
         )
     };

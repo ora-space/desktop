@@ -48,7 +48,7 @@ pub use project::ProjectApi;
 pub use request_lifecycle::{RequestIdGenerator, RequestLifecycle, UuidRequestIdGenerator};
 pub use scheduled_task::ScheduledTaskApi;
 pub use session::{SessionExportContext, SessionPromptInactivity, Sessions};
-pub use settings::{BackendPreferredLogLevelStore, Settings};
+pub use settings::{BackendPreferredLogLevelStore, SavedCloudServer, Settings};
 pub use skill::SkillApi;
 pub use skill_reconciliation::SkillStorageReconciliationError;
 pub use task::TaskApi;

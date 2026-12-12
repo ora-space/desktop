@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LocalTransportError,
+  type CloudConnection,
   type ContractsClient,
   type Project,
   type Session,
@@ -118,6 +119,7 @@ function renderSidebar(
   chatStore?: ChatStore,
   client = createTestClient(createFixtureHandlers(state)),
   queryClient = createTestQueryClient(),
+  followCloudAccount = false,
 ) {
   const store = chatStore ?? createChatStore(client.session);
   const Wrapper = createHookWrapper(client, queryClient, store);
@@ -127,7 +129,10 @@ function renderSidebar(
         <AppI18nProvider>
           <PlatformProvider adapter={createStubPlatform()}>
             <TooltipProvider>
-              <WorkspaceSidebar user={USER} />
+              <WorkspaceSidebar
+                user={USER}
+                followCloudAccount={followCloudAccount}
+              />
             </TooltipProvider>
           </PlatformProvider>
         </AppI18nProvider>
@@ -354,6 +359,43 @@ describe("WorkspaceSidebar", () => {
       kind: "task",
       projectId: PROJECT.id,
     });
+  });
+
+  it("shows the Ora account once signed in and opens the Cloud settings from it", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const signedIn: CloudConnection = {
+      kind: "configured",
+      server: "https://ora.example.com",
+      session: {
+        kind: "signedIn",
+        account: { id: "u-alice", displayName: "Alice" },
+      },
+    };
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => signedIn,
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const chip = await screen.findByRole("button", {
+      name: /Alice 的账户|Alice account/,
+    });
+    expect(chip).toHaveTextContent("ora.example.com");
+    expect(chip).not.toHaveTextContent(USER.email);
+    await user.click(chip);
+    expect(useUiStore.getState()).toMatchObject({
+      settingsOpen: true,
+      settingsCategory: "cloud",
+    });
+  });
+
+  it("shows the Git identity while not signed in to Ora", async () => {
+    renderSidebar(workspaceWithOneSession());
+    const chip = await screen.findByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    expect(chip).toHaveTextContent(USER.email);
   });
 
   it("starts a blank chat from the new-chat control above search", async () => {

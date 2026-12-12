@@ -34,6 +34,11 @@ pub(crate) type DesktopCloudConnection = CloudConnectionService<
     WebviewObserver,
 >;
 
+/// The Cloud address an internal release build is given at compile time. Deployment addresses
+/// never appear in this public source, and public CI builds set nothing, so their artifacts carry
+/// no address; only the internal release flow sets it.
+const DEFAULT_SERVER: Option<&str> = option_env!("ORA_DEFAULT_CLOUD_SERVER");
+
 /// Starts the connection for the running application; restoring happens in the background.
 pub(crate) fn start(
     app: tauri::AppHandle,
@@ -48,6 +53,7 @@ pub(crate) fn start(
             observer: WebviewObserver::new(app),
         },
         Timing::default(),
+        DEFAULT_SERVER.map(str::to_owned),
         tauri::async_runtime::handle().inner().clone(),
     )
 }
