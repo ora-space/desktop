@@ -162,6 +162,12 @@ mod tests {
                 .next_seq
                 - 1;
             let (transitions, recording) = attention_transitions(&pool);
+            // The realistic auto-accept setup: the agent policy, with the opening turn's signal
+            // already accepted, so only the first-turn rule keeps the fact from being deferred.
+            let agent_signals = Arc::new(AgentSignalStore::new());
+            let attempt_id = "first-turn".to_string();
+            let token = agent_signals.issue(agent.id.as_ref(), &attempt_id);
+            agent_signals.accept(&token, /*requested_at*/ 1).unwrap();
 
             park_first_interactive_turn(
                 transitions,
@@ -172,9 +178,9 @@ mod tests {
                     session_id: SessionId::new("session-1"),
                     output_contract: None,
                     completion: None,
-                    completion_signal: AgentCompletionSignal::EndTurn,
-                    agent_signals: Arc::new(AgentSignalStore::new()),
-                    attempt_id: None,
+                    completion_signal: AgentCompletionSignal::Agent,
+                    agent_signals,
+                    attempt_id: Some(attempt_id),
                     auto_accept: true,
                     baseline_available: true,
                     stop_cause: None,
