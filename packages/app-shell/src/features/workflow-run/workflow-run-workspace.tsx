@@ -36,10 +36,12 @@ import {
   IconPlayerStop,
   IconTheater,
 } from "@tabler/icons-react";
+import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
+import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -113,7 +115,25 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     () => (fullRun === null ? null : executableRun(fullRun, excludedNodeIds)),
     [fullRun, excludedNodeIds],
   );
+  const chatStore = useChatStore();
   const workspaceId = runQuery.data?.workspaceId ?? null;
+  // Workflow node sessions are excluded from standalone `session.list`, so the run workspace
+  // feeds its own node sessions into live diff sync keyed by the stable set of session ids.
+  const runSessionIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const execution of runQuery.data?.sessionExecutions ?? []) {
+      if (execution.sessionId !== undefined) ids.add(execution.sessionId);
+    }
+    return [...ids].sort().join("\0");
+  }, [runQuery.data?.sessionExecutions]);
+  const diffSyncSessions = useMemo(
+    () =>
+      workspaceId === null || runSessionIdsKey === ""
+        ? []
+        : runSessionIdsKey.split("\0").map((id) => ({ id, workspaceId })),
+    [runSessionIdsKey, workspaceId],
+  );
+  useWorkspaceDiffLiveSync(chatStore, diffSyncSessions);
   // WorkflowRun is Workspace-owned and no longer creates an implicit Task
   // projection, so its generic project review surface has no task diff count.
   const changedFileCount = 0;
@@ -435,13 +455,17 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     rerun.isPending;
 
   // WorkflowRun has no implicit worktree Task. Its detail already carries the
-  // project projection needed to scope the generic review surface.
+  // project and Workspace identities needed to scope both Changes (Diff) and Files.
   const reviewContext = useMemo<WorkspaceReviewContext>(() => {
     const runProjectId = runQuery.data?.projectId ?? projectId;
     return runProjectId !== null
-      ? { kind: "project", projectId: runProjectId }
+      ? {
+          kind: "project",
+          projectId: runProjectId,
+          ...(workspaceId !== null ? { workspaceId } : {}),
+        }
       : { kind: "none" };
-  }, [projectId, runQuery.data?.projectId]);
+  }, [projectId, runQuery.data?.projectId, workspaceId]);
 
   // If the run finishes while the stop dialog is open, dismiss it so Confirm
   // (which preventDefault + early-returns when !canStop) cannot leave a stuck modal.

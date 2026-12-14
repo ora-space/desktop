@@ -2,11 +2,13 @@ import {
   PREVIEW_WITH_SCRIPTS,
   scriptConfirmationRequired,
 } from "./fixtures/script-confirmation";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
+import { diffKeys } from "../../state/data/diff";
+import { workspaceStatusKeys } from "../../state/data/workspace-status";
 import { PlatformProvider } from "../../platform";
 import { createMemoryWorkflowRuntime } from "@ora/workflow-runtime/memory";
 import {
@@ -52,8 +54,20 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
 }
 
 vi.mock("../diff/task-diff-view", () => ({
-  TaskDiffView: ({ toolbar }: { toolbar?: ReactNode }) => (
-    <section aria-label="Task diff">
+  TaskDiffView: ({
+    workspaceId,
+    fileRequest,
+    toolbar,
+  }: {
+    workspaceId: string;
+    fileRequest?: { path: string };
+    toolbar?: ReactNode;
+  }) => (
+    <section
+      aria-label="Task diff"
+      data-workspace-id={workspaceId}
+      data-requested-path={fileRequest?.path ?? ""}
+    >
       <header data-diff-toolbar>{toolbar}</header>
     </section>
   ),
@@ -267,7 +281,7 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("exposes the run Files panel for the Workspace-owned review surface", async () => {
+  it("exposes both Changes (Diff) and Files panels for the Workspace-owned review surface", async () => {
     const state = seedRun();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
     const client = createTestClient(clientHandlers);
@@ -294,19 +308,130 @@ describe("WorkflowRunWorkspace", () => {
     const reviewControls = screen.getByRole("group", {
       name: /工作区审查面板|Workspace review panel/,
     });
+    const changesButton = within(reviewControls).getByRole("button", {
+      name: /^变更$|^Changes$/,
+    });
     const filesButton = within(reviewControls).getByRole("button", {
       name: /^文件$|^Files$/,
     });
+    expect(changesButton).toBeInTheDocument();
     expect(filesButton).toBeInTheDocument();
     expect(
       screen.queryByText(/本次运行的调试历史|Debug history for this run/),
     ).toBeNull();
 
-    await user.click(filesButton);
+    await user.click(changesButton);
+    const diffPanel = screen.getByRole("region", { name: "Task diff" });
+    expect(diffPanel).toBeInTheDocument();
+    expect(diffPanel).toHaveAttribute("data-workspace-id", "workspace-run-1");
+
+    await user.click(
+      within(diffPanel).getByRole("button", { name: /^文件$|^Files$/ }),
+    );
     expect(
       screen.getByRole("region", { name: "Files panel" }),
     ).toBeInTheDocument();
 
+    runtime.dispose();
+  });
+
+  it("refreshes the run workspace diff when a workflow node session finishes a turn", async () => {
+    const state = seedRun();
+    state.workflowRuns[0].status = "running";
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        return {
+          ...base,
+          nodes: [
+            {
+              id: "node-run-1",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "agent-1",
+              nodeType: "agent",
+              status: "running",
+              iteration: null,
+              sessionId: "node-session-1",
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 1n,
+              finishedAt: null,
+              createdAt: 1n,
+              updatedAt: 1n,
+            },
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const makeNodeConversation = (isResponding: boolean) => ({
+      configOptions: [],
+      providerLost: false,
+      modelChanges: [],
+      historyNotices: [],
+      turns: [],
+      availableCommands: [],
+      isLoaded: true,
+      isLoading: false,
+      isResponding,
+      sessionTitle: null,
+      sessionUpdatedAt: null,
+      pendingPermissions: [],
+      usage: {
+        context: { status: "hidden" as const },
+        lastTurnTokens: { status: "none" as const },
+      },
+      error: null,
+    });
+    const chatStore = createChatStore(client.session);
+    chatStore.setState({
+      conversations: {
+        "node-session-1": makeNodeConversation(true),
+      },
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(client, queryClient, chatStore, runtime);
+
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+    });
+
+    act(() => {
+      chatStore.setState({
+        conversations: {
+          "node-session-1": makeNodeConversation(false),
+        },
+      });
+    });
+
+    await waitFor(
+      () => {
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+        });
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: workspaceStatusKeys.workspaceStatus("workspace-run-1"),
+        });
+      },
+      { timeout: 1500 },
+    );
+
+    view.unmount();
     runtime.dispose();
   });
 
