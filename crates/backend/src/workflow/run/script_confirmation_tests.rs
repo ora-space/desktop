@@ -998,6 +998,33 @@ fn external_imported_workflows_without_script_nodes_pass_gate_without_confirmati
     });
 }
 
+/// Confirms the fingerprint independently binds the environment even when policy rejects it.
+#[test]
+fn confirmation_fingerprint_binds_custom_environment() {
+    let graph = WorkflowGraph::parse(&inline_script_graph(
+        "javascript",
+        "function main() { return { answer: 42 }; }",
+        /*working_dir*/ None,
+        json!({}),
+        /*timeout_ms*/ 15_000,
+        /*retry_enabled*/ false,
+    ))
+    .unwrap();
+    let node = graph.node("s1").unwrap();
+    let original = super::script::compute_node_fingerprint(node, None).unwrap();
+
+    let mut updated = node.clone();
+    updated
+        .script_config
+        .as_mut()
+        .unwrap()
+        .env
+        .insert("APP_MODE".to_string(), "report".to_string());
+    let with_env = super::script::compute_node_fingerprint(&updated, None).unwrap();
+
+    assert_ne!(original, with_env);
+}
+
 /// Custom environment variables are invalid at every execution entry point for non-local origins.
 #[test]
 fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
