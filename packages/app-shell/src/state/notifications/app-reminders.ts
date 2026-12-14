@@ -36,6 +36,10 @@ function appChannels(platform: PlatformAdapter | null): ReminderChannels {
       const options = {
         id: reminder.id,
         description: reminder.body,
+        // Sonner's default closes a toast after 4 s; a way back must outlast an unattended screen.
+        ...(reminder.lasting === "until_closed"
+          ? { duration: Number.POSITIVE_INFINITY, closeButton: true }
+          : {}),
         action: {
           label: appI18n.t("notification.view"),
           onClick: (event: { preventDefault(): void }) => {

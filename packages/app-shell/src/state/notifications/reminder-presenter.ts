@@ -43,6 +43,13 @@ export interface InAppReminder {
   title: string;
   body: string;
   tone: Reminder["tone"];
+  /**
+   * `until_closed` for an entry that stands in for a notification the user has not seen
+   * (shown on regaining focus) or for a failed navigation's retry: it is the way back to the
+   * target (ADR D4/D5), so it stays until the user closes it or reaches the target. `brief`
+   * for a toast raised while the user is in the app.
+   */
+  lasting: "brief" | "until_closed";
   onView(): void;
 }
 
@@ -63,7 +70,7 @@ export interface FocusSource {
 }
 
 /** Matches the scheduled-task queue this replaces (ADR D4). */
-export const MAX_PENDING_REMINDERS = 20;
+const MAX_PENDING_REMINDERS = 20;
 
 /**
  * Keys remembered for dedupe. A repeated delivery arrives right after the original, so a
@@ -112,7 +119,7 @@ export class ReminderPresenter {
 
     if (this.focused) {
       if (this.silenced(reminder)) return;
-      this.showInApp(reminder);
+      this.showInApp(reminder, "brief");
       return;
     }
     // The entry is queued before the host call so a slow or failing notification never
@@ -136,7 +143,7 @@ export class ReminderPresenter {
     this.pending.clear();
     for (const reminder of entries) {
       if (this.silenced(reminder)) continue;
-      this.showInApp(reminder);
+      this.showInApp(reminder, "until_closed");
     }
   }
 
@@ -169,19 +176,23 @@ export class ReminderPresenter {
    * succeeds: a failed one keeps it as the way to retry rather than treating the click as
    * delivery (ADR D4), and it is shown again in case the channel closed it anyway.
    */
-  private showInApp(reminder: Reminder): void {
+  private showInApp(
+    reminder: Reminder,
+    lasting: InAppReminder["lasting"],
+  ): void {
     this.channels.inApp({
       id: reminder.target,
       title: reminder.title,
       body: reminder.body,
       tone: reminder.tone,
+      lasting,
       onView: () => {
         void reminder
           .open()
           .catch(() => false)
           .then((opened) => {
             if (opened) this.channels.dismiss(reminder.target);
-            else this.showInApp(reminder);
+            else this.showInApp(reminder, "until_closed");
           });
       },
     });

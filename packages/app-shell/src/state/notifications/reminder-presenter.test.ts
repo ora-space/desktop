@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_PENDING_REMINDERS,
   ReminderPresenter,
   type FocusSource,
   type InAppReminder,
@@ -206,21 +205,58 @@ describe("ReminderPresenter", () => {
     ).toEqual(["title k2", "title k3"]);
   });
 
-  it("evicts the oldest pending entry beyond the bound", () => {
+  // The bound is a product decision (ADR D5), so the test states it rather than reading it back.
+  it("keeps at most 20 pending entries, evicting the oldest", () => {
     const focus = focusDouble();
     const { calls, channels } = channelsDouble();
     const presenter = new ReminderPresenter(channels, focus.source, false);
 
-    for (let i = 0; i <= MAX_PENDING_REMINDERS; i += 1)
+    for (let i = 0; i < 21; i += 1)
       presenter.present(reminder(`k${i}`, `session:${i}`));
     focus.change(true);
 
-    const shown = calls
-      .filter((call) => call.channel === "inApp")
-      .map((call) => call.title);
-    expect(shown).toHaveLength(MAX_PENDING_REMINDERS);
-    expect(shown[0]).toBe("title k1");
-    expect(shown.at(-1)).toBe(`title k${MAX_PENDING_REMINDERS}`);
+    expect(
+      calls
+        .filter((call) => call.channel === "inApp")
+        .map((call) => call.title),
+    ).toEqual(Array.from({ length: 20 }, (_, i) => `title k${i + 1}`));
+  });
+
+  it("remembers the newest 1000 keys, so only an older key can remind again", () => {
+    const { calls, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(
+      channels,
+      focusDouble().source,
+      true,
+    );
+
+    for (let i = 0; i < 1001; i += 1)
+      presenter.present(reminder(`k${i}`, "session:a"));
+    const before = calls.length;
+    // `k1` is the oldest key still remembered; `k0` was forgotten when `k1000` arrived.
+    presenter.present(reminder("k1", "session:a"));
+    presenter.present(reminder("k0", "session:a"));
+
+    expect(calls.slice(before).map((call) => call.title)).toEqual(["title k0"]);
+  });
+
+  it("keeps entries that stand in for an unseen notification or a failed View until closed", async () => {
+    const focus = focusDouble();
+    const { toasts, channels } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, true);
+
+    presenter.present(reminder("k1", "session:a", { open: async () => false }));
+    focus.change(false);
+    presenter.present(reminder("k2", "session:b"));
+    focus.change(true);
+    toasts[0]?.onView();
+    await settle();
+
+    expect(toasts.map((toast) => [toast.id, toast.lasting])).toEqual([
+      ["session:a", "brief"],
+      ["session:b", "until_closed"],
+      ["session:a", "until_closed"],
+    ]);
   });
 
   it("shows a pending entry only once, and not again on a later focus change", () => {

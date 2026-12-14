@@ -1,7 +1,7 @@
 import { Toaster } from "@ora/ui";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
 import { createAppReminderPresenter } from "./app-reminders";
 import type { FocusSource, Reminder } from "./reminder-presenter";
@@ -13,11 +13,15 @@ const foreground: FocusSource = {
 };
 
 /** Builds a chat reminder whose navigation answers with the given outcomes in order. */
-function reminder(outcomes: boolean[]): Reminder {
+function reminder(
+  outcomes: boolean[],
+  session = "session-1",
+  title = "Payments",
+): Reminder {
   return {
-    key: "session:session-1:7",
-    target: "session:session-1",
-    title: "Payments",
+    key: `session:${session}:7`,
+    target: `session:${session}`,
+    title,
     body: "The agent finished and is waiting for you.",
     tone: "success",
     viewing: "silence_while_viewing",
@@ -77,5 +81,44 @@ describe("app reminders on the shell's toaster", () => {
     await waitFor(() => expect(screen.queryByText("Payments")).toBeNull());
 
     expect(afterFailure).toBe(true);
+  });
+
+  // A flushed entry stands in for a system notification the user may never have seen; Sonner's
+  // 4 s default would let it expire unseen (review of #935, item 2).
+  it("keeps a flushed entry past Sonner's timeout while a toast raised in the app expires", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      render(<Toaster />);
+      let changeFocus: (focused: boolean) => void = () => undefined;
+      presenter = createAppReminderPresenter(null, {
+        isFocused: async () => false,
+        onFocusChanged: (listener) => {
+          changeFocus = listener;
+          return () => undefined;
+        },
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      act(() => presenter?.present(reminder([], "away", "While away")));
+      act(() => changeFocus(true));
+      act(() => presenter?.present(reminder([], "here", "While here")));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const shown = [
+        screen.queryByText("While away") !== null,
+        screen.queryByText("While here") !== null,
+      ];
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+      expect([
+        shown,
+        [
+          screen.queryByText("While away") !== null,
+          screen.queryByText("While here") !== null,
+        ],
+        screen.getAllByRole("button", { name: "Close toast" }).length,
+      ]).toEqual([[true, true], [true, false], 1]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
