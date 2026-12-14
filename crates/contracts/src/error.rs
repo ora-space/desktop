@@ -188,6 +188,7 @@ pub struct WorkflowScriptInterpreterNotFoundParams {
 #[ts(export_to = "error.ts")]
 pub struct ScriptInvalidConfigParams {
     pub node_id: String,
+    pub node_title: String,
     pub keys: Vec<String>,
 }
 
@@ -1011,6 +1012,7 @@ mod tests {
             PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
             PublicError::ScriptInvalidConfig(Box::new(super::ScriptInvalidConfigParams {
                 node_id: "script".to_string(),
+                node_title: "Compute".to_string(),
                 keys: vec!["MODE".to_string()],
             })),
             PublicError::WorkflowRunCancelTeardownPending(EmptyErrorParams {}),

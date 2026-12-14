@@ -1063,6 +1063,7 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
                 .id;
             let expected = PublicError::ScriptInvalidConfig(Box::new(ScriptInvalidConfigParams {
                 node_id: "s1".to_string(),
+                node_title: "Compute".to_string(),
                 keys: vec!["APP_MODE".to_string(), "REGION".to_string()],
             }));
 
@@ -1109,9 +1110,14 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
             let gate = ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone());
             let dispatch = gate.check_dispatch(&context, node).unwrap_err();
             assert_eq!(dispatch.kind, NodeFailureKind::ScriptInvalidConfig);
-            assert!(dispatch.message.contains("s1"));
-            assert!(dispatch.message.contains("APP_MODE"));
-            assert!(dispatch.message.contains("REGION"));
+            assert!(
+                dispatch
+                    .message
+                    .contains("imported or its origin is unknown")
+            );
+            assert!(dispatch.message.contains(r#""Compute""#));
+            assert!(dispatch.message.contains(r#""APP_MODE""#));
+            assert!(dispatch.message.contains(r#""REGION""#));
             assert!(dispatch.message.contains("scriptConfig.inputs"));
             let preparation = prepare_confirmed_script(
                 runs.pool_for_test(),

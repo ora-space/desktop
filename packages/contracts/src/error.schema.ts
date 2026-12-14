@@ -69,6 +69,7 @@ export const workflowScriptInterpreterNotFoundParamsSchema = z.object({
 
 export const scriptInvalidConfigParamsSchema = z.object({
     nodeId: z.string(),
+    nodeTitle: z.string(),
     keys: z.array(z.string())
 });
 

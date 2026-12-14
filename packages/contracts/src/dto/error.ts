@@ -554,7 +554,11 @@ export type RequestId = string;
 /**
  * Identifies the script node and every unsupported custom environment key.
  */
-export type ScriptInvalidConfigParams = { nodeId: string; keys: Array<string> };
+export type ScriptInvalidConfigParams = {
+  nodeId: string;
+  nodeTitle: string;
+  keys: Array<string>;
+};
 
 /**
  * Carries a secret-free Session MCP setup or refresh failure.

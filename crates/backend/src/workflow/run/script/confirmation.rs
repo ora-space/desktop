@@ -77,7 +77,7 @@ impl ScriptExecutionGate for ConfirmedScriptExecutionGate {
                 script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin),
             ))
         })?;
-        validate_script_environment(context.workflow_origin, &node.id, &config.env)
+        validate_script_environment(context.workflow_origin, &node.id, &node.title, &config.env)
             .map_err(NodeFailure::from)?;
 
         // The executor checks workspace files against the very bytes it gives the interpreter.
@@ -111,7 +111,7 @@ pub(in crate::workflow::run) fn prepare_confirmed_script(
     if context.workflow_origin.is_local() {
         return Ok(None);
     }
-    validate_script_environment(context.workflow_origin, &node.id, &config.env)
+    validate_script_environment(context.workflow_origin, &node.id, &node.title, &config.env)
         .map_err(NodeFailure::from)?;
     let snapshot = capture_source(config, Some(workspace_root)).map_err(|error| {
         NodeFailure::new(
@@ -428,7 +428,7 @@ fn check_script_environments(
 ) -> Result<(), ApplicationError> {
     for node in nodes {
         if let Some(config) = &node.script_config {
-            validate_script_environment(origin, &node.id, &config.env)?;
+            validate_script_environment(origin, &node.id, &node.title, &config.env)?;
         }
     }
     Ok(())

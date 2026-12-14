@@ -456,6 +456,7 @@ impl From<ApplicationError> for BackendError {
                 ErrorClassification::InvalidRequest,
                 PublicError::ScriptInvalidConfig(Box::new(ScriptInvalidConfigParams {
                     node_id: error.node_id.clone(),
+                    node_title: error.node_title.clone(),
                     keys: error.keys.clone(),
                 })),
                 "script node configuration is invalid",

@@ -53,7 +53,7 @@ export const workflowRunTranslations = {
     "errors.workflow_script_origin_blocked":
       "该非本地来源的工作流包含尚未确认的脚本节点，请先审阅脚本内容与执行配置并确认后再运行。",
     "errors.script_invalid_config":
-      "脚本节点 {{nodeId}} 声明了自定义环境变量 {{keys}}。请在编辑器中移除这些变量，并通过 scriptConfig.inputs 传入业务参数。",
+      "该工作流来自外部导入或来源未知。脚本节点「{{nodeTitle}}」不能使用自定义环境变量 {{keys}}。请在编辑器中移除这些变量，并通过 scriptConfig.inputs 传入业务参数。",
     "workflowRun.scriptConfirm.title": "确认运行外部脚本节点",
     "workflowRun.scriptConfirm.description":
       "该工作流来自外部导入或未知来源（{{origin}}），包含将在本机工作区直接执行的脚本节点。请逐一审阅脚本内容与执行配置后再确认运行。",
@@ -765,7 +765,7 @@ export const workflowRunTranslations = {
     "errors.workflow_script_origin_blocked":
       "This non-local workflow contains unconfirmed script nodes. Review and confirm the script content and execution configuration before running.",
     "errors.script_invalid_config":
-      "Script node {{nodeId}} declares custom environment variables {{keys}}. Remove them in the editor and pass business parameters through scriptConfig.inputs.",
+      "This workflow was imported or its origin is unknown. Script node “{{nodeTitle}}” cannot use custom environment variables {{keys}}. Remove them in the editor and pass business parameters through scriptConfig.inputs.",
     "workflowRun.scriptConfirm.title": "Confirm External Script Execution",
     "workflowRun.scriptConfirm.description":
       "This workflow comes from an external or unknown source ({{origin}}) and contains script nodes that execute directly in your local workspace. Review each script and its execution configuration before continuing.",

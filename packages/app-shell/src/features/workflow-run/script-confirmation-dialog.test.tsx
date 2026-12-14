@@ -117,7 +117,11 @@ describe("ScriptConfirmationDialog", () => {
         throw new RemoteContractError(
           {
             code: "script_invalid_config",
-            params: { nodeId: "s1", keys: ["APP_MODE", "REGION"] },
+            params: {
+              nodeId: "s1",
+              nodeTitle: "Compute",
+              keys: ["   ", "APP_MODE"],
+            },
             requestId: "550e8400-e29b-41d4-a716-446655440002",
           },
           null,
@@ -142,8 +146,8 @@ describe("ScriptConfirmationDialog", () => {
       </Wrapper>,
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Script node s1 declares custom environment variables APP_MODE, REGION. Remove them in the editor and pass business parameters through scriptConfig.inputs.",
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      'This workflow was imported or its origin is unknown. Script node “Compute” cannot use custom environment variables "   ", "APP_MODE". Remove them in the editor and pass business parameters through scriptConfig.inputs.',
     );
     expect(
       screen.getByRole("button", { name: "Confirm & Continue" }),

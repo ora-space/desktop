@@ -138,10 +138,11 @@ impl ScriptConfig {
 /// A script node declared environment variables in a workflow without local provenance.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "script node {node_id:?} in a non-local workflow declares custom environment variables {keys:?}; remove them in the editor and pass business parameters through scriptConfig.inputs"
+    "The workflow was imported or its origin is unknown. Script node {node_title:?} cannot use custom environment variables {keys:?}. Remove them in the editor and pass business parameters through scriptConfig.inputs."
 )]
 pub struct ScriptEnvironmentError {
     pub node_id: String,
+    pub node_title: String,
     pub keys: Vec<String>,
 }
 
@@ -156,6 +157,7 @@ impl From<ScriptEnvironmentError> for NodeFailure {
 pub fn validate_script_environment(
     origin: WorkflowOrigin,
     node_id: &str,
+    node_title: &str,
     env: &BTreeMap<String, String>,
 ) -> Result<(), ScriptEnvironmentError> {
     if origin.is_local() || env.is_empty() {
@@ -163,6 +165,11 @@ pub fn validate_script_environment(
     }
     Err(ScriptEnvironmentError {
         node_id: node_id.to_string(),
+        node_title: if node_title.trim().is_empty() {
+            node_id.to_string()
+        } else {
+            node_title.to_string()
+        },
         keys: env.keys().cloned().collect(),
     })
 }
