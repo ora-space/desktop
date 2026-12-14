@@ -50,7 +50,10 @@ export interface InAppReminder {
 export interface ReminderChannels {
   /** Shows one system notification; a rejection only means it was not shown. */
   system(notification: { title: string; body: string }): Promise<unknown>;
+  /** Shows the toast and keeps it open when "View" is clicked; only `dismiss` closes it. */
   inApp(reminder: InAppReminder): void;
+  /** Closes the toast shown for `id`, once its "View" reached the target. */
+  dismiss(id: string): void;
 }
 
 /** Reports the main window's foreground state; see `WindowFocusCapability`. */
@@ -162,8 +165,9 @@ export class ReminderPresenter {
   }
 
   /**
-   * Shows an in-app toast whose "View" opens the target. A toast closes when clicked, so a
-   * failed navigation shows it again rather than treating the click as delivery (ADR D4).
+   * Shows an in-app toast whose "View" opens the target. The toast stays open until navigation
+   * succeeds: a failed one keeps it as the way to retry rather than treating the click as
+   * delivery (ADR D4), and it is shown again in case the channel closed it anyway.
    */
   private showInApp(reminder: Reminder): void {
     this.channels.inApp({
@@ -176,7 +180,8 @@ export class ReminderPresenter {
           .open()
           .catch(() => false)
           .then((opened) => {
-            if (!opened) this.showInApp(reminder);
+            if (opened) this.channels.dismiss(reminder.target);
+            else this.showInApp(reminder);
           });
       },
     });

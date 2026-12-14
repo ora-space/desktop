@@ -38,11 +38,20 @@ function appChannels(platform: PlatformAdapter | null): ReminderChannels {
         description: reminder.body,
         action: {
           label: appI18n.t("notification.view"),
-          onClick: reminder.onView,
+          onClick: (event: { preventDefault(): void }) => {
+            // Sonner removes a toast after its action unless the click is prevented, and a toast
+            // shown again under the same id while it exits is removed with it; the presenter
+            // closes it once navigation succeeds instead.
+            event.preventDefault();
+            reminder.onView();
+          },
         },
       };
       if (reminder.tone === "error") toast.error(reminder.title, options);
       else toast.success(reminder.title, options);
+    },
+    dismiss: (id) => {
+      toast.dismiss(id);
     },
   };
 }

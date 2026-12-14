@@ -40,9 +40,11 @@ function channelsDouble(systemFails = false) {
     | { channel: "inApp"; id: string; title: string; body: string }
   > = [];
   const toasts: InAppReminder[] = [];
+  const dismissed: string[] = [];
   return {
     calls,
     toasts,
+    dismissed,
     channels: {
       system: async (notification: { title: string; body: string }) => {
         calls.push({ channel: "system", ...notification });
@@ -56,6 +58,9 @@ function channelsDouble(systemFails = false) {
           title: reminder.title,
           body: reminder.body,
         });
+      },
+      dismiss: (id: string) => {
+        dismissed.push(id);
       },
     },
   };
@@ -231,8 +236,8 @@ describe("ReminderPresenter", () => {
     expect(calls.map((call) => call.channel)).toEqual(["system", "inApp"]);
   });
 
-  it("shows the toast again when its navigation fails or throws, and not when it succeeds", async () => {
-    const { toasts, channels } = channelsDouble();
+  it("keeps the toast when its navigation fails or throws, and closes it once it succeeds", async () => {
+    const { toasts, dismissed, channels } = channelsDouble();
     const presenter = new ReminderPresenter(
       channels,
       focusDouble().source,
@@ -253,14 +258,15 @@ describe("ReminderPresenter", () => {
     await settle();
     toasts[1]?.onView();
     await settle();
+    const dismissedBeforeSuccess = [...dismissed];
     toasts[2]?.onView();
     await settle();
 
-    expect(toasts.map((toast) => toast.id)).toEqual([
-      "session:a",
-      "session:a",
-      "session:a",
-    ]);
+    expect([
+      toasts.map((toast) => toast.id),
+      dismissedBeforeSuccess,
+      dismissed,
+    ]).toEqual([["session:a", "session:a", "session:a"], [], ["session:a"]]);
   });
 
   it("adopts the host's first focus reading unless an event already arrived", async () => {
