@@ -545,10 +545,9 @@ mod tests {
         assert_eq!(stores[2].list_sessions().unwrap().sessions, Vec::new());
     }
 
-    /// Exceeding the per-harness row cap reports `SessionCap` truncation.
-    #[test]
-    fn cap_list_marks_session_cap_truncation() {
-        let make = |index: usize| crate::NativeSessionSummary {
+    /// One summary whose `updated_at` grows with `index`, so ordering keeps the newest index.
+    fn summary_with_timestamp(index: usize) -> crate::NativeSessionSummary {
+        crate::NativeSessionSummary {
             harness: HARNESS_CLAUDE_CODE.to_owned(),
             native_session_id: format!("s-{index}"),
             cwd: "/repo".to_owned(),
@@ -568,13 +567,21 @@ mod tests {
             branch_count: 1,
             source_path: "/repo/s.jsonl".to_owned(),
             stats_truncated: false,
-        };
+        }
+    }
 
-        let within = crate::cap_list((0..2).map(make).collect());
+    /// Exceeding the per-harness row cap reports `SessionCap` truncation.
+    #[test]
+    fn cap_list_marks_session_cap_truncation() {
+        let within = crate::cap_list((0..2).map(summary_with_timestamp).collect());
         assert!(!within.truncated);
         assert_eq!(within.truncation_reason, None);
 
-        let over = crate::cap_list((0..=crate::MAX_LIST_SESSIONS).map(make).collect());
+        let over = crate::cap_list(
+            (0..=crate::MAX_LIST_SESSIONS)
+                .map(summary_with_timestamp)
+                .collect(),
+        );
         assert!(over.truncated);
         assert_eq!(
             over.truncation_reason,
@@ -587,5 +594,54 @@ mod tests {
             format!("s-{}", crate::MAX_LIST_SESSIONS)
         );
         assert_eq!(over.sessions.last().unwrap().native_session_id, "s-1");
+    }
+
+    /// When the scan budget and the session cap both truncate the same list, only
+    /// `scan_budget` is reported (root ADR D6): the harness scan reason outranks the cap.
+    #[test]
+    fn scan_budget_reason_outranks_session_cap_when_both_trigger() {
+        let sessions: Vec<_> = (0..=crate::MAX_LIST_SESSIONS)
+            .map(summary_with_timestamp)
+            .collect();
+
+        let both = crate::apply_list_cap(crate::SessionListRead {
+            sessions: sessions.clone(),
+            truncated: true,
+            truncation_reason: Some(crate::ListTruncationReason::ScanBudget),
+        });
+        assert!(both.truncated);
+        assert_eq!(
+            both.truncation_reason,
+            Some(crate::ListTruncationReason::ScanBudget)
+        );
+        // The cap still applies to the rows even though the reported reason is the budget.
+        assert_eq!(both.sessions.len(), crate::MAX_LIST_SESSIONS);
+        assert_eq!(
+            both.sessions[0].native_session_id,
+            format!("s-{}", crate::MAX_LIST_SESSIONS)
+        );
+
+        // Contrast: the same over-cap list without a harness reason reports the cap.
+        let cap_only = crate::apply_list_cap(crate::SessionListRead {
+            sessions,
+            truncated: false,
+            truncation_reason: None,
+        });
+        assert_eq!(
+            cap_only.truncation_reason,
+            Some(crate::ListTruncationReason::SessionCap)
+        );
+
+        // A budget-truncated list within the cap keeps the budget reason and all rows.
+        let budget_only = crate::apply_list_cap(crate::SessionListRead {
+            sessions: (0..2).map(summary_with_timestamp).collect(),
+            truncated: true,
+            truncation_reason: Some(crate::ListTruncationReason::ScanBudget),
+        });
+        assert_eq!(
+            budget_only.truncation_reason,
+            Some(crate::ListTruncationReason::ScanBudget)
+        );
+        assert_eq!(budget_only.sessions.len(), 2);
     }
 }
