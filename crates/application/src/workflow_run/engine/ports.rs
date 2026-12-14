@@ -106,7 +106,7 @@ pub trait ScriptExecutionGate: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OriginScriptExecutionGate;
 
-/// Builds the user-facing refusal reason when a non-local workflow attempts to run script nodes.
+/// Builds the user-facing refusal reason when a non-local workflow attempts to run unconfirmed script nodes.
 pub fn script_origin_blocked_message(
     workflow_id: &ora_domain::WorkflowId,
     origin: WorkflowOrigin,
@@ -114,14 +114,13 @@ pub fn script_origin_blocked_message(
     if origin == WorkflowOrigin::Unknown {
         format!(
             "workflow `{workflow_id}` (origin `unknown`, created before upgrade or with unknown \
-             provenance) contains script node(s) and is blocked until first-run script \
-             confirmation is supported; create a new local workflow to use script nodes"
+             provenance) contains unconfirmed script node(s); review and confirm the script \
+             content and execution configuration before running"
         )
     } else {
         format!(
-            "workflow `{workflow_id}` (origin `{}`) contains script node(s) and is blocked until \
-             first-run script confirmation is supported; create a new local workflow to use script \
-             nodes",
+            "workflow `{workflow_id}` (origin `{}`) contains unconfirmed script node(s); review \
+             and confirm the script content and execution configuration before running",
             origin.as_str(),
         )
     }

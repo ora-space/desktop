@@ -12,9 +12,7 @@ use crate::workflow_run::engine::failure::{NodeFailure, NodeFailureKind};
 use crate::workflow_run::engine::graph::{WorkflowGraph, WorkflowGraphNode};
 use crate::workflow_run::engine::iteration::RoundOutcome;
 use crate::workflow_run::engine::node_type::NodeType;
-use crate::workflow_run::engine::ports::{
-    ExecutionContext, OriginScriptExecutionGate, ScriptExecutionGate,
-};
+use crate::workflow_run::engine::ports::{ExecutionContext, ScriptExecutionGate};
 use crate::workflow_run::engine::retry::AgentRetryPolicy;
 use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
 use control::{AggregatorRuntime, ConditionRuntime, LoopExitRuntime, OutputRuntime, StartRuntime};
@@ -307,7 +305,10 @@ impl NodeRuntimeRegistry {
 /// This is the registry assembly point — the one place node types map to runtimes. Registering
 /// a future node type (aggregator, code, HTTP, remote subworkflow) is one line here plus the
 /// runtime implementation, without editing the engine core.
-pub fn standard_node_runtimes<E>(agent_executor: E) -> NodeRuntimeRegistry
+pub fn standard_node_runtimes<E>(
+    agent_executor: E,
+    script_gate: Arc<dyn ScriptExecutionGate>,
+) -> NodeRuntimeRegistry
 where
     E: super::engine::NodeExecutor + 'static,
 {
@@ -335,7 +336,6 @@ where
             crate::workflow_run::engine::node_executor::SharedNodeExecutor(shared_executor.clone()),
         ))),
     );
-    let script_gate: Arc<dyn ScriptExecutionGate> = Arc::new(OriginScriptExecutionGate);
     runtimes.register(
         NodeType::Script,
         RegisteredNodeRuntime::Async(Arc::new(ScriptNodeRuntime::new(
@@ -492,7 +492,7 @@ mod tests {
     use super::*;
     use crate::workflow_run::engine::engine::NodeExecutor;
     use crate::workflow_run::engine::graph::WorkflowGraph;
-    use crate::workflow_run::engine::ports::ExecutionContext;
+    use crate::workflow_run::engine::ports::{ExecutionContext, OriginScriptExecutionGate};
     use ora_domain::{
         AuditFields, WorkflowId, WorkflowNodeRun, WorkflowNodeRunId, WorkflowRun, WorkflowRunId,
         WorkflowRunStatus, WorkflowSnapshotId, Workspace, WorkspaceId,
@@ -580,7 +580,7 @@ mod tests {
     /// for those; recognized-but-unsupported types resolve to nothing.
     #[test]
     fn standard_registry_covers_exactly_the_supported_node_types() {
-        let runtimes = standard_node_runtimes(NoopExecutor);
+        let runtimes = standard_node_runtimes(NoopExecutor, Arc::new(OriginScriptExecutionGate));
         for node_type in [NodeType::Start, NodeType::Condition, NodeType::Output] {
             assert!(
                 matches!(
@@ -613,7 +613,7 @@ mod tests {
         )
         .unwrap();
         let context = execution_context_with_input(Some("kickoff"));
-        let runtimes = standard_node_runtimes(NoopExecutor);
+        let runtimes = standard_node_runtimes(NoopExecutor, Arc::new(OriginScriptExecutionGate));
         assert_eq!(
             runtimes.start_input(graph.node("start").unwrap(), &context),
             Some("kickoff".to_string())
@@ -637,7 +637,7 @@ mod tests {
     /// run-output ranks prescribe.
     #[test]
     fn run_output_prefers_output_nodes_and_falls_back_to_agents() {
-        let runtimes = standard_node_runtimes(NoopExecutor);
+        let runtimes = standard_node_runtimes(NoopExecutor, Arc::new(OriginScriptExecutionGate));
         let node_runs = vec![
             node_run(
                 "a",

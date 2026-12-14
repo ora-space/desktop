@@ -256,6 +256,10 @@ impl WorkflowRepository for SqliteWorkflowRepository {
                     "UPDATE workflows SET updated_at = ?2, is_deleted = 1 WHERE id = ?1 AND is_deleted = 0",
                     params![workflow_id.as_ref(), deleted_at],
                 )?;
+                transaction.execute(
+                    "DELETE FROM workflow_script_confirmations WHERE workflow_id = ?1",
+                    params![workflow_id.as_ref()],
+                )?;
                 transaction.commit()?;
                 Ok(DeleteWorkflowResult::Deleted)
             })

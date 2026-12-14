@@ -10,9 +10,10 @@ use crate::workflow_run::engine::node_runtime::{
 use crate::workflow_run::engine::node_type::NodeType;
 use crate::workflow_run::engine::ports::{
     AdvanceWorkflowRunResult, CancelWorkflowRunResult, ExecutionContext, FailurePropagation,
-    FileChange, NoRunInvalidations, NodeRunToStart, RestartWorkflowRunResult,
-    ResumeWorkflowRunResult, StartWorkflowRunResult, UpdateWorkflowRunInputResult,
-    WorkflowNodeRunIdGenerator, WorkflowRunEngineRepository, WorkflowRunInvalidationPublisher,
+    FileChange, NoRunInvalidations, NodeRunToStart, OriginScriptExecutionGate,
+    RestartWorkflowRunResult, ResumeWorkflowRunResult, ScriptExecutionGate, StartWorkflowRunResult,
+    UpdateWorkflowRunInputResult, WorkflowNodeRunIdGenerator, WorkflowRunEngineRepository,
+    WorkflowRunInvalidationPublisher,
 };
 use crate::workflow_run::engine::region::region_failure_propagation;
 use crate::workflow_run::engine::retry::{NoRetryTimer, WorkflowRetryTimer};
@@ -89,13 +90,23 @@ impl<R, G, C> WorkflowRunEngine<R, G, C> {
         let node_executor: Arc<dyn NodeExecutor> = Arc::new(agent_executor);
         Self {
             repository,
-            runtimes: standard_node_runtimes(SharedNodeExecutor(node_executor.clone())),
+            runtimes: standard_node_runtimes(
+                SharedNodeExecutor(node_executor.clone()),
+                Arc::new(OriginScriptExecutionGate),
+            ),
             node_executor,
             node_run_id_generator,
             clock,
             run_events,
             retry_timer: Arc::new(NoRetryTimer),
         }
+    }
+
+    /// Replaces the script execution gate consulted before dispatching any Script node.
+    pub fn with_script_gate(mut self, script_gate: Arc<dyn ScriptExecutionGate>) -> Self {
+        self.runtimes =
+            standard_node_runtimes(SharedNodeExecutor(self.node_executor.clone()), script_gate);
+        self
     }
 }
 
@@ -337,7 +348,11 @@ where
         if self.schedule_retry(run_id, &node_run, &failure, now) {
             return Ok(());
         }
-        let propagation = self.failure_propagation(run_id, &node_run)?;
+        let propagation = if failure.kind == super::failure::NodeFailureKind::ScriptOriginBlocked {
+            FailurePropagation::Run
+        } else {
+            self.failure_propagation(run_id, &node_run)?
+        };
         match self
             .repository
             .fail_node(node_run_id, failure, propagation, now)?

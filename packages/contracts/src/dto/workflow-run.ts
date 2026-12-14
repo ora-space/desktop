@@ -66,6 +66,23 @@ export type CompleteWorkflowNodeResponse = { run: WorkflowRun };
 export type ConfirmAgentCompletion = { signalId: string };
 
 /**
+ * Persists explicit user confirmation for every script node in a workflow run.
+ */
+export type ConfirmWorkflowRunScriptsRequest = {
+  runId: string;
+  /**
+   * Optional target published snapshot when confirming before a resume with snapshot switch.
+   */
+  snapshotId?: string;
+  confirmations: Array<WorkflowScriptNodeConfirmation>;
+};
+
+/**
+ * Result of persisting script confirmations for a workflow run.
+ */
+export type ConfirmWorkflowRunScriptsResponse = { confirmedCount: number };
+
+/**
  * Carries the fields required to create a workflow run against a published snapshot and workspace.
  */
 export type CreateWorkflowRunRequest = {
@@ -283,6 +300,29 @@ export type PreviewWorkflowRunResumeResponse = {
   publishedSnapshotVersion: string | null;
   publishedSnapshotSwitchable: boolean;
   publishedSnapshotIncompatibleReason: string | null;
+};
+
+/**
+ * Requests a preview of every script node in a workflow run that may require explicit user
+ * confirmation before execution.
+ */
+export type PreviewWorkflowRunScriptConfirmationRequest = {
+  runId: string;
+  /**
+   * Optional target published snapshot when previewing a resume with snapshot switch.
+   */
+  snapshotId?: string;
+};
+
+/**
+ * Preview of script nodes requiring user confirmation for a workflow run.
+ */
+export type PreviewWorkflowRunScriptConfirmationResponse = {
+  runId: string;
+  workflowId: string;
+  workflowOrigin: string;
+  requiresConfirmation: boolean;
+  scripts: Array<WorkflowScriptConfirmationItem>;
 };
 
 /**
@@ -661,4 +701,72 @@ export type WorkflowRunVariable = {
   valueType: string;
   sourceNodeId: string;
   value?: unknown;
+};
+
+/**
+ * Inspection details for one script node shown in the interactive confirmation dialog.
+ */
+export type WorkflowScriptConfirmationItem = {
+  nodeId: string;
+  nodeTitle: string;
+  runtime: string;
+  /**
+   * `"inline"` | `"workspace_file"`.
+   */
+  sourceKind: string;
+  inlineCode: string | null;
+  filePath: string | null;
+  fileContent: string | null;
+  fileContentTruncated: boolean;
+  /**
+   * Status of the workspace file preview, including policy and size refusals.
+   */
+  fileStatus: string;
+  args: Array<string>;
+  inputs: Array<WorkflowScriptInputEntry>;
+  retry: WorkflowScriptRetry;
+  executionProfile: unknown | null;
+  restrictedEnvironmentKey: string | null;
+  workingDir: string | null;
+  env: Array<WorkflowScriptEnvEntry>;
+  timeoutMs: number;
+  /**
+   * Cryptographic digest binding this node's exact script content and execution config.
+   * Absent when the script cannot be fully reviewed or its configuration is blocked.
+   */
+  fingerprint: string | null;
+  /**
+   * Whether this exact `(workflow_id, node_id, fingerprint)` is already confirmed.
+   */
+  confirmed: boolean;
+};
+
+/**
+ * One explicit environment variable entry configured on a script node.
+ */
+export type WorkflowScriptEnvEntry = { key: string; value: string };
+
+/**
+ * One named binding and its structured selector shown in the confirmation dialog.
+ */
+export type WorkflowScriptInputEntry = {
+  name: string;
+  selector: Array<string>;
+};
+
+/**
+ * One script node confirmation submitted by the user, pinned to the exact reviewed fingerprint.
+ */
+export type WorkflowScriptNodeConfirmation = {
+  nodeId: string;
+  fingerprint: string;
+};
+
+/**
+ * The retry policy presented as part of a script confirmation.
+ */
+export type WorkflowScriptRetry = {
+  enabled: boolean;
+  maxRetries: number;
+  initialDelaySeconds: number;
 };

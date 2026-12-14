@@ -64,6 +64,7 @@ pub(super) type InterpreterProbe = fn(ScriptRuntime) -> Result<ResolvedInterpret
 #[derive(Clone, Copy)]
 pub(super) struct DependencySources<'a> {
     pub pool: &'a RepositoryPool,
+    agent_runtime: &'a crate::agent_runtime::AgentRuntimeManager,
     pub skills_root: &'a Path,
     pub plugin_api: &'a Arc<crate::plugin::PluginApi>,
     pub interpreter_probe: InterpreterProbe,
@@ -73,11 +74,13 @@ impl<'a> DependencySources<'a> {
     /// Groups the repository, skill catalog root, and plugin host one precheck reads.
     pub(super) fn new(
         pool: &'a RepositoryPool,
+        agent_runtime: &'a crate::agent_runtime::AgentRuntimeManager,
         skills_root: &'a Path,
         plugin_api: &'a Arc<crate::plugin::PluginApi>,
     ) -> Self {
         Self {
             pool,
+            agent_runtime,
             skills_root,
             plugin_api,
             interpreter_probe: super::script::probe_interpreter,
@@ -126,36 +129,23 @@ pub(super) fn ensure_dependencies_available(
             dependencies.resolve_graph(&graph)?;
         }
     }
-    if graph_contains_script_node(&graph) && !context.workflow_origin.is_local() {
-        return Err(ApplicationError::WorkflowScriptOriginBlocked {
-            message: ora_application::script_origin_blocked_message(
-                &context.run.workflow_id,
-                context.workflow_origin,
-            ),
-        }
-        .into());
-    }
-    if let ora_domain::WorkspaceLocation::LocalFilesystem {
-        path: workspace_path,
-    } = &context.workspace.location
-    {
-        validate_script_prerequisites(
-            &graph,
-            Some(Path::new(workspace_path)),
-            dependencies.interpreter_probe,
-        )?;
-    }
+    let workspace_root = dependencies
+        .agent_runtime
+        .workspace_cwd(&context.workspace.id)
+        .ok();
+    super::script::ensure_scripts_confirmed(
+        dependencies.pool,
+        &context.run.workflow_id,
+        context.workflow_origin,
+        &graph,
+        workspace_root.as_deref(),
+    )?;
+    validate_script_prerequisites(
+        &graph,
+        workspace_root.as_deref(),
+        dependencies.interpreter_probe,
+    )?;
     Ok(())
-}
-
-/// Returns whether `graph` (including any nested Loop body) contains at least one `script` node.
-fn graph_contains_script_node(graph: &WorkflowGraph) -> bool {
-    graph.nodes().any(|node| {
-        node.node_type == NodeType::Script
-            || graph
-                .loop_body(&node.id)
-                .is_some_and(|(_, body)| graph_contains_script_node(body))
-    })
 }
 
 /// Verifies that every Script node in `graph` has an executable host interpreter.
