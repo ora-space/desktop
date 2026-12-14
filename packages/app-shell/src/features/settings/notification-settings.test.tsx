@@ -3,7 +3,7 @@ import type {
   ContractsClient,
   NotificationPreferencesResponse,
 } from "@ora/contracts";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
@@ -22,10 +22,13 @@ import {
 import { NotificationSettings } from "./notification-settings";
 
 /** Renders the section from the real hook so query and mutation behavior stay covered together. */
-function renderSettings(client: ContractsClient) {
+function renderSettings(
+  client: ContractsClient,
+  queryClient = createTestQueryClient(),
+) {
   const Wrapper = createHookWrapper(
     client,
-    createTestQueryClient(),
+    queryClient,
     createChatStore(client.session),
   );
   return render(<NotificationSettings />, { wrapper: Wrapper });
@@ -96,6 +99,55 @@ describe("NotificationSettings", () => {
       chatTurns: false,
       workflowAwaiting: true,
     });
+  });
+
+  // Leaving the settings category unmounts the page; coming back must not start a second
+  // whole-value save on the cached base while the first is still in flight (review of #935, P2-1).
+  it("keeps a remounted page locked while an earlier save is still in flight", async () => {
+    const user = userEvent.setup();
+    const handlers: TestHandlers = settingsHandlers(createSettingsMemory());
+    let resolveUpdate:
+      ((response: NotificationPreferencesResponse) => void) | undefined;
+    handlers.setNotificationPreferences = vi.fn(
+      ({ preferences }) =>
+        new Promise<NotificationPreferencesResponse>((resolve) => {
+          resolveUpdate = () => resolve({ preferences });
+        }),
+    );
+    const client = createTestClient(handlers);
+    const queryClient = createTestQueryClient();
+    const first = renderSettings(client, queryClient);
+    const master = await screen.findByRole("switch", {
+      name: "Chat and workflow reminders",
+    });
+    await waitFor(() => expect(master).toBeEnabled());
+    await user.click(master);
+    await waitFor(() =>
+      expect(master).toHaveAttribute("aria-disabled", "true"),
+    );
+    first.unmount();
+
+    renderSettings(client, queryClient);
+    const remounted = await screen.findByRole("switch", {
+      name: "Chat turn ended",
+    });
+    const whileSaving = switches();
+    await user.click(remounted);
+    const callsWhileSaving = vi.mocked(handlers.setNotificationPreferences).mock
+      .calls.length;
+    await act(async () =>
+      resolveUpdate?.({} as NotificationPreferencesResponse),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Chat and workflow reminders" }),
+      ).toBeEnabled(),
+    );
+
+    expect([
+      whileSaving.map(([, , enabled]) => enabled),
+      callsWhileSaving,
+    ]).toEqual([[false, false, false], 1]);
   });
 
   it("keeps the stored value after a failed save and allows one save at a time", async () => {
