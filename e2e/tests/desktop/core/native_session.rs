@@ -277,6 +277,23 @@ fn backend_lists_sessions_from_all_native_stores() -> TestResult {
                 .collect::<Vec<_>>(),
             vec!["codeagentcli", "pi", "claude_code", "opencode"]
         );
+        // D5 fail-closed: codeagentcli's ACP-id-to-store-id mapping is unverified, so its row
+        // is `unknown` even with a complete empty projection; the other harnesses stay
+        // `external` (circus#1960 review, circus#1967).
+        let origins: Vec<(&str, &str)> = response
+            .sessions
+            .iter()
+            .map(|s| (s.harness.as_str(), s.origin.as_str()))
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                ("codeagentcli", "unknown"),
+                ("pi", "external"),
+                ("claude_code", "external"),
+                ("opencode", "external"),
+            ]
+        );
         Ok(())
     })
 }
@@ -322,6 +339,42 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
             .await?;
         // The two streamed assistant chunks merge into one entry beside the user prompt.
         assert_eq!(codeagent_page.entries.len(), 2);
+
+        // D5 fail-closed harness-wide: codeagentcli resume is refused until the official
+        // plugin's id mapping is verified (circus#1967); the `codeagent --sessions` rendering
+        // itself stays pinned by the backend's render-level test.
+        let codeagent_refused = match sessions
+            .resume_command(GetNativeResumeCommandRequest {
+                harness: "codeagentcli".to_owned(),
+                native_session_id: CODEAGENT_SESSION_ID.to_owned(),
+                shell: NativeResumeShell::PowerShell,
+            })
+            .await
+        {
+            Ok(_) => return Err("codeagentcli resume must fail closed".into()),
+            Err(error) => error,
+        };
+        assert_eq!(
+            codeagent_refused.classification(),
+            ora_backend::ErrorClassification::InvalidRequest
+        );
+        // The fail-closed gate precedes the store lookup: an id absent from the store is still
+        // refused with InvalidRequest, never a store-derived NotFound.
+        let codeagent_absent = match sessions
+            .resume_command(GetNativeResumeCommandRequest {
+                harness: "codeagentcli".to_owned(),
+                native_session_id: "00000000-0000-4000-8000-000000000000".to_owned(),
+                shell: NativeResumeShell::PowerShell,
+            })
+            .await
+        {
+            Ok(_) => return Err("absent codeagentcli id must still fail closed".into()),
+            Err(error) => error,
+        };
+        assert_eq!(
+            codeagent_absent.classification(),
+            ora_backend::ErrorClassification::InvalidRequest
+        );
 
         let resume = sessions
             .resume_command(GetNativeResumeCommandRequest {
