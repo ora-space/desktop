@@ -7,8 +7,7 @@
 //! trigger them.
 
 use super::{
-    AgentRuntimeManager, LocalHistoryClock, RecordOutcome, SessionRecorder, binding_needs_handoff,
-    contract_session,
+    AgentRuntimeManager, LocalHistoryClock, RecordOutcome, SessionRecorder, contract_session,
 };
 use crate::AgentRuntimeHost;
 use crate::ErrorClassification;
@@ -18,13 +17,13 @@ use ora_contracts::{
     EmptyErrorParams, PublicError, ResumeSessionHistoryRequest, ResumeSessionHistoryResponse,
 };
 use ora_domain::{HistoryState, Session, SessionId};
-use ora_history::{HistoryIntegrity, read_session_history};
+use ora_history::{HandoffReason, HistoryIntegrity, pending_handoff_reason, read_session_history};
 use ora_logging::ora_warn;
 
 /// One session's opened recorder together with what reading its file revealed.
 pub(super) struct OpenedRecorder<E> {
     pub recorder: SessionRecorder<E>,
-    pub handoff_pending: bool,
+    pub handoff_reason: Option<HandoffReason>,
     /// Set when the history could not be read, which degrades the session.
     ///
     /// A history Ora cannot read is one it cannot safely extend: appending
@@ -115,7 +114,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 })?;
                 Ok(OpenedRecorder {
                     recorder,
-                    handoff_pending: binding_needs_handoff(&history),
+                    handoff_reason: pending_handoff_reason(&history),
                     failure: None,
                 })
             }
@@ -139,7 +138,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 })?;
                 Ok(OpenedRecorder {
                     recorder,
-                    handoff_pending: false,
+                    handoff_reason: None,
                     failure: Some(failure),
                 })
             }
