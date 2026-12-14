@@ -549,7 +549,12 @@ mod tests {
             first_prompt: None,
             model: None,
             created_at: None,
-            updated_at: Some(format!("2026-01-01T00:00:{index:05}Z")),
+            updated_at: Some(format!(
+                "2026-01-01T{:02}:{:02}:{:02}Z",
+                index / 3600,
+                (index / 60) % 60,
+                index % 60
+            )),
             usage: crate::NativeUsage::default(),
             subagent_count: 0,
             message_count: 1,
@@ -569,5 +574,11 @@ mod tests {
             Some(crate::ListTruncationReason::SessionCap)
         );
         assert_eq!(over.sessions.len(), crate::MAX_LIST_SESSIONS);
+        // Valid chronological timestamps order the newest row first; the cap drops the oldest.
+        assert_eq!(
+            over.sessions[0].native_session_id,
+            format!("s-{}", crate::MAX_LIST_SESSIONS)
+        );
+        assert_eq!(over.sessions.last().unwrap().native_session_id, "s-1");
     }
 }
