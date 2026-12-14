@@ -328,6 +328,19 @@ pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
     });
 }
 
+/// Applies the per-harness list cap to a harness read and merges the truncation reasons
+/// (root ADR D6): a scan-budget truncation reported by the harness scan outranks the
+/// session cap, so when both trigger the list reports `scan_budget` only.
+pub(crate) fn apply_list_cap(read: SessionListRead) -> SessionListRead {
+    let capped = cap_list(read.sessions);
+    let truncation_reason = read.truncation_reason.or(capped.truncation_reason);
+    SessionListRead {
+        sessions: capped.sessions,
+        truncated: truncation_reason.is_some(),
+        truncation_reason,
+    }
+}
+
 /// Sorts summaries newest-first and applies the per-harness list cap (root ADR D6).
 pub(crate) fn cap_list(mut sessions: Vec<NativeSessionSummary>) -> SessionListRead {
     sessions.sort_by(|left, right| {
@@ -414,13 +427,7 @@ impl NativeSessionStore for NativeStore {
             }
             Self::Pi { root } => pi::list_sessions(root)?,
         };
-        let capped = cap_list(read.sessions);
-        let truncation_reason = read.truncation_reason.or(capped.truncation_reason);
-        Ok(SessionListRead {
-            sessions: capped.sessions,
-            truncated: truncation_reason.is_some(),
-            truncation_reason,
-        })
+        Ok(apply_list_cap(read))
     }
 
     /// Returns the summary of the session `native_session_id` names, or `None` when the store
