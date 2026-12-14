@@ -8,8 +8,9 @@ use std::fs;
 use std::path::Path;
 
 use ora_session_store::{
-    MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_WINDOW_BYTES, MAX_LIST_SESSIONS, MAX_SNAPSHOT_BYTES,
-    MAX_TRANSCRIPT_FILE_BYTES, NativeSessionStore, NativeStore, SessionStoreError,
+    ListTruncationReason, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
+    MAX_LIST_SCAN_WINDOW_BYTES, MAX_LIST_SESSIONS, MAX_SNAPSHOT_BYTES, MAX_TRANSCRIPT_FILE_BYTES,
+    NativeSessionStore, NativeStore, SessionStoreError,
 };
 use pretty_assertions::assert_eq;
 
@@ -758,6 +759,57 @@ fn total_scan_budget_keeps_newest_files_and_flags_truncation() {
             .unwrap();
     assert!(!full.truncated);
     assert_eq!(full.sessions.len(), 3);
+}
+
+/// When the row cap and the total scan budget both bite, the descriptor reports `scan_budget`
+/// alone (root ADR D6): the scan stopped before reading every file, which is the stronger claim
+/// about what the list is missing. The same store first proves the cap-only reason, so the
+/// assertion pins the precedence rather than a constant.
+#[test]
+fn scan_budget_reason_wins_when_the_row_cap_also_truncates() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    for index in 0..=MAX_LIST_SESSIONS {
+        write_claude_session(&project, &format!("cap{index}"), index as u32);
+    }
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+
+    // Over the row cap but inside the scan budget: the cap is the only reason.
+    let capped = store.list_sessions().unwrap();
+    assert!(capped.truncated);
+    assert_eq!(capped.sessions.len(), MAX_LIST_SESSIONS);
+    assert_eq!(
+        capped.truncation_reason,
+        Some(ListTruncationReason::SessionCap)
+    );
+
+    // Older files whose combined charge exceeds the production scan budget. Each is a valid
+    // session header extended to just past the per-file scan cap, so the scan reads its head and
+    // tail windows and still charges the capped size; the extension stays sparse on disk.
+    let oversized = MAX_LIST_SCAN_TOTAL_BYTES / MAX_LIST_SCAN_FILE_BYTES + 1;
+    for index in 0..oversized {
+        let id = format!("budget{index}");
+        write_claude_session(&project, &id, index as u32);
+        let path = project.join(format!("{id}.jsonl"));
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(MAX_LIST_SCAN_FILE_BYTES + 1).unwrap();
+        // Older than every capped row, so the scan collects the rows before it runs out of bytes.
+        file.set_times(std::fs::FileTimes::new().set_modified(
+            std::time::SystemTime::now() - std::time::Duration::from_secs(3600 + index),
+        ))
+        .unwrap();
+    }
+
+    let both = store.list_sessions().unwrap();
+    assert!(both.truncated);
+    assert_eq!(both.sessions.len(), MAX_LIST_SESSIONS);
+    assert_eq!(
+        both.truncation_reason,
+        Some(ListTruncationReason::ScanBudget)
+    );
 }
 
 /// Pi's single-harness total scan budget keeps the newest-mtime files and flags truncation when
