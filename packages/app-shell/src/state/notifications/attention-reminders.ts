@@ -266,11 +266,22 @@ async function nodeReminder(
     open: async () => {
       const current = await runDetail(deps, runId, "fresh");
       if (current === null) return false;
+      // A run started from a task's own Workspace belongs to that task, the way the sidebar
+      // selects it: the branch expands, the row highlights, and a new chat lands there.
+      const tasks = await list<Task>(
+        deps.queryClient,
+        workspaceKeys.tasks,
+        () => deps.client.task.list({}).then((response) => response.tasks),
+        (task) => task.workspaceId === current.workspaceId,
+      );
+      const taskId = tasks.find(
+        (task) => task.workspaceId === current.workspaceId,
+      )?.id;
       if (!(await leaveWorkflowEditor())) return false;
-      revealWorkspace(current.projectId, null);
+      revealWorkspace(current.projectId, taskId ?? null);
       useWorkspaceSelectionStore
         .getState()
-        .selectWorkflowRun(runId, current.projectId);
+        .selectWorkflowRun(runId, current.projectId, taskId);
       return true;
     },
   };

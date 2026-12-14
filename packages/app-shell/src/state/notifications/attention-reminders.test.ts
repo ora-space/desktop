@@ -345,7 +345,7 @@ describe("attention reminders", () => {
       true,
       {
         projectId: "project-1",
-        taskId: null,
+        taskId: "task-1",
         sessionId: null,
         workflowRunId: "run-1",
         draftId: null,
