@@ -1,7 +1,9 @@
+use super::failure::{NodeFailure, NodeFailureKind};
 use super::graph::GraphError;
 use super::retry::{AgentRetryPolicy, INITIAL_DELAY_LIMIT_SECONDS, MAX_RETRIES_LIMIT};
 use super::variable_pool::VariableSelector;
 use super::variable_value::is_supported_variable_type;
+use ora_domain::WorkflowOrigin;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -133,74 +135,39 @@ impl ScriptConfig {
     }
 }
 
-/// Returns whether an externally supplied environment key is invalid or reserved.
-pub fn is_restricted_script_env_key(key: &str) -> bool {
-    // Require portable ASCII identifiers before folding case. Windows can compare some
-    // non-ASCII keys equal to ASCII keys that the loader policy forbids.
-    let mut bytes = key.bytes();
-    if !bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
-        return true;
+/// A script node declared environment variables in a workflow without local provenance.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "script node {node_id:?} in a non-local workflow declares custom environment variables {keys:?}; remove them in the editor and pass business parameters through scriptConfig.inputs"
+)]
+pub struct ScriptEnvironmentError {
+    pub node_id: String,
+    pub keys: Vec<String>,
+}
+
+impl From<ScriptEnvironmentError> for NodeFailure {
+    /// Reports unsupported environment entries as a non-retryable script configuration error.
+    fn from(error: ScriptEnvironmentError) -> Self {
+        Self::new(NodeFailureKind::ScriptInvalidConfig, error.to_string())
     }
-    let normalized = key.to_ascii_uppercase();
-    matches!(
-        normalized.as_str(),
-        "BASH_ENV"
-            | "ENV"
-            | "SHELLOPTS"
-            | "BASHOPTS"
-            | "PS4"
-            | "__PYVENV_LAUNCHER__"
-            | "PSEXECUTIONPOLICYPREFERENCE"
-            | "PATH"
-            | "PATHEXT"
-            | "PERL5OPT"
-            | "PERL5LIB"
-            | "PSMODULEPATH"
-            | "GCONV_PATH"
-            | "GLIBC_TUNABLES"
-            | "COMSPEC"
-            | "SYSTEMROOT"
-            | "WINDIR"
-            | "HOME"
-            | "USERPROFILE"
-            | "APPDATA"
-            | "LOCALAPPDATA"
-            | "OPENSSL_CONF"
-            | "OPENSSL_MODULES"
-            | "OPENSSL_ENGINES"
-            | "ORA_SCRIPT_PATH"
-            | "ORA_INPUTS_FILE"
-            | "ORA_OUTPUT_FILE"
-    ) || [
-        "PYTHON",
-        "NODE_",
-        "DOTNET_",
-        "COMPLUS_",
-        "BASH_FUNC_",
-        "LD_",
-        "DYLD_",
-        "XDG_",
-        "GIT_",
-        "CORECLR_",
-        "COR_",
-    ]
-    .iter()
-    .any(|prefix| normalized.starts_with(prefix))
-        || normalized.ends_with("_ASKPASS")
 }
 
-/// Returns the first restricted environment variable key in `env`, if any.
-pub fn find_restricted_script_env_key(env: &BTreeMap<String, String>) -> Option<&str> {
-    env.keys()
-        .find(|key| is_restricted_script_env_key(key))
-        .map(String::as_str)
+/// Rejects every custom environment key when the workflow provenance is non-local or unknown.
+pub fn validate_script_environment(
+    origin: WorkflowOrigin,
+    node_id: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<(), ScriptEnvironmentError> {
+    if origin.is_local() || env.is_empty() {
+        return Ok(());
+    }
+    Err(ScriptEnvironmentError {
+        node_id: node_id.to_string(),
+        keys: env.keys().cloned().collect(),
+    })
 }
 
-/// Wire shape of `data.scriptConfig` in a React Flow workflow document.
+/// Deserializes the script configuration without changing the authored workflow.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WireScriptConfig {

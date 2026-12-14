@@ -509,15 +509,6 @@ pub struct PreviewWorkflowRunScriptConfirmationRequest {
     pub snapshot_id: Option<String>,
 }
 
-/// One explicit environment variable entry configured on a script node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct WorkflowScriptEnvEntry {
-    pub key: String,
-    pub value: String,
-}
-
 /// One named binding and its structured selector shown in the confirmation dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -551,19 +542,17 @@ pub struct WorkflowScriptConfirmationItem {
     pub file_path: Option<String>,
     pub file_content: Option<String>,
     pub file_content_truncated: bool,
-    /// Status of the workspace file preview, including policy and size refusals.
+    /// Status of the workspace file preview, including encoding and size refusals.
     pub file_status: String,
     pub args: Vec<String>,
     pub inputs: Vec<WorkflowScriptInputEntry>,
     pub retry: WorkflowScriptRetry,
     #[ts(type = "unknown | null")]
     pub execution_profile: Option<serde_json::Value>,
-    pub restricted_environment_key: Option<String>,
     pub working_dir: Option<String>,
-    pub env: Vec<WorkflowScriptEnvEntry>,
     pub timeout_ms: u32,
     /// Cryptographic digest binding this node's exact script content and execution config.
-    /// Absent when the script cannot be fully reviewed or its configuration is blocked.
+    /// Absent when the script cannot be fully reviewed.
     pub fingerprint: Option<String>,
     /// Whether this exact `(workflow_id, node_id, fingerprint)` is already confirmed.
     pub confirmed: bool,
@@ -769,7 +758,6 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ResumeFailedNodePreview::export(config)?;
     PreviewWorkflowRunResumeResponse::export(config)?;
     PreviewWorkflowRunScriptConfirmationRequest::export(config)?;
-    WorkflowScriptEnvEntry::export(config)?;
     WorkflowScriptInputEntry::export(config)?;
     WorkflowScriptRetry::export(config)?;
     WorkflowScriptConfirmationItem::export(config)?;

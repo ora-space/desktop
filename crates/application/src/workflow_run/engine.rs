@@ -80,8 +80,8 @@ pub use retry::{
     WorkflowRetryRepository, WorkflowRetryTimer, retry_chain_from_payload,
 };
 pub use script::{
-    ScriptConfig, ScriptInputBinding, ScriptOutputField, ScriptRuntime, ScriptSource,
-    find_restricted_script_env_key, is_restricted_script_env_key,
+    ScriptConfig, ScriptEnvironmentError, ScriptInputBinding, ScriptOutputField, ScriptRuntime,
+    ScriptSource, validate_script_environment,
 };
 pub use skill_delivery::{
     FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,

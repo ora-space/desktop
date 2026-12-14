@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
 import {
+  RemoteContractError,
   type ConfirmWorkflowRunScriptsRequest,
   type PreviewWorkflowRunResumeResponse,
   type PreviewWorkflowRunScriptConfirmationResponse,
@@ -79,11 +80,6 @@ describe("ScriptConfirmationDialog", () => {
       "whitespace-pre-wrap",
       "break-all",
     );
-    expect(screen.getByText('NODE_ENV="test"')).toBeInTheDocument();
-    expect(screen.getByText('NODE_ENV="test"').closest("ul")).toHaveClass(
-      "whitespace-pre-wrap",
-      "break-all",
-    );
     expect(screen.getByText('payload: ["start","input"]')).toBeInTheDocument();
     expect(
       screen.getByText('payload: ["start","input"]').closest("ul"),
@@ -112,6 +108,46 @@ describe("ScriptConfirmationDialog", () => {
     await waitFor(() => {
       expect(onConfirmed).toHaveBeenCalledTimes(1);
     });
+    runtime.dispose();
+  });
+
+  it("shows the node, custom environment keys, and resolution when preview fails validation", async () => {
+    const client = createTestClient({
+      previewWorkflowRunScriptConfirmation: async () => {
+        throw new RemoteContractError(
+          {
+            code: "script_invalid_config",
+            params: { nodeId: "s1", keys: ["APP_MODE", "REGION"] },
+            requestId: "550e8400-e29b-41d4-a716-446655440002",
+          },
+          null,
+        );
+      },
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    render(
+      <Wrapper>
+        <ScriptConfirmationDialog
+          open
+          runId="run-1"
+          onOpenChange={vi.fn()}
+          onConfirmed={vi.fn()}
+        />
+      </Wrapper>,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Script node s1 declares custom environment variables APP_MODE, REGION. Remove them in the editor and pass business parameters through scriptConfig.inputs.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Confirm & Continue" }),
+    ).toBeDisabled();
     runtime.dispose();
   });
 

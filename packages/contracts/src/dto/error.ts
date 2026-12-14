@@ -204,6 +204,7 @@ export type ContractError =
     | { "code": "workflow_role_not_found"; "params": EmptyErrorParams }
     | { "code": "workflow_run_start_failed"; "params": EmptyErrorParams }
     | { "code": "workflow_script_origin_blocked"; "params": EmptyErrorParams }
+    | { "code": "script_invalid_config"; "params": ScriptInvalidConfigParams }
     | {
       "code": "workflow_run_cancel_teardown_pending";
       "params": EmptyErrorParams;
@@ -495,6 +496,7 @@ export type PublicError =
   | { "code": "workflow_role_not_found"; "params": EmptyErrorParams }
   | { "code": "workflow_run_start_failed"; "params": EmptyErrorParams }
   | { "code": "workflow_script_origin_blocked"; "params": EmptyErrorParams }
+  | { "code": "script_invalid_config"; "params": ScriptInvalidConfigParams }
   | {
     "code": "workflow_run_cancel_teardown_pending";
     "params": EmptyErrorParams;
@@ -548,6 +550,11 @@ export type PublicError =
  * Identifies one Ora request across adapters, spans, responses, and completion events.
  */
 export type RequestId = string;
+
+/**
+ * Identifies the script node and every unsupported custom environment key.
+ */
+export type ScriptInvalidConfigParams = { nodeId: string; keys: Array<string> };
 
 /**
  * Carries a secret-free Session MCP setup or refresh failure.

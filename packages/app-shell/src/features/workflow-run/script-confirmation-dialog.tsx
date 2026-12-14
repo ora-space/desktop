@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { WorkflowScriptConfirmationItem } from "@ora/contracts";
+import {
+  RemoteContractError,
+  type WorkflowScriptConfirmationItem,
+} from "@ora/contracts";
 import {
   Badge,
   Button,
@@ -148,7 +151,10 @@ export function ScriptConfirmationDialog({
 
           {preview.isError && (
             <p className="text-xs text-destructive" role="alert">
-              {t("workflowRun.scriptConfirm.loadFailed")}
+              {preview.error instanceof RemoteContractError &&
+              preview.error.code === "script_invalid_config"
+                ? localizeContractError(preview.error, t)
+                : t("workflowRun.scriptConfirm.loadFailed")}
             </p>
           )}
 
@@ -271,22 +277,6 @@ function ScriptConfirmationCard({
             </dd>
           </div>
         )}
-        {item.env.length > 0 && (
-          <div className="sm:col-span-2">
-            <dt className="font-medium text-foreground">
-              {t("workflowRun.scriptConfirm.env")}
-            </dt>
-            <dd>
-              <ul className="space-y-1 font-mono whitespace-pre-wrap break-all">
-                {item.env.map(({ key, value }) => (
-                  <li key={key}>
-                    {key}={JSON.stringify(value)}
-                  </li>
-                ))}
-              </ul>
-            </dd>
-          </div>
-        )}
         {item.inputs.length > 0 && (
           <div className="sm:col-span-2">
             <dt className="font-medium text-foreground">
@@ -328,13 +318,7 @@ function ScriptConfirmationCard({
         )}
       </dl>
 
-      {item.restrictedEnvironmentKey !== null ? (
-        <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {t("workflowRun.scriptConfirm.restrictedEnvironment", {
-            key: item.restrictedEnvironmentKey,
-          })}
-        </p>
-      ) : item.fileStatus === "too_large" ? (
+      {item.fileStatus === "too_large" ? (
         <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {t("workflowRun.scriptConfirm.fileTruncated")}
         </p>

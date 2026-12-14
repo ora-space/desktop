@@ -11,14 +11,14 @@ use super::adapter::{AdapterError, resolve_workspace_file};
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::BackendError;
 use ora_application::{
-    ApplicationError, ExecutionContext, NodeType, ScriptConfig, ScriptExecutionGate, ScriptSource,
-    WorkflowGraph, WorkflowGraphNode, WorkflowRepository, WorkflowRunEngineRepository,
-    find_restricted_script_env_key, script_origin_blocked_message,
+    ApplicationError, ExecutionContext, NodeFailure, NodeFailureKind, NodeType, ScriptConfig,
+    ScriptExecutionGate, ScriptSource, WorkflowGraph, WorkflowGraphNode, WorkflowRepository,
+    WorkflowRunEngineRepository, script_origin_blocked_message, validate_script_environment,
 };
 use ora_contracts::{
     ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
     PreviewWorkflowRunScriptConfirmationRequest, PreviewWorkflowRunScriptConfirmationResponse,
-    WorkflowScriptConfirmationItem, WorkflowScriptEnvEntry,
+    WorkflowScriptConfirmationItem,
 };
 use ora_db::{
     RepositoryPool, SqliteWorkflowRepository, SqliteWorkflowRunEngineRepository,
@@ -44,7 +44,6 @@ pub(crate) enum ScriptFingerprintError {
     FileReadFailed,
     FileTooLarge,
     FileNotUtf8,
-    RestrictedEnvironment(String),
 }
 
 /// Persistent [`ScriptExecutionGate`] consulted by `WorkflowRunEngine` on every script dispatch.
@@ -68,21 +67,30 @@ impl ScriptExecutionGate for ConfirmedScriptExecutionGate {
         &self,
         context: &ExecutionContext,
         node: &WorkflowGraphNode,
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<NodeFailure>> {
         if context.workflow_origin.is_local() {
             return Ok(());
         }
-        let blocked =
-            || script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin);
-        let config = node.script_config.as_ref().ok_or_else(blocked)?;
-        check_environment(config).map_err(|error| format!("{} ({error:?})", blocked()))?;
+        let config = node.script_config.as_ref().ok_or_else(|| {
+            Box::new(NodeFailure::new(
+                NodeFailureKind::ScriptOriginBlocked,
+                script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin),
+            ))
+        })?;
+        validate_script_environment(context.workflow_origin, &node.id, &config.env)
+            .map_err(NodeFailure::from)?;
 
         // The executor checks workspace files against the very bytes it gives the interpreter.
         // This gate also runs on every scheduling pass, including passes after a node has finished.
         if matches!(config.source, ScriptSource::WorkspaceFile { .. }) {
             return Ok(());
         }
-        verify_fingerprint(&self.pool, context, node, config, None)
+        verify_fingerprint(&self.pool, context, node, config, None).map_err(|message| {
+            Box::new(NodeFailure::new(
+                NodeFailureKind::ScriptOriginBlocked,
+                message,
+            ))
+        })
     }
 }
 
@@ -99,17 +107,23 @@ pub(in crate::workflow::run) fn prepare_confirmed_script(
     node: &WorkflowGraphNode,
     config: &ScriptConfig,
     workspace_root: &Path,
-) -> Result<Option<WorkspaceScriptSnapshot>, String> {
+) -> Result<Option<WorkspaceScriptSnapshot>, Box<NodeFailure>> {
     if context.workflow_origin.is_local() {
         return Ok(None);
     }
+    validate_script_environment(context.workflow_origin, &node.id, &config.env)
+        .map_err(NodeFailure::from)?;
     let snapshot = capture_source(config, Some(workspace_root)).map_err(|error| {
-        format!(
-            "{} ({error:?})",
-            script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin,)
+        NodeFailure::new(
+            NodeFailureKind::ScriptOriginBlocked,
+            format!(
+                "{} ({error:?})",
+                script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin),
+            ),
         )
     })?;
-    verify_fingerprint(pool, context, node, config, snapshot.as_ref())?;
+    verify_fingerprint(pool, context, node, config, snapshot.as_ref())
+        .map_err(|message| NodeFailure::new(NodeFailureKind::ScriptOriginBlocked, message))?;
     Ok(snapshot)
 }
 
@@ -136,22 +150,11 @@ fn verify_fingerprint(
     }
 }
 
-/// Rejects interpreter and process loader overrides in externally supplied environment entries.
-fn check_environment(config: &ScriptConfig) -> Result<(), ScriptFingerprintError> {
-    if let Some(key) = find_restricted_script_env_key(&config.env) {
-        return Err(ScriptFingerprintError::RestrictedEnvironment(
-            key.to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Uses a single bounded read for both the contents presented to the user and their fingerprint.
 fn capture_source(
     config: &ScriptConfig,
     workspace_root: Option<&Path>,
 ) -> Result<Option<WorkspaceScriptSnapshot>, ScriptFingerprintError> {
-    check_environment(config)?;
     let ScriptSource::WorkspaceFile { path, .. } = &config.source else {
         return Ok(None);
     };
@@ -279,6 +282,7 @@ pub(crate) fn ensure_scripts_confirmed(
     if script_nodes.is_empty() {
         return Ok(());
     }
+    check_script_environments(workflow_origin, &script_nodes)?;
     let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
     for node in script_nodes {
         let Ok(fingerprint) = compute_node_fingerprint(node, workspace_root) else {
@@ -339,6 +343,7 @@ pub(crate) fn preview_script_confirmation(
             scripts: Vec::new(),
         });
     }
+    check_script_environments(loaded.workflow_origin, &script_nodes)?;
     let workspace_root = agent_runtime.workspace_cwd(&loaded.workspace_id).ok();
     let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
     let mut items = Vec::with_capacity(script_nodes.len());
@@ -378,6 +383,7 @@ pub(crate) fn confirm_script_execution(
     if loaded.workflow_origin.is_local() || script_nodes.is_empty() {
         return Ok(ConfirmWorkflowRunScriptsResponse { confirmed_count: 0 });
     }
+    check_script_environments(loaded.workflow_origin, &script_nodes)?;
     let submitted: HashMap<&str, &str> = request
         .confirmations
         .iter()
@@ -413,6 +419,19 @@ pub(crate) fn confirm_script_execution(
     Ok(ConfirmWorkflowRunScriptsResponse {
         confirmed_count: u32::try_from(count).unwrap_or(u32::MAX),
     })
+}
+
+/// Checks all nodes before fingerprint checks so a confirmation cannot mask an invalid config.
+fn check_script_environments(
+    origin: WorkflowOrigin,
+    nodes: &[&WorkflowGraphNode],
+) -> Result<(), ApplicationError> {
+    for node in nodes {
+        if let Some(config) = &node.script_config {
+            validate_script_environment(origin, &node.id, &config.env)?;
+        }
+    }
+    Ok(())
 }
 
 /// Builds one UI preview item for a script node, including bounded file content preview.
@@ -452,7 +471,6 @@ fn build_preview_item(
                 Err(ScriptFingerprintError::FileInvalidPath(_)) => (None, false, "invalid_path"),
                 Err(ScriptFingerprintError::FileTooLarge) => (None, true, "too_large"),
                 Err(ScriptFingerprintError::FileNotUtf8) => (None, false, "invalid_encoding"),
-                Err(ScriptFingerprintError::RestrictedEnvironment(_)) => (None, false, "blocked"),
                 _ => (None, false, "missing"),
             };
             (
@@ -472,14 +490,6 @@ fn build_preview_item(
             .map_err(|source| ApplicationError::WorkflowRunRepository { source })?,
         None => false,
     };
-    let env = config
-        .env
-        .iter()
-        .map(|(key, value)| WorkflowScriptEnvEntry {
-            key: key.clone(),
-            value: value.clone(),
-        })
-        .collect();
     let node_title = if node.title.trim().is_empty() {
         node.id.clone()
     } else {
@@ -503,12 +513,7 @@ fn build_preview_item(
             initial_delay_seconds: config.retry.initial_delay_seconds,
         },
         execution_profile: config.execution_profile.clone(),
-        restricted_environment_key: match snapshot {
-            Err(ScriptFingerprintError::RestrictedEnvironment(key)) => Some(key),
-            _ => None,
-        },
         working_dir: config.working_dir.clone(),
-        env,
         timeout_ms: u32::try_from(config.timeout_ms).unwrap_or(u32::MAX),
         fingerprint,
         confirmed,

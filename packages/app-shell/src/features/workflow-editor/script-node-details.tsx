@@ -66,6 +66,7 @@ function defaultScriptConfig(): WorkflowScriptConfig {
 interface ScriptNodeDetailsProps {
   node: Node<WorkflowNodeData, "workflow">;
   header: ReactNode;
+  workflowOrigin?: string;
   onUpdate: (node: Node<WorkflowNodeData, "workflow">) => void;
   variableCatalog: WorkflowVariableCatalogEntry[];
 }
@@ -74,11 +75,13 @@ interface ScriptNodeDetailsProps {
 export function ScriptNodeDetails({
   node,
   header,
+  workflowOrigin,
   onUpdate,
   variableCatalog,
 }: ScriptNodeDetailsProps) {
   const { t } = useTranslation();
   const config = node.data.scriptConfig ?? defaultScriptConfig();
+  const env = config.env ?? {};
   const retry = config.retry ?? {
     enabled: false,
     maxRetries: 2,
@@ -434,6 +437,92 @@ export function ScriptNodeDetails({
           </div>
         ))}
       </div>
+
+      <fieldset className="space-y-2">
+        <legend className="text-xs font-medium">
+          {t("settings.workflow.script.env")}
+        </legend>
+        {workflowOrigin !== "local" && (
+          <p className="text-xs text-muted-foreground">
+            {t("settings.workflow.script.externalEnvNotice")}
+          </p>
+        )}
+        {Object.entries(env).map(([key, value]) => (
+          <div key={key} className="flex items-center gap-1.5">
+            <Input
+              aria-label={t("settings.workflow.script.envName")}
+              defaultValue={key}
+              onBlur={(event) => {
+                const nextKey = event.currentTarget.value.trim();
+                if (nextKey === key) {
+                  event.currentTarget.value = key;
+                  return;
+                }
+                if (
+                  !nextKey ||
+                  nextKey.includes("=") ||
+                  Object.hasOwn(env, nextKey)
+                ) {
+                  event.currentTarget.value = key;
+                  return;
+                }
+                patchConfig({
+                  ...config,
+                  env: Object.fromEntries(
+                    Object.entries(env).map(([name, entry]) => [
+                      name === key ? nextKey : name,
+                      entry,
+                    ]),
+                  ),
+                });
+              }}
+              className="h-8 w-28 font-mono text-xs"
+            />
+            <Input
+              aria-label={t("settings.workflow.script.envValue", { key })}
+              value={value}
+              onChange={(event) =>
+                patchConfig({
+                  ...config,
+                  env: { ...env, [key]: event.target.value },
+                })
+              }
+              className="h-8 flex-1 font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={t("settings.workflow.script.removeEnv", { key })}
+              onClick={() => {
+                const remaining = { ...env };
+                delete remaining[key];
+                patchConfig({ ...config, env: remaining });
+              }}
+            >
+              <IconTrash className="size-3.5" />
+            </Button>
+          </div>
+        ))}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-xs"
+          onClick={() => {
+            let index = 1;
+            while (Object.hasOwn(env, "ENV_VAR_" + index)) index += 1;
+            patchConfig({
+              ...config,
+              env: { ...env, ["ENV_VAR_" + index]: "" },
+            });
+          }}
+        >
+          <IconPlus className="mr-1 size-3.5" />
+          {t("settings.workflow.script.addEnv")}
+        </Button>
+      </fieldset>
 
       {/* Timeout & Working directory */}
       <div className="grid grid-cols-2 gap-2">

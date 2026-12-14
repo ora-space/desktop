@@ -8,7 +8,7 @@
 mod control;
 mod iteration;
 
-use crate::workflow_run::engine::failure::{NodeFailure, NodeFailureKind};
+use crate::workflow_run::engine::failure::NodeFailure;
 use crate::workflow_run::engine::graph::{WorkflowGraph, WorkflowGraphNode};
 use crate::workflow_run::engine::iteration::RoundOutcome;
 use crate::workflow_run::engine::node_type::NodeType;
@@ -460,12 +460,7 @@ where
         node: &WorkflowGraphNode,
         context: &ExecutionContext,
     ) -> Result<(), Box<NodeFailure>> {
-        self.gate.check_dispatch(context, node).map_err(|message| {
-            Box::new(NodeFailure::new(
-                NodeFailureKind::ScriptOriginBlocked,
-                message,
-            ))
-        })
+        self.gate.check_dispatch(context, node)
     }
 
     fn dispatch(

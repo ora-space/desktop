@@ -8,6 +8,7 @@ pub(crate) fn map_workflow(workflow: Workflow) -> ora_contracts::Workflow {
         id: workflow.id.to_string(),
         namespace: workflow.namespace.to_string(),
         name: workflow.name,
+        origin: Some(workflow.origin.as_str().to_string()),
         published_snapshot_id: workflow.published_snapshot_id.map(|id| id.to_string()),
         created_at: workflow.audit_fields.created_at,
         updated_at: workflow.audit_fields.updated_at,

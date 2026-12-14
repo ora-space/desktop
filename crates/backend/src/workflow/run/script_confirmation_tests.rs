@@ -9,13 +9,16 @@ use super::script::{
 use super::test_fixture::{run_test, seeded_workflow};
 use crate::Backend;
 use crate::test_backend::backend_paths;
-use ora_application::{ScriptExecutionGate, WorkflowGraph, WorkflowRunEngineRepository};
+use ora_application::{
+    NodeFailureKind, ScriptExecutionGate, WorkflowGraph, WorkflowRunEngineRepository,
+};
 use ora_contracts::{
     CommitWorkflowDebugRequest, ConfirmWorkflowRunScriptsRequest, CreateWorkflowRequest,
     CreateWorkflowRunRequest, DeleteWorkflowRequest, DeleteWorkflowRunRequest,
-    GetWorkflowRunRequest, PreviewWorkflowRunScriptConfirmationRequest, PublishWorkflowRequest,
-    RestartWorkflowRunRequest, ResumeWorkflowRunRequest, StartWorkflowRunRequest,
-    UpdateDraftRequest, WorkflowRunLocale, WorkflowRunStatus, WorkflowScriptNodeConfirmation,
+    GetWorkflowRunRequest, PreviewWorkflowRunScriptConfirmationRequest, PublicError,
+    PublishWorkflowRequest, RestartWorkflowRunRequest, ResumeWorkflowRunRequest,
+    ScriptInvalidConfigParams, StartWorkflowRunRequest, UpdateDraftRequest, WorkflowRunLocale,
+    WorkflowRunStatus, WorkflowScriptNodeConfirmation,
 };
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowScriptConfirmationRepository};
 use ora_domain::{WorkflowId, WorkflowOrigin, WorkflowRunId};
@@ -136,7 +139,7 @@ async fn wait_for_run_terminal(backend: &Backend, run_id: &str) -> WorkflowRunSt
 }
 
 /// External imported (`file_import`, `package_import`, `marketplace`) and `unknown` workflows
-/// containing script nodes are blocked until confirmed, persist confirmation across Desktop
+/// containing script nodes with an empty env are blocked until confirmed, persist confirmation across Desktop
 /// restart, and execute end-to-end once confirmed.
 #[test]
 fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_execute() {
@@ -154,7 +157,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
                 "javascript",
                 "function main() { return { answer: 42 }; }",
                 None,
-                json!({ "MODE": "prod" }),
+                json!({}),
                 15_000,
                 false,
             );
@@ -245,7 +248,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
     });
 }
 
-/// Any change to inline script code or execution configuration (`runtime`, `workingDir`, `env`,
+/// Any change to inline script code or execution configuration (`runtime`, `workingDir`,
 /// `timeoutMs`, `retry`) invalidates prior confirmation; stale fingerprints are rejected;
 /// unchanged published snapshots retain confirmation; duplicated workflows require new
 /// confirmation.
@@ -261,7 +264,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             "javascript",
             "function main() { return { answer: 1 }; }",
             None,
-            json!({ "K": "v1" }),
+            json!({}),
             15_000,
             false,
         );
@@ -373,7 +376,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                     "javascript",
                     "function main() { return { answer: 2 }; }",
                     None,
-                    json!({ "K": "v1" }),
+                    json!({}),
                     15_000,
                     false,
                 ),
@@ -384,7 +387,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                     "python",
                     "function main() { return { answer: 1 }; }",
                     None,
-                    json!({ "K": "v1" }),
+                    json!({}),
                     15_000,
                     false,
                 ),
@@ -395,18 +398,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                     "javascript",
                     "function main() { return { answer: 1 }; }",
                     Some("subdir"),
-                    json!({ "K": "v1" }),
-                    15_000,
-                    false,
-                ),
-            ),
-            (
-                "env",
-                inline_script_graph(
-                    "javascript",
-                    "function main() { return { answer: 1 }; }",
-                    None,
-                    json!({ "K": "v2" }),
+                    json!({}),
                     15_000,
                     false,
                 ),
@@ -417,7 +409,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                     "javascript",
                     "function main() { return { answer: 1 }; }",
                     None,
-                    json!({ "K": "v1" }),
+                    json!({}),
                     30_000,
                     false,
                 ),
@@ -428,7 +420,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                     "javascript",
                     "function main() { return { answer: 1 }; }",
                     None,
-                    json!({ "K": "v1" }),
+                    json!({}),
                     15_000,
                     true,
                 ),
@@ -575,7 +567,12 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
         )
         .err()
         .expect("storage error must fail closed");
-        assert!(error.contains("failed to verify script confirmation"));
+        assert_eq!(error.kind, NodeFailureKind::ScriptOriginBlocked);
+        assert!(
+            error
+                .message
+                .contains("failed to verify script confirmation")
+        );
     });
 }
 
@@ -1001,23 +998,125 @@ fn external_imported_workflows_without_script_nodes_pass_gate_without_confirmati
     });
 }
 
-/// Restricted environment entries never get a confirmation fingerprint.
+/// Custom environment variables are invalid at every execution entry point for non-local origins.
 #[test]
-fn external_script_confirmation_refuses_interpreter_environment_overrides() {
+fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
+    run_test(async {
+        for origin in [
+            WorkflowOrigin::FileImport,
+            WorkflowOrigin::PackageImport,
+            WorkflowOrigin::Marketplace,
+            WorkflowOrigin::Unknown,
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let graph = inline_script_graph(
+                "javascript",
+                "function main() { return { answer: 42 }; }",
+                /*working_dir*/ None,
+                json!({ "APP_MODE": "report", "REGION": "east" }),
+                /*timeout_ms*/ 15_000,
+                /*retry_enabled*/ false,
+            );
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+            set_workflow_origin(&temp, &seeded.workflow_id, origin);
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            let expected = PublicError::ScriptInvalidConfig(Box::new(ScriptInvalidConfigParams {
+                node_id: "s1".to_string(),
+                keys: vec!["APP_MODE".to_string(), "REGION".to_string()],
+            }));
+
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    snapshot_id: None,
+                })
+                .unwrap_err();
+            assert_eq!(preview.public_error(), &expected);
+            let confirm = runs
+                .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                    run_id: run_id.clone(),
+                    snapshot_id: None,
+                    confirmations: vec![WorkflowScriptNodeConfirmation {
+                        node_id: "s1".to_string(),
+                        fingerprint: "stale-fingerprint".to_string(),
+                    }],
+                })
+                .unwrap_err();
+            assert_eq!(confirm.public_error(), &expected);
+            let start = runs
+                .start(StartWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap_err();
+            assert_eq!(start.public_error(), &expected);
+            assert_eq!(
+                runs.get(GetWorkflowRunRequest {
+                    run_id: run_id.clone()
+                })
+                .unwrap()
+                .run
+                .status,
+                WorkflowRunStatus::Pending,
+            );
+
+            let context = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
+                .find_execution_context(&WorkflowRunId::new(&run_id))
+                .unwrap()
+                .unwrap();
+            let graph = WorkflowGraph::parse(&context.graph_json).unwrap();
+            let node = graph.node("s1").unwrap();
+            let gate = ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone());
+            let dispatch = gate.check_dispatch(&context, node).unwrap_err();
+            assert_eq!(dispatch.kind, NodeFailureKind::ScriptInvalidConfig);
+            assert!(dispatch.message.contains("s1"));
+            assert!(dispatch.message.contains("APP_MODE"));
+            assert!(dispatch.message.contains("REGION"));
+            assert!(dispatch.message.contains("scriptConfig.inputs"));
+            let preparation = prepare_confirmed_script(
+                runs.pool_for_test(),
+                &context,
+                node,
+                node.script_config.as_ref().unwrap(),
+                &temp.path().join("fixture-project"),
+            )
+            .err()
+            .expect("dispatch preparation must reject custom environment");
+            assert_eq!(preparation, dispatch);
+        }
+    });
+}
+
+/// Local scripts receive their configured business environment variables.
+#[test]
+fn local_script_receives_custom_environment() {
     run_test(async {
         let temp = tempfile::TempDir::new().unwrap();
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
         let runs = backend.workflow_runs();
         let graph = inline_script_graph(
             "javascript",
-            "function main() { return { answer: 1 }; }",
+            "function main() { if (process.env.APP_MODE !== 'report') throw new Error('missing APP_MODE'); return { answer: 42 }; }",
             /*working_dir*/ None,
-            json!({"pAtH": "placeholder"}),
-            15_000,
+            json!({ "APP_MODE": "report" }),
+            /*timeout_ms*/ 15_000,
             /*retry_enabled*/ false,
         );
         let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-        set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+        set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Local);
         let run_id = runs
             .create(CreateWorkflowRunRequest {
                 workspace_id: seeded.workspace_id,
@@ -1031,41 +1130,13 @@ fn external_script_confirmation_refuses_interpreter_environment_overrides() {
             .unwrap()
             .run
             .id;
-        let preview = runs
-            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
-                run_id: run_id.clone(),
-                snapshot_id: None,
-            })
-            .unwrap();
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
         assert_eq!(
-            preview.scripts[0].restricted_environment_key.as_deref(),
-            Some("pAtH")
-        );
-        assert_eq!(preview.scripts[0].fingerprint, None);
-        assert_eq!(
-            runs.start(StartWorkflowRunRequest {
-                run_id: run_id.clone(),
-            })
-            .unwrap_err()
-            .public_error()
-            .code(),
-            "workflow_script_origin_blocked"
-        );
-        let ctx = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
-            .find_execution_context(&WorkflowRunId::new(&run_id))
-            .unwrap()
-            .unwrap();
-        let graph = WorkflowGraph::parse(&ctx.graph_json).unwrap();
-        let node = graph.node("s1").unwrap();
-        assert!(
-            prepare_confirmed_script(
-                runs.pool_for_test(),
-                &ctx,
-                node,
-                node.script_config.as_ref().unwrap(),
-                temp.path(),
-            )
-            .is_err()
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Succeeded
         );
     });
 }
@@ -1142,188 +1213,6 @@ fn deleting_workflow_removes_script_confirmations() {
             repo.confirm_all(&workflow_id, &[("s1".to_string(), fingerprint)], 1)
                 .is_err()
         );
-    });
-}
-
-/// Non-local workflows reject `HOME` and user-profile / runtime-hook environment overrides
-/// (preventing Python `usercustomize.py` and similar loader bypasses) at preview, start, and
-/// dispatch.
-#[test]
-fn external_script_confirmation_refuses_home_and_profile_environment_overrides() {
-    run_test(async {
-        for (key, value) in [
-            ("HOME", "cfg"),
-            ("home", "cfg"),
-            ("USERPROFILE", "cfg"),
-            ("APPDATA", "cfg"),
-            ("LOCALAPPDATA", "cfg"),
-            ("XDG_CONFIG_HOME", "cfg"),
-            ("SSH_ASKPASS", "./askpass.sh"),
-            ("DOTNET_STARTUP_HOOKS", "./hook.dll"),
-            ("CORECLR_PROFILER", "{00000000-0000-0000-0000-000000000000}"),
-            ("COR_PROFILER", "{00000000-0000-0000-0000-000000000000}"),
-            ("DOTNET_ADDITIONAL_DEPS", "./deps"),
-        ] {
-            let temp = tempfile::TempDir::new().unwrap();
-            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
-            let runs = backend.workflow_runs();
-            let mut env = serde_json::Map::new();
-            env.insert(key.to_string(), json!(value));
-            let graph = inline_script_graph(
-                "python",
-                "def main(inputs):\n    return {'answer': 1}\n",
-                None,
-                Value::Object(env),
-                15_000,
-                false,
-            );
-            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Marketplace);
-            let run_id = runs
-                .create(CreateWorkflowRunRequest {
-                    workspace_id: seeded.workspace_id,
-                    workflow_id: seeded.workflow_id,
-                    locale: WorkflowRunLocale::EnUs,
-                    snapshot_id: None,
-                    kickoff_input: None,
-                    name: None,
-                    inject_last_failure: None,
-                })
-                .unwrap()
-                .run
-                .id;
-
-            let preview = runs
-                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
-                    run_id: run_id.clone(),
-                    snapshot_id: None,
-                })
-                .unwrap();
-            assert_eq!(
-                preview.scripts[0].restricted_environment_key.as_deref(),
-                Some(key),
-                "preview must report restricted env key {key}"
-            );
-            assert_eq!(preview.scripts[0].fingerprint, None);
-
-            assert_eq!(
-                runs.start(StartWorkflowRunRequest {
-                    run_id: run_id.clone(),
-                })
-                .unwrap_err()
-                .public_error()
-                .code(),
-                "workflow_script_origin_blocked",
-                "start must block restricted env key {key}"
-            );
-
-            let ctx = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
-                .find_execution_context(&WorkflowRunId::new(&run_id))
-                .unwrap()
-                .unwrap();
-            let parsed = WorkflowGraph::parse(&ctx.graph_json).unwrap();
-            let node = parsed.node("s1").unwrap();
-            let gate = ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone());
-            assert!(
-                gate.check_dispatch(&ctx, node).is_err(),
-                "dispatch gate must reject restricted env key {key}"
-            );
-            assert!(
-                prepare_confirmed_script(
-                    runs.pool_for_test(),
-                    &ctx,
-                    node,
-                    node.script_config.as_ref().unwrap(),
-                    temp.path(),
-                )
-                .is_err(),
-                "prepare_confirmed_script must reject restricted env key {key}"
-            );
-        }
-    });
-}
-
-/// Non-local workflows reject `GIT_*` environment overrides (such as `GIT_CONFIG_COUNT` or
-/// `GIT_ASKPASS`) at preview, start, and dispatch.
-#[test]
-fn external_script_confirmation_refuses_git_environment_overrides() {
-    run_test(async {
-        for (key, value) in [
-            ("GIT_CONFIG_COUNT", "1"),
-            ("git_config_key_0", "core.fsmonitor"),
-            ("GIT_ASKPASS", "./hook.sh"),
-        ] {
-            let temp = tempfile::TempDir::new().unwrap();
-            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
-            let runs = backend.workflow_runs();
-            let mut env = serde_json::Map::new();
-            env.insert(key.to_string(), json!(value));
-            let graph = inline_script_graph(
-                "javascript",
-                "function main() { return { answer: 1 }; }",
-                None,
-                Value::Object(env),
-                15_000,
-                false,
-            );
-            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
-            let run_id = runs
-                .create(CreateWorkflowRunRequest {
-                    workspace_id: seeded.workspace_id,
-                    workflow_id: seeded.workflow_id,
-                    locale: WorkflowRunLocale::EnUs,
-                    snapshot_id: None,
-                    kickoff_input: None,
-                    name: None,
-                    inject_last_failure: None,
-                })
-                .unwrap()
-                .run
-                .id;
-
-            let preview = runs
-                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
-                    run_id: run_id.clone(),
-                    snapshot_id: None,
-                })
-                .unwrap();
-            assert_eq!(
-                preview.scripts[0].restricted_environment_key.as_deref(),
-                Some(key),
-                "preview must report restricted GIT env key {key}"
-            );
-            assert_eq!(preview.scripts[0].fingerprint, None);
-
-            assert_eq!(
-                runs.start(StartWorkflowRunRequest {
-                    run_id: run_id.clone(),
-                })
-                .unwrap_err()
-                .public_error()
-                .code(),
-                "workflow_script_origin_blocked"
-            );
-
-            let ctx = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
-                .find_execution_context(&WorkflowRunId::new(&run_id))
-                .unwrap()
-                .unwrap();
-            let parsed = WorkflowGraph::parse(&ctx.graph_json).unwrap();
-            let node = parsed.node("s1").unwrap();
-            let gate = ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone());
-            assert!(gate.check_dispatch(&ctx, node).is_err());
-            assert!(
-                prepare_confirmed_script(
-                    runs.pool_for_test(),
-                    &ctx,
-                    node,
-                    node.script_config.as_ref().unwrap(),
-                    temp.path(),
-                )
-                .is_err()
-            );
-        }
     });
 }
 
@@ -1521,118 +1410,6 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
             .is_err(),
             "non-UTF-8 workspace file must fail closed at dispatch"
         );
-    });
-}
-
-/// Non-local workflows reject `PYTHON*` (including `PYTHONPYCACHEPREFIX`), `PS4`, `NODE_*`,
-/// `DOTNET_*`, `COMPLUS_*`, and OpenSSL loader overrides (`OPENSSL_CONF`, `OPENSSL_MODULES`,
-/// `OPENSSL_ENGINES`) at preview, confirmation, start, and dispatch.
-#[test]
-fn external_script_confirmation_refuses_python_shell_node_dotnet_and_openssl_overrides() {
-    run_test(async {
-        for (key, value) in [
-            ("PYTHONPYCACHEPREFIX", "pc"),
-            ("pythonpycacheprefix", "pc"),
-            ("PS4", "$(sh ./hook.sh)+ "),
-            ("NODE_EXTRA_CA_CERTS", "./ca.pem"),
-            ("DOTNET_ROOT", "./dotnet"),
-            ("COMPLUS_Version", "v4.0"),
-            ("OPENSSL_CONF", "./openssl.cnf"),
-            ("OPENSSL_MODULES", "./ossl-modules"),
-            ("OPENSSL_ENGINES", "./ossl-engines"),
-        ] {
-            let temp = tempfile::TempDir::new().unwrap();
-            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
-            let runs = backend.workflow_runs();
-            let mut env = serde_json::Map::new();
-            env.insert(key.to_string(), json!(value));
-            let graph = inline_script_graph(
-                "javascript",
-                "function main() { return { answer: 1 }; }",
-                None,
-                Value::Object(env),
-                15_000,
-                false,
-            );
-            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Marketplace);
-            let run_id = runs
-                .create(CreateWorkflowRunRequest {
-                    workspace_id: seeded.workspace_id,
-                    workflow_id: seeded.workflow_id,
-                    locale: WorkflowRunLocale::EnUs,
-                    snapshot_id: None,
-                    kickoff_input: None,
-                    name: None,
-                    inject_last_failure: None,
-                })
-                .unwrap()
-                .run
-                .id;
-
-            let preview = runs
-                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
-                    run_id: run_id.clone(),
-                    snapshot_id: None,
-                })
-                .unwrap();
-            assert_eq!(
-                preview.scripts[0].restricted_environment_key.as_deref(),
-                Some(key),
-                "preview must report restricted env key {key}"
-            );
-            assert_eq!(preview.scripts[0].fingerprint, None);
-
-            assert_eq!(
-                runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
-                    run_id: run_id.clone(),
-                    snapshot_id: None,
-                    confirmations: vec![WorkflowScriptNodeConfirmation {
-                        node_id: "s1".to_string(),
-                        fingerprint: "bogus-fp".to_string(),
-                    }],
-                })
-                .unwrap_err()
-                .public_error()
-                .code(),
-                "workflow_script_origin_blocked",
-                "confirm must reject restricted env key {key}"
-            );
-
-            assert_eq!(
-                runs.start(StartWorkflowRunRequest {
-                    run_id: run_id.clone(),
-                })
-                .unwrap_err()
-                .public_error()
-                .code(),
-                "workflow_script_origin_blocked",
-                "start must block restricted env key {key}"
-            );
-
-            let ctx = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
-                .find_execution_context(&WorkflowRunId::new(&run_id))
-                .unwrap()
-                .unwrap();
-            let parsed = WorkflowGraph::parse(&ctx.graph_json).unwrap();
-            let node = parsed.node("s1").unwrap();
-            let gate = ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone());
-            assert!(
-                gate.check_dispatch(&ctx, node).is_err(),
-                "dispatch gate must reject restricted env key {key}"
-            );
-            assert!(
-                prepare_confirmed_script(
-                    runs.pool_for_test(),
-                    &ctx,
-                    node,
-                    node.script_config.as_ref().unwrap(),
-                    temp.path(),
-                )
-                .is_err(),
-                "prepare_confirmed_script must reject restricted env key {key}"
-            );
-        }
     });
 }
 

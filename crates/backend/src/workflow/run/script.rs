@@ -637,16 +637,10 @@ pub(super) async fn drive_script_node(
         &workspace_root,
     ) {
         Ok(snapshot) => snapshot,
-        Err(message) => {
+        Err(failure) => {
             attempt_guard.finish(Ok(()));
             if !cancel.is_cancelled() {
-                report_script_failure(
-                    callback,
-                    &context.run.id,
-                    node_run_id,
-                    NodeFailure::new(NodeFailureKind::ScriptOriginBlocked, message),
-                )
-                .await;
+                report_script_failure(callback, &context.run.id, node_run_id, *failure).await;
             }
             return;
         }

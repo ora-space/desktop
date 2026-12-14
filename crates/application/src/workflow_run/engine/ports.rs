@@ -1,4 +1,4 @@
-use super::failure::NodeFailure;
+use super::failure::{NodeFailure, NodeFailureKind};
 use super::iteration::RoundOutcome;
 use super::retry::WorkflowRetryRepository;
 use super::skill_delivery::WorkflowSkillReceipt;
@@ -98,7 +98,7 @@ pub trait ScriptExecutionGate: Send + Sync {
         &self,
         context: &ExecutionContext,
         node: &crate::workflow_run::engine::graph::WorkflowGraphNode,
-    ) -> Result<(), String>;
+    ) -> Result<(), Box<NodeFailure>>;
 }
 
 /// Default Phase 1 script gate: permits `WorkflowOrigin::Local` and blocks all non-local origins
@@ -131,14 +131,14 @@ impl ScriptExecutionGate for OriginScriptExecutionGate {
         &self,
         context: &ExecutionContext,
         _node: &crate::workflow_run::engine::graph::WorkflowGraphNode,
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<NodeFailure>> {
         if context.workflow_origin.is_local() {
             return Ok(());
         }
-        Err(script_origin_blocked_message(
-            &context.run.workflow_id,
-            context.workflow_origin,
-        ))
+        Err(Box::new(NodeFailure::new(
+            NodeFailureKind::ScriptOriginBlocked,
+            script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin),
+        )))
     }
 }
 

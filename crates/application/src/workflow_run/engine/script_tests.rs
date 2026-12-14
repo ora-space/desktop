@@ -1,9 +1,8 @@
 use crate::workflow_run::engine::{
     GraphError, NodeFailureKind, NodeType, ScriptRuntime, ScriptSource, WorkflowGraph,
-    WorkflowVariablePool, find_restricted_script_env_key, is_restricted_script_env_key,
+    WorkflowVariablePool,
 };
 use pretty_assertions::assert_eq;
-use std::collections::BTreeMap;
 
 #[test]
 fn parses_inline_python_script_node_and_declares_pool_variables() {
@@ -265,64 +264,4 @@ fn script_output_schema_validates_all_supported_workflow_variable_types() {
         validate_against_schema(&bad_int, &schema).is_err(),
         "non-integer float must fail integer schema"
     );
-}
-
-#[test]
-fn restricted_script_env_key_matches_loader_profile_and_runtime_overrides() {
-    for key in [
-        "PYTHONPYCACHEPREFIX",
-        "pythonpycacheprefix",
-        "PYTHONPATH",
-        "PYTHONUSERBASE",
-        "__PYVENV_LAUNCHER__",
-        "PS4",
-        "ps4",
-        "SHELLOPTS",
-        "BASH_FUNC_echo",
-        "BASH_FUNC_echo%%",
-        "NODE_OPTIONS",
-        "NODE_EXTRA_CA_CERTS",
-        "DOTNET_STARTUP_HOOKS",
-        "DOTNET_ROOT",
-        "COMPLUS_Version",
-        "OPENSSL_CONF",
-        "openssl_conf",
-        "OPENSSL_MODULES",
-        "OPENSSL_ENGINES",
-        "HOME",
-        "XDG_CONFIG_HOME",
-        "GIT_CONFIG_COUNT",
-        "SSH_ASKPASS",
-        "ORA_SCRIPT_PATH",
-        "ORA_INPUTS_FILE",
-        "ORA_OUTPUT_FILE",
-    ] {
-        assert!(
-            is_restricted_script_env_key(key),
-            "expected restricted env key `{key}` to be rejected"
-        );
-    }
-
-    for key in ["APP_ENV", "_custom2", "ORA_CUSTOM_VAR", "OPENSSL_SAFE"] {
-        assert!(
-            !is_restricted_script_env_key(key),
-            "expected non-restricted env key `{key}` to be allowed"
-        );
-    }
-
-    for key in [
-        "",
-        "1APP_MODE",
-        "APP-MODE",
-        "APP MODE",
-        "APP.MODE",
-        "APP_ÉTAT",
-    ] {
-        assert!(is_restricted_script_env_key(key), "{key:?}");
-    }
-
-    let mut env = BTreeMap::new();
-    env.insert("APP_ENV".to_string(), "test".to_string());
-    env.insert("openssl_conf".to_string(), "./evil.cnf".to_string());
-    assert_eq!(find_restricted_script_env_key(&env), Some("openssl_conf"));
 }

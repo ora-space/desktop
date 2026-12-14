@@ -719,20 +719,18 @@ export type WorkflowScriptConfirmationItem = {
   fileContent: string | null;
   fileContentTruncated: boolean;
   /**
-   * Status of the workspace file preview, including policy and size refusals.
+   * Status of the workspace file preview, including encoding and size refusals.
    */
   fileStatus: string;
   args: Array<string>;
   inputs: Array<WorkflowScriptInputEntry>;
   retry: WorkflowScriptRetry;
   executionProfile: unknown | null;
-  restrictedEnvironmentKey: string | null;
   workingDir: string | null;
-  env: Array<WorkflowScriptEnvEntry>;
   timeoutMs: number;
   /**
    * Cryptographic digest binding this node's exact script content and execution config.
-   * Absent when the script cannot be fully reviewed or its configuration is blocked.
+   * Absent when the script cannot be fully reviewed.
    */
   fingerprint: string | null;
   /**
@@ -740,11 +738,6 @@ export type WorkflowScriptConfirmationItem = {
    */
   confirmed: boolean;
 };
-
-/**
- * One explicit environment variable entry configured on a script node.
- */
-export type WorkflowScriptEnvEntry = { key: string; value: string };
 
 /**
  * One named binding and its structured selector shown in the confirmation dialog.

@@ -52,6 +52,8 @@ export const workflowRunTranslations = {
     "errors.workflow_run_start_failed": "启动工作流运行失败。",
     "errors.workflow_script_origin_blocked":
       "该非本地来源的工作流包含尚未确认的脚本节点，请先审阅脚本内容与执行配置并确认后再运行。",
+    "errors.script_invalid_config":
+      "脚本节点 {{nodeId}} 声明了自定义环境变量 {{keys}}。请在编辑器中移除这些变量，并通过 scriptConfig.inputs 传入业务参数。",
     "workflowRun.scriptConfirm.title": "确认运行外部脚本节点",
     "workflowRun.scriptConfirm.description":
       "该工作流来自外部导入或未知来源（{{origin}}），包含将在本机工作区直接执行的脚本节点。请逐一审阅脚本内容与执行配置后再确认运行。",
@@ -67,13 +69,10 @@ export const workflowRunTranslations = {
     "workflowRun.scriptConfirm.workingDir": "工作目录",
     "workflowRun.scriptConfirm.args": "参数",
     "workflowRun.scriptConfirm.timeout": "超时",
-    "workflowRun.scriptConfirm.env": "环境变量",
     "workflowRun.scriptConfirm.fileTruncated":
       "脚本文件超过 64 KiB，无法完整审阅和确认。",
     "workflowRun.scriptConfirm.invalidEncoding":
       "请将脚本文件保存为 UTF-8 后重试。",
-    "workflowRun.scriptConfirm.restrictedEnvironment":
-      "外部工作流无法使用环境变量 {{key}}，请移除后再次确认。",
     "workflowRun.scriptConfirm.inputs": "输入绑定",
     "workflowRun.scriptConfirm.retry": "自动重试",
     "workflowRun.scriptConfirm.retryDetails":
@@ -765,6 +764,8 @@ export const workflowRunTranslations = {
     "errors.workflow_run_start_failed": "Failed to start the workflow run.",
     "errors.workflow_script_origin_blocked":
       "This non-local workflow contains unconfirmed script nodes. Review and confirm the script content and execution configuration before running.",
+    "errors.script_invalid_config":
+      "Script node {{nodeId}} declares custom environment variables {{keys}}. Remove them in the editor and pass business parameters through scriptConfig.inputs.",
     "workflowRun.scriptConfirm.title": "Confirm External Script Execution",
     "workflowRun.scriptConfirm.description":
       "This workflow comes from an external or unknown source ({{origin}}) and contains script nodes that execute directly in your local workspace. Review each script and its execution configuration before continuing.",
@@ -781,13 +782,10 @@ export const workflowRunTranslations = {
     "workflowRun.scriptConfirm.workingDir": "Working dir",
     "workflowRun.scriptConfirm.args": "Args",
     "workflowRun.scriptConfirm.timeout": "Timeout",
-    "workflowRun.scriptConfirm.env": "Env",
     "workflowRun.scriptConfirm.fileTruncated":
       "This script exceeds 64 KiB and cannot be fully reviewed or confirmed.",
     "workflowRun.scriptConfirm.invalidEncoding":
       "Save the script as UTF-8 and try again.",
-    "workflowRun.scriptConfirm.restrictedEnvironment":
-      "External workflows cannot set {{key}}. Remove it before confirming.",
     "workflowRun.scriptConfirm.inputs": "Input bindings",
     "workflowRun.scriptConfirm.retry": "Automatic retry",
     "workflowRun.scriptConfirm.retryDetails":

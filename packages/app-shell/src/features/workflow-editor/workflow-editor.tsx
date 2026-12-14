@@ -3378,6 +3378,11 @@ function WorkflowEditorContent({
             >
               <WorkflowInspector
                 node={selectedNode}
+                workflowOrigin={
+                  draftQuery.data?.workflow.id === workflow?.id
+                    ? draftQuery.data?.workflow.origin
+                    : undefined
+                }
                 capabilities={capabilities}
                 variableCatalog={variableCatalog}
                 graphNodes={workflow?.nodes ?? []}
