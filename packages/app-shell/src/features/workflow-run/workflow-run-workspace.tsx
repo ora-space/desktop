@@ -1,4 +1,5 @@
 import { RemoteContractError } from "@ora/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { RunSessionIndex } from "./run-session-index";
 import {
   excludedWorkflowNodeIds,
@@ -8,7 +9,11 @@ import {
 import { executableRun } from "./executable-run";
 import { isLoopHistoryNode } from "./loop-round-state";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
-import { isTerminalRunStatus } from "@ora/workflow-runtime";
+import {
+  isTerminalRunStatus,
+  type GraphWorkflowNodeState,
+  type GraphWorkflowRun,
+} from "@ora/workflow-runtime";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
@@ -42,6 +47,8 @@ import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
+import { refreshWorkspaceReview } from "../../state/data/workspace-review";
+import { displayPath } from "../chat/turn-diff-files";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -116,6 +123,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     [fullRun, excludedNodeIds],
   );
   const chatStore = useChatStore();
+  const queryClient = useQueryClient();
   const workspaceId = runQuery.data?.workspaceId ?? null;
   // Workflow node sessions are excluded from standalone `session.list`, so the run workspace
   // feeds its own node sessions into live diff sync keyed by the stable set of session ids.
@@ -134,9 +142,27 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     [runSessionIdsKey, workspaceId],
   );
   useWorkspaceDiffLiveSync(chatStore, diffSyncSessions);
-  // WorkflowRun is Workspace-owned and no longer creates an implicit Task
-  // projection, so its generic project review surface has no task diff count.
-  const changedFileCount = 0;
+  // Background nodes (unopened agent conversations or Script nodes) do not stream through
+  // `chatStore`, so invalidate workspace review caches whenever persisted node progress or
+  // recorded file changes advance on subsequent polls.
+  const runDiffSignature = useMemo(
+    () => (run === null ? null : runDiffProgressSignature(run)),
+    [run],
+  );
+  const lastRunDiffSignatureRef = useRef<{
+    runId: string;
+    signature: string;
+  } | null>(null);
+  useEffect(() => {
+    if (workspaceId === null || runDiffSignature === null) return;
+    const previous = lastRunDiffSignatureRef.current;
+    lastRunDiffSignatureRef.current = { runId, signature: runDiffSignature };
+    if (previous === null || previous.runId !== runId) return;
+    if (previous.signature !== runDiffSignature) {
+      void refreshWorkspaceReview(queryClient, workspaceId);
+    }
+  }, [queryClient, runDiffSignature, runId, workspaceId]);
+  const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
   const startRun = useStartWorkflowRun();
   const updateRunInput = useUpdateWorkflowRunInput();
   const cancelRun = useCancelWorkflowRun();
@@ -901,4 +927,56 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       )}
     </main>
   );
+}
+
+/** Collects every node state snapshot projected on a run, including iteration/loop rounds. */
+function allRunNodeStates(run: GraphWorkflowRun): GraphWorkflowNodeState[] {
+  const states: GraphWorkflowNodeState[] = Object.values(run.nodeStates);
+  if (run.roundStates !== undefined) {
+    for (const rounds of Object.values(run.roundStates)) {
+      states.push(...rounds);
+    }
+  }
+  return states;
+}
+
+/** Counts distinct workspace-relative paths recorded in node `fileChanges` across the run. */
+function countRunChangedFiles(run: GraphWorkflowRun | null): number {
+  if (run === null) return 0;
+  const paths = new Set<string>();
+  for (const state of allRunNodeStates(run)) {
+    for (const file of state.fileChanges ?? []) {
+      paths.add(displayPath(file.path));
+    }
+  }
+  return paths.size;
+}
+
+/** Stable progress fingerprint used to refresh workspace diff caches after background node changes. */
+function runDiffProgressSignature(run: GraphWorkflowRun): string {
+  const nodeParts = Object.entries(run.nodeStates)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([nodeId, state]) => nodeStateDiffSignature(nodeId, state));
+  const roundParts = Object.entries(run.roundStates ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([nodeId, states]) =>
+      states.map((state, index) =>
+        nodeStateDiffSignature(`${nodeId}#${state.iteration ?? index}`, state),
+      ),
+    );
+  return `${run.status}|${nodeParts.join(";")}|${roundParts.join(";")}`;
+}
+
+function nodeStateDiffSignature(
+  key: string,
+  state: GraphWorkflowNodeState,
+): string {
+  const files = (state.fileChanges ?? [])
+    .map(
+      (file) =>
+        `${displayPath(file.path)}:+${file.additions}-${file.deletions}`,
+    )
+    .sort()
+    .join(",");
+  return `${key}:${state.nodeRunId ?? ""}:${state.status}:${files}`;
 }

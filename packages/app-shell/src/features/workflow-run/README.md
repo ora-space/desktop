@@ -144,7 +144,10 @@ Keep these stacks separate — shared chrome only where noted.
   `WorkspaceReviewLayout` used by chat, passing the run's own `workspaceId` so
   both Changes (Diff) and Files are available and clicking a changed file in a
   node conversation or act inspector jumps straight to its diff preview. Live
-  diff sync tracks the run's node sessions against that `workspaceId`.
+  diff sync tracks the run's node sessions against that `workspaceId`, and
+  persisted node progress/file-change transitions also invalidate workspace
+  review caches for unopened or script nodes. The Result act aggregates
+  deduplicated changed-file counts from recorded node `fileChanges`.
   Stage-scoped Diff is deferred until a session-level Git Diff API (or
   turn-level filter) exists; `nodeStates.sessionId` is projected for that
   follow-up.
