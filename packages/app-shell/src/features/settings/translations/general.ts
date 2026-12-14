@@ -11,6 +11,26 @@ export const settingsTranslations = {
     "settings.nav.permissions": "权限与执行",
     "settings.nav.privacy": "数据与隐私",
     "settings.nav.developer": "开发者选项",
+    "settings.nav.notifications": "通知",
+    "settings.notifications.title": "通知",
+    "settings.notifications.description":
+      "聊天或工作流停下来等你时提醒你：Ora 不在前台时弹出系统通知，在前台但没看着对应会话或节点时显示应用内提示。",
+    "settings.notifications.scheduledTaskNote":
+      "定时任务的开始、失败、超时和错过提醒不受这些开关影响。",
+    "settings.notifications.chatAndWorkflow": "聊天与工作流提醒",
+    "settings.notifications.chatAndWorkflowDescription":
+      "关闭后，下面两类都不再提醒。",
+    "settings.notifications.chatTurns": "聊天回合结束",
+    "settings.notifications.chatTurnsDescription":
+      "回复完成、被截断、被拒绝或出错，轮到你继续时。",
+    "settings.notifications.workflowAwaiting": "工作流等待参与",
+    "settings.notifications.workflowAwaitingDescription":
+      "工作流节点停下来等你继续、确认或处理异常时。",
+    "settings.notifications.loading": "正在读取通知设置…",
+    "settings.notifications.saving": "正在保存通知设置…",
+    "settings.notifications.loadError": "无法读取通知设置，请重试。",
+    "settings.notifications.updateError":
+      "通知设置更新失败，已保留上次生效的设置。",
     "settings.appearance.title": "外观",
     "settings.appearance.theme": "主题",
     "settings.appearance.themeDescription":
@@ -206,6 +226,27 @@ export const settingsTranslations = {
     "settings.nav.permissions": "Permissions",
     "settings.nav.privacy": "Data & privacy",
     "settings.nav.developer": "Developer options",
+    "settings.nav.notifications": "Notifications",
+    "settings.notifications.title": "Notifications",
+    "settings.notifications.description":
+      "Get a reminder when a chat or workflow stops to wait for you: a system notification while Ora is not in the foreground, or an in-app notice while you are looking at something else.",
+    "settings.notifications.scheduledTaskNote":
+      "Scheduled task start, failure, timeout and missed-run notifications are not affected by these switches.",
+    "settings.notifications.chatAndWorkflow": "Chat and workflow reminders",
+    "settings.notifications.chatAndWorkflowDescription":
+      "When off, neither category below reminds you.",
+    "settings.notifications.chatTurns": "Chat turn ended",
+    "settings.notifications.chatTurnsDescription":
+      "A reply finished, was cut off, was refused or failed, and it is your turn.",
+    "settings.notifications.workflowAwaiting": "Workflow waiting for you",
+    "settings.notifications.workflowAwaitingDescription":
+      "A workflow node stopped to wait for you to continue, confirm or handle a problem.",
+    "settings.notifications.loading": "Loading notification settings…",
+    "settings.notifications.saving": "Saving notification settings…",
+    "settings.notifications.loadError":
+      "Notification settings could not be loaded. Try again.",
+    "settings.notifications.updateError":
+      "The notification settings update failed. The last effective settings have been retained.",
     "settings.appearance.title": "Appearance",
     "settings.appearance.theme": "Theme",
     "settings.appearance.themeDescription":

@@ -60,6 +60,10 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       getTranscript: (request, options) => executeOperation("getNativeTranscript", request, transport, options),
       list: (request, options) => executeOperation("listNativeSessions", request, transport, options),
     },
+    notificationPreferences: {
+      get: (request, options) => executeOperation("getNotificationPreferences", request, transport, options),
+      set: (request, options) => executeOperation("setNotificationPreferences", request, transport, options),
+    },
     plugin: {
       activate: (request, options) => executeOperation("activatePlugin", request, transport, options),
       addSource: (request, options) => executeOperation("addMarketplaceSource", request, transport, options),

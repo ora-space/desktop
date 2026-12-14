@@ -6,9 +6,11 @@ use ora_backend::BackendError;
 use ora_contracts::{
     CheckProxySettingsRequest, CheckProxySettingsResponse, ClearProxySettingsRequest,
     ClearProxySettingsResponse, DeveloperModeResponse, GetDeveloperModeRequest,
-    GetProxySettingsRequest, GetProxySettingsResponse, GetRuntimeLogLevelRequest, ProxySettings,
-    RuntimeLogLevel, RuntimeLogLevelStateResponse, SetDeveloperModeRequest,
-    SetProxySettingsRequest, SetProxySettingsResponse, SetRuntimeLogLevelRequest,
+    GetNotificationPreferencesRequest, GetProxySettingsRequest, GetProxySettingsResponse,
+    GetRuntimeLogLevelRequest, NotificationPreferences, NotificationPreferencesResponse,
+    ProxySettings, RuntimeLogLevel, RuntimeLogLevelStateResponse, SetDeveloperModeRequest,
+    SetNotificationPreferencesRequest, SetProxySettingsRequest, SetProxySettingsResponse,
+    SetRuntimeLogLevelRequest,
 };
 use ora_runtime_settings::{
     PreferredLogLevelStore, RuntimeLogLevelControl, RuntimeLogLevelManager, RuntimeLogLevelState,
@@ -91,6 +93,54 @@ pub async fn set_developer_mode(
                 .set_developer_mode(internal_developer_mode(request.enabled))
                 .await
                 .map(developer_mode_response)
+        }),
+    )
+    .await
+}
+
+/// Returns the authoritative chat and workflow reminder preferences.
+#[tauri::command]
+pub async fn get_notification_preferences(
+    state: State<'_, DesktopState>,
+    request: GetNotificationPreferencesRequest,
+) -> Result<NotificationPreferencesResponse, CommandError> {
+    let _ = request;
+    let settings_handle = state.backend.settings().clone();
+    run_async_backend(
+        "get_notification_preferences",
+        Box::pin(async move {
+            settings_handle
+                .notification_preferences()
+                .await
+                .map(notification_preferences_response)
+        }),
+    )
+    .await
+}
+
+/// Persists and returns the authoritative chat and workflow reminder preferences.
+#[tauri::command]
+pub async fn set_notification_preferences(
+    state: State<'_, DesktopState>,
+    request: SetNotificationPreferencesRequest,
+) -> Result<NotificationPreferencesResponse, CommandError> {
+    let settings_handle = state.backend.settings().clone();
+    let NotificationPreferences {
+        chat_and_workflow,
+        chat_turns,
+        workflow_awaiting,
+    } = request.preferences;
+    run_async_backend(
+        "set_notification_preferences",
+        Box::pin(async move {
+            settings_handle
+                .set_notification_preferences(ora_application::NotificationPreferences {
+                    chat_and_workflow,
+                    chat_turns,
+                    workflow_awaiting,
+                })
+                .await
+                .map(notification_preferences_response)
         }),
     )
     .await
@@ -332,6 +382,24 @@ fn internal_network_proxy_settings(
 fn developer_mode_response(mode: ora_application::DeveloperMode) -> DeveloperModeResponse {
     DeveloperModeResponse {
         enabled: mode.is_enabled(),
+    }
+}
+
+/// Converts the application preferences into the shared response contract.
+fn notification_preferences_response(
+    preferences: ora_application::NotificationPreferences,
+) -> NotificationPreferencesResponse {
+    let ora_application::NotificationPreferences {
+        chat_and_workflow,
+        chat_turns,
+        workflow_awaiting,
+    } = preferences;
+    NotificationPreferencesResponse {
+        preferences: NotificationPreferences {
+            chat_and_workflow,
+            chat_turns,
+            workflow_awaiting,
+        },
     }
 }
 

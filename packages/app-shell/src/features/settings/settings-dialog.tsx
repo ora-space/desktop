@@ -25,6 +25,7 @@ import {
 } from "@ora/ui";
 import {
   IconAdjustments,
+  IconBell,
   IconBug,
   IconCheck,
   IconDatabase,
@@ -49,6 +50,7 @@ import { RuntimeLogLevelSettings } from "./runtime-log-level-settings";
 import { ProxySettings } from "./proxy-settings";
 import { CloudConnectionSettings } from "./cloud-connection-settings";
 import { DeveloperModeSettings } from "./developer-mode-settings";
+import { NotificationSettings } from "./notification-settings";
 import { DiagnosticLogsSettings } from "./diagnostic-logs-settings";
 import { useDeveloperMode } from "../../state/hooks/use-developer-mode";
 import { useUiStore, type SettingsCategory } from "../../state/stores/ui-store";
@@ -123,6 +125,11 @@ export function SettingsDialog() {
     { id: "proxy", icon: IconProng, label: t("settings.nav.proxy") },
     { id: "cloud", icon: IconCloud, label: t("settings.nav.cloud") },
     { id: "privacy", icon: IconDatabase, label: t("settings.nav.privacy") },
+    {
+      id: "notifications",
+      icon: IconBell,
+      label: t("settings.nav.notifications"),
+    },
     {
       id: "developer",
       icon: IconBug,
@@ -239,6 +246,7 @@ export function SettingsDialog() {
                 {category === "proxy" && <ProxySettings />}
                 {category === "cloud" && <CloudConnectionSettings />}
                 {category === "privacy" && <PrivacySettings />}
+                {category === "notifications" && <NotificationSettings />}
                 {category === "releaseNotes" && (
                   <div className="space-y-6">
                     <SettingsHeading title={t("releaseNotes.title")} />

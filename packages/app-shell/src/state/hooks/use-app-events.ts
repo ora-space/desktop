@@ -16,6 +16,8 @@ import {
   surfaceStartupScheduledFacts,
 } from "../data/scheduled-task-startup-surface";
 import { useOptionalPlatform } from "../../platform/use-platform";
+import { createAppReminderPresenter } from "../notifications/app-reminders";
+import { attentionReminder } from "../notifications/attention-reminders";
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -37,6 +39,7 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
     let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     let disposed = false;
     let wasDisconnected = false;
+    const reminders = createAppReminderPresenter(platform);
 
     const scheduleReconnect = () => {
       if (disposed) return;
@@ -89,6 +92,14 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
             // The event names only which run changed; the run rows stay the single source of
             // truth and are re-queried here.
             invalidateWorkflowRun(queryClient, event.run_id);
+          } else if (event.type === "attention_required") {
+            // The fact names only its target; the reminder resolves names and the user's
+            // switches before choosing how to show it.
+            void attentionReminder({ client, queryClient }, event).then(
+              (reminder) => {
+                if (reminder !== null && !disposed) reminders.present(reminder);
+              },
+            );
           } else if (event.type === "scheduled_task") {
             // The event announces a persisted fact; navigation and OS notifications are
             // handled together with the history invalidation. Persist the dedupe baseline
@@ -125,6 +136,7 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
     void consume();
     return () => {
       disposed = true;
+      reminders.dispose();
       controller.abort();
       if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
     };

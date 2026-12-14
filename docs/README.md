@@ -31,7 +31,7 @@ module boundaries. Implementation details inside a crate or package live in that
 **Desktop**
 
 - [Desktop host](desktop/desktop-host.md): startup, the command layer, native commands, persistent paths, updates
-- [Settings](desktop/settings.md): developer mode, log level, network proxy, worktree root
+- [Settings](desktop/settings.md): developer mode, log level, network proxy, notifications, worktree root
 
 **Workspaces**
 

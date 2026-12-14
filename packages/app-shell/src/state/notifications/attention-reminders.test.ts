@@ -1,0 +1,386 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type {
+  AttentionFact,
+  NotificationPreferences,
+  Session,
+  Workspace,
+} from "@ora/contracts";
+import "../../i18n/i18n-instance";
+import { appI18n } from "../../i18n/i18n-instance";
+import {
+  createTestClient,
+  type TestHandlers,
+} from "../../test/contracts-transport";
+import { createTestQueryClient } from "../../test/hook-harness";
+import { useUiStore } from "../stores/ui-store";
+import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
+import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
+import { attentionReminder } from "./attention-reminders";
+
+const ALL_ON: NotificationPreferences = {
+  chatAndWorkflow: true,
+  chatTurns: true,
+  workflowAwaiting: true,
+};
+
+const SESSION: Session = {
+  id: "session-1",
+  workspaceId: "workspace-1",
+  title: "Agent-written title with conversation content",
+  agentRef: "ora-space/codex",
+  status: "stopped",
+  historyState: { type: "writable" },
+  mcpSelection: { mode: "automatic" },
+};
+
+const WORKSPACE: Workspace = {
+  id: "workspace-1",
+  projectId: "project-1",
+  kind: "isolated",
+  lifecycle: "active",
+  directory: { kind: "remote" },
+};
+
+const GRAPH = JSON.stringify({
+  nodes: [
+    {
+      id: "start",
+      type: "workflow",
+      position: { x: 0, y: 0 },
+      data: { kind: "start", title: "Start", description: "" },
+    },
+    {
+      id: "review",
+      type: "workflow",
+      position: { x: 200, y: 0 },
+      data: { kind: "agent", title: "Code review", description: "" },
+    },
+  ],
+  edges: [{ id: "e1", source: "start", target: "review" }],
+  viewport: { x: 0, y: 0, zoom: 1 },
+  description: "",
+});
+
+/** Handlers for one project with one chat session and one workflow run. */
+function handlers(
+  preferences: () => NotificationPreferences = () => ALL_ON,
+): TestHandlers {
+  return {
+    getNotificationPreferences: async () => ({ preferences: preferences() }),
+    listSessions: async () => ({ sessions: [SESSION] }),
+    listTasks: async () => ({
+      tasks: [
+        {
+          id: "task-1",
+          projectId: "project-1",
+          workspaceId: "workspace-1",
+          title: "Task",
+        },
+      ],
+    }),
+    listWorkspaces: async () => ({ workspaces: [WORKSPACE] }),
+    listProjects: async () => ({
+      projects: [{ id: "project-1", name: "Payments" }],
+    }),
+    getWorkflowRun: async ({ runId }) => ({
+      run: {
+        id: runId,
+        workspaceId: "workspace-1",
+        workflowId: "workflow-1",
+        snapshotId: "snapshot-1",
+        name: "Nightly release",
+        status: "running",
+        state: null,
+        input: null,
+        output: null,
+        error: null,
+        startedAt: 1n,
+        finishedAt: null,
+        createdAt: 1n,
+        updatedAt: 1n,
+      },
+      name: "Nightly release",
+      workspaceId: "workspace-1",
+      projectId: "project-1",
+      nodes: [],
+      variables: [],
+      conditionDecisions: {},
+    }),
+    getWorkflowSnapshot: async () => ({
+      snapshot: {
+        id: "snapshot-1",
+        workflowId: "workflow-1",
+        version: "1",
+        graph: GRAPH,
+        createdAt: 1n,
+        updatedAt: null,
+      },
+    }),
+  };
+}
+
+function chatFact(kind: AttentionFact["kind"]): AttentionFact {
+  return {
+    key: `session:session-1:${kind}`,
+    target: { kind: "session", sessionId: "session-1" },
+    kind,
+  };
+}
+
+function nodeFact(
+  kind: AttentionFact["kind"],
+  nodeId = "review",
+): AttentionFact {
+  return {
+    key: `node:${nodeId}:${kind}`,
+    target: { kind: "workflow_node", runId: "run-1", nodeId },
+    kind,
+  };
+}
+
+async function remind(fact: AttentionFact, testHandlers = handlers()) {
+  return attentionReminder(
+    {
+      client: createTestClient(testHandlers),
+      queryClient: createTestQueryClient(),
+    },
+    fact,
+  );
+}
+
+/** The visible part of a reminder, compared as one object. */
+async function shown(fact: AttentionFact, testHandlers = handlers()) {
+  const reminder = await remind(fact, testHandlers);
+  return reminder === null
+    ? null
+    : {
+        target: reminder.target,
+        title: reminder.title,
+        body: reminder.body,
+        tone: reminder.tone,
+        viewing: reminder.viewing,
+      };
+}
+
+describe("attention reminders", () => {
+  let previousLanguage = appI18n.language;
+
+  beforeEach(async () => {
+    previousLanguage = appI18n.language;
+    await appI18n.changeLanguage("en-US");
+    registerWorkflowEditorLeave(null);
+    useUiStore.setState({
+      settingsOpen: false,
+      scheduledTasksOpen: false,
+      nativeSessionsOpen: false,
+      workflowEditorOpen: false,
+    });
+    useWorkspaceSelectionStore.getState().clearSelection();
+  });
+
+  afterEach(async () => {
+    await appI18n.changeLanguage(previousLanguage);
+  });
+
+  it("titles a chat reminder by its project, never by the session title", async () => {
+    expect(
+      await Promise.all([
+        shown(chatFact("turn_completed")),
+        shown(chatFact("turn_failed")),
+      ]),
+    ).toEqual([
+      {
+        target: "session:session-1",
+        title: "Payments",
+        body: "Replied, waiting for you",
+        tone: "success",
+        viewing: "silence_while_viewing",
+      },
+      {
+        target: "session:session-1",
+        title: "Payments",
+        body: "The session ran into an error",
+        tone: "error",
+        viewing: "silence_while_viewing",
+      },
+    ]);
+  });
+
+  it("names the run and the node, falling back when the node has no title", async () => {
+    expect(
+      await Promise.all([
+        shown(nodeFact("node_awaiting_input")),
+        shown(nodeFact("node_parked_abnormally", "missing")),
+      ]),
+    ).toEqual([
+      {
+        target: "node:run-1:review",
+        title: "Nightly release",
+        body: "Node “Code review” is waiting for you",
+        tone: "success",
+        viewing: "silence_while_viewing",
+      },
+      {
+        target: "node:run-1:missing",
+        title: "Nightly release",
+        body: "A node needs attention",
+        tone: "error",
+        viewing: "silence_while_viewing",
+      },
+    ]);
+  });
+
+  it("still reminds with generic text when names cannot be read", async () => {
+    const failing: TestHandlers = {
+      ...handlers(),
+      listSessions: async () => {
+        throw new Error("offline");
+      },
+      getWorkflowRun: async () => {
+        throw new Error("offline");
+      },
+    };
+    expect(
+      await Promise.all([
+        shown(chatFact("turn_refused"), failing),
+        shown(nodeFact("node_awaiting_input"), failing),
+      ]),
+    ).toEqual([
+      {
+        target: "session:session-1",
+        title: "Ora session",
+        body: "The model refused the request",
+        tone: "success",
+        viewing: "silence_while_viewing",
+      },
+      {
+        target: "node:run-1:review",
+        title: "Workflow run",
+        body: "A node is waiting for you",
+        tone: "success",
+        viewing: "silence_while_viewing",
+      },
+    ]);
+  });
+
+  it("follows the master switch and each category, and reminds when they cannot be read", async () => {
+    const outcome = async (preferences: () => NotificationPreferences) =>
+      Promise.all([
+        remind(chatFact("turn_completed"), handlers(preferences)).then(
+          (reminder) => reminder !== null,
+        ),
+        remind(nodeFact("node_awaiting_input"), handlers(preferences)).then(
+          (reminder) => reminder !== null,
+        ),
+      ]);
+    expect(
+      await Promise.all([
+        outcome(() => ({ ...ALL_ON, chatAndWorkflow: false })),
+        outcome(() => ({ ...ALL_ON, chatTurns: false })),
+        outcome(() => ({ ...ALL_ON, workflowAwaiting: false })),
+        outcome(() => {
+          throw new Error("unreadable");
+        }),
+      ]),
+    ).toEqual([
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ]);
+  });
+
+  it("reports viewing only while the target is selected and no pane covers it", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    const node = (await remind(nodeFact("node_awaiting_input")))!;
+    const selection = useWorkspaceSelectionStore.getState();
+
+    selection.selectSession("session-1", "task-1", "project-1");
+    const chatSelected = [chat.isViewing(), node.isViewing()];
+    useUiStore.setState({ scheduledTasksOpen: true });
+    const chatCovered = chat.isViewing();
+    useUiStore.setState({ scheduledTasksOpen: false });
+    selection.selectWorkflowRun("run-1", "project-1");
+    const runSelected = [chat.isViewing(), node.isViewing()];
+    useUiStore.setState({ settingsOpen: true });
+    const runCovered = node.isViewing();
+
+    expect([chatSelected, chatCovered, runSelected, runCovered]).toEqual([
+      [true, false],
+      false,
+      [false, true],
+      false,
+    ]);
+  });
+
+  it("opens the session in its task and the run in its project, closing covering panes", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    const node = (await remind(nodeFact("node_awaiting_input")))!;
+    useUiStore.setState({ nativeSessionsOpen: true });
+
+    const openedChat = await chat.open();
+    const afterChat = {
+      selection: useWorkspaceSelectionStore.getState().selection,
+      nativeSessionsOpen: useUiStore.getState().nativeSessionsOpen,
+    };
+    const openedNode = await node.open();
+
+    expect([
+      openedChat,
+      afterChat,
+      openedNode,
+      useWorkspaceSelectionStore.getState().selection,
+    ]).toEqual([
+      true,
+      {
+        selection: {
+          projectId: "project-1",
+          taskId: "task-1",
+          sessionId: "session-1",
+          workflowRunId: null,
+          draftId: null,
+        },
+        nativeSessionsOpen: false,
+      },
+      true,
+      {
+        projectId: "project-1",
+        taskId: "task-1",
+        sessionId: null,
+        workflowRunId: "run-1",
+        draftId: null,
+      },
+    ]);
+  });
+
+  it("does not navigate when the editor refuses to be left or the target is gone", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    useUiStore.setState({ workflowEditorOpen: true });
+    registerWorkflowEditorLeave(async () => {
+      throw new Error("draft could not be saved");
+    });
+    const refused = await chat.open();
+    const afterRefusal = useWorkspaceSelectionStore.getState().selection;
+
+    registerWorkflowEditorLeave(null);
+    useUiStore.setState({ workflowEditorOpen: false });
+    const deleted: TestHandlers = {
+      ...handlers(),
+      listSessions: async () => ({ sessions: [] }),
+      getWorkflowRun: async () => {
+        throw new Error("workflow run not found");
+      },
+    };
+    const goneChat = (await remind(chatFact("turn_completed"), deleted))!;
+    const goneNode = (await remind(nodeFact("node_awaiting_input"), deleted))!;
+
+    expect([
+      refused,
+      afterRefusal.sessionId,
+      useUiStore.getState().workflowEditorOpen,
+      await goneChat.open(),
+      await goneNode.open(),
+      useWorkspaceSelectionStore.getState().selection.workflowRunId,
+    ]).toEqual([false, null, false, false, false, null]);
+  });
+});

@@ -78,6 +78,7 @@ export type SettingsCategory =
   | "proxy"
   | "cloud"
   | "privacy"
+  | "notifications"
   | "developer"
   | "releaseNotes";
 

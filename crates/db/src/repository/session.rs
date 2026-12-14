@@ -7,6 +7,11 @@ use rusqlite::{Row, params};
 
 use crate::repository::{RepositoryPool, connection::bool_to_sqlite};
 
+/// Asks both owning features whether they bind a session; migration 0032 indexes both lookups.
+pub(crate) const SESSION_OWNER_SQL: &str = "SELECT
+     EXISTS(SELECT 1 FROM workflow_node_runs WHERE session_id = ?1),
+     EXISTS(SELECT 1 FROM scheduled_runs WHERE session_id = ?1)";
+
 /// Persists session snapshots through SQLite while hiding storage details from handlers.
 #[derive(Clone, Debug)]
 pub struct SqliteSessionRepository {
@@ -135,13 +140,10 @@ impl SessionRepository for SqliteSessionRepository {
         // `list_standalone_sessions`: restart retires node runs but keeps their conversations.
         self.pool
             .with_connection(|connection| {
-                let (workflow_node, scheduled_run): (bool, bool) = connection.query_row(
-                    "SELECT
-                         EXISTS(SELECT 1 FROM workflow_node_runs WHERE session_id = ?1),
-                         EXISTS(SELECT 1 FROM scheduled_runs WHERE session_id = ?1)",
-                    [session_id.as_ref()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
+                let (workflow_node, scheduled_run): (bool, bool) =
+                    connection.query_row(SESSION_OWNER_SQL, [session_id.as_ref()], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
                 Ok(match (workflow_node, scheduled_run) {
                     (true, _) => SessionOwner::WorkflowNode,
                     (false, true) => SessionOwner::ScheduledRun,

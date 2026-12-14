@@ -26,6 +26,10 @@ mod workspace;
 mod worktree;
 mod worktree_provisioning_lease;
 
+/// Shared with the migration that indexes it, so its query-plan test checks the SQL that runs.
+#[cfg(test)]
+pub(crate) use session::SESSION_OWNER_SQL;
+
 pub use agent_definition::SqliteAgentDefinitionRepository;
 pub use cascade::{CascadeDeleteOutcome, SqliteCascadeRepository};
 pub use connection::RepositoryPool;

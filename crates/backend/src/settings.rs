@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ora_application::{ApplicationError, DeveloperMode, NetworkProxySettings, UserConfigService};
+use ora_application::{
+    ApplicationError, DeveloperMode, NetworkProxySettings, NotificationPreferences,
+    UserConfigService,
+};
 use ora_db::{RepositoryPool, SqliteUserConfigRepository};
 use ora_logging::LogLevel;
 use ora_runtime_settings::PreferredLogLevelStore;
@@ -105,6 +108,31 @@ impl Settings {
         let service = self.service.clone();
         spawn_repository_work(move || service.set_developer_mode(mode).map_err(BackendError::from))
             .await
+    }
+
+    /// Loads the reminder preferences without blocking an async worker on SQLite.
+    pub async fn notification_preferences(&self) -> Result<NotificationPreferences, BackendError> {
+        let service = self.service.clone();
+        spawn_repository_work(move || {
+            service
+                .notification_preferences()
+                .map_err(BackendError::from)
+        })
+        .await
+    }
+
+    /// Persists and returns the authoritative reminder preferences.
+    pub async fn set_notification_preferences(
+        &self,
+        preferences: NotificationPreferences,
+    ) -> Result<NotificationPreferences, BackendError> {
+        let service = self.service.clone();
+        spawn_repository_work(move || {
+            service
+                .set_notification_preferences(preferences)
+                .map_err(BackendError::from)
+        })
+        .await
     }
 
     /// Loads the preferred level; the process-wide effective filter belongs to runtime settings.

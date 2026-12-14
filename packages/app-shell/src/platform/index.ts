@@ -33,6 +33,7 @@ export {
   type SurfaceState,
   type SurfaceTarget,
   type WindowControlsCapability,
+  type WindowFocusCapability,
   type WindowManagerOs,
   type WorktreeStorageCapability,
 } from "./types";

@@ -72,7 +72,7 @@ pub use task::{
 pub use task::{PROVISIONING_LEASE_DURATION_MS, ProvisioningLeaseRenewal, TaskWorkspaceCommit};
 pub use user_config::{
     DeveloperMode, NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings,
-    ParseNetworkProxyModeError, UserConfigService,
+    NotificationPreferences, ParseNetworkProxyModeError, UserConfigService,
 };
 pub use workflow::{
     ActivateVersionResult, ActivateWorkflowHandler, ConflictSkipCommit, CreateWorkflowHandler,

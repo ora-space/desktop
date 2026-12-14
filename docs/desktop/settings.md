@@ -16,6 +16,7 @@ preference.
 | `network_proxy_mode` | System, Manual or Direct | `getProxySettings`, `setProxySettings`, `clearProxySettings` |
 | `network_proxy_settings` | Optional host-level HTTP proxy | `getProxySettings`, `setProxySettings`, `clearProxySettings`, `checkProxySettings` |
 | `network_proxy_check_url` | Last explicitly confirmed HTTP(S) probe URL | `getProxyCheckUrl`, `setProxyCheckUrl` |
+| `notification_preferences` | Which chat and workflow reminders are shown | `getNotificationPreferences`, `setNotificationPreferences` |
 | `worktree_root` | Creation root for new task worktrees | Native `get_worktree_root`, `set_worktree_root` |
 
 ## Developer mode and developer options
@@ -82,6 +83,42 @@ DNS. Saving validates the address and stores the normalized host, port, and cred
 separate fields.
 Checking uses the current form and Desktop updates use
 saved settings. In manual mode, a final direct response cannot confirm the proxy.
+
+## Notifications
+
+Desktop reminds you when a chat or a workflow stops and waits for you:
+
+- an ordinary chat session's turn ends: the reply finished, was cut off, was refused, or failed;
+- a workflow node stops to wait for you to continue, confirm, or handle a problem.
+
+A turn you stopped yourself does not remind you. Sessions that belong to a workflow node or a
+scheduled run do not remind you as chats either; the node or the scheduled task reminds instead.
+
+How the reminder appears depends on whether Ora's main window is the foreground window, not on
+whether it is visible. A window covered by another application counts as not in the foreground.
+
+| Main window | What you are looking at | Reminder |
+|---|---|---|
+| Not in the foreground | Anything | A system notification, and a notice kept for when you return |
+| In the foreground | Something else | An in-app notice with **View** |
+| In the foreground | That session, or that workflow run | None |
+
+When Ora comes back to the foreground, each kept notice appears in the app unless you are already
+looking at its session or run. Ora keeps at most 20 such notices: a newer one for the same session
+or node replaces the older one, and the oldest is dropped beyond 20. A system notification does not
+open the session or node yet; use the notice in the app. If **View** cannot open the target (it was
+deleted, it could not be read, or the workflow editor could not save its draft), the notice appears
+again.
+
+The notification names the project for a chat, and the run and the node for a workflow. It never
+includes the session title, the reply, tool input or error messages, because system notifications
+can appear on the lock screen and stay in the notification centre. Each fact reminds at most once.
+
+Settings → Notifications has **Chat and workflow reminders** and, under it, **Chat turn ended** and
+**Workflow waiting for you**. All are on by default. Turning off the first silences both categories
+and keeps their own values for when it is turned back on. These switches do not affect scheduled task
+notifications. Reminders are a convenience, not a record: one missed while Ora was closed or its
+event stream was reconnecting is not shown later.
 
 ## Cloud connection
 

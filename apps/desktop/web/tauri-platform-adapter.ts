@@ -38,6 +38,7 @@ import {
   type SurfaceOpenTarget,
   type SurfaceRecord,
   type SurfaceTarget,
+  type WindowFocusCapability,
   type WindowControlsCapability,
   type WindowManagerOs,
 } from "@ora/app-shell/platform";
@@ -196,6 +197,30 @@ function createTauriDesktopNotifications(): DesktopNotificationsCapability {
   };
 }
 
+/** Reports the main window's foreground state from the native window, not page visibility. */
+function createTauriWindowFocus(): WindowFocusCapability | undefined {
+  // jsdom tests instantiate the adapter without the IPC bridge; reminders then fall back to
+  // the document's own focus.
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return undefined;
+  }
+  // The window handle is read on first use: the adapter is built before the reminder
+  // subscription needs focus, and the bridge's window metadata may not be ready yet.
+  return {
+    isFocused: () => getCurrentWindow().isFocused(),
+    onFocusChanged: (listener) => {
+      let active = true;
+      const unlisten = getCurrentWindow().onFocusChanged(({ payload }) => {
+        if (active) listener(payload);
+      });
+      return () => {
+        active = false;
+        void unlisten.then((stop) => stop());
+      };
+    },
+  };
+}
+
 /** Implements the app-shell host capabilities with Tauri APIs and commands. */
 export class TauriPlatformAdapter implements PlatformAdapter {
   private selectionInProgress = false;
@@ -222,6 +247,9 @@ export class TauriPlatformAdapter implements PlatformAdapter {
 
   readonly desktopNotifications: DesktopNotificationsCapability =
     createTauriDesktopNotifications();
+
+  readonly windowFocus: WindowFocusCapability | undefined =
+    createTauriWindowFocus();
 
   readonly diagnosticLogs: DiagnosticLogsCapability = {
     exportLogs: () => this.exportLogs(),
