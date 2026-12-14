@@ -7,4 +7,4 @@ pub use handlers::{
     DeleteSessionHandler, GetSessionHandler, ListSessionsHandler, RenameSessionHandler,
 };
 pub use id_generator::UuidSessionIdGenerator;
-pub use ports::{SessionIdGenerator, SessionRepository};
+pub use ports::{SessionIdGenerator, SessionOwner, SessionRepository};

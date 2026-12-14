@@ -102,7 +102,13 @@ pub(super) async fn park_first_interactive_turn(
         };
         let snapshot = snapshot.with_agent_signal_gate(&meta);
         transitions
-            .park_node_run(&run_id, &node_run_id, &completion_payload_with_meta(&snapshot, &meta))
+            // The opening turn never auto-accepts (completion-signal ADR D4), so it announces now.
+            .park_node_run(
+                &run_id,
+                &node_run_id,
+                &completion_payload_with_meta(&snapshot, &meta),
+                crate::workflow::run::attention::ParkAttention::Publish,
+            )
             .map_err(NodeExecutionError::from)
     })
     .await
@@ -121,18 +127,81 @@ mod tests {
         CompletionBlockerKind, FILE_CHECK_UNAVAILABLE, parse_completion_snapshot,
     };
     use crate::workflow::run::test_fixture::{
-        bootstrap, recording_transitions, run_test, started_run, write_settled_turn,
+        attention_transitions, bootstrap, recording_transitions, run_test, started_run,
+        write_settled_turn,
     };
     use ora_application::{GetWorkflowRunHandler, WorkflowGraph};
+    use ora_contracts::{AttentionFact, AttentionKind, AttentionTarget};
     use ora_contracts::{GetWorkflowRunRequest, WorkflowNodeStatus as ContractNodeStatus};
     use ora_db::SqliteWorkflowRunRepository;
     use ora_domain::{SessionId, WorkflowNodeStatus};
+    use pretty_assertions::assert_eq;
     use std::sync::Arc;
 
     const FIRST_TURN_GRAPH: &str = r#"{"nodes":[
         {"id":"start","data":{"kind":"start"}},
         {"id":"agent","data":{"kind":"agent","agentConfig":{"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},"executor":{"agentCli":"open_code","modelId":"m"},"prompt":"do","interactive":true,"schemaVersion":4,"completion":{"files":[{"path":"reports/keep.md","mustChange":true}]}}}}
     ],"edges":[{"source":"start","target":"agent"}]}"#;
+
+    /// The opening turn never auto-accepts, so its park announces the waiting node at once, keyed
+    /// to the turn that settled (notification ADR D2, D9).
+    #[test]
+    fn the_first_turn_park_announces_the_waiting_node() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, FIRST_TURN_GRAPH);
+            let agent = node_runs
+                .iter()
+                .find(|node| node.node_id == "agent")
+                .expect("agent node");
+            let sessions_root = temp.path().join("sessions");
+            write_settled_turn(&sessions_root, "session-1", "go", "done");
+            // The settled turn's `TurnEnded` line is the last one written.
+            let ended_seq = read_session_history(&sessions_root, "session-1")
+                .expect("fixture history")
+                .next_seq
+                - 1;
+            let (transitions, recording) = attention_transitions(&pool);
+            // The realistic auto-accept setup: the agent policy, with the opening turn's signal
+            // already accepted, so only the first-turn rule keeps the fact from being deferred.
+            let agent_signals = Arc::new(AgentSignalStore::new());
+            let attempt_id = "first-turn".to_string();
+            let token = agent_signals.issue(agent.id.as_ref(), &attempt_id);
+            agent_signals.accept(&token, /*requested_at*/ 1).unwrap();
+
+            park_first_interactive_turn(
+                transitions,
+                FirstTurnPark {
+                    sessions_root,
+                    run_id: run_id.clone(),
+                    node_run_id: agent.id.clone(),
+                    session_id: SessionId::new("session-1"),
+                    output_contract: None,
+                    completion: None,
+                    completion_signal: AgentCompletionSignal::Agent,
+                    agent_signals,
+                    attempt_id: Some(attempt_id),
+                    auto_accept: true,
+                    baseline_available: true,
+                    stop_cause: None,
+                },
+            )
+            .await
+            .expect("first turn parks through the production transition sink");
+
+            assert_eq!(
+                recording.published.lock().unwrap().clone(),
+                vec![AttentionFact {
+                    key: format!("node:{}:turn{ended_seq}", agent.id),
+                    target: AttentionTarget::WorkflowNode {
+                        run_id: run_id.to_string(),
+                        node_id: "agent".to_string(),
+                    },
+                    kind: AttentionKind::NodeAwaitingInput,
+                }]
+            );
+        });
+    }
 
     /// The production first-turn park records the missing-baseline warning in the read projection.
     #[test]

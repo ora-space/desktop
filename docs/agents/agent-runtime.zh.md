@@ -136,8 +136,10 @@ prompt 是有序的 ACP `ContentBlock`（文本、图片、音频、资源链接
 | `AgentAttach`        | 列出 Agent 插件，附着到进程和 tap，停止进程   | `PluginApi`                   | 本次执行自己的单插件生命周期 |
 | `SessionSetup`       | Session MCP 视图、revision 和健康观测         | Session MCP 解析器和 MCP 健康 | `NoSessionMcp`               |
 | `Skills`             | 当前 Available Skill 目录条目与可读存储根目录 | `DesktopSkillCatalog`         | `NoSkillCatalog`             |
-| `RuntimeEvents`      | 标题和模型目录通知；写入的每一行历史          | `AppEventPublisher`           | 每一行成为一个 Thread 事件   |
+| `RuntimeEvents`      | 标题和模型目录通知；写入的每一行历史          | `DesktopRuntimeEvents`        | 每一行成为一个 Thread 事件   |
 | `WorkspaceDirectory` | Workspace 的 `cwd`                            | Workspace 仓储加路径基准      | 本次执行的 checkout          |
+
+`DesktopRuntimeEvents` 把标题和模型目录通知转为应用事件。普通聊天会话的回合定型后，它再为这个回合发布一条提醒事实。工作流节点或定时运行拥有的会话不发布；未失败的取消回合也不发布，包括用户停止和会话结束（`SessionEnd`）时被结束的回合。
 
 在 Desktop 上，`ora-agent-runtime` 会在活跃会话的首条 prompt（以及冷启动 `session/load`、重新打开已停止会话或压缩重置后的下一条 prompt）中注入全量 `<available_skills>`，在会话中途 Skill 集合变化时注入按路径计算的 `<available_skills_update>` 增量（若有前导 `/命令` 文本块，则紧随其后），并在 Agent 支持 `additionalDirectories` 时于 `session/new` / `session/load` 中传递两个稳定的可读存储根目录及 `_meta["ora/skillDirectories"]`。`NoSkillCatalog` 使 Node 会话保持不变。
 

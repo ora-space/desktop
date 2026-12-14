@@ -39,7 +39,7 @@
 
 `createContractsClient(transport)` 返回一个按命名空间组织的客户端，类型从清单派生：`ContractsClient` 把每个端点的 `namespace`/`memberName` 映射成嵌套对象类型，生成的工厂会和它对照检查。重复的操作或成员会让生成失败。
 
-每次调用时，客户端把操作名和完整的请求 DTO 交给注入的传输层，从不拆分、改名或重新序列化字段。`appEvents` 命名空间提供 `client.appEvents.watch({})`：流以 `Ready` 开始，之后携带尽力而为的失效通知：`SessionTitleUpdated`、`PluginStatusChanged`、`AgentModelsInvalidated`、`McpHealthChanged` 和 `WorkflowRunInvalidated`。每条通知只说明什么变了，客户端重新查询权威状态。
+每次调用时，客户端把操作名和完整的请求 DTO 交给注入的传输层，从不拆分、改名或重新序列化字段。`appEvents` 命名空间提供 `client.appEvents.watch({})`：流以 `Ready` 开始，之后携带尽力而为的失效通知：`SessionTitleUpdated`、`PluginStatusChanged`、`AgentModelsInvalidated`、`McpHealthChanged` 和 `WorkflowRunInvalidated`。每条通知只说明什么变了，客户端重新查询权威状态。`AttentionRequired` 携带一条提醒事实：稳定的 `key`、`target`（一个会话，或一次工作流运行中的节点）和 `kind`，表示某个聊天回合或工作流节点正在等待用户。它只带标识，从不带消息正文，客户端按 `key` 去重。
 
 ## 传输层
 

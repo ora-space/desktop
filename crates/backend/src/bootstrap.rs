@@ -201,6 +201,7 @@ impl Backend {
                 completion_server.endpoint(),
             ),
         )];
+        let runtime_handle = crate::agent_runtime::LateRuntimeHandle::default();
         let agent_runtime = Arc::new(
             open_agent_runtime(AgentRuntimeSetup {
                 plugin_host: plugin.clone(),
@@ -212,10 +213,12 @@ impl Backend {
                 sessions_root: sessions_root.clone(),
                 scheduler: scheduler.clone(),
                 app_events: app_events.publisher(),
+                runtime_handle: runtime_handle.clone(),
                 host_mcp_servers,
             })
             .map_err(BackendBootstrapError::AgentRuntime)?,
         );
+        runtime_handle.attach(&agent_runtime);
         #[cfg(feature = "test-support")]
         if let Some(prompt_inactivity_windows) = prompt_inactivity_windows {
             agent_runtime.set_test_prompt_inactivity_windows(prompt_inactivity_windows);

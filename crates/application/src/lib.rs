@@ -42,7 +42,7 @@ pub use scheduled_task::{
 };
 pub use session::{
     DeleteSessionHandler, GetSessionHandler, ListSessionsHandler, RenameSessionHandler,
-    SessionIdGenerator, SessionRepository, UuidSessionIdGenerator,
+    SessionIdGenerator, SessionOwner, SessionRepository, UuidSessionIdGenerator,
 };
 pub use skill::{
     BACKUP_DIR_NAME, CreateHandle, CreateSkillHandler, DeleteHandle, DeleteSkillHandler,
