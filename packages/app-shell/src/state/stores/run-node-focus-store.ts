@@ -4,17 +4,23 @@ import { create } from "zustand";
 export interface RunNodeFocusRequest {
   runId: string;
   nodeId: string;
+  /**
+   * For a loop member, the loop round to show: the stage shows one round at a time and opens a
+   * loop on its first. `null` for a node outside any loop.
+   */
+  roundId: string | null;
 }
 
 interface RunNodeFocusState {
   /** The newest unconsumed request; the run view clears it once it has focused the node. */
   request: RunNodeFocusRequest | null;
-  requestFocus(runId: string, nodeId: string): void;
+  requestFocus(runId: string, nodeId: string, roundId: string | null): void;
   /** Clears `request` only if it is still the current one, so a newer request survives. */
   consume(request: RunNodeFocusRequest): void;
   /**
-   * The node the mounted run view has on its Theater stage, or `null` in Overview or with no run
-   * view mounted. A reminder for exactly this node is one the user is already looking at.
+   * The node (and, for a loop member, the round) the mounted run view has on its Theater stage, or
+   * `null` in Overview, on the run's result, or with no run view mounted. A reminder for exactly
+   * this node and round is one the user is already looking at.
    */
   staged: RunNodeFocusRequest | null;
   stage(staged: RunNodeFocusRequest): void;
@@ -30,7 +36,8 @@ interface RunNodeFocusState {
  */
 export const useRunNodeFocusStore = create<RunNodeFocusState>()((set) => ({
   request: null,
-  requestFocus: (runId, nodeId) => set({ request: { runId, nodeId } }),
+  requestFocus: (runId, nodeId, roundId) =>
+    set({ request: { runId, nodeId, roundId } }),
   consume: (request) =>
     set((state) => (state.request === request ? { request: null } : state)),
   staged: null,

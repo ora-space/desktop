@@ -1,4 +1,9 @@
-import type { GraphWorkflowNodeStatus, GraphWorkflowRunStatus } from "./types";
+import type {
+  GraphWorkflowNodeStatus,
+  GraphWorkflowRound,
+  GraphWorkflowRun,
+  GraphWorkflowRunStatus,
+} from "./types";
 
 /** Backend run lifecycle states that the adapter projection maps onto. */
 export type BackendRunStatus =
@@ -71,4 +76,45 @@ export function isTerminalRunStatus(status: GraphWorkflowRunStatus): boolean {
   return (
     status === "succeeded" || status === "failed" || status === "cancelled"
   );
+}
+
+/** The loop `nodeId` is a member of, or `null` for a node outside any loop. */
+export function memberLoopId(
+  run: GraphWorkflowRun,
+  nodeId: string,
+): string | null {
+  const nodes = run.definitionSnapshot.nodes;
+  const member = nodes.find((node) => node.id === nodeId);
+  const containerId = member?.data.containerId ?? member?.parentId;
+  return nodes.find((node) => node.id === containerId)?.data.kind === "loop"
+    ? (containerId ?? null)
+    : null;
+}
+
+/**
+ * The latest round of its loop's current attempt that a loop member ran in: the round a member
+ * waiting now waits in. `null` outside any loop, or while no round holds the member yet.
+ */
+export function latestMemberRoundId(
+  run: GraphWorkflowRun,
+  nodeId: string,
+): string | null {
+  const loopId = memberLoopId(run, nodeId);
+  if (loopId === null) return null;
+  const currentAttempt = run.nodeStates[loopId]?.nodeRunId;
+  const latest = (run.rounds ?? [])
+    .filter(
+      (round) =>
+        round.parentLoopNodeId === loopId &&
+        (!currentAttempt || round.parentLoopNodeRunId === currentAttempt) &&
+        round.nodeStates[nodeId] !== undefined,
+    )
+    .reduce<GraphWorkflowRound | undefined>(
+      (found, round) =>
+        found === undefined || round.roundIndex > found.roundIndex
+          ? round
+          : found,
+      undefined,
+    );
+  return latest?.id ?? null;
 }

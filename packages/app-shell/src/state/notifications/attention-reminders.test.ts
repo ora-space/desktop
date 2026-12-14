@@ -3,6 +3,8 @@ import type {
   AttentionFact,
   NotificationPreferences,
   Session,
+  WorkflowExecutionScope,
+  WorkflowNodeRun,
   Workspace,
 } from "@ora/contracts";
 import "../../i18n/i18n-instance";
@@ -113,6 +115,97 @@ function handlers(
         workflowId: "workflow-1",
         version: "1",
         graph: GRAPH,
+        createdAt: 1n,
+        updatedAt: null,
+      },
+    }),
+  };
+}
+
+/** A loop whose member `fixer` reached its second round after the first read of the run. */
+function loopHandlers(): TestHandlers {
+  const base = handlers();
+  const graph = JSON.stringify({
+    nodes: [
+      ...JSON.parse(GRAPH).nodes,
+      {
+        id: "loop",
+        type: "workflow",
+        position: { x: 400, y: 0 },
+        data: { kind: "loop", title: "Fix loop", description: "" },
+      },
+      {
+        id: "fixer",
+        type: "workflow",
+        parentId: "loop",
+        position: { x: 80, y: 100 },
+        data: {
+          kind: "agent",
+          title: "Fixer",
+          description: "",
+          containerId: "loop",
+        },
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+  const row = (
+    id: string,
+    scopeId: string,
+    nodeId: string,
+    nodeType: string,
+  ): WorkflowNodeRun => ({
+    id,
+    runId: "run-1",
+    scopeId,
+    nodeId,
+    nodeType,
+    sessionId: null,
+    status: "running",
+    input: null,
+    output: null,
+    error: null,
+    payload: null,
+    iteration: null,
+    startedAt: 1n,
+    finishedAt: null,
+    createdAt: 1n,
+    updatedAt: 1n,
+  });
+  const round = (index: number): WorkflowExecutionScope => ({
+    id: `round-${index}`,
+    runId: "run-1",
+    parentLoopNodeRunId: "node-run-loop",
+    roundIndex: index,
+    status: "running",
+    createdAt: 1n,
+    updatedAt: 1n,
+  });
+  let reads = 0;
+  return {
+    ...base,
+    getWorkflowRun: async (request) => {
+      reads += 1;
+      const rounds = reads === 1 ? [1] : [1, 2];
+      const detail = await base.getWorkflowRun!(request);
+      return {
+        ...detail,
+        scopes: rounds.map(round),
+        nodes: [
+          row("node-run-loop", "root:run-1", "loop", "loop"),
+          ...rounds.map((index) =>
+            row(`node-run-fixer-${index}`, `round-${index}`, "fixer", "agent"),
+          ),
+        ],
+      };
+    },
+    getWorkflowSnapshot: async () => ({
+      snapshot: {
+        id: "snapshot-1",
+        workflowId: "workflow-1",
+        version: "1",
+        graph,
         createdAt: 1n,
         updatedAt: null,
       },
@@ -307,9 +400,9 @@ describe("attention reminders", () => {
     selection.selectWorkflowRun("run-1", "project-1");
     const runOverview = [chat.isViewing(), node.isViewing()];
     const focus = useRunNodeFocusStore.getState();
-    focus.stage({ runId: "run-1", nodeId: "start" });
+    focus.stage({ runId: "run-1", nodeId: "start", roundId: null });
     const otherNodeStaged = node.isViewing();
-    focus.stage({ runId: "run-1", nodeId: "review" });
+    focus.stage({ runId: "run-1", nodeId: "review", roundId: null });
     const nodeStaged = node.isViewing();
     useUiStore.setState({ settingsOpen: true });
     const nodeCovered = node.isViewing();
@@ -362,7 +455,39 @@ describe("attention reminders", () => {
         workflowRunId: "run-1",
         draftId: null,
       },
-      { runId: "run-1", nodeId: "review" },
+      { runId: "run-1", nodeId: "review", roundId: null },
+    ]);
+  });
+
+  // The stage shows one loop round at a time (ora-space/desktop#938 review): a member waiting in
+  // a later round is not the one on screen while an earlier round is, and a click opens its round.
+  it("ties a loop member's reminder to the round it waits in, read fresh", async () => {
+    const node = (await remind(
+      nodeFact("node_awaiting_input", "fixer"),
+      loopHandlers(),
+    ))!;
+    useWorkspaceSelectionStore
+      .getState()
+      .selectWorkflowRun("run-1", "project-1");
+    const focus = useRunNodeFocusStore.getState();
+    focus.stage({ runId: "run-1", nodeId: "fixer", roundId: "round-1" });
+    const earlierRoundStaged = node.isViewing();
+    focus.stage({ runId: "run-1", nodeId: "fixer", roundId: "round-2" });
+    const waitingRoundStaged = node.isViewing();
+    useWorkspaceSelectionStore.getState().clearSelection();
+
+    const opened = await node.open();
+
+    expect([
+      earlierRoundStaged,
+      waitingRoundStaged,
+      opened,
+      useRunNodeFocusStore.getState().request,
+    ]).toEqual([
+      false,
+      true,
+      true,
+      { runId: "run-1", nodeId: "fixer", roundId: "round-2" },
     ]);
   });
 

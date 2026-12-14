@@ -83,6 +83,8 @@ export {
 } from "./graph-codec";
 export {
   isTerminalRunStatus,
+  latestMemberRoundId,
+  memberLoopId,
   projectNodeStatus,
   projectRunStatus,
   toDisplayRunStatus,

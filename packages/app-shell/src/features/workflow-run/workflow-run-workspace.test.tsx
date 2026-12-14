@@ -309,7 +309,7 @@ describe("WorkflowRunWorkspace", () => {
       createChatStore(client.session),
       runtime,
     );
-    useRunNodeFocusStore.getState().requestFocus("run-1", "review");
+    useRunNodeFocusStore.getState().requestFocus("run-1", "review", null);
 
     const view = render(
       <PlatformProvider adapter={createStubPlatform()}>
@@ -334,7 +334,11 @@ describe("WorkflowRunWorkspace", () => {
     view.unmount();
     runtime.dispose();
 
-    expect(stagedInTheater).toEqual({ runId: "run-1", nodeId: "review" });
+    expect(stagedInTheater).toEqual({
+      runId: "run-1",
+      nodeId: "review",
+      roundId: null,
+    });
   });
 
   it("opens persisted debug history from the run page after execution has started", async () => {

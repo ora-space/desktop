@@ -18,7 +18,7 @@ import {
   type GraphWorkflowNodeState,
   type GraphWorkflowRun,
 } from "@ora/workflow-runtime";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import {
@@ -454,6 +454,11 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   const nodeFocusRequest = useRunNodeFocusStore((state) => state.request);
   const [appliedNodeFocus, setAppliedNodeFocus] =
     useState<RunNodeFocusRequest | null>(null);
+  const [requestedRound, setRequestedRound] = useState<{
+    runId: string;
+    roundId: string;
+  } | null>(null);
+  const clearRequestedRound = useCallback(() => setRequestedRound(null), []);
   if (
     nodeFocusRequest !== null &&
     nodeFocusRequest !== appliedNodeFocus &&
@@ -461,6 +466,11 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     primedRunId === runId
   ) {
     setAppliedNodeFocus(nodeFocusRequest);
+    setRequestedRound(
+      nodeFocusRequest.roundId === null
+        ? null
+        : { runId, roundId: nodeFocusRequest.roundId },
+    );
     setConversationNodeId(null);
     setFocusNodeId(nodeFocusRequest.nodeId);
     setOpenInspectorOnTheaterEnter(false);
@@ -471,15 +481,6 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       useRunNodeFocusStore.getState().consume(appliedNodeFocus);
     }
   }, [appliedNodeFocus]);
-
-  // Publishes the staged node so a reminder for it stays silent while the user is looking at it;
-  // Overview shows no single node, so it stages none.
-  useEffect(() => {
-    if (viewMode !== "theater" || stageFocusNodeId === null) return;
-    const staged = { runId, nodeId: stageFocusNodeId };
-    useRunNodeFocusStore.getState().stage(staged);
-    return () => useRunNodeFocusStore.getState().unstage(staged);
-  }, [runId, viewMode, stageFocusNodeId]);
 
   // Esc from Theater returns to Overview.
   useEffect(() => {
@@ -884,6 +885,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               <RunTheater
                 run={run}
                 focusNodeId={stageFocusNodeId}
+                requestedRound={requestedRound}
+                onRequestedRoundApplied={clearRequestedRound}
                 onFocusNode={focusNode}
                 onClearFocus={clearPathFocus}
                 changedFileCount={changedFileCount}

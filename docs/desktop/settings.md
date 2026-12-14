@@ -112,7 +112,9 @@ the notice in the app. On Linux a system notification never opens its target.
 
 When Ora comes back to the foreground, each kept notice appears in the app unless you are already
 looking at its session or node, or its notification was just clicked. A workflow run's overview
-does not count as looking at a node; the node must be on the run's stage. Ora keeps at most 20 such
+does not count as looking at a node; the node must be on the run's stage, whether you picked it or
+the stage moved to it on its own. A node inside a loop counts only in the round it is waiting in,
+and clicking its notification opens that round. Ora keeps at most 20 such
 notices: a newer one for the same session or node replaces the older one, and the oldest is dropped
 beyond 20. If a click or **View** cannot open the target (it was deleted, it could not be read, or
 the workflow editor could not save its draft), the notice appears again. Kept notices and notices
