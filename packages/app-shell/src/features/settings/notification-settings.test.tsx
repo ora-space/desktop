@@ -139,9 +139,11 @@ describe("NotificationSettings", () => {
       resolveUpdate?.({} as NotificationPreferencesResponse),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole("switch", { name: "Chat and workflow reminders" }),
-      ).toBeEnabled(),
+      expect(switches()).toEqual([
+        ["Chat and workflow reminders", false, true],
+        ["Chat turn ended", true, false],
+        ["Workflow waiting for you", true, false],
+      ]),
     );
 
     expect([
