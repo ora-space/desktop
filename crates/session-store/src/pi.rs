@@ -16,6 +16,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub(super) use self::transcript::read_transcript;
+#[cfg(test)]
+pub(super) use self::transcript::read_transcript_with_hook;
 use crate::fs_util::{is_real_dir, is_real_file};
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
@@ -591,7 +593,10 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{JsonlFile, list_sessions, read_transcript, scan_window, sessions_dir};
+    use super::{
+        JsonlFile, list_sessions, read_transcript, read_transcript_with_hook, scan_window,
+        sessions_dir,
+    };
     use crate::{HARNESS_PI, NativePart, NativeSessionSummary, NativeUsage};
     use pretty_assertions::assert_eq;
 
@@ -683,6 +688,51 @@ mod tests {
         assert_eq!(
             capped.truncation_reason,
             Some(crate::ListTruncationReason::ScanBudget)
+        );
+    }
+
+    /// A write landing between the generation stamp and the parse shows up in the entries and
+    /// the active leaf id, but the stamp inside the token stays the pre-read one, so the next
+    /// page detects the drift. Taking the stamp after the parse fails this test deterministically.
+    #[test]
+    fn generation_stamp_is_taken_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = "race-session";
+        let file = project.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl"));
+        let lines = [
+            r#"{"type":"session","version":3,"id":"race-session","timestamp":"2026-01-01T00:00:00Z","cwd":"C:\\repo"}"#,
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"first"}}"#,
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:02Z","message":{"role":"assistant","content":"second"}}"#,
+        ];
+        std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let pre_read_stamp = format!("{}:{mtime}", meta.len());
+        let read = read_transcript_with_hook(dir.path(), id, 0, 50, || {
+            // A new active leaf lands after the stamp was taken but before the parse.
+            let mut extended = lines.to_vec();
+            extended.push(
+                r#"{"type":"message","id":"a_late","parentId":"a1","timestamp":"2026-01-01T00:00:03Z","message":{"role":"assistant","content":"late"}}"#,
+            );
+            std::fs::write(&file, format!("{}\n", extended.join("\n"))).unwrap();
+        })
+        .unwrap();
+        // The parse observed the mid-read write (new leaf and entry), while the stamp inside
+        // the token is still the pre-read one: the next page compares against it and drifts.
+        assert_eq!(read.generation, format!("pi:{pre_read_stamp}:a_late"));
+        assert_eq!(read.transcript.entries.len(), 3);
+        assert_eq!(
+            read.transcript.entries[2].parts[0],
+            NativePart::Text {
+                text: "late".to_owned()
+            }
         );
     }
 

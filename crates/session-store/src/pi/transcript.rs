@@ -27,10 +27,41 @@ pub(crate) fn read_transcript(
     offset_entries: usize,
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
+    read_transcript_inner(root, native_session_id, offset_entries, max_entries, || {})
+}
+
+/// Transcript read with a test hook between taking the generation stamp and parsing, so the
+/// pre-read stamp ordering can be exercised deterministically against a file that changes
+/// mid-read (circus#1925).
+#[cfg(test)]
+pub(crate) fn read_transcript_with_hook(
+    root: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+    between_stamp_and_parse: impl FnOnce(),
+) -> Result<TranscriptRead, SessionStoreError> {
+    read_transcript_inner(
+        root,
+        native_session_id,
+        offset_entries,
+        max_entries,
+        between_stamp_and_parse,
+    )
+}
+
+fn read_transcript_inner(
+    root: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+    between_stamp_and_parse: impl FnOnce(),
+) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
     // Stamp before parsing so a write landing during the read still changes the token the next
     // page compares against (circus#1925); the active leaf id names the branch actually read.
     let stamp = crate::file_stamp(&path)?;
+    between_stamp_and_parse();
     let (parsed, leaf_id) = parse_transcript(&path)?;
     let generation = format!("pi:{stamp}:{leaf_id}");
     let total = parsed.entries.len();

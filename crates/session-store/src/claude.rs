@@ -335,6 +335,36 @@ pub(super) fn read_transcript(
     offset_entries: usize,
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
+    read_transcript_inner(root, native_session_id, offset_entries, max_entries, || {})
+}
+
+/// Transcript read with a test hook between taking the generation stamps and parsing, so the
+/// pre-read stamp ordering can be exercised deterministically against files that change
+/// mid-read (circus#1925).
+#[cfg(test)]
+pub(super) fn read_transcript_with_hook(
+    root: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+    between_stamps_and_parse: impl FnOnce(),
+) -> Result<TranscriptRead, SessionStoreError> {
+    read_transcript_inner(
+        root,
+        native_session_id,
+        offset_entries,
+        max_entries,
+        between_stamps_and_parse,
+    )
+}
+
+fn read_transcript_inner(
+    root: &Path,
+    native_session_id: &str,
+    offset_entries: usize,
+    max_entries: usize,
+    between_stamps_and_parse: impl FnOnce(),
+) -> Result<TranscriptRead, SessionStoreError> {
     let path = find_session_file(root, native_session_id)?;
     let subagents = subagent_files(&path)?;
     // Generation tokens come from stamps taken before any file is parsed, so a write landing
@@ -350,6 +380,7 @@ pub(super) fn read_transcript(
         generation.push('=');
         generation.push_str(&crate::file_stamp(subagent)?);
     }
+    between_stamps_and_parse();
     let parsed = parse_transcript(&path, &subagents)?;
     let total = parsed.entries.len();
     let start = offset_entries.min(total);
@@ -941,6 +972,82 @@ mod tests {
         let expected = format!("claude:{};agent-s1={}", stamp(&main), stamp(&subagent));
         let read = read_transcript(root.path(), "gen", 0, 10).unwrap();
         assert_eq!(read.generation, expected);
+    }
+
+    /// A write landing between the generation stamps and the parse shows up in the entries but
+    /// not in the token: the token pins the pre-read stamps, so the next page detects the drift.
+    /// Taking the stamps after the parse instead fails this test deterministically.
+    #[test]
+    fn generation_stamps_are_taken_before_parsing() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        let main = project.join("race.jsonl");
+        let first_line = r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}"#;
+        write(&main, &[first_line]);
+        let subagent = project
+            .join("race")
+            .join("subagents")
+            .join("agent-s1.jsonl");
+        write(
+            &subagent,
+            &[
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"sub"}}"#,
+            ],
+        );
+        let stamp = |path: &std::path::Path| {
+            let meta = std::fs::symlink_metadata(path).unwrap();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            format!("{}:{mtime}", meta.len())
+        };
+        let expected = format!("claude:{};agent-s1={}", stamp(&main), stamp(&subagent));
+        let late_subagent = project
+            .join("race")
+            .join("subagents")
+            .join("agent-s2.jsonl");
+        let read = super::read_transcript_with_hook(root.path(), "race", 0, 10, || {
+            // The main file grows after the stamps were taken but before the parse.
+            write(
+                &main,
+                &[
+                    first_line,
+                    r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:02Z","message":{"content":"late"}}"#,
+                ],
+            );
+            // A brand-new subagent file appears mid-read: it must not be read or tokenized.
+            write(
+                &late_subagent,
+                &[
+                    r#"{"type":"assistant","timestamp":"2026-01-01T00:00:03Z","message":{"content":"late sub"}}"#,
+                ],
+            );
+        })
+        .unwrap();
+        // The token still pins the pre-read stamps of the main file and the subagent files
+        // known before the read; the mid-read growth is drift the next page will surface.
+        assert_eq!(read.generation, expected);
+        // The parse ran after the hook, so the appended main entry is in this page…
+        assert!(
+            read.transcript.entries.iter().any(|entry| {
+                entry.subagent_of.is_none()
+                    && entry.parts.contains(&NativePart::Text {
+                        text: "late".to_owned(),
+                    })
+            }),
+            "the parse must observe the write that landed after the stamps"
+        );
+        // …while the subagent created mid-read is neither read nor part of the token.
+        assert!(
+            read.transcript
+                .entries
+                .iter()
+                .all(|entry| entry.subagent_of.as_deref() != Some("agent-s2"))
+        );
+        assert!(!read.generation.contains("agent-s2"));
     }
 
     /// Exhausting the list scan byte budget marks `ScanBudget` truncation.
