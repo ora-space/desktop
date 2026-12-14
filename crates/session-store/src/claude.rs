@@ -907,6 +907,42 @@ mod tests {
         assert_ne!(after_subagent.generation, after_main.generation);
     }
 
+    /// Generation is exactly the pre-read `symlink_metadata` stamps of the main file and every
+    /// subagent file, in listing order, so a write landing during the parse still changes the
+    /// token the next page compares against.
+    #[test]
+    fn generation_pins_pre_read_stamps_of_main_and_subagent_files() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        let main = project.join("gen.jsonl");
+        write(
+            &main,
+            &[
+                r#"{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{"content":"one"}}"#,
+            ],
+        );
+        let subagent = project.join("gen").join("subagents").join("agent-s1.jsonl");
+        write(
+            &subagent,
+            &[
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"content":"sub"}}"#,
+            ],
+        );
+        let stamp = |path: &std::path::Path| {
+            let meta = std::fs::symlink_metadata(path).unwrap();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            format!("{}:{mtime}", meta.len())
+        };
+        let expected = format!("claude:{};agent-s1={}", stamp(&main), stamp(&subagent));
+        let read = read_transcript(root.path(), "gen", 0, 10).unwrap();
+        assert_eq!(read.generation, expected);
+    }
+
     /// Exhausting the list scan byte budget marks `ScanBudget` truncation.
     #[test]
     fn list_sessions_with_budget_reports_scan_budget_reason() {

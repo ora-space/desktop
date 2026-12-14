@@ -657,7 +657,15 @@ mod tests {
         assert_eq!(read.transcript.entries[1].role, "assistant");
         assert_eq!(read.transcript.entries[2].role, "tool");
         assert_eq!(read.transcript.usage.input_tokens, 100);
-        assert!(read.generation.ends_with(":tr_1"));
+        // Generation pins the pre-read symlink_metadata stamp plus the active leaf id.
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        assert_eq!(read.generation, format!("pi:{}:{mtime}:tr_1", meta.len()));
 
         // Appending a new branch leaf changes the active leaf and generation token.
         let mut extended = lines.to_vec();
