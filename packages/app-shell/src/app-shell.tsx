@@ -18,6 +18,7 @@ import { ChatStoreContext } from "./chat-store-context";
 import { WorkspaceSidebar } from "./features/workspace/workspace-sidebar";
 import { WorkspaceView } from "./features/workspace/workspace-view";
 import { WorkspaceDialogs } from "./features/workspace/workspace-dialogs";
+import { DesktopUpdateNotice } from "./features/workspace/desktop-update-notice";
 import { SettingsDialog } from "./features/settings/settings-dialog";
 import { MarketplaceAutoSyncBridge } from "./features/settings/marketplace-auto-sync-bridge";
 import { PluginOperationEventBridge } from "./features/settings/plugin-operation-event-bridge";
@@ -221,6 +222,7 @@ function AppShellContent({
             <SurfaceDownloadToaster />
             <SurfaceDownloadPrompt />
             <ReleaseNotesCard align={surfaceVisible ? "left" : "right"} />
+            <DesktopUpdateNotice surfaceVisible={surfaceVisible} />
             {/* Mounted here, not in the sidebar, so collapsing the sidebar does
                   not take the workspace dialogs down with it. */}
             <WorkspaceDialogs />

@@ -74,6 +74,12 @@ for the history: their `date` is when the release was published, and v0.1.0 and 
 
 ### Before an update
 
+When Desktop's automatic check finds an available release, a card in the lower-right corner shows its
+version, **View update**, and **Ignore this version**. Ora remembers the 20 most recently ignored versions across restarts.
+The ignored update remains available from Settings, where its green dot stays steady. The **Update available** line with its green dot leads to the
+available update. On the Release Notes page, clicking the version again opens the install confirmation
+when Ora can install the release. The refresh icon checks for updates manually.
+
 `latest.json` carries the notes of the latest ten versions up to the released one in
 `ora_release_notes: { schema, versions }`, beside the standard `notes` text, which must stay a string for the
 updater plugin. Only known fields are written. The release job fails when the released version has no
