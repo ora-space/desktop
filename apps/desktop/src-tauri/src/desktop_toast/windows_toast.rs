@@ -46,7 +46,7 @@ pub(super) fn show<R: Runtime>(
     toast.SetTag(&HSTRING::from(tag.as_str()))?;
     toast.SetGroup(&HSTRING::from(request.group.as_str()))?;
 
-    // The notifier comes first, and a failed callback attach shares the release below with a
+    // The notifier comes first, and a failed callback attach shares the withdrawal below with a
     // failed show: a slot held by a toast that never appeared gets no Dismissed event to free it.
     let notifier =
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id(app)))?;
@@ -56,10 +56,14 @@ pub(super) fn show<R: Runtime>(
             .and_then(|()| notifier.Show(&toast)),
         None => notifier.Show(&toast),
     };
-    if shown.is_err()
-        && let Some(registration) = registration
-    {
-        lock(registry).release(&tag, registration);
+    // A replacement that never appeared leaves the toast it would have replaced on screen; that
+    // one gets its slot back so a click on it still navigates.
+    if let Some(registration) = registration {
+        let mut slots = lock(registry);
+        match &shown {
+            Ok(()) => slots.confirm(&tag, registration),
+            Err(_) => slots.withdraw(&tag, registration),
+        }
     }
     shown
 }
