@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttentionFact,
   NotificationPreferences,
@@ -374,6 +374,7 @@ describe("attention reminders", () => {
     });
     const refused = await chat.open();
     const afterRefusal = useWorkspaceSelectionStore.getState().selection;
+    const editorOpenAfterRefusal = useUiStore.getState().workflowEditorOpen;
 
     registerWorkflowEditorLeave(null);
     useUiStore.setState({ workflowEditorOpen: false });
@@ -390,11 +391,51 @@ describe("attention reminders", () => {
     expect([
       refused,
       afterRefusal.sessionId,
-      useUiStore.getState().workflowEditorOpen,
+      editorOpenAfterRefusal,
       await goneChat.open(),
       await goneNode.open(),
       useWorkspaceSelectionStore.getState().selection.workflowRunId,
       useRunNodeFocusStore.getState().request,
-    ]).toEqual([false, null, false, false, false, null, null]);
+    ]).toEqual([false, null, true, false, false, null, null]);
+  });
+
+  it("opens a node only through the editor's leave flow, reading the run fresh", async () => {
+    const testHandlers = handlers();
+    // The reminder's text reads the run once, which caches it.
+    const node = (await remind(nodeFact("node_awaiting_input"), testHandlers))!;
+    useUiStore.setState({ workflowEditorOpen: true });
+    const leave = vi.fn(async () => {
+      throw new Error("draft could not be saved");
+    });
+    registerWorkflowEditorLeave(leave);
+    const refused = await node.open();
+    const afterRefusal = {
+      editorOpen: useUiStore.getState().workflowEditorOpen,
+      workflowRunId:
+        useWorkspaceSelectionStore.getState().selection.workflowRunId,
+      request: useRunNodeFocusStore.getState().request,
+    };
+
+    registerWorkflowEditorLeave(null);
+    useUiStore.setState({ workflowEditorOpen: false });
+    // The run is deleted after the reminder was built: the cached detail must not open it.
+    testHandlers.getWorkflowRun = async () => {
+      throw new Error("workflow run not found");
+    };
+    const openedDeleted = await node.open();
+
+    expect([
+      refused,
+      leave.mock.calls.length,
+      afterRefusal,
+      openedDeleted,
+      useWorkspaceSelectionStore.getState().selection.workflowRunId,
+    ]).toEqual([
+      false,
+      1,
+      { editorOpen: true, workflowRunId: null, request: null },
+      false,
+      null,
+    ]);
   });
 });
