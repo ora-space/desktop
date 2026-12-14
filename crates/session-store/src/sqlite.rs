@@ -58,7 +58,10 @@ impl UntouchedConnection {
                 return Err(SessionStoreError::UnsupportedLayout { path: wal_path });
             }
             Ok(meta) if meta.file_type().is_file() => Some(meta),
-            Ok(_) => None,
+            // A directory (or any other non-regular entry) where the WAL sidecar belongs is a
+            // layout this crate does not know: report it instead of silently opening the
+            // database as if no WAL existed, which could serve stale rows.
+            Ok(_) => return Err(SessionStoreError::UnsupportedLayout { path: wal_path }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(source) => {
                 return Err(SessionStoreError::Io {
@@ -687,6 +690,32 @@ mod tests {
             UntouchedConnection::open(&local_db),
             Err(SessionStoreError::UnsupportedLayout { .. })
         ));
+    }
+
+    /// A directory where the WAL sidecar belongs is an unsupported layout, not a database
+    /// without a WAL: silently opening it as WAL-less could serve stale rows while the layout
+    /// on disk is something this crate does not know.
+    #[test]
+    fn refuses_non_regular_wal_sidecar() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("opencode.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE session_v2 (id TEXT PRIMARY KEY);")
+            .unwrap();
+        let wal = wal_path(&db);
+        std::fs::create_dir_all(&wal).unwrap();
+        let error = match UntouchedConnection::open(&db) {
+            Err(error) => error,
+            Ok(_) => panic!("a directory WAL sidecar must be refused, not opened as WAL-less"),
+        };
+        assert!(
+            matches!(
+                &error,
+                SessionStoreError::UnsupportedLayout { path } if path == &wal
+            ),
+            "expected UnsupportedLayout naming the WAL path, got {error:?}"
+        );
     }
 
     /// A header read that fails must surface as an I/O error instead of a fingerprint built from
