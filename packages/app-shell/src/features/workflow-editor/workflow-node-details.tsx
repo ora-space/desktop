@@ -60,6 +60,7 @@ interface WorkflowNodeDetailsLayoutProps {
   graphNodes?: Node<WorkflowNodeData, "workflow">[];
   /** Workflow-wide declarations used when resolving graph-owned selector types. */
   globalVariables?: WorkflowGlobalVariable[];
+  workflowOrigin?: string;
 }
 
 /**
@@ -78,6 +79,7 @@ export function WorkflowNodeDetailsLayout({
   variableCatalog,
   graphNodes,
   globalVariables,
+  workflowOrigin,
 }: WorkflowNodeDetailsLayoutProps) {
   switch (node.data.kind) {
     case "start":
@@ -173,6 +175,7 @@ export function WorkflowNodeDetailsLayout({
       return (
         <ScriptNodeDetails
           node={node}
+          workflowOrigin={workflowOrigin}
           header={
             <WorkflowNodeDetailsHeader
               {...{ node, nodeType, onUpdate, onClose }}

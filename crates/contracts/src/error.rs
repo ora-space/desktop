@@ -182,6 +182,16 @@ pub struct WorkflowScriptInterpreterNotFoundParams {
     pub runtime: String,
 }
 
+/// Identifies the script node and every unsupported custom environment key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct ScriptInvalidConfigParams {
+    pub node_id: String,
+    pub node_title: String,
+    pub keys: Vec<String>,
+}
+
 /// Identifies one settled turn by the positions of its user message and its `TurnEnded`.
 ///
 /// Carried in the two completion-conflict errors so a client can show which turn it validated
@@ -493,6 +503,7 @@ pub enum PublicError {
     WorkflowRoleNotFound(EmptyErrorParams),
     WorkflowRunStartFailed(EmptyErrorParams),
     WorkflowScriptOriginBlocked(EmptyErrorParams),
+    ScriptInvalidConfig(Box<ScriptInvalidConfigParams>),
     WorkflowRunCancelTeardownPending(EmptyErrorParams),
     WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
@@ -660,6 +671,7 @@ impl PublicError {
             Self::WorkflowRoleNotFound(_) => "workflow_role_not_found",
             Self::WorkflowRunStartFailed(_) => "workflow_run_start_failed",
             Self::WorkflowScriptOriginBlocked(_) => "workflow_script_origin_blocked",
+            Self::ScriptInvalidConfig(_) => "script_invalid_config",
             Self::WorkflowRunCancelTeardownPending(_) => "workflow_run_cancel_teardown_pending",
             Self::WorkflowRunCancelTeardownUnconfirmed(_) => {
                 "workflow_run_cancel_teardown_unconfirmed"
@@ -998,6 +1010,11 @@ mod tests {
                 reason: "missing_input_evidence: start.text".to_string(),
             }),
             PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
+            PublicError::ScriptInvalidConfig(Box::new(super::ScriptInvalidConfigParams {
+                node_id: "script".to_string(),
+                node_title: "Compute".to_string(),
+                keys: vec!["MODE".to_string()],
+            })),
             PublicError::WorkflowRunCancelTeardownPending(EmptyErrorParams {}),
             PublicError::WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams {}),
             PublicError::NativeSessionNotFound(EmptyErrorParams {}),
@@ -1136,6 +1153,7 @@ mod tests {
                 | PublicError::WorkflowRoleNotFound(_)
                 | PublicError::WorkflowRunStartFailed(_)
                 | PublicError::WorkflowScriptOriginBlocked(_)
+                | PublicError::ScriptInvalidConfig(_)
                 | PublicError::WorkflowRunCancelTeardownPending(_)
                 | PublicError::WorkflowRunCancelTeardownUnconfirmed(_)
                 | PublicError::WorkflowRunNotRestartable(_)
@@ -1167,7 +1185,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 143);
+        assert_eq!(samples.len(), 144);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

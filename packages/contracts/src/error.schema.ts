@@ -67,6 +67,12 @@ export const workflowScriptInterpreterNotFoundParamsSchema = z.object({
     runtime: z.string()
 });
 
+export const scriptInvalidConfigParamsSchema = z.object({
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+    keys: z.array(z.string())
+});
+
 export const workflowSnapshotIncompatibleWithResumeParamsSchema = z.object({
     reason: z.string()
 });
@@ -596,6 +602,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_script_origin_blocked"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("script_invalid_config"),
+        "params": scriptInvalidConfigParamsSchema
+    }), z.object({
         "code": z.literal("workflow_run_cancel_teardown_pending"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1049,6 +1058,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_script_origin_blocked"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("script_invalid_config"),
+        "params": scriptInvalidConfigParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_cancel_teardown_pending"),
         "params": emptyErrorParamsSchema

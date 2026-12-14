@@ -51,6 +51,12 @@ export function localizeContractError(error: unknown, t: TFunction): string {
         lng,
       });
     }
+    if (payload.code === "script_invalid_config") {
+      const separator = lng === "zh-CN" ? "、" : ", ";
+      params.keys = payload.params.keys
+        .map((key) => JSON.stringify(key))
+        .join(separator);
+    }
     if (payload.code === "workflow_script_interpreter_not_found") {
       const runtime = payload.params.runtime;
       params.runtime = SCRIPT_RUNTIME_LABELS[runtime] ?? runtime;

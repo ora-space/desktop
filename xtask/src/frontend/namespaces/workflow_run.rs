@@ -142,6 +142,22 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "previewWorkflowRunScriptConfirmation",
+        namespace: NAMESPACE,
+        member_name: "previewScriptConfirmation",
+        request_type: "PreviewWorkflowRunScriptConfirmationRequest",
+        response_type: "PreviewWorkflowRunScriptConfirmationResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
+        operation_name: "confirmWorkflowRunScripts",
+        namespace: NAMESPACE,
+        member_name: "confirmScripts",
+        request_type: "ConfirmWorkflowRunScriptsRequest",
+        response_type: "ConfirmWorkflowRunScriptsResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "updateWorkflowRunInput",
         namespace: NAMESPACE,
         member_name: "updateInput",

@@ -251,7 +251,7 @@ fn engine_dispatch_gate_blocks_all_non_local_origins_without_invoking_executor()
             after_start
                 .error
                 .as_deref()
-                .is_some_and(|e| e.contains("first-run script confirmation")),
+                .is_some_and(|e| e.contains("unconfirmed script node(s)")),
             "expected gate error for {}, got {:?}",
             origin.as_str(),
             after_start.error
@@ -584,8 +584,7 @@ fn non_local_foreach_continue_with_many_items_fails_at_run_level_without_recursi
         assert_eq!(after.status, WorkflowRunStatus::Failed);
         let err = after.error.as_deref().expect("explicit refusal reason");
         assert!(
-            err.contains("first-run script confirmation")
-                && err.contains("create a new local workflow"),
+            err.contains("unconfirmed script node(s)") && err.contains("review and confirm"),
             "unknown-origin refusal must explain confirmation gate and suggest creating a new local workflow, got: {err}"
         );
 
@@ -1475,7 +1474,7 @@ fn precheck_blocks_non_local_script_workflow_and_allows_missing_workspace_file_h
             .expect_err("precheck must reject non-local script workflow before start");
         assert_eq!(err.public_error().code(), "workflow_script_origin_blocked");
         assert!(
-            format!("{err:?}").contains("first-run script confirmation"),
+            format!("{err:?}").contains("unconfirmed script node(s)"),
             "unexpected precheck error: {err:?}"
         );
 

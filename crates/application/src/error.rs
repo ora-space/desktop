@@ -1,7 +1,8 @@
 use crate::skill::SkillStorageError;
 use crate::skill_import::SkillImportError;
 use crate::workflow_run::{
-    EngineError, GraphError, StartPrerequisitesError, WorkflowValidationError,
+    EngineError, GraphError, ScriptEnvironmentError, StartPrerequisitesError,
+    WorkflowValidationError,
 };
 use crate::{
     BoxRepositorySource, BranchListingError, RepositoryError, TaskWorktreeProvisionerError,
@@ -278,6 +279,8 @@ pub enum ApplicationError {
     WorkflowRunStartFailed { message: String },
     #[error("{message}")]
     WorkflowScriptOriginBlocked { message: String },
+    #[error(transparent)]
+    ScriptInvalidConfig(#[from] ScriptEnvironmentError),
     #[error(
         "workflow run `{run_id}` is still stopping cancelled attempts; retry after teardown completes"
     )]
@@ -807,6 +810,7 @@ impl PartialEq for ApplicationError {
                 WorkflowScriptOriginBlocked { message: left },
                 WorkflowScriptOriginBlocked { message: right },
             ) => left == right,
+            (ScriptInvalidConfig(left), ScriptInvalidConfig(right)) => left == right,
             (
                 WorkflowRunCancelTeardownPending { run_id: left },
                 WorkflowRunCancelTeardownPending { run_id: right },

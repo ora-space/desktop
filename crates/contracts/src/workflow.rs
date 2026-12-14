@@ -10,6 +10,10 @@ pub struct Workflow {
     pub namespace: String,
     pub name: String,
     pub published_snapshot_id: Option<String>,
+    /// Host-recorded provenance. Older hosts may omit it, in which case the origin is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
