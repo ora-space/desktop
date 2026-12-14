@@ -46,13 +46,16 @@ pub(super) fn show<R: Runtime>(
     toast.SetTag(&HSTRING::from(tag.as_str()))?;
     toast.SetGroup(&HSTRING::from(request.group.as_str()))?;
 
-    let registration = lock(registry).register(&tag, toast.clone());
-    if let Some(registration) = registration {
-        attach_callbacks(app, registry, &toast, &tag, registration, request)?;
-    }
+    // The notifier comes first, and a failed callback attach shares the release below with a
+    // failed show: a slot held by a toast that never appeared gets no Dismissed event to free it.
     let notifier =
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id(app)))?;
-    let shown = notifier.Show(&toast);
+    let registration = lock(registry).register(&tag, toast.clone());
+    let shown = match registration {
+        Some(registration) => attach_callbacks(app, registry, &toast, &tag, registration, request)
+            .and_then(|()| notifier.Show(&toast)),
+        None => notifier.Show(&toast),
+    };
     if shown.is_err()
         && let Some(registration) = registration
     {
