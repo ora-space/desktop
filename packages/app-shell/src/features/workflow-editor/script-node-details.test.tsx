@@ -22,7 +22,7 @@ describe("ScriptNodeDetails", () => {
     });
     node.data.scriptConfig = {
       ...node.data.scriptConfig!,
-      env: { APP_MODE: "report", REGION: "east" },
+      env: { APP_MODE: "report", " REGION ": "east" },
     };
     const details = (origin?: string) => (
       <AppI18nProvider>
@@ -41,9 +41,12 @@ describe("ScriptNodeDetails", () => {
     expect(
       screen.getByRole("textbox", { name: "Value of APP_MODE" }),
     ).toBeEnabled();
+    await user.click(screen.getByDisplayValue(/REGION/));
+    await user.tab();
+    expect(onUpdate).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Remove APP_MODE" }));
     expect(onUpdate.mock.calls[0]?.[0].data.scriptConfig.env).toEqual({
-      REGION: "east",
+      " REGION ": "east",
     });
     rerender(details("local"));
     expect(screen.queryByText(notice)).not.toBeInTheDocument();

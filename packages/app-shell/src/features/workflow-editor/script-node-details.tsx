@@ -453,7 +453,7 @@ export function ScriptNodeDetails({
               aria-label={t("settings.workflow.script.envName")}
               defaultValue={key}
               onBlur={(event) => {
-                const nextKey = event.currentTarget.value.trim();
+                const nextKey = event.currentTarget.value;
                 if (nextKey === key) {
                   event.currentTarget.value = key;
                   return;
@@ -461,6 +461,7 @@ export function ScriptNodeDetails({
                 if (
                   !nextKey ||
                   nextKey.includes("=") ||
+                  nextKey.includes("\0") ||
                   Object.hasOwn(env, nextKey)
                 ) {
                   event.currentTarget.value = key;
