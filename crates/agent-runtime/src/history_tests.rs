@@ -273,6 +273,38 @@ fn settled_lines_reach_the_host_exactly_as_the_file_holds_them() {
     );
 }
 
+/// A write that fails mid-session never reaches the host: the `TurnEnded` line that would announce
+/// the turn is not settled, so a host cannot remind the user about a turn the file does not hold.
+#[test]
+fn a_failed_write_reaches_the_host_as_nothing() {
+    let root = TempDir::new().expect("create history root");
+    let events = RecordedEvents::default();
+    let mut recorder =
+        recorder_reporting_to(root.path(), 0, &HistoryState::Writable, events.clone());
+    recorder.record_prompt(&prompt("hello"));
+    let before_failure = events.settled();
+    // Replacing the file with a directory makes the next append fail on every platform; the
+    // writer opens the file per append, so no handle keeps the old file alive.
+    let path = ora_history::history_path(root.path(), SESSION_ID).expect("history path");
+    std::fs::remove_file(&path).expect("remove history file");
+    std::fs::create_dir(&path).expect("block history file");
+
+    let outcome = recorder.record_turn_end_with(
+        agent_client_protocol_schema::v1::StopReason::EndTurn,
+        None,
+        None,
+    );
+
+    assert_eq!(
+        (
+            matches!(outcome, RecordOutcome::JustFailed { .. }),
+            before_failure.len(),
+            events.settled(),
+        ),
+        (true, 1, before_failure.clone()),
+    );
+}
+
 /// A host's turn identity lands on every recorded block of that user message, through ACP's own
 /// `messageId`, while the rest of the record is exactly what an unidentified prompt writes.
 #[test]
