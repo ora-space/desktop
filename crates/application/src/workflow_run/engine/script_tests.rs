@@ -277,6 +277,9 @@ fn restricted_script_env_key_matches_loader_profile_and_runtime_overrides() {
         "__PYVENV_LAUNCHER__",
         "PS4",
         "ps4",
+        "SHELLOPTS",
+        "BASH_FUNC_echo",
+        "BASH_FUNC_echo%%",
         "NODE_OPTIONS",
         "NODE_EXTRA_CA_CERTS",
         "DOTNET_STARTUP_HOOKS",
@@ -300,11 +303,22 @@ fn restricted_script_env_key_matches_loader_profile_and_runtime_overrides() {
         );
     }
 
-    for key in ["APP_ENV", "CUSTOM_FLAG", "ORA_CUSTOM_VAR", "OPENSSL_SAFE"] {
+    for key in ["APP_ENV", "_custom2", "ORA_CUSTOM_VAR", "OPENSSL_SAFE"] {
         assert!(
             !is_restricted_script_env_key(key),
             "expected non-restricted env key `{key}` to be allowed"
         );
+    }
+
+    for key in [
+        "",
+        "1APP_MODE",
+        "APP-MODE",
+        "APP MODE",
+        "APP.MODE",
+        "APP_ÉTAT",
+    ] {
+        assert!(is_restricted_script_env_key(key), "{key:?}");
     }
 
     let mut env = BTreeMap::new();

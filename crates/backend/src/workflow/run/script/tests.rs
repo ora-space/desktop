@@ -91,6 +91,7 @@ fn temp_script_dir_is_cleaned_up_on_drop_and_restricted_on_unix() {
                 workspace.path(),
                 &path,
                 /*workspace_snapshot*/ None,
+                /*isolated*/ false,
             )
             .is_ok()
         {

@@ -133,9 +133,18 @@ impl ScriptConfig {
     }
 }
 
-/// Returns whether `key` is an interpreter, process-loader, user-profile, or host-reserved
-/// environment variable that externally supplied script configurations must not override.
+/// Returns whether an externally supplied environment key is invalid or reserved.
 pub fn is_restricted_script_env_key(key: &str) -> bool {
+    // Require portable ASCII identifiers before folding case. Windows can compare some
+    // non-ASCII keys equal to ASCII keys that the loader policy forbids.
+    let mut bytes = key.bytes();
+    if !bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return true;
+    }
     let normalized = key.to_ascii_uppercase();
     matches!(
         normalized.as_str(),
