@@ -1,6 +1,10 @@
 {
   "owner": "Workspace shell and review composition",
   "modules": {
+    "./desktop-update-notice": {
+      "exports": ["DesktopUpdateNotice"],
+      "purpose": "The shell announces available Desktop releases and links to update details."
+    },
     "./desktop-update-control": {
       "exports": ["DesktopUpdateControl"],
       "purpose": "Settings and workspace share the native update control and version stamp."

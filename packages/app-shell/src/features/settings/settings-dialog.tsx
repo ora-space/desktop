@@ -64,7 +64,9 @@ import { PendingUpdate } from "../workspace/pending-update";
 import type { ThemeMode } from "../../state/stores/settings-store";
 
 type PendingSettingsNavigation =
-  { kind: "close" } | { kind: "category"; category: SettingsCategory };
+  | { kind: "close" }
+  | { kind: "update"; confirmVersion?: string }
+  | { kind: "category"; category: SettingsCategory };
 
 /** Presents shared Ora preferences in a dense IDE-style settings surface. */
 export function SettingsDialog() {
@@ -77,6 +79,9 @@ export function SettingsDialog() {
   const updateSettings = useSettingsStore((s) => s.updateSettings);
   const [pendingNavigation, setPendingNavigation] =
     useState<PendingSettingsNavigation | null>(null);
+  const [updateReview, setUpdateReview] = useState<{
+    confirmVersion?: string;
+  }>();
   const [pluginDetailId, setPluginDetailId] = useState<string | null>(null);
   const pluginConfigurationGuard =
     useRef<PluginConfigurationNavigationGuard | null>(null);
@@ -93,11 +98,15 @@ export function SettingsDialog() {
   /** Applies a navigation request after its unsaved-change decision has completed. */
   const applyNavigation = (navigation: PendingSettingsNavigation) => {
     setPendingNavigation(null);
-    if (navigation.kind === "close") setOpen(false);
-    else {
-      if (navigation.category !== "plugins") setPluginDetailId(null);
-      setCategory(navigation.category);
+    setUpdateReview(navigation.kind === "update" ? navigation : undefined);
+    if (navigation.kind === "close") {
+      setOpen(false);
+      return;
     }
+    const nextCategory =
+      navigation.kind === "update" ? "releaseNotes" : navigation.category;
+    if (nextCategory !== "plugins") setPluginDetailId(null);
+    setCategory(nextCategory);
   };
 
   /** Defers Settings navigation while the active plugin editor owns unsaved input. */
@@ -159,7 +168,7 @@ export function SettingsDialog() {
             <DialogTitle>{t("common.settings")}</DialogTitle>
             <DialogDescription>{t("settings.description")}</DialogDescription>
           </DialogHeader>
-          <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] sm:grid-rows-1 sm:grid-cols-[210px_minmax(0,1fr)]">
+          <div className="grid min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] sm:grid-rows-1 sm:grid-cols-[210px_minmax(0,1fr)]">
             <aside className="flex flex-col border-b border-border bg-muted/35 p-3 sm:border-b-0 sm:border-r">
               <div className="hidden h-11 items-center gap-2 px-2 sm:flex">
                 <div className="flex size-7 items-center justify-center rounded-md bg-foreground text-background">
@@ -199,15 +208,15 @@ export function SettingsDialog() {
                   );
                 })}
               </nav>
-              <div className="mt-auto hidden pt-6 sm:block">
+              <div className="mt-auto pt-2 sm:pt-6">
                 <DesktopUpdateControl
-                  onReview={() => {
-                    if (category !== "releaseNotes")
-                      requestNavigation({
-                        kind: "category",
-                        category: "releaseNotes",
-                      });
-                  }}
+                  onReview={(version) =>
+                    requestNavigation({
+                      kind: "update",
+                      confirmVersion:
+                        category === "releaseNotes" ? version : undefined,
+                    })
+                  }
                 />
               </div>
             </aside>
@@ -250,7 +259,7 @@ export function SettingsDialog() {
                 {category === "releaseNotes" && (
                   <div className="space-y-6">
                     <SettingsHeading title={t("releaseNotes.title")} />
-                    <PendingUpdate />
+                    <PendingUpdate reviewRequest={updateReview} />
                     <ReleaseNotesHistory />
                   </div>
                 )}

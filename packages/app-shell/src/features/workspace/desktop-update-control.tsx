@@ -8,6 +8,7 @@ import {
 import { Button, cn } from "@ora/ui";
 import { appVersion } from "../../lib/app-version";
 import type { DesktopUpdateStatus } from "../../platform/types";
+import { useIgnoredDesktopUpdate } from "./ignored-desktop-update";
 import { useDesktopUpdate } from "./use-desktop-update";
 
 /** Formats a byte count the way the download progress reads in both locales. */
@@ -26,15 +27,20 @@ function VersionStamp() {
 }
 
 /** Renders the version stamp and leads to the offered release, or to why the last check failed. */
-export function DesktopUpdateControl({ onReview }: { onReview: () => void }) {
+export function DesktopUpdateControl({
+  onReview,
+}: {
+  onReview: (installableVersion?: string) => void;
+}) {
   const { t } = useTranslation();
   const { updates, status } = useDesktopUpdate();
 
-  // The web host has no updater, but the settings sidebar still stamps the running version.
-  if (updates === undefined) return <VersionStamp />;
-
   // A manual update is reviewed like an installable one; only its install action is withheld.
   const reviewable = status.kind === "ready" || status.kind === "manual_update";
+  const ignored = useIgnoredDesktopUpdate(reviewable ? status.version : null);
+
+  // The web host has no updater, but the settings sidebar still stamps the running version.
+  if (updates === undefined) return <VersionStamp />;
   const failed = status.kind === "failed";
   const busy =
     status.kind === "checking" ||
@@ -54,16 +60,23 @@ export function DesktopUpdateControl({ onReview }: { onReview: () => void }) {
             : t("update.failedTitle")}
         </p>
       )}
+      {reviewable && <VersionStamp />}
       <div className="flex items-center gap-1">
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="relative h-7 flex-1 justify-start px-2 text-xs text-muted-foreground"
+          className={cn(
+            "relative h-7 flex-1 justify-start px-2 text-xs text-muted-foreground",
+            reviewable &&
+              "cursor-pointer pr-7 hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:ring-emerald-500/60 motion-safe:transition-colors",
+          )}
           disabled={!reviewable && !failed}
           title={describeStatus(status, t)}
           aria-label={describeStatus(status, t)}
-          onClick={onReview}
+          onClick={() =>
+            onReview(status.kind === "ready" ? status.version : undefined)
+          }
         >
           {busy ? (
             <IconLoader2 className="mr-1.5 size-3.5 animate-spin" />
@@ -73,13 +86,20 @@ export function DesktopUpdateControl({ onReview }: { onReview: () => void }) {
             <IconDownload className="mr-1.5 size-3.5" />
           )}
           <span className="truncate">
-            {t("update.currentVersion", { version: appVersion })}
+            {reviewable
+              ? t("update.availableIndicator")
+              : t("update.currentVersion", { version: appVersion })}
           </span>
           {reviewable && (
             <span
+              aria-hidden="true"
               data-testid="desktop-update-badge"
-              className="absolute right-2 top-1/2 size-2 -translate-y-1/2 rounded-full bg-destructive"
-            />
+              className="pointer-events-none absolute top-1/2 right-2 size-2 -translate-y-1/2 rounded-full bg-emerald-500 shadow-[0_0_7px] shadow-emerald-500/60"
+            >
+              {!ignored && (
+                <span className="absolute -inset-1.5 rounded-full bg-emerald-500/50 motion-safe:animate-pulse motion-safe:[animation-duration:3s]" />
+              )}
+            </span>
           )}
         </Button>
         <Button
@@ -122,9 +142,8 @@ function describeStatus(
             progress: `${formatMegabytes(status.downloaded)} / ${formatMegabytes(status.total)}`,
           });
     case "ready":
-      return t("update.ready", { version: status.version });
     case "manual_update":
-      return t(`update.manual.${status.reason}`, { version: status.version });
+      return t("update.versionWithUpdate", { version: appVersion });
     case "installing":
       return t("update.installing", { version: status.version });
     case "failed":
