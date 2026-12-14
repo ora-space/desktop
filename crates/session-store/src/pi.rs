@@ -497,8 +497,9 @@ pub fn list_sessions_with_budget(
 }
 
 /// Reads the authoritative `id` from a Pi file's leading `session` header within the same byte
-/// cap `summarize` scans that file under, returning `None` when the file starts with a non-session
-/// record or has no header.
+/// cap `summarize` scans that file under, returning `None` when no usable header appears within
+/// that cap. Records before the header do not end the search: the header stays authoritative
+/// wherever it sits inside the scanned region, matching `summarize`.
 fn header_session_id(
     path: &Path,
     buffer: &mut Vec<u8>,
@@ -525,15 +526,15 @@ fn header_session_id(
         let Some(Value::Object(header)) = parse_line(line) else {
             continue;
         };
-        if header.get("type").and_then(Value::as_str) == Some("session")
-            && let Some(id) = header
+        if header.get("type").and_then(Value::as_str) == Some("session") {
+            return Ok(header
                 .get("id")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
-        {
-            return Ok(Some(id.to_owned()));
+                .map(str::to_owned));
         }
-        return Ok(None);
+        // Not the session header yet: keep searching within the same budget, so a header
+        // behind leading non-session records still governs which session this file is.
     }
     Ok(None)
 }
@@ -732,6 +733,66 @@ mod tests {
             read.transcript.entries[2].parts[0],
             NativePart::Text {
                 text: "late".to_owned()
+            }
+        );
+    }
+
+    /// A `session` header behind leading non-session records is still authoritative: a file
+    /// named with id `a` whose header says `b` must never serve `b`'s transcript under `a`,
+    /// while a matching header behind the same kind of leading records still resolves.
+    #[test]
+    fn header_behind_leading_records_still_governs_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        // Filename id `a`, but the header (after a leading non-session record) says `b`.
+        let conflicting = project.join("2026-01-01T00-00-00-000Z_a.jsonl");
+        std::fs::write(
+            &conflicting,
+            concat!(
+                r#"{"type":"model_change","id":"m1","parentId":null,"timestamp":"2026-01-01T00:00:00Z","provider":"magpie","modelId":"glm-5.4"}"#,
+                "\n",
+                r#"{"type":"session","version":3,"id":"b","timestamp":"2026-01-01T00:00:01Z","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":"b content"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        // Filename id `c` with a matching header behind the same kind of leading record.
+        let matching = project.join("2026-01-01T00-00-01-000Z_c.jsonl");
+        std::fs::write(
+            &matching,
+            concat!(
+                r#"{"type":"model_change","id":"m2","parentId":null,"timestamp":"2026-01-01T00:00:03Z","provider":"magpie","modelId":"glm-5.4"}"#,
+                "\n",
+                r#"{"type":"session","version":3,"id":"c","timestamp":"2026-01-01T00:00:04Z","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u2","parentId":null,"timestamp":"2026-01-01T00:00:05Z","message":{"role":"user","content":"c content"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        // Looking up `a` must not return `b`'s file, summary, or transcript.
+        assert!(read_transcript(dir.path(), "a", 0, 50).is_err());
+        assert!(super::session_summary(dir.path(), "a").unwrap().is_none());
+        // `b` resolves to the same file through its authoritative header id.
+        let read_b = read_transcript(dir.path(), "b", 0, 50).unwrap();
+        assert_eq!(read_b.transcript.entries.len(), 1);
+        assert_eq!(
+            read_b.transcript.entries[0].parts[0],
+            NativePart::Text {
+                text: "b content".to_owned()
+            }
+        );
+        // A matching header behind leading records still resolves under its own id.
+        let read_c = read_transcript(dir.path(), "c", 0, 50).unwrap();
+        assert_eq!(read_c.transcript.entries.len(), 1);
+        assert_eq!(
+            read_c.transcript.entries[0].parts[0],
+            NativePart::Text {
+                text: "c content".to_owned()
             }
         );
     }
