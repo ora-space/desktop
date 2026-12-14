@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::fs_util::{is_real_dir, is_real_file};
+use crate::fs_util::{is_real_dir, is_real_file, project_jsonl_files as session_files};
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::{
@@ -34,47 +34,6 @@ pub(super) fn config_dir(lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) ->
     lookup("USERPROFILE")
         .or_else(|| lookup("HOME"))
         .map(|home| PathBuf::from(home).join(".claude"))
-}
-
-/// Iterates every `<uuid>.jsonl` session file under the projects root, in stable order.
-fn session_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
-    let mut files = Vec::new();
-    let projects = match fs::read_dir(root) {
-        Ok(projects) => projects,
-        // An absent store is simply an agent that has never run here.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(files),
-        Err(source) => {
-            return Err(SessionStoreError::Io {
-                path: root.to_path_buf(),
-                source,
-            });
-        }
-    };
-    for project in projects {
-        let project = project.map_err(|source| SessionStoreError::Io {
-            path: root.to_path_buf(),
-            source,
-        })?;
-        let project_path = project.path();
-        if !is_real_dir(&project_path) {
-            continue;
-        }
-        for entry in fs::read_dir(&project_path).map_err(|source| SessionStoreError::Io {
-            path: project_path.clone(),
-            source,
-        })? {
-            let entry = entry.map_err(|source| SessionStoreError::Io {
-                path: project_path.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "jsonl") && is_real_file(&path) {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
 }
 
 /// Derives the list columns of one session file within the list-scan budget (root ADR D6).
@@ -122,7 +81,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
             MAX_LIST_SCAN_WINDOW_BYTES,
             /*identity*/ true,
         )?;
-        let (mut tail, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
+        let (mut tail, _, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
         scan_window(
             &mut tail,
             path,
@@ -501,7 +460,7 @@ fn read_file(
     usage: &mut NativeUsage,
     skipped: &mut usize,
 ) -> Result<bool, SessionStoreError> {
-    let (mut file, truncated) = JsonlFile::open_capped(path)?;
+    let (mut file, truncated, _) = JsonlFile::open_capped(path)?;
     let mut buffer = Vec::new();
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.

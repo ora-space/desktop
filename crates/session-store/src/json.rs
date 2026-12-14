@@ -17,6 +17,25 @@ use crate::{MAX_TRANSCRIPT_FILE_BYTES, SessionStoreError};
 /// A read-only handle on one JSONL file, tracking how many bytes have been consumed.
 pub(super) struct JsonlFile {
     reader: BufReader<File>,
+    /// Set when a tail window's fragment skip consumed the whole window without reaching a
+    /// newline: the window held only a partial line, so the reader yields end of file rather
+    /// than letting a caller read appended bytes mid-line as a standalone record (P2-5).
+    tail_exhausted: bool,
+}
+
+/// One outcome of a bounded complete-line read ([`JsonlFile::read_complete_line_bounded`]).
+/// The stop reason lets a scanner decide in the same pass whether it consumed the whole
+/// file, instead of re-reading past its budget to probe for unread records (root ADR D6).
+pub(super) enum CompleteLine<'a> {
+    /// A complete decodable line; `read` counts every byte consumed to reach it, skipped
+    /// malformed lines included.
+    Line { read: usize, text: &'a str },
+    /// End of file: no complete line remains unread. An in-flight trailing fragment (no
+    /// newline yet) may have been consumed without being handed out.
+    End,
+    /// The byte budget stopped the read before end of file: complete lines may remain
+    /// unread, so stats derived from the scan are a lower bound.
+    Budget,
 }
 
 impl JsonlFile {
@@ -28,22 +47,45 @@ impl JsonlFile {
         })?;
         Ok(Self {
             reader: BufReader::new(file),
+            tail_exhausted: false,
         })
     }
 
     /// Opens `path` for transcript reading under the byte cap (root ADR D6): files larger than
     /// [`MAX_TRANSCRIPT_FILE_BYTES`] are read as a tail window starting at the first complete
     /// line inside the window. Returns whether older bytes were dropped.
-    pub(super) fn open_capped(path: &Path) -> Result<(Self, bool), SessionStoreError> {
+    pub(super) fn open_capped(path: &Path) -> Result<(Self, bool, u64), SessionStoreError> {
         Self::open_tail(path, MAX_TRANSCRIPT_FILE_BYTES)
     }
 
     /// Opens `path` as a tail window of at most `window_bytes`, starting at the first complete
-    /// line inside the window; smaller files are opened whole. Returns whether bytes were dropped.
+    /// line inside the window; smaller files are opened whole. Returns whether bytes were
+    /// dropped and how many fragment bytes the open discarded inside the window, so callers
+    /// can charge them against their read budget. The one-byte boundary probe sits outside
+    /// the window and is not charged.
     pub(super) fn open_tail(
         path: &Path,
         window_bytes: u64,
-    ) -> Result<(Self, bool), SessionStoreError> {
+    ) -> Result<(Self, bool, u64), SessionStoreError> {
+        Self::open_tail_inner(path, window_bytes, || {})
+    }
+
+    /// Tail open with a test hook between the boundary probe and the fragment skip, so the
+    /// skip's window bound can be exercised against a file that grows mid-open.
+    #[cfg(test)]
+    pub(super) fn open_tail_with_hook(
+        path: &Path,
+        window_bytes: u64,
+        before_fragment_skip: impl FnOnce(),
+    ) -> Result<(Self, bool, u64), SessionStoreError> {
+        Self::open_tail_inner(path, window_bytes, before_fragment_skip)
+    }
+
+    fn open_tail_inner(
+        path: &Path,
+        window_bytes: u64,
+        before_fragment_skip: impl FnOnce(),
+    ) -> Result<(Self, bool, u64), SessionStoreError> {
         let mut file = File::open(path).map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
             source,
@@ -59,8 +101,10 @@ impl JsonlFile {
             return Ok((
                 Self {
                     reader: BufReader::new(file),
+                    tail_exhausted: false,
                 },
                 false,
+                0,
             ));
         }
         let start = len - window_bytes;
@@ -80,55 +124,115 @@ impl JsonlFile {
                 source,
             })?;
         let mut reader = BufReader::new(file);
+        before_fragment_skip();
+        let mut skipped = 0u64;
+        let mut tail_exhausted = false;
         if preceding[0] != b'\n' {
-            reader
-                .skip_until(b'\n')
-                .map_err(|source| SessionStoreError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
+            // Bound the fragment skip by the window: a window made entirely of one incomplete
+            // line yields no records instead of chasing a newline past the window, so
+            // concurrent appends can never extend the open itself (root ADR D6). The scratch
+            // buffer stays chunk-sized: discarding a fragment never allocates its full size.
+            let mut chunk = Vec::with_capacity(8192);
+            let mut budget = window_bytes;
+            let mut found_newline = false;
+            while budget > 0 {
+                chunk.clear();
+                let read = reader
+                    .by_ref()
+                    .take(budget.min(8192))
+                    .read_until(b'\n', &mut chunk)
+                    .map_err(|source| SessionStoreError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+                if read == 0 {
+                    break;
+                }
+                skipped = skipped.saturating_add(read as u64);
+                budget = budget.saturating_sub(read as u64);
+                if chunk.last() == Some(&b'\n') {
+                    found_newline = true;
+                    break;
+                }
+            }
+            // The whole window was consumed without a newline: the reader sits mid-line at
+            // the window's end. The window held no complete line, so yield end of file —
+            // otherwise a caller reading without a byte budget (Claude/Pi tail windows use
+            // u64::MAX) would read appended bytes from mid-line as a partial-line record and
+            // continue past the window (P2-5).
+            tail_exhausted = !found_newline && budget == 0;
         }
-        Ok((Self { reader }, true))
+        Ok((
+            Self {
+                reader,
+                tail_exhausted,
+            },
+            true,
+            skipped,
+        ))
     }
 
     /// Reads the next complete line into `buffer` and returns it with the number of bytes
-    /// read to reach it, lines skipped on the way included, or `None` at end of file. A final
-    /// line without a newline is not returned: the agent may still be writing it. A line that
-    /// is not valid UTF-8 is skipped the way a malformed record is, so one corrupted line never
-    /// fails the scan; skipping stops once it has consumed `max_bytes`, so a file of nothing
-    /// but bad lines costs one budget, not a read to the end (root ADR D6). `u64::MAX` lifts
-    /// the limit for transcript reads, which run inside their own byte cap.
+    /// read to reach it, lines skipped on the way included, or `None` at end of file or once
+    /// `max_bytes` would be exceeded. A final line without a newline is not returned: the
+    /// agent may still be writing it. A line that is not valid UTF-8 is skipped the way a
+    /// malformed record is, so one corrupted line never fails the scan (root ADR D6).
+    /// `u64::MAX` lifts the limit for transcript reads, which run inside their own byte cap.
+    /// Callers that need to know WHY the read stopped use [`Self::read_complete_line_bounded`].
     pub(super) fn read_complete_line<'a>(
         &mut self,
         path: &Path,
         buffer: &'a mut Vec<u8>,
         max_bytes: u64,
     ) -> Result<Option<(usize, &'a str)>, SessionStoreError> {
-        let Some(read) = self.read_decodable_line(path, buffer, max_bytes)? else {
-            return Ok(None);
-        };
-        // The buffer was only returned once it held valid UTF-8; a second failure is unreachable
-        // and would read as end of file rather than a scan error.
-        Ok(std::str::from_utf8(buffer).ok().map(|line| (read, line)))
+        match self.read_complete_line_bounded(path, buffer, max_bytes)? {
+            CompleteLine::Line { read, text } => Ok(Some((read, text))),
+            CompleteLine::End | CompleteLine::Budget => Ok(None),
+        }
     }
 
-    /// Reads raw lines into `buffer` until one is complete and decodable, returning how many
-    /// bytes that took with every skipped line counted; `None` at end of file, on an in-flight
-    /// trailing fragment, or once `max_bytes` would be exceeded.
+    /// Reads raw lines into `buffer` until one is complete and decodable, reporting every
+    /// skipped line's bytes with the line that follows, and distinguishing end of file from
+    /// a budget stop so a scanner can decide exactness in the same pass (root ADR D6).
     ///
-    /// Reads are strictly bounded by `take(remaining)` so a single oversized line can never read
-    /// or allocate past `max_bytes` (root ADR D6).
+    /// Reads are strictly bounded by `take(remaining)` so a single oversized line can never
+    /// read or allocate past `max_bytes`. A trailing fragment without a newline only proves
+    /// end of file when the read stopped short of the budget: a fragment that filled the
+    /// whole remaining budget may be an oversized line with complete records past it.
+    pub(super) fn read_complete_line_bounded<'a>(
+        &mut self,
+        path: &Path,
+        buffer: &'a mut Vec<u8>,
+        max_bytes: u64,
+    ) -> Result<CompleteLine<'a>, SessionStoreError> {
+        match self.read_decodable_line(path, buffer, max_bytes)? {
+            // The buffer was only reported complete once it held valid UTF-8; a second
+            // failure is unreachable and would read as end of file rather than a scan error.
+            LineRead::Line(read) => match std::str::from_utf8(buffer) {
+                Ok(text) => Ok(CompleteLine::Line { read, text }),
+                Err(_) => Ok(CompleteLine::End),
+            },
+            LineRead::End => Ok(CompleteLine::End),
+            LineRead::Budget => Ok(CompleteLine::Budget),
+        }
+    }
+
     fn read_decodable_line(
         &mut self,
         path: &Path,
         buffer: &mut Vec<u8>,
         max_bytes: u64,
-    ) -> Result<Option<usize>, SessionStoreError> {
+    ) -> Result<LineRead, SessionStoreError> {
+        // A tail window whose fragment skip exhausted the window mid-line holds no complete
+        // record: yield end of file instead of reading appended bytes from mid-line (P2-5).
+        if self.tail_exhausted {
+            return Ok(LineRead::End);
+        }
         let mut skipped = 0usize;
         let mut remaining = max_bytes;
         loop {
             if remaining == 0 {
-                return Ok(None);
+                return Ok(LineRead::Budget);
             }
             buffer.clear();
             let read = self
@@ -140,18 +244,33 @@ impl JsonlFile {
                     path: path.to_path_buf(),
                     source,
                 })?;
-            // A trailing fragment without a newline belongs either to an in-flight write or to a
-            // line that exceeded `remaining`; either way, stop without handing out a partial record.
-            if read == 0 || buffer.last() != Some(&b'\n') {
-                return Ok(None);
+            if read == 0 {
+                return Ok(LineRead::End);
+            }
+            if buffer.last() != Some(&b'\n') {
+                // No newline: either end of file mid-line (an in-flight write) or the
+                // budget cut an oversized line. Only the former proves nothing complete
+                // remains; the latter must not claim exactness.
+                return Ok(if read as u64 == remaining {
+                    LineRead::Budget
+                } else {
+                    LineRead::End
+                });
             }
             if std::str::from_utf8(buffer).is_ok() {
-                return Ok(Some(skipped.saturating_add(read)));
+                return Ok(LineRead::Line(skipped.saturating_add(read)));
             }
             skipped = skipped.saturating_add(read);
             remaining = remaining.saturating_sub(read as u64);
         }
     }
+}
+
+/// Internal stop outcome of [`JsonlFile::read_decodable_line`], without the buffer borrow.
+enum LineRead {
+    Line(usize),
+    End,
+    Budget,
 }
 
 /// Parses one JSONL line into a JSON value, returning `None` for blank or malformed lines.
@@ -165,13 +284,13 @@ pub(super) fn parse_line(line: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::JsonlFile;
+    use super::{CompleteLine, JsonlFile};
     use crate::SessionStoreError;
     use pretty_assertions::assert_eq;
 
     /// Every complete line a tail window yields, read through a shared byte buffer.
     fn lines(path: &std::path::Path, window_bytes: u64) -> Result<Vec<String>, SessionStoreError> {
-        let (mut file, _) = JsonlFile::open_tail(path, window_bytes)?;
+        let (mut file, _, _) = JsonlFile::open_tail(path, window_bytes)?;
         let mut buffer = Vec::new();
         let mut lines = Vec::new();
         while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
@@ -287,7 +406,7 @@ mod tests {
         std::fs::write(&path, body).unwrap();
 
         // Each line is 8 bytes; a 16-byte tail window starts right at `{"a":2}\n`.
-        let (mut exact, truncated) = JsonlFile::open_tail(&path, 16).unwrap();
+        let (mut exact, truncated, _) = JsonlFile::open_tail(&path, 16).unwrap();
         assert!(truncated);
         let mut buffer = Vec::new();
         let mut exact_lines = Vec::new();
@@ -382,5 +501,292 @@ mod tests {
             .unwrap()
             .expect("a line exactly filling the remaining budget must be returned");
         assert_eq!((read_second, line.trim_end()), (second.len(), "{\"a\":2}"));
+    }
+
+    /// The tail open reports the fragment bytes it discarded inside the window, so callers
+    /// can charge them against their read budget. The boundary probe sits outside the window
+    /// and is not charged.
+    #[test]
+    fn tail_open_reports_the_skipped_fragment_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        // 27 bytes: "a"*10 + \n (0..=10), "b"*10 + \n (11..=21), "c"*4 + \n (22..=26).
+        let mut body = String::new();
+        body.push_str(&"a".repeat(10));
+        body.push('\n');
+        body.push_str(&"b".repeat(10));
+        body.push('\n');
+        body.push_str(&"cccc");
+        body.push('\n');
+        std::fs::write(&path, body).unwrap();
+
+        // Window starts exactly on the line boundary at 11: no fragment is discarded.
+        let (mut file, truncated, skipped) = JsonlFile::open_tail(&path, 16).unwrap();
+        assert!(truncated);
+        assert_eq!(skipped, 0);
+        let mut buffer = Vec::new();
+        let mut lines = Vec::new();
+        while let Some((_, line)) = file
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+        {
+            lines.push(line.trim_end().to_owned());
+        }
+        assert_eq!(lines, vec!["b".repeat(10), "cccc".to_owned()]);
+
+        // Window starts mid-line at 12: the 10-byte fragment through the newline is discarded.
+        let (mut file, truncated, skipped) = JsonlFile::open_tail(&path, 15).unwrap();
+        assert!(truncated);
+        assert_eq!(skipped, 10);
+        let mut lines = Vec::new();
+        while let Some((_, line)) = file
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+        {
+            lines.push(line.trim_end().to_owned());
+        }
+        assert_eq!(lines, vec!["cccc".to_owned()]);
+
+        // A file opened whole consumes nothing at open.
+        let (_, truncated, skipped) = JsonlFile::open_tail(&path, 27).unwrap();
+        assert!(!truncated);
+        assert_eq!(skipped, 0);
+    }
+
+    /// A window made entirely of one incomplete line discards at most the window bytes and
+    /// yields no records: the fragment skip never chases a newline past the window.
+    #[test]
+    fn tail_fragment_skip_is_bounded_by_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inflight.jsonl");
+        // An in-flight line with no newline yet; the window lies entirely inside it.
+        std::fs::write(&path, "a".repeat(100)).unwrap();
+        let (mut file, truncated, skipped) = JsonlFile::open_tail(&path, 10).unwrap();
+        assert!(truncated);
+        assert_eq!(skipped, 10);
+        let mut buffer = Vec::new();
+        assert!(
+            file.read_complete_line(&path, &mut buffer, u64::MAX)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The fragment skip stays bounded by the window even when a newline lands past the
+    /// window between the open and the skip: the growth hook completes the in-flight line
+    /// after the boundary probe, and the skip must still discard exactly the window bytes
+    /// instead of chasing the new newline to the file's end.
+    #[test]
+    fn tail_fragment_skip_stays_bounded_when_the_file_grows_mid_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("growing.jsonl");
+        std::fs::write(&path, "a".repeat(100)).unwrap();
+        let grown = path.clone();
+        let (mut file, truncated, skipped) = JsonlFile::open_tail_with_hook(&path, 10, move || {
+            // The agent finishes the line and starts another, all past the window.
+            let mut body = std::fs::read(&grown).unwrap();
+            body.extend_from_slice("a".repeat(900).as_bytes());
+            body.push(b'\n');
+            body.extend_from_slice(b"{\"a\":1}\n");
+            std::fs::write(&grown, body).unwrap();
+        })
+        .unwrap();
+        assert!(truncated);
+        // Exactly the window bytes are discarded; the skip never reads to the new newline.
+        assert_eq!(skipped, 10);
+        // The window lay entirely inside the unfinished line, so it held no complete record.
+        // Even a caller reading without a byte budget (Claude/Pi tail windows use u64::MAX)
+        // must get end of file, never the appended mid-line remainder as a partial record
+        // (P2-5).
+        let mut buffer = Vec::new();
+        let mut lines = Vec::new();
+        while let Some((_, line)) = file
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+        {
+            lines.push(line.trim_end().to_owned());
+        }
+        assert!(
+            lines.is_empty(),
+            "a window exhausted mid-line yields no records"
+        );
+    }
+
+    /// P2-5 regression at the shared-reader level: a tail window that lies entirely inside one
+    /// unfinished line, with the writer appending during the open, must not hand a caller a
+    /// partial-line record. Claude/Pi tail-window callers read with u64::MAX and do not subtract
+    /// the discarded fragment, so the reader itself must yield end of file once the window is
+    /// exhausted mid-line.
+    #[test]
+    fn tail_window_exhausted_mid_line_yields_eof_even_with_unlimited_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.jsonl");
+        // One unfinished line longer than the window; the window is entirely inside it.
+        std::fs::write(&path, "x".repeat(500)).unwrap();
+        let grown = path.clone();
+        let (mut file, truncated, skipped) =
+            JsonlFile::open_tail_with_hook(&path, 100, move || {
+                // The writer completes the long line and adds a fresh record, all past the
+                // window, while the open is in flight.
+                let mut body = std::fs::read(&grown).unwrap();
+                body.extend_from_slice("x".repeat(500).as_bytes());
+                body.push(b'\n');
+                body.extend_from_slice(b"{\"late\":true}\n");
+                std::fs::write(&grown, body).unwrap();
+            })
+            .unwrap();
+        assert!(truncated);
+        assert_eq!(skipped, 100);
+        // Unlimited read (the Claude/Pi tail-window shape) still yields nothing: no partial
+        // line, no data past the window.
+        let mut buffer = Vec::new();
+        assert!(
+            file.read_complete_line(&path, &mut buffer, u64::MAX)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The fragment's newline landing exactly on the window's last byte (budget hits zero AND
+    /// a newline was found) leaves the reader on a line boundary, still usable — not exhausted.
+    /// Pins the `!found_newline` half of the exhaustion condition: a refactor to
+    /// `tail_exhausted = budget == 0` would wrongly yield end of file here.
+    #[test]
+    fn tail_fragment_newline_at_window_end_keeps_the_reader_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boundary.jsonl");
+        // One line longer than the window; its newline is the file's (and window's) last byte.
+        std::fs::write(&path, format!("{}\n", "a".repeat(15))).unwrap();
+        let grown = path.clone();
+        let (mut file, truncated, skipped) = JsonlFile::open_tail_with_hook(&path, 10, move || {
+            // A fresh complete record is appended past the window while the open is in
+            // flight; the skip ends exactly on the window's final newline.
+            let mut body = std::fs::read(&grown).unwrap();
+            body.extend_from_slice(b"{\"next\":1}\n");
+            std::fs::write(&grown, body).unwrap();
+        })
+        .unwrap();
+        assert!(truncated);
+        assert_eq!(skipped, 10);
+        // The reader landed on a line boundary, so the appended complete record still reads.
+        let mut buffer = Vec::new();
+        let (read, line) = file
+            .read_complete_line(&path, &mut buffer, u64::MAX)
+            .unwrap()
+            .expect("the reader must remain usable after a newline at the window end");
+        assert_eq!(line.trim_end(), "{\"next\":1}");
+        assert_eq!(read, 11);
+    }
+
+    /// The bounded reader reports WHY it stopped: end of file (with or without an in-flight
+    /// trailing fragment) is distinct from a budget stop, so a scanner can decide exactness
+    /// in the same pass instead of re-reading past its budget.
+    #[test]
+    fn bounded_reader_reports_end_versus_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stops.jsonl");
+        let mut buffer = Vec::new();
+
+        // Clean end of file after the last complete line.
+        std::fs::write(&path, "{\"a\":1}\n").unwrap();
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::Line { .. }
+        ));
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::End
+        ));
+
+        // An in-flight trailing fragment short of the budget still proves end of file.
+        std::fs::write(&path, "{\"a\":1}\n{\"a\":2").unwrap();
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::Line { .. }
+        ));
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::End
+        ));
+
+        // A fragment that fills the whole remaining budget may be an oversized line with
+        // complete records past it: the stop is a budget stop, never a claim of exactness.
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::Line { .. }
+        ));
+        // The trailing fragment `{"a":2` is 6 bytes: a 6-byte budget fills exactly.
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, 6)
+                .unwrap(),
+            CompleteLine::Budget
+        ));
+
+        // A complete line larger than the remaining budget is cut mid-line: budget stop.
+        std::fs::write(&path, format!("{{\"a\":1}}\n{}\n", "x".repeat(100))).unwrap();
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::Line { .. }
+        ));
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, 50)
+                .unwrap(),
+            CompleteLine::Budget
+        ));
+
+        // A zero remaining budget is a budget stop without any read.
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, 0)
+                .unwrap(),
+            CompleteLine::Budget
+        ));
+
+        // Skipped undecodable lines that exhaust the budget stop as a budget stop; the same
+        // lines followed by end of file stop as end of file.
+        let mut body = Vec::new();
+        for _ in 0..4 {
+            body.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        }
+        std::fs::write(&path, &body).unwrap();
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, 12)
+                .unwrap(),
+            CompleteLine::Budget
+        ));
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, 13)
+                .unwrap(),
+            CompleteLine::End
+        ));
+
+        // A short NON-UTF-8 trailing fragment is the same in-flight shape: end of file,
+        // not a budget stop and not a fatal scan error.
+        let mut body = b"{\"a\":1}\n".to_vec();
+        body.extend_from_slice(&[0xff, 0xfe]);
+        std::fs::write(&path, &body).unwrap();
+        let mut file = JsonlFile::open(&path).unwrap();
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::Line { .. }
+        ));
+        assert!(matches!(
+            file.read_complete_line_bounded(&path, &mut buffer, u64::MAX)
+                .unwrap(),
+            CompleteLine::End
+        ));
     }
 }
