@@ -390,7 +390,12 @@ fn read_transcript_inner(
         transcript: NativeTranscript {
             harness: HARNESS_CLAUDE_CODE.to_owned(),
             native_session_id: native_session_id.to_owned(),
-            entries: parsed.entries[start..end].to_vec(),
+            entries: parsed
+                .entries
+                .into_iter()
+                .skip(start)
+                .take(end - start)
+                .collect(),
             usage: parsed.usage,
             skipped_entries: parsed.skipped_entries,
             truncated: parsed.truncated,
