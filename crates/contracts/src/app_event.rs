@@ -39,8 +39,8 @@ pub enum AppEvent {
     /// Like the other invalidations, the event is best-effort: a missed announcement only
     /// leaves the client's view stale until the next refresh re-queries persistence.
     ScheduledTask(ScheduledTaskEvent),
-    /// Announces one committed fact that leaves a chat session or workflow node waiting on the
-    /// user; see `AttentionFact`.
+    /// Announces one committed fact the user should hear about: a chat session or workflow node
+    /// waiting on the user, or a workflow run that this transition ended; see `AttentionFact`.
     ///
     /// Like the invalidations, delivery is best-effort: a dropped fact only costs one reminder.
     /// The fact carries identity and kind only, so no display name or session content reaches
@@ -48,7 +48,7 @@ pub enum AppEvent {
     AttentionRequired(AttentionFact),
 }
 
-/// One "needs the user" fact published after its history line or node row committed.
+/// One "needs the user" fact published after its history line, node row, or run row committed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "app-event.ts")]
@@ -75,6 +75,29 @@ pub enum AttentionTarget {
     Session { session_id: String },
     /// A workflow run's node that parked waiting for the user.
     WorkflowNode { run_id: String, node_id: String },
+    /// A workflow run that a transition just ended.
+    ///
+    /// Only `run_id` identifies the target: a reminder for the same run replaces the previous
+    /// one whatever `failed` names. `failed` is a navigation detail set only for a failed run
+    /// whose ending transition handled one node run; it is `None` for a success and for a
+    /// failure no node run caused (a run-level dispatch refusal or a rejected debug projection).
+    WorkflowRun {
+        run_id: String,
+        failed: Option<FailedNodeRun>,
+    },
+}
+
+/// The node run whose failure ended a workflow run, as named by the ending transition itself.
+///
+/// The node run id pins the exact attempt, so a reminder opens the round it ran in even when the
+/// same member ran in several rounds; the node id still opens the node after a resume or restart
+/// soft-deleted that attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "app-event.ts")]
+pub struct FailedNodeRun {
+    pub node_id: String,
+    pub node_run_id: String,
 }
 
 /// The outcome behind an attention fact; it selects the reminder text, never a model output.
@@ -94,6 +117,10 @@ pub enum AttentionKind {
     NodeAwaitingInput,
     /// A node parked abnormally and needs the user to handle it.
     NodeParkedAbnormally,
+    /// A workflow run reached `Succeeded` through this transition.
+    RunSucceeded,
+    /// A workflow run reached `Failed` through this transition.
+    RunFailed,
 }
 
 /// Opens the application event stream without filtering or ownership metadata.
@@ -107,6 +134,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     AppEvent::export(config)?;
     AttentionFact::export(config)?;
     AttentionTarget::export(config)?;
+    FailedNodeRun::export(config)?;
     AttentionKind::export(config)?;
     WatchAppEventsRequest::export(config)?;
     Ok(())
@@ -114,7 +142,10 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppEvent, AttentionFact, AttentionKind, AttentionTarget, WatchAppEventsRequest};
+    use super::{
+        AppEvent, AttentionFact, AttentionKind, AttentionTarget, FailedNodeRun,
+        WatchAppEventsRequest,
+    };
     use pretty_assertions::assert_eq;
 
     /// Verifies the stream lifecycle and invalidation variants retain their wire shape.
@@ -271,6 +302,74 @@ mod tests {
                 "target": { "kind": "workflow_node", "runId": "run-1", "nodeId": "node-a" },
                 "kind": "node_parked_abnormally",
             }),
+        );
+    }
+
+    /// Verifies a run-end fact carries only the run identity and, for an attributable failure,
+    /// the ending node run's identity: no run error, output, or display name.
+    #[test]
+    fn serializes_run_end_facts_with_identity_only() {
+        let facts = [
+            AttentionFact {
+                key: "run:run-1:40".to_string(),
+                target: AttentionTarget::WorkflowRun {
+                    run_id: "run-1".to_string(),
+                    failed: None,
+                },
+                kind: AttentionKind::RunSucceeded,
+            },
+            AttentionFact {
+                key: "run:run-1:90".to_string(),
+                target: AttentionTarget::WorkflowRun {
+                    run_id: "run-1".to_string(),
+                    failed: Some(FailedNodeRun {
+                        node_id: "node-a".to_string(),
+                        node_run_id: "node-run-7".to_string(),
+                    }),
+                },
+                kind: AttentionKind::RunFailed,
+            },
+            AttentionFact {
+                key: "run:run-1:120".to_string(),
+                target: AttentionTarget::WorkflowRun {
+                    run_id: "run-1".to_string(),
+                    failed: None,
+                },
+                kind: AttentionKind::RunFailed,
+            },
+        ];
+        assert_eq!(
+            facts
+                .into_iter()
+                .map(
+                    |fact| serde_json::to_value(AppEvent::AttentionRequired(fact))
+                        .expect("run-end attention serializes")
+                )
+                .collect::<Vec<_>>(),
+            vec![
+                serde_json::json!({
+                    "type": "attention_required",
+                    "key": "run:run-1:40",
+                    "target": { "kind": "workflow_run", "runId": "run-1", "failed": null },
+                    "kind": "run_succeeded",
+                }),
+                serde_json::json!({
+                    "type": "attention_required",
+                    "key": "run:run-1:90",
+                    "target": {
+                        "kind": "workflow_run",
+                        "runId": "run-1",
+                        "failed": { "nodeId": "node-a", "nodeRunId": "node-run-7" },
+                    },
+                    "kind": "run_failed",
+                }),
+                serde_json::json!({
+                    "type": "attention_required",
+                    "key": "run:run-1:120",
+                    "target": { "kind": "workflow_run", "runId": "run-1", "failed": null },
+                    "kind": "run_failed",
+                }),
+            ],
         );
     }
 

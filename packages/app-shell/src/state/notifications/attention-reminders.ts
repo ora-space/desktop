@@ -66,6 +66,11 @@ function allowed(
     case "node_awaiting_input":
     case "node_parked_abnormally":
       return switches.workflowAwaiting;
+    // Run ends get their own category switch together with their reminders; until then the
+    // backend publishes the fact and nothing presents it.
+    case "run_succeeded":
+    case "run_failed":
+      return false;
   }
 }
 
@@ -333,5 +338,8 @@ export async function attentionReminder(
       return target.kind === "workflow_node"
         ? nodeReminder(deps, fact, target.runId, target.nodeId, kind)
         : null;
+    case "run_succeeded":
+    case "run_failed":
+      return null;
   }
 }

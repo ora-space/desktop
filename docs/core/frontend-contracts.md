@@ -64,8 +64,9 @@ transport; it never splits, renames or re-serializes fields. The `appEvents` nam
 invalidations: `SessionTitleUpdated`, `PluginStatusChanged`, `AgentModelsInvalidated`,
 `McpHealthChanged` and `WorkflowRunInvalidated`. Each names only what changed; clients re-query the
 authoritative state. `AttentionRequired` carries one attention fact: a stable `key`, the `target`
-(a session, or a workflow run's node) and a `kind`, for a chat turn or a workflow node that now waits
-for the user. It carries identities only, never message text, and clients deduplicate it by `key`.
+(a session, a workflow run's node, or a workflow run with the node run whose failure ended it) and a
+`kind`, for a chat turn or a workflow node that now waits for the user, or a workflow run that ended.
+It carries identities only, never message text, and clients deduplicate it by `key`.
 
 ## Transports
 
