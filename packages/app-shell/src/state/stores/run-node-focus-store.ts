@@ -12,6 +12,14 @@ interface RunNodeFocusState {
   requestFocus(runId: string, nodeId: string): void;
   /** Clears `request` only if it is still the current one, so a newer request survives. */
   consume(request: RunNodeFocusRequest): void;
+  /**
+   * The node the mounted run view has on its Theater stage, or `null` in Overview or with no run
+   * view mounted. A reminder for exactly this node is one the user is already looking at.
+   */
+  staged: RunNodeFocusRequest | null;
+  stage(staged: RunNodeFocusRequest): void;
+  /** Clears `staged` only if it is still this one, so a newer stage survives a late cleanup. */
+  unstage(staged: RunNodeFocusRequest): void;
 }
 
 /**
@@ -25,4 +33,8 @@ export const useRunNodeFocusStore = create<RunNodeFocusState>()((set) => ({
   requestFocus: (runId, nodeId) => set({ request: { runId, nodeId } }),
   consume: (request) =>
     set((state) => (state.request === request ? { request: null } : state)),
+  staged: null,
+  stage: (staged) => set({ staged }),
+  unstage: (staged) =>
+    set((state) => (state.staged === staged ? { staged: null } : state)),
 }));

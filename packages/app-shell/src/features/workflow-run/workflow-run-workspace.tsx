@@ -472,6 +472,15 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     }
   }, [appliedNodeFocus]);
 
+  // Publishes the staged node so a reminder for it stays silent while the user is looking at it;
+  // Overview shows no single node, so it stages none.
+  useEffect(() => {
+    if (viewMode !== "theater" || stageFocusNodeId === null) return;
+    const staged = { runId, nodeId: stageFocusNodeId };
+    useRunNodeFocusStore.getState().stage(staged);
+    return () => useRunNodeFocusStore.getState().unstage(staged);
+  }, [runId, viewMode, stageFocusNodeId]);
+
   // Esc from Theater returns to Overview.
   useEffect(() => {
     if (viewMode !== "theater") {

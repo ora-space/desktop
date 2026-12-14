@@ -177,7 +177,7 @@ describe("attention reminders", () => {
       workflowEditorOpen: false,
     });
     useWorkspaceSelectionStore.getState().clearSelection();
-    useRunNodeFocusStore.setState({ request: null });
+    useRunNodeFocusStore.setState({ request: null, staged: null });
   });
 
   afterEach(async () => {
@@ -292,6 +292,8 @@ describe("attention reminders", () => {
     ]);
   });
 
+  // A node counts as viewed only on the run view's Theater stage (owner decision in the review
+  // of ora-space/desktop#935): Overview shows the run, not the node's waiting conversation.
   it("reports viewing only while the target is selected and no pane covers it", async () => {
     const chat = (await remind(chatFact("turn_completed")))!;
     const node = (await remind(nodeFact("node_awaiting_input")))!;
@@ -303,16 +305,23 @@ describe("attention reminders", () => {
     const chatCovered = chat.isViewing();
     useUiStore.setState({ scheduledTasksOpen: false });
     selection.selectWorkflowRun("run-1", "project-1");
-    const runSelected = [chat.isViewing(), node.isViewing()];
+    const runOverview = [chat.isViewing(), node.isViewing()];
+    const focus = useRunNodeFocusStore.getState();
+    focus.stage({ runId: "run-1", nodeId: "start" });
+    const otherNodeStaged = node.isViewing();
+    focus.stage({ runId: "run-1", nodeId: "review" });
+    const nodeStaged = node.isViewing();
     useUiStore.setState({ settingsOpen: true });
-    const runCovered = node.isViewing();
+    const nodeCovered = node.isViewing();
 
-    expect([chatSelected, chatCovered, runSelected, runCovered]).toEqual([
-      [true, false],
-      false,
-      [false, true],
-      false,
-    ]);
+    expect([
+      chatSelected,
+      chatCovered,
+      runOverview,
+      otherNodeStaged,
+      nodeStaged,
+      nodeCovered,
+    ]).toEqual([[true, false], false, [false, false], false, true, false]);
   });
 
   it("opens the session in its task and the run in its project, closing covering panes", async () => {

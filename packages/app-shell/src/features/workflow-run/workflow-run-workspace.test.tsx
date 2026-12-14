@@ -268,7 +268,7 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("opens the node a reminder asked for on the stage, once", async () => {
+  it("opens the node a reminder asked for on the stage, once, and stages it only in Theater", async () => {
     const graph = JSON.stringify({
       nodes: [
         {
@@ -325,8 +325,16 @@ describe("WorkflowRunWorkspace", () => {
     await waitFor(() =>
       expect(useRunNodeFocusStore.getState().request).toBeNull(),
     );
+    // The staged node is what a reminder for that node treats as "already looking".
+    const stagedInTheater = useRunNodeFocusStore.getState().staged;
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() =>
+      expect(useRunNodeFocusStore.getState().staged).toBeNull(),
+    );
     view.unmount();
     runtime.dispose();
+
+    expect(stagedInTheater).toEqual({ runId: "run-1", nodeId: "review" });
   });
 
   it("opens persisted debug history from the run page after execution has started", async () => {

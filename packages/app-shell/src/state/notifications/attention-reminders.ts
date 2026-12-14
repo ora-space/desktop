@@ -262,10 +262,18 @@ async function nodeReminder(
     body,
     tone: awaiting ? "success" : "error",
     viewing: "silence_while_viewing",
-    // The run view shows every node's state, so looking at the run is looking at the node.
-    isViewing: () =>
-      workspaceInView() &&
-      useWorkspaceSelectionStore.getState().selection.workflowRunId === runId,
+    // Only the node on the run view's Theater stage counts: Overview shows every node's state,
+    // but not the conversation or input the node is waiting on.
+    isViewing: () => {
+      const staged = useRunNodeFocusStore.getState().staged;
+      return (
+        workspaceInView() &&
+        useWorkspaceSelectionStore.getState().selection.workflowRunId ===
+          runId &&
+        staged?.runId === runId &&
+        staged.nodeId === nodeId
+      );
+    },
     open: async () => {
       const current = await runDetail(deps, runId, "fresh");
       if (current === null) return false;
