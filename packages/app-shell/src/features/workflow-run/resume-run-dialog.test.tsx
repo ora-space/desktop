@@ -400,4 +400,36 @@ describe("ResumeRunDialog", () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     runtime.dispose();
   });
+
+  it("surfaces workflow_script_interpreter_not_found with node and runtime details and keeps the dialog open", async () => {
+    const user = userEvent.setup();
+    const { onOpenChange, runtime } = renderDialog(
+      PREVIEW,
+      vi.fn(async () => {
+        throw new RemoteContractError(
+          {
+            code: "workflow_script_interpreter_not_found",
+            params: {
+              nodeId: "lint",
+              nodeTitle: "代码检查",
+              runtime: "python",
+            },
+            requestId: "550e8400-e29b-41d4-a716-446655440002",
+          },
+          null,
+        );
+      }),
+    );
+    await screen.findByText(/节点 c：/);
+    const dialog = screen.getByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "从失败处继续" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "节点「代码检查」需要的 Python 脚本解释器未安装或不在 PATH 中，请安装并配置后再重试。",
+    );
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    runtime.dispose();
+  });
 });

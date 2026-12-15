@@ -69,8 +69,14 @@ describe("DesktopUpdateControl", () => {
       const onReview = vi.fn();
       renderControl(updates, onReview);
 
-      const trigger = await screen.findByRole("button", { name: /0\.3\.0/ });
-      expect(screen.getByTestId("desktop-update-badge")).not.toBeNull();
+      const trigger = await screen.findByRole("button", {
+        name: "Ora 0.0.0，有可用更新",
+      });
+      expect(trigger.textContent).toContain("有可用更新");
+      expect(screen.getByText("Ora 0.0.0")).not.toBeNull();
+      expect(screen.getByTestId("desktop-update-badge").classList).toContain(
+        "bg-emerald-500",
+      );
       await user.click(trigger);
 
       expect(onReview).toHaveBeenCalledTimes(1);
@@ -161,7 +167,7 @@ describe("DesktopUpdateControl", () => {
     });
 
     await screen.findByRole("button", {
-      name: "发现新版本 0.4.0，点击查看",
+      name: "Ora 0.0.0，有可用更新",
     });
     expect(screen.getByTestId("desktop-update-badge")).not.toBeNull();
   });

@@ -301,6 +301,18 @@ export interface DesktopNotificationsCapability {
   show(options: DesktopNotificationOptions): Promise<boolean>;
 }
 
+/**
+ * Reports whether the host's main window is the foreground window.
+ *
+ * Reminders choose their channel from this rather than from page visibility: a window covered
+ * by another application still reports `visible`, yet the user is not looking at it.
+ */
+export interface WindowFocusCapability {
+  isFocused(): Promise<boolean>;
+  /** Calls `listener` on every focus change; returns the unsubscribe function. */
+  onFocusChanged(listener: (focused: boolean) => void): () => void;
+}
+
 /** Exports one Scheduled Run artifact to a user-selected host path. */
 export interface ScheduledArtifactsCapability {
   /** Copies the registered artifact to `destination`, the native save dialog's choice. */
@@ -330,6 +342,7 @@ export interface PlatformAdapter {
   readonly diagnosticLogs?: DiagnosticLogsCapability;
   readonly scheduledArtifacts?: ScheduledArtifactsCapability;
   readonly desktopNotifications?: DesktopNotificationsCapability;
+  readonly windowFocus?: WindowFocusCapability;
   selectPath(options: SelectPathOptions): Promise<string | null>;
   /** Opens the native save dialog and returns the chosen path, or null when dismissed. */
   selectSavePath(options: SelectSavePathOptions): Promise<string | null>;

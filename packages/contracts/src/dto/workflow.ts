@@ -192,6 +192,10 @@ export type Workflow = {
   namespace: string;
   name: string;
   publishedSnapshotId: string | null;
+  /**
+   * Host-recorded provenance. Older hosts may omit it, in which case the origin is unknown.
+   */
+  origin?: string;
   createdAt: bigint;
   updatedAt: bigint;
 };

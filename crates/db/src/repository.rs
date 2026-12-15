@@ -22,9 +22,14 @@ pub(crate) use workflow_run::list_node_runs;
 mod workflow_run_engine;
 mod workflow_scope;
 pub(crate) use workflow_scope::list_rounds;
+mod workflow_script_confirmation;
 mod workspace;
 mod worktree;
 mod worktree_provisioning_lease;
+
+/// Shared with the migration that indexes it, so its query-plan test checks the SQL that runs.
+#[cfg(test)]
+pub(crate) use session::SESSION_OWNER_SQL;
 
 pub use agent_definition::SqliteAgentDefinitionRepository;
 pub use cascade::{CascadeDeleteOutcome, SqliteCascadeRepository};
@@ -50,6 +55,7 @@ pub use workflow::SqliteWorkflowRepository;
 pub use workflow_document_import::SqliteWorkflowDocumentSourceRepository;
 pub use workflow_run::SqliteWorkflowRunRepository;
 pub use workflow_run_engine::SqliteWorkflowRunEngineRepository;
+pub use workflow_script_confirmation::SqliteWorkflowScriptConfirmationRepository;
 pub use workspace::SqliteWorkspaceRepository;
 pub use worktree::SqliteWorktreeRepository;
 pub use worktree_provisioning_lease::SqliteWorktreeProvisioningLeaseRepository;

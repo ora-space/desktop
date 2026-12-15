@@ -12,13 +12,13 @@ Ora 可以集中展示 Claude Code、OpenCode 与 Pi Agent 在本机留下的全
 
 每个 Agent 拥有自己的存储，Ora 按与各自 CLI 一致的优先级解析：
 
-| Agent       | 位置                                                                                                     | 格式                                                                             |
-| ----------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录 |
+| Agent       | 位置                                                                                                     | 格式                                                                                      |
+| ----------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录           |
 | OpenCode    | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message` |
-| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数 |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数          |
 
-存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、本次返回的会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`，以及截断标记 `truncated`），供侧栏下拉筛选器动态渲染。
+存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、本次返回的会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`、截断标记 `truncated`，以及截断原因 `truncationReason`：`session_cap` 表示条数上限丢弃了更旧会话，`scan_budget` 表示单次扫描预算耗尽、剩余文件未扫描），供侧栏下拉筛选器动态渲染。
 
 ## 不打扰 Agent 的读取方式
 
@@ -31,27 +31,31 @@ Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，
 
 - Ora 创建的会话保留在列表中并显示 **Ora** 徽章，不隐藏。
 - 它们**没有恢复命令**：后端拒绝为其生成，阅读器改为提示到对应 Ora 会话中继续。在终端里恢复这类会话会与 Ora 双写同一会话。
-- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史无法完整读取（缺失、为空、损坏或达到 8 MiB 上限截断）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
+- 归属按**完整来源派生 agent 引用**登记匹配（`official/ora-space.claude`、`official/ora-space.opencode`）；其他来源的同名插件是不同插件，绝不按裸名匹配。绑定历史采用流式逐行投影（跳过 `Update` 对话正文）与进程内 `(path, len, mtime)` 只读缓存，受 1 MiB 单行缓冲、8 MiB 匹配绑定记录总量与 1 GiB 异常文件保护上限约束；超长非绑定行在常量内存内校验（UTF-8、对象开头、嵌套与顶层 token 有界），违反即失败关闭。绑定历史无法完整读取（缺失、为空、损坏或触发上述上限）时，未匹配会话标注**归属未确认**（`origin: "unknown"`，绝不标 "external"），所有恢复命令一律拒绝，直到归属可核验。未登记 agent 的绑定只封锁 id 等于其会话 id 的原生会话，其余会话不受影响。
 
 ## 资源硬上限
 
 浏览本机历史有界；超限按声明的方式显式降级，而不是无界读取：
 
-| 资源                     | 上限                    | 降级方式                                             |
-| ------------------------ | ----------------------- | ---------------------------------------------------- |
-| 单 harness 列表条数      | 2000 条，按最近活动倒序 | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示     |
-| 单个 JSONL 文件的列表元数据扫描 | 8 MiB（头尾各 4 MiB 窗口） | 身份取头窗口、最近活动取尾窗口；计数与用量为下界（`statsTruncated`，显示「至少」） |
-| 单 harness 单次列表总扫描 | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示 |
-| 单个 JSONL 转录读取字节  | 64 MiB 末尾窗口         | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示 |
-| SQLite 快照复制（主库+WAL） | 合计 256 MiB         | 不复制、不打开；该 harness 状态 `read_failed`        |
-| 单页转录条数             | 500 条（默认 200）      | 超限请求直接拒绝                                     |
+| 资源                            | 上限                        | 降级方式                                                                           |
+| ------------------------------- | --------------------------- | ---------------------------------------------------------------------------------- |
+| 单 harness 列表条数             | 2000 条，按最近活动倒序     | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示                                   |
+| 单个 JSONL 文件的列表元数据扫描 | 8 MiB（头尾各 4 MiB 窗口）  | 身份取头窗口、最近活动取尾窗口；计数与用量为下界（`statsTruncated`，显示「至少」） |
+| 单 harness 单次列表总扫描       | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示                       |
+| 单个 JSONL 转录读取字节         | 64 MiB 末尾窗口             | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示                       |
+| SQLite 快照复制（主库+WAL）     | 合计 256 MiB                | 不复制、不打开；该 harness 状态 `read_failed`                                      |
+| 单页转录条数                    | 500 条（默认 200）          | 超限请求直接拒绝                                                                   |
 
 完整历史始终归外部 Agent 所有；超出上限的部分请用其原生 CLI 查阅。
+
+每一种降级都点名受影响的 Agent，而不是静默降级。列表按原因分别提示：`session_cap`（2000 条上限丢弃了更旧会话）与 `scan_budget`（256 MiB 扫描预算耗尽、剩余文件未扫描）；存储读取失败（`read_failed`）与目录格式暂不支持（`unsupported_layout`）也各有独立提示。这些提示都不暗示可以在 Ora 内搜索找回被丢弃的内容：被丢弃的条目与未扫描的文件只能在原 Agent CLI 里查看。
 
 ## 界面与格式化呈现
 
 - **两栏布局**：进入「本地会话」后，可拖拽宽度的左侧边栏直接切换为虚拟滚动的本地会话列表（按今天 / 昨天 / 近 7 天 / 更早分组，支持搜索、Agent 多选筛选、项目筛选及默认隐藏 0 消息空会话），右侧全宽用于阅读对话。
 - **对齐主聊天页的阅读体验**：用户提问与助手正文均走 `MarkdownDocument`（GFM + Shiki 高亮）；自动折叠 OpenCode/Claude 等注入在用户消息前的 XML 上下文块（如 `<available_skills>`、`<system-reminder>`）；连续的思考与已配对的工具调用归并为折叠式活动时间线，文件编辑工具直接渲染彩色行级 Diff，终端命令用命令块展示。图片只渲染会话记录内嵌的数据（可点击预览）；其他来源一律显示占位、不发起请求（主 WebView 未配置 CSP）。
+- **Diff 与工具输出有界**：文件编辑复用 Ora 主聊天同一个 `DiffView`，在跑同步行级 Diff 之前先对输入施加 800 行 / 100,000 字符上限，超限则显示「变更过大」的显式提示而不冻结界面；这个上限同样作用于 Ora 主聊天的工具调用块，不只作用于本地会话。工具与命令输出默认折叠在有界块内（先显示前 400 行 / 64,000 字符），并提供「展开全部输出」的显式入口。
+- **带代际标记的分页**：转录按页加载，每页都带 `generation` 代际标记（Claude Code 主文件与子代理文件指纹、Pi 文件指纹加当前活跃叶子 id、OpenCode 会话级指纹）。后续页的代际与第 1 页不一致时，阅读器丢弃已读各页、重置回第 1 页，并提示「分页期间该会话在后台发生了更新」。
 
 ## 在原 Agent 里继续
 
@@ -59,7 +63,9 @@ Desktop 本机启动 Claude Code、OpenCode 时不隔离它们的数据目录，
 
 请求只带会话与目标 Shell。工作目录由后端从该 Agent 对这条会话的原生记录中读取，绝不取自调用方；目录为空或含控制字符时拒绝生成。会话 id 必须是纯标识 token（任何可能被 Shell 或 Agent CLI 当作语法的字符都不行，包括开头的 `-`）。POSIX 形式为 `cd -- '<dir>' && …`（`--` 保证以 `-` 开头的目录仍是路径；反斜杠按 POSIX 文件名原样保留）；PowerShell 形式为 `Set-Location -LiteralPath '<dir>' -ErrorAction Stop; …`，并把 PowerShell 识别为单引号的全部字符——`'` 与弯引号 `‘ ’ ‚ ‛`——逐一翻倍，因此 `Bob’s project` 这样的目录能原样还原，名字里的任何字符都无法结束引号串。`-ErrorAction Stop` 让目录被移走或删除时成为终止错误，后面的 Agent 命令不会在 Shell 当前目录里照常启动。
 
-侧栏的刷新会一并重读列表、当前打开的转录及其恢复命令，因为 Agent 文件在 Ora 的事件流之外变化。
+恢复命令按需获取——打开命令预览、切换 Shell 或点击复制时才请求，仅仅选中会话不会请求，被拒绝的请求也不重试。后端拒绝时（`invalid_request`：会话可能由 Ora 创建、归属未确认或记录的工作目录不可用；`native_session_not_found`：原 Agent 存储中已找不到该会话；以及其他 typed 错误），阅读器就地显示原因，并同时禁用复制与预览。Ora 创建的会话与归属未确认的会话根本不发起请求。
+
+侧栏的刷新会重读列表，并把当前打开的转录重置回第 1 页，因为 Agent 文件在 Ora 的事件流之外变化；同一轮里缓存的恢复命令一并清掉，避免用陈旧的归属或目录事实继续服务。
 
 ## 范围
 

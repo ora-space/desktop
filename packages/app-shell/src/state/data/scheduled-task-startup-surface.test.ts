@@ -8,6 +8,7 @@ import {
 import { createTestQueryClient } from "../../test/hook-harness";
 import type { PlatformAdapter } from "../../platform";
 import { useUiStore } from "../stores/ui-store";
+import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import {
   markScheduledTaskHistorySeen,
   surfaceStartupScheduledFacts,
@@ -113,7 +114,7 @@ function spyOnErrorToast() {
 
 interface RecordedToastCall {
   description?: string;
-  action?: { onClick: () => void };
+  action?: { onClick: () => void | Promise<void> };
 }
 
 /** Narrows sonner's broad toast payload to the shape these surfaces emit. */
@@ -135,7 +136,12 @@ describe("startup surface of persisted scheduled task facts", () => {
     // Most tests simulate an already-installed app whose first-ever migration pass has
     // happened; the migration tests below clear storage to start from a fresh install.
     window.localStorage.setItem("ora.scheduledTaskFactsSeenInitialized", "1");
-    useUiStore.setState({ scheduledTasksOpen: false });
+    registerWorkflowEditorLeave(null);
+    useUiStore.setState({
+      scheduledTasksOpen: false,
+      workflowEditorOpen: false,
+      scheduledTaskHistoryRequest: null,
+    });
   });
 
   it("surfaces a missed fact recorded while the shell was closed and advances the baseline", async () => {
@@ -153,7 +159,7 @@ describe("startup surface of persisted scheduled task facts", () => {
       "已错过：Desktop 未运行",
     );
     const action = toastCalls(errorToast)[0]?.action;
-    action?.onClick();
+    await action?.onClick();
     expect(useUiStore.getState().scheduledTaskHistoryRequest).toEqual({
       taskId: TASK.id,
     });
@@ -169,6 +175,30 @@ describe("startup surface of persisted scheduled task facts", () => {
       platform,
     );
     expect(errorToast).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the workflow editor and skips opening history when its draft cannot be saved", async () => {
+    const { platform } = createPlatform();
+    const first = harness([missedFact(5_000n)]);
+    useUiStore.setState({ workflowEditorOpen: true });
+    const leave = vi.fn().mockResolvedValue(undefined);
+    registerWorkflowEditorLeave(leave);
+
+    await surfaceStartupScheduledFacts(
+      first.client,
+      first.queryClient,
+      platform,
+    );
+
+    const action = toastCalls(errorToast)[0]?.action;
+    await action?.onClick();
+
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState()).toMatchObject({
+      scheduledTasksOpen: false,
+      workflowEditorOpen: true,
+    });
+    expect(useUiStore.getState().scheduledTaskHistoryRequest).toBeNull();
   });
 
   it("surfaces every unseen fact regardless of the legacy baseline", async () => {

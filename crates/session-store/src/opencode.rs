@@ -114,7 +114,7 @@ pub(super) fn read_transcript(
     offset_entries: usize,
     max_entries: usize,
 ) -> Result<TranscriptRead, SessionStoreError> {
-    let (page, has_more, next_offset) =
+    let (page, has_more, next_offset, generation) =
         with_generation(database, |generation, connection| match generation {
             Generation::V1 => read_v1(
                 connection,
@@ -148,6 +148,7 @@ pub(super) fn read_transcript(
         },
         has_more,
         next_offset,
+        generation,
     })
 }
 
@@ -325,8 +326,19 @@ fn read_v2(
     db_path: &Path,
     offset_entries: usize,
     max_entries: usize,
-) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>), SessionStoreError> {
+) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>, String), SessionStoreError> {
     let sqlite = sqlite_error(db_path);
+    let (row_count, max_seq, max_updated, total_bytes): (i64, i64, i64, i64) = connection
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(seq), -1), COALESCE(MAX(time_updated), 0),
+                    COALESCE(SUM(LENGTH(data)), 0)
+             FROM session_message
+             WHERE session_id = ?1 AND type NOT IN ('system', 'idle', 'model-switched', 'synthetic')",
+            [native_session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .map_err(sqlite)?;
+    let generation = format!("opencode:v2:{row_count}:{max_seq}:{max_updated}:{total_bytes}");
     // Ask for one extra row so `has_more` is known without a second count query. The type
     // filter keeps the offset stable: it counts conversation rows, matching what the
     // caller has already consumed.
@@ -370,7 +382,7 @@ fn read_v2(
         }
     }
     let next_offset = has_more.then_some(offset_entries + consumed);
-    Ok((entries, has_more, next_offset))
+    Ok((entries, has_more, next_offset, generation))
 }
 
 /// Converts one 2.x message into a transcript entry. The role is the row's `type`; user rows
@@ -482,7 +494,7 @@ fn read_v1(
     db_path: &Path,
     offset_entries: usize,
     max_entries: usize,
-) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>), SessionStoreError> {
+) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>, String), SessionStoreError> {
     let sqlite = sqlite_error(db_path);
     let mut statement = connection
         .prepare(
@@ -504,8 +516,13 @@ fn read_v1(
     // change of message id starts a new entry and its parts are appended until the next change.
     let mut entries: Vec<NativeTranscriptEntry> = Vec::new();
     let mut current_message_id: Option<String> = None;
+    let mut part_rows = 0usize;
+    let mut total_bytes = 0usize;
     for row in rows {
         let (message_id, message_data, part_data) = row.map_err(sqlite)?;
+        total_bytes = total_bytes
+            .saturating_add(message_data.len())
+            .saturating_add(part_data.as_deref().map_or(0, str::len));
         if current_message_id.as_deref() != Some(message_id.as_str()) {
             let Ok(Value::Object(message)) = serde_json::from_str::<Value>(&message_data) else {
                 current_message_id = Some(message_id);
@@ -521,6 +538,7 @@ fn read_v1(
             current_message_id = Some(message_id);
         }
         let Some(part_data) = part_data else { continue };
+        part_rows += 1;
         let Ok(Value::Object(part)) = serde_json::from_str::<Value>(&part_data) else {
             continue;
         };
@@ -531,6 +549,10 @@ fn read_v1(
     // Messages whose parts were all non-renderable, or that have no parts, are dropped.
     entries.retain(|entry| !entry.parts.is_empty());
     let total = entries.len();
+    let generation = format!(
+        "opencode:v1:{total}:{part_rows}:{total_bytes}:{}",
+        current_message_id.as_deref().unwrap_or("")
+    );
     let has_more = total > offset_entries + max_entries;
     let page = entries
         .into_iter()
@@ -538,7 +560,7 @@ fn read_v1(
         .take(max_entries)
         .collect();
     let next_offset = has_more.then_some(offset_entries + max_entries);
-    Ok((page, has_more, next_offset))
+    Ok((page, has_more, next_offset, generation))
 }
 
 /// Reads the message role, defaulting to empty since rows always carry one.
@@ -1107,19 +1129,49 @@ mod tests {
         ));
     }
 
-    /// A live WAL is snapshotted rather than opened in place, so the original is untouched.
+    /// A live WAL holding a real uncheckpointed row is snapshotted rather than opened in place,
+    /// so the uncheckpointed row is read while the original directory stays untouched (no `-shm`).
     #[test]
     fn snapshots_a_database_with_wal() {
+        // Produce a real WAL-mode database + live WAL in a staging directory, then copy only the
+        // DB and its `-wal` into the store directory so no `-shm` exists before reading.
+        let staging = tempfile::tempdir().unwrap();
+        let staged_db = staging.path().join("opencode.db");
+        v2_database(&staged_db);
+        let writer = Connection::open(&staged_db).unwrap();
+        writer
+            .pragma_update(/*schema_name*/ None, "journal_mode", "WAL")
+            .unwrap();
+        writer
+            .execute_batch(&format!(
+                "PRAGMA wal_checkpoint(TRUNCATE);
+                 INSERT INTO session_v2 VALUES ('ses_wal_live', NULL, '/home/u/proj', 'Live WAL row',
+                    {T0}, {T0}, 0, 0, 0, 0, 0, NULL, NULL);"
+            ))
+            .unwrap();
+
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("opencode.db");
-        v2_database(&path);
-        std::fs::write(path.with_extension("db-wal"), [0u8; 32]).unwrap();
+        let wal = root.path().join("opencode.db-wal");
+        std::fs::copy(&staged_db, &path).unwrap();
+        std::fs::copy(staging.path().join("opencode.db-wal"), &wal).unwrap();
+        drop(writer);
+
+        let db_before = std::fs::read(&path).unwrap();
+        let wal_before = std::fs::read(&wal).unwrap();
         let sessions = list_sessions(&path).unwrap();
-        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions.len(), 3);
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session.native_session_id == "ses_wal_live")
+        );
         assert!(
             !path.with_extension("db-shm").exists(),
             "must not create -shm beside the store"
         );
+        assert_eq!(std::fs::read(&path).unwrap(), db_before);
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }
 
     /// A WAL sidecar is found by SQLite's own `<name>-wal` rule whatever the database is
@@ -1177,5 +1229,40 @@ mod tests {
             Some(PathBuf::from("/home/u/.local/share/opencode/opencode.db"))
         );
         assert_eq!(database_path(&|_| None), None);
+    }
+
+    /// Generation is stable across pages of one session, changes when that session gets a
+    /// new message, and ignores writes to unrelated sessions in the same database.
+    #[test]
+    fn transcript_generation_tracks_only_target_session() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_database(&path);
+
+        let page1 = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        let page2 = read_transcript(&path, "ses_1", 1, 1).unwrap();
+        assert_eq!(page1.generation, page2.generation);
+
+        // Mutating another session leaves ses_1's generation untouched.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO session_message VALUES ('msg_other', 'ses_untitled', 'user', 1, ?1, ?1, '{\"text\":\"other\"}')",
+                [T0 + 20_000],
+            )
+            .unwrap();
+        let after_other = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        assert_eq!(page1.generation, after_other.generation);
+
+        // Adding a message to ses_1 changes its generation.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO session_message VALUES ('msg_3_s1', 'ses_1', 'user', 3, ?1, ?1, '{\"text\":\"follow up\"}')",
+                [T0 + 30_000],
+            )
+            .unwrap();
+        let after_self = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        assert_ne!(page1.generation, after_self.generation);
     }
 }

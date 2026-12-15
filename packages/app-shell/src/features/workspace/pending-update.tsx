@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RemoteContractError } from "@ora/contracts";
 import {
@@ -21,9 +21,35 @@ import { useDesktopUpdate } from "./use-desktop-update";
  * update failed. Nothing is rendered unless a release is ready or must be installed by other means, or
  * the last attempt failed.
  */
-export function PendingUpdate() {
+export function PendingUpdate({
+  reviewRequest,
+}: {
+  reviewRequest?: { confirmVersion?: string };
+}) {
   const { t } = useTranslation();
   const { updates, status } = useDesktopUpdate();
+  const sectionRef = useRef<HTMLElement>(null);
+  const actionRef = useRef<HTMLButtonElement>(null);
+  const handledReview = useRef<typeof reviewRequest>(undefined);
+  const installable = status.kind === "ready" ? status.version : null;
+
+  useEffect(() => {
+    if (
+      reviewRequest === undefined ||
+      handledReview.current === reviewRequest
+    ) {
+      return;
+    }
+    const action = actionRef.current;
+    const target = action && !action.disabled ? action : sectionRef.current;
+    if (target === null) return;
+    handledReview.current = reviewRequest;
+    target.focus();
+    // Reuse the visible action so the shortcut opens the same version-bound confirmation.
+    if (target === action && installable === reviewRequest.confirmVersion) {
+      action.click();
+    }
+  }, [installable, reviewRequest, status.kind]);
   const [confirming, setConfirming] = useState(false);
   // Until the host answers, a check can still hold its update lock and leave the release ready, and
   // a second confirmation would queue an installation the user never saw fail.
@@ -31,7 +57,6 @@ export function PendingUpdate() {
   // An installer that refuses a package rejects and leaves the release ready, so its status alone
   // looks as if nothing happened; a package discarded before that is the host's own failed status.
   const [failedInstall, setFailedInstall] = useState<string | null>(null);
-  const installable = status.kind === "ready" ? status.version : null;
   const [lastInstallable, setLastInstallable] = useState(installable);
   // A confirmation is for the release the user was reading; a background check can replace it.
   if (lastInstallable !== installable) {
@@ -57,6 +82,8 @@ export function PendingUpdate() {
         : t("update.failedTitle");
     return (
       <section
+        ref={sectionRef}
+        tabIndex={-1}
         aria-label={title}
         className="flex items-start justify-between gap-4 rounded-xl border border-border bg-muted/30 p-5"
       >
@@ -67,6 +94,7 @@ export function PendingUpdate() {
           </p>
         </div>
         <Button
+          ref={actionRef}
           type="button"
           size="sm"
           variant="outline"
@@ -85,6 +113,8 @@ export function PendingUpdate() {
   const title = t("update.available", { version });
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       aria-label={title}
       className="rounded-xl border border-border bg-muted/30 p-5"
     >
@@ -102,6 +132,7 @@ export function PendingUpdate() {
         </div>
         {status.kind === "ready" && (
           <Button
+            ref={actionRef}
             type="button"
             size="sm"
             className="shrink-0"

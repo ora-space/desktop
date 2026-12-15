@@ -82,6 +82,7 @@ interface WorkflowInspectorProps {
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   /** Workflow-wide declarations used by graph-aware detail panels. */
   globalVariables?: WorkflowGlobalVariable[];
+  workflowOrigin?: string;
 }
 
 /** Right-rail editor for the selected workflow node (definition only). */
@@ -110,6 +111,7 @@ export function WorkflowInspector(props: WorkflowInspectorProps) {
       graphNodes={props.graphNodes}
       executionNodes={props.executionNodes}
       globalVariables={props.globalVariables}
+      workflowOrigin={props.workflowOrigin}
     />
   );
 }
@@ -163,6 +165,7 @@ function WorkflowNodeInspector({
   graphNodes,
   executionNodes,
   globalVariables,
+  workflowOrigin,
 }: {
   node: Node<WorkflowNodeData, "workflow">;
   capabilities: WorkflowCapabilities;
@@ -185,6 +188,7 @@ function WorkflowNodeInspector({
   /** Nodes included by backend reachability analysis, for launch conflict hints only. */
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   globalVariables?: WorkflowGlobalVariable[];
+  workflowOrigin?: string;
 }) {
   const { t } = useTranslation();
   const nodeType = capabilities.nodeTypes.find(
@@ -409,6 +413,7 @@ function WorkflowNodeInspector({
           onClose={onClose}
           graphNodes={graphNodes}
           globalVariables={globalVariables}
+          workflowOrigin={workflowOrigin}
         />
       )}
       <div className="border-t border-border p-3">

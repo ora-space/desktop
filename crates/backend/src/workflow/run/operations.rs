@@ -1,6 +1,7 @@
 //! Workflow-run use cases own scheduling gates, manual completion, and session cleanup.
 
 use super::api::WorkflowRunApi;
+use super::attention::AutoAcceptOutcome;
 use super::debug::WorkflowDebugCoordinator;
 use super::engine::{ConcreteWorkflowRunControl, ConcreteWorkflowRunEngine};
 use super::interactive::{
@@ -22,6 +23,8 @@ use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_logging::{ora_info, ora_warn};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+mod script_confirmation;
 
 #[cfg(test)]
 mod debug_fence_tests;
@@ -146,6 +149,8 @@ pub struct WorkflowRuns {
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
     cancel_fences: RunCancelFences,
+    #[cfg(test)]
+    interpreter_probe: std::sync::RwLock<super::precheck::InterpreterProbe>,
 }
 
 impl WorkflowRuns {
@@ -199,6 +204,12 @@ impl WorkflowRuns {
         &self,
         request: CommitWorkflowDebugRequest,
     ) -> Result<WorkflowDebugOperation, BackendError> {
+        super::script::ensure_run_scripts_confirmed(
+            &self.pool,
+            &self.agent_runtime,
+            &request.run_id,
+            None,
+        )?;
         self.debug.commit(request).await
     }
 
@@ -237,6 +248,8 @@ impl WorkflowRuns {
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
             cancel_fences,
+            #[cfg(test)]
+            interpreter_probe: std::sync::RwLock::new(super::script::probe_interpreter),
         }
     }
 
@@ -320,7 +333,31 @@ impl WorkflowRuns {
 
     /// Groups the live sources a dependency precheck resolves against.
     fn dependency_sources(&self) -> DependencySources<'_> {
-        DependencySources::new(&self.pool, &self.skills_root, &self.plugin_api)
+        let sources = DependencySources::new(
+            &self.pool,
+            &self.agent_runtime,
+            &self.skills_root,
+            &self.plugin_api,
+        );
+        #[cfg(test)]
+        {
+            let probe = *self
+                .interpreter_probe
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return sources.with_interpreter_probe(probe);
+        }
+        #[cfg(not(test))]
+        sources
+    }
+
+    /// Overrides the script interpreter probe for deterministic precheck tests.
+    #[cfg(test)]
+    pub(super) fn set_interpreter_probe_for_test(&self, probe: super::precheck::InterpreterProbe) {
+        *self
+            .interpreter_probe
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = probe;
     }
 
     /// Refuses to begin scheduling when a dependency of the frozen graph is no longer installed.
@@ -445,11 +482,12 @@ impl WorkflowRuns {
     ///
     /// Runs after the turn parks, so the snapshot and signal are already durable. A no-op when the
     /// policy, signal or auto-accept flag is absent; a failed auto-completion is logged and left to
-    /// the user rather than failing the turn's cleanup.
+    /// the user rather than failing the turn's cleanup. The outcome tells the caller whether the
+    /// node still waits for the user.
     pub(crate) async fn auto_complete_node(
         &self,
         node_run_id: &ora_domain::WorkflowNodeRunId,
-    ) -> Result<(), BackendError> {
+    ) -> Result<AutoAcceptOutcome, BackendError> {
         let pool = self.pool.clone();
         let node_run_id = node_run_id.clone();
         let node_run = spawn_repository_work(move || {
@@ -459,7 +497,7 @@ impl WorkflowRuns {
         })
         .await?;
         let Some(node_run) = node_run else {
-            return Ok(());
+            return Ok(AutoAcceptOutcome::NotEligible);
         };
         let meta = crate::workflow::run::completion_snapshot::CompletionMeta::from_payload(
             node_run.payload.as_deref(),
@@ -467,10 +505,10 @@ impl WorkflowRuns {
         if meta.policy != crate::workflow::run::completion_snapshot::CompletionPolicy::Agent
             || !meta.auto_accept
         {
-            return Ok(());
+            return Ok(AutoAcceptOutcome::NotEligible);
         }
         let Some(signal) = meta.agent_signal else {
-            return Ok(());
+            return Ok(AutoAcceptOutcome::NotEligible);
         };
         let request = CompleteWorkflowNodeRequest {
             node_run_id: Some(node_run.id.to_string()),
@@ -483,14 +521,17 @@ impl WorkflowRuns {
             }),
             requester: None,
         };
-        if let Err(error) = self.complete_node_with_auto(request, true).await {
-            ora_warn!(
-                node_run_id = %node_run.id,
-                error = %error,
-                "auto-accept completion failed; leaving the node for the user"
-            );
+        match self.complete_node_with_auto(request, true).await {
+            Ok(_response) => Ok(AutoAcceptOutcome::Completed),
+            Err(error) => {
+                ora_warn!(
+                    node_run_id = %node_run.id,
+                    error = %error,
+                    "auto-accept completion failed; leaving the node for the user"
+                );
+                Ok(AutoAcceptOutcome::Failed)
+            }
         }
-        Ok(())
     }
 
     /// Completes one node with an explicit auto-confirm flag for the headless auto-accept path.

@@ -27,9 +27,14 @@ separate live segment with unknown recording time. History timestamps are record
 not provider creation times or recent live activity. Missing, incomplete and unsupported histories
 remain visible alongside known current bindings. Reading never starts or loads a provider.
 
-Queries accept at most 32 distinct sessions, read files serially within a batch with an 8 MiB
-per-file limit, and recheck the session row after IO. A changed row permits one retry; persistent
-change returns a retry result. The frontend deduplicates reads without merging execution rows,
+Queries accept at most 32 distinct sessions, stream files line-by-line serially within a batch
+(parsing only `Meta`, `AgentSwitched`, and `Gap` while skipping `Update` bodies; bounded by a
+1 MiB line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap
+that reports the session id and relative history file when exceeded), and recheck the session row
+after IO. A changed row permits one retry; persistent
+change returns a retry result. Oversized non-binding lines are stream-validated in constant memory
+(valid UTF-8, a leading `{`, nesting depth at most 128, top-level strings at most 64 KiB, and
+bounded number tokens); any violation marks the history incomplete. The frontend deduplicates reads without merging execution rows,
 cancels scoped requests on close/switch and keeps failed batches separate from successful ones.
 Provider ids are copied in full and remain outside public `Session` payloads, message bubbles and
 session lists. Existing child details stay in the parent transcript; the panel can locate its
@@ -122,8 +127,16 @@ and history; only the binding changes.
   at the provider.
 
 A provider session Ora rebuilds because the agent could not restore it (see
-[Agent runtime](agent-runtime.md#session-lifecycle)) goes through the same injection. The rebuilt
-binding stays out of the row until the prompt carrying the transcript is accepted.
+[Agent runtime](agent-runtime.md#session-lifecycle)) goes through the same handoff pipeline, using
+a neutral rebuild preamble (instead of claiming a different coding agent) unless an unsettled
+cross-agent switch is still owed across the restart. The rebuilt binding stays out of the row until
+the first handoff-settling prompt is accepted (including an empty history that injects no
+transcript; a history read failure does not settle); once the row update succeeds, the runtime
+appends `AgentSwitched` (`from == to`) followed by a single `HandoffDelivered` to history
+(including when settling an earlier cross-agent switch that rebuilt on restart) so rotated provider
+ids stay traceable without changing `SCHEMA_VERSION`. If the row update fails, neither line is
+written; if the process crashes between the two lines, the next restart re-delivers the transcript
+once in the safe direction.
 
 ## Degraded history
 

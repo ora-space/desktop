@@ -381,4 +381,50 @@ describe("session information", () => {
       screen.queryByText(appI18n.t("chat.bindingNotCreated")),
     ).not.toBeInTheDocument();
   });
+
+  it("identifies the session and relative history file when the 1 GiB protection limit is exceeded", async () => {
+    const user = userEvent.setup();
+    const limitResult: SessionBindings = {
+      type: "available",
+      sessionId: "ora-session-alpha",
+      history: "incomplete",
+      fileLimitExceeded: {
+        historyFile: "9f/2c/history-shard-file.jsonl",
+        maxBytes: 1024 * 1024 * 1024,
+      },
+      segments: [
+        {
+          key: "live",
+          agentRef: "official/ora-space.claude",
+          agentSessionId: "live-provider-id",
+          recordedAt: null,
+          current: true,
+        },
+      ],
+    };
+    const Surface = fixture({
+      getSessionBindings: () => ({ sessions: [limitResult] }),
+    });
+    render(<Surface id="ora-session-alpha" />);
+    await user.click(
+      screen.getByRole("button", {
+        name: appI18n.t("chat.sessionInformation"),
+      }),
+    );
+    const status = await screen.findByText(/9f\/2c\/history-shard-file\.jsonl/);
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent("ora-session-alpha");
+    expect(status).toHaveTextContent("9f/2c/history-shard-file.jsonl");
+    expect(status).toHaveTextContent("1 GiB");
+    expect(screen.getByText("live-provider-id")).toBeInTheDocument();
+    expect(
+      screen.queryByText(appI18n.t("chat.bindingNotCreated")),
+    ).not.toBeInTheDocument();
+
+    await act(() => appI18n.changeLanguage("zh-CN"));
+    const zhStatus = screen.getByText(/9f\/2c\/history-shard-file\.jsonl/);
+    expect(zhStatus).toHaveTextContent("ora-session-alpha");
+    expect(zhStatus).toHaveTextContent("9f/2c/history-shard-file.jsonl");
+    expect(zhStatus).toHaveTextContent("1 GiB");
+  });
 });

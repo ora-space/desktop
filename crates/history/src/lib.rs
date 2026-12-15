@@ -35,13 +35,14 @@ pub use assembler::{AssembledRecord, HistoryAssembler};
 pub use clock::{FixedHistoryClock, HistoryClock};
 pub use error::HistoryError;
 pub use handoff::{
-    binding_needs_handoff, final_assistant_message, final_completed_assistant_turn, render_handoff,
+    HandoffReason, binding_needs_handoff, final_assistant_message, final_completed_assistant_turn,
+    pending_handoff_reason, render_handoff,
 };
 pub use metadata::{
     OPENCODE_CHILD_SESSION_META_KEY, SUBAGENT_UPDATE_META_KEY, TURN_END_SETTLED_META_KEY,
     child_source_id, has_child_source_namespace, subagent_delegation_tool_call_id,
 };
-pub use path::history_path;
+pub use path::{history_path, relative_history_file};
 pub use reader::{
     HistoryIntegrity, SessionHistory, read_session_history, read_session_history_up_to,
 };

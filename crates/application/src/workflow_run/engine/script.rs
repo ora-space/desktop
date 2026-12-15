@@ -1,7 +1,9 @@
+use super::failure::{NodeFailure, NodeFailureKind};
 use super::graph::GraphError;
 use super::retry::{AgentRetryPolicy, INITIAL_DELAY_LIMIT_SECONDS, MAX_RETRIES_LIMIT};
 use super::variable_pool::VariableSelector;
 use super::variable_value::is_supported_variable_type;
+use ora_domain::WorkflowOrigin;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -133,7 +135,46 @@ impl ScriptConfig {
     }
 }
 
-/// Wire shape of `data.scriptConfig` in a React Flow workflow document.
+/// A script node declared environment variables in a workflow without local provenance.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "The workflow was imported or its origin is unknown. Script node {node_title:?} cannot use custom environment variables {keys:?}. Remove them in the editor and pass business parameters through scriptConfig.inputs."
+)]
+pub struct ScriptEnvironmentError {
+    pub node_id: String,
+    pub node_title: String,
+    pub keys: Vec<String>,
+}
+
+impl From<ScriptEnvironmentError> for NodeFailure {
+    /// Reports unsupported environment entries as a non-retryable script configuration error.
+    fn from(error: ScriptEnvironmentError) -> Self {
+        Self::new(NodeFailureKind::ScriptInvalidConfig, error.to_string())
+    }
+}
+
+/// Rejects every custom environment key when the workflow provenance is non-local or unknown.
+pub fn validate_script_environment(
+    origin: WorkflowOrigin,
+    node_id: &str,
+    node_title: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<(), ScriptEnvironmentError> {
+    if origin.is_local() || env.is_empty() {
+        return Ok(());
+    }
+    Err(ScriptEnvironmentError {
+        node_id: node_id.to_string(),
+        node_title: if node_title.trim().is_empty() {
+            node_id.to_string()
+        } else {
+            node_title.to_string()
+        },
+        keys: env.keys().cloned().collect(),
+    })
+}
+
+/// Deserializes the script configuration without changing the authored workflow.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WireScriptConfig {

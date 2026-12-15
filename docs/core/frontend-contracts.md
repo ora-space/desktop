@@ -63,7 +63,9 @@ transport; it never splits, renames or re-serializes fields. The `appEvents` nam
 `client.appEvents.watch({})`: the stream starts with `Ready` and then carries best-effort
 invalidations: `SessionTitleUpdated`, `PluginStatusChanged`, `AgentModelsInvalidated`,
 `McpHealthChanged` and `WorkflowRunInvalidated`. Each names only what changed; clients re-query the
-authoritative state.
+authoritative state. `AttentionRequired` carries one attention fact: a stable `key`, the `target`
+(a session, or a workflow run's node) and a `kind`, for a chat turn or a workflow node that now waits
+for the user. It carries identities only, never message text, and clients deduplicate it by `key`.
 
 ## Transports
 

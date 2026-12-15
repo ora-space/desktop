@@ -276,6 +276,93 @@ fn marks_unreadable_skill_manifest_unknown_without_hiding_readable_skills() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn marks_unreadable_package_directory_unknown_without_hiding_readable_skills() {
+    with_trace_logging(|| {
+        let temp = TempDir::new().expect("temp dir");
+        let app_data = temp.path().join("app-data");
+        let home_dir = temp.path().join("home");
+        let skills_root = app_data.join("atoms").join("skills");
+
+        let readable_dir = skills_root.join("readable-skill");
+        fs::create_dir_all(&readable_dir).expect("create readable skill dir");
+        fs::write(
+            readable_dir.join("SKILL.md"),
+            "---\nname: readable-skill\ndescription: Readable\n---\nBody",
+        )
+        .expect("write readable SKILL.md");
+
+        let locked_dir = skills_root.join("locked-skill");
+        fs::create_dir_all(&locked_dir).expect("create locked skill dir");
+        let manifest_path = locked_dir.join("SKILL.md");
+        fs::write(
+            &manifest_path,
+            "---\nname: locked-skill\ndescription: Locked\n---\nBody",
+        )
+        .expect("write SKILL.md");
+
+        let pool = test_pool(&app_data);
+        let repo = SqliteSkillRepository::new(pool.clone());
+        repo.create_skill(
+            Skill::new(
+                SkillId::new("skill-readable"),
+                Namespace::local(),
+                "readable-skill",
+                "Readable",
+                AuditFields::new(9, 9, /*is_deleted*/ false),
+            )
+            .expect("readable skill"),
+        )
+        .expect("insert readable skill");
+        repo.create_skill(
+            Skill::new(
+                SkillId::new("skill-locked"),
+                Namespace::local(),
+                "locked-skill",
+                "Locked",
+                AuditFields::new(10, 10, /*is_deleted*/ false),
+            )
+            .expect("locked skill"),
+        )
+        .expect("insert locked skill");
+
+        let catalog = DesktopSkillCatalog::new(pool, skills_root, &home_dir, Default::default());
+
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000))
+            .expect("revoke traversal on the package directory");
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        // Root ignores 0o000 permissions on Unix; only assert when the read actually fails.
+        if fs::read(&manifest_path).is_ok() {
+            let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
+            return;
+        }
+        let _restore_perms = RestorePerms(locked_dir.clone());
+
+        let snapshot = catalog
+            .skill_catalog(&WorkspaceId::new("ws-1"))
+            .expect("an unreadable package directory must not fail the whole catalog");
+        assert_eq!(
+            snapshot,
+            SkillCatalogSnapshot {
+                entries: vec![SkillCatalogEntry {
+                    name: "readable-skill".to_string(),
+                    description: "Readable".to_string(),
+                    skill_md_path: readable_dir.join("SKILL.md"),
+                    package_dir: readable_dir,
+                }],
+                unreadable_paths: BTreeSet::from([manifest_path]),
+            }
+        );
+    });
+}
+
 #[cfg(windows)]
 #[test]
 fn strips_windows_verbatim_prefix_from_persisted_plugin_package_roots() {

@@ -9,6 +9,7 @@ import type { PlatformAdapter } from "../../platform";
 import { toast } from "@ora/ui";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
 import { useUiStore } from "../stores/ui-store";
+import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import { invalidateSessions } from "./sessions";
 
@@ -29,19 +30,28 @@ async function taskName(
   return tasks.find((task) => task.id === taskId)?.name ?? taskId;
 }
 
-/** Opens the Scheduled Task pane at one task's run history. */
-function openTaskHistory(taskId: string): void {
+/**
+ * Opens the Scheduled Task pane at one task's run history.
+ *
+ * Opening the pane unmounts the workflow editor, so the editor leaves through its own
+ * save flow first: a draft that cannot be written keeps the editor and blocks navigation
+ * instead of being dropped by the unmount's best-effort save.
+ */
+export async function openTaskHistory(taskId: string): Promise<void> {
+  if (!(await leaveWorkflowEditor())) return;
   useUiStore.getState().openScheduledTaskHistory({ taskId });
 }
 
-/** Leaves the Scheduled Task pane and opens the run's session in its worktree. */
-function openRunSession(
+/** Leaves any session-only overlay pane and opens the run's session in its worktree. */
+async function openRunSession(
   sessionId: string,
   worktreeTaskId: string,
   projectId: string,
-): void {
+): Promise<void> {
+  if (!(await leaveWorkflowEditor())) return;
   const ui = useUiStore.getState();
   ui.setScheduledTasksOpen(false);
+  ui.setNativeSessionsOpen(false);
   ui.expandProject(projectId);
   ui.expandTask(worktreeTaskId);
   useWorkspaceSelectionStore
@@ -54,7 +64,7 @@ interface PendingFact {
   variant: "success" | "error";
   title: string;
   body: string;
-  onClick?: () => void;
+  onClick?: () => void | Promise<void>;
 }
 
 /**
@@ -115,7 +125,7 @@ async function showOsNotification(
 function toastFailedFact(
   title: string,
   body: string,
-  onClick?: () => void,
+  onClick?: () => void | Promise<void>,
 ): void {
   toast.error(title, {
     description: body,
@@ -134,7 +144,7 @@ export async function notifyFailedScheduledFact(
   platform: PlatformAdapter | null,
   title: string,
   body: string,
-  onClick?: () => void,
+  onClick?: () => void | Promise<void>,
 ): Promise<void> {
   if (document.visibilityState === "visible") {
     toastFailedFact(title, body, onClick);

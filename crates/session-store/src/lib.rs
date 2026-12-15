@@ -7,10 +7,14 @@
 //! creates, mutates, or locks those files.
 
 mod claude;
+mod fs_util;
 mod json;
 mod opencode;
 mod pi;
 mod sqlite;
+mod timestamp;
+
+pub use timestamp::cmp_optional_timestamp;
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +78,10 @@ const KNOWN_HARNESSES: &[HarnessDescriptor] = &[
 /// Boundary-test seam: Claude list scan with an explicit total byte budget. Production
 /// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
 pub use claude::list_sessions_with_budget as claude_list_sessions_with_budget;
+
+/// Boundary-test seam: Pi list scan with an explicit total byte budget. Production
+/// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub use pi::list_sessions_with_budget as pi_list_sessions_with_budget;
 
 /// Returns metadata for every harness supported by this crate.
 pub fn known_harnesses() -> &'static [HarnessDescriptor] {
@@ -246,6 +254,15 @@ pub struct NativeTranscript {
     pub truncated: bool,
 }
 
+/// One fully parsed transcript before paging: entries in order plus the usage accumulated over
+/// the whole session and whether any source file exceeded its own byte cap.
+pub(crate) struct ParsedTranscript {
+    pub(crate) entries: Vec<NativeTranscriptEntry>,
+    pub(crate) usage: NativeUsage,
+    pub(crate) skipped_entries: usize,
+    pub(crate) truncated: bool,
+}
+
 /// A transcript page plus paging state for callers that read large sessions in chunks.
 #[derive(Clone, Debug)]
 pub struct TranscriptRead {
@@ -257,6 +274,19 @@ pub struct TranscriptRead {
     /// which is entries for JSONL stores and conversation rows for OpenCode (a row that
     /// renders nothing still advances it). `None` on the last page.
     pub next_offset: Option<usize>,
+    /// Opaque fingerprint of the session's underlying store state for this read; callers
+    /// paging through a transcript compare it across pages to detect concurrent writes.
+    pub generation: String,
+}
+
+/// Why a harness's session list dropped older sessions (root ADR D6).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListTruncationReason {
+    /// The harness held more sessions than [`MAX_LIST_SESSIONS`].
+    SessionCap,
+    /// The list scan exhausted [`MAX_LIST_SCAN_TOTAL_BYTES`] before reading every file.
+    ScanBudget,
 }
 
 /// A session list page plus the truncation state declared by root ADR D6.
@@ -264,15 +294,33 @@ pub struct TranscriptRead {
 pub struct SessionListRead {
     /// Session summaries, newest activity first, at most [`MAX_LIST_SESSIONS`] rows.
     pub sessions: Vec<NativeSessionSummary>,
-    /// True when older sessions were dropped to stay within the list cap.
+    /// True when older sessions were dropped to stay within the list cap or scan budget.
     pub truncated: bool,
+    /// Why older sessions were dropped when `truncated` is true.
+    pub truncation_reason: Option<ListTruncationReason>,
+}
+
+/// Formats one file's `(len, mtime_nanos)` fingerprint for transcript generation tokens.
+pub(crate) fn file_stamp(path: &Path) -> Result<String> {
+    // symlink_metadata: fingerprint the entry itself, never a link target outside the store.
+    let meta = std::fs::symlink_metadata(path).map_err(|source| SessionStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    Ok(format!("{}:{mtime}", meta.len()))
 }
 
 /// Orders files by modification time, newest first, so a scan budget keeps the freshest files.
 pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
     files.sort_by(|left, right| {
         let modified = |path: &Path| {
-            std::fs::metadata(path)
+            std::fs::symlink_metadata(path)
                 .and_then(|meta| meta.modified())
                 .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
         };
@@ -282,12 +330,15 @@ pub(crate) fn sort_by_mtime_desc(files: &mut [PathBuf]) {
 
 /// Sorts summaries newest-first and applies the per-harness list cap (root ADR D6).
 pub(crate) fn cap_list(mut sessions: Vec<NativeSessionSummary>) -> SessionListRead {
-    sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    sessions.sort_by(|left, right| {
+        cmp_optional_timestamp(right.updated_at.as_deref(), left.updated_at.as_deref())
+    });
     let truncated = sessions.len() > MAX_LIST_SESSIONS;
     sessions.truncate(MAX_LIST_SESSIONS);
     SessionListRead {
         sessions,
         truncated,
+        truncation_reason: truncated.then_some(ListTruncationReason::SessionCap),
     }
 }
 
@@ -358,14 +409,17 @@ impl NativeSessionStore for NativeStore {
                 opencode::list_sessions(database).map(|sessions| SessionListRead {
                     sessions,
                     truncated: false,
+                    truncation_reason: None,
                 })?
             }
             Self::Pi { root } => pi::list_sessions(root)?,
         };
         let capped = cap_list(read.sessions);
+        let truncation_reason = read.truncation_reason.or(capped.truncation_reason);
         Ok(SessionListRead {
             sessions: capped.sessions,
-            truncated: capped.truncated || read.truncated,
+            truncated: truncation_reason.is_some(),
+            truncation_reason,
         })
     }
 
@@ -482,5 +536,49 @@ mod tests {
         );
         assert_eq!(stores[0].list_sessions().unwrap().sessions, Vec::new());
         assert_eq!(stores[2].list_sessions().unwrap().sessions, Vec::new());
+    }
+
+    /// Exceeding the per-harness row cap reports `SessionCap` truncation.
+    #[test]
+    fn cap_list_marks_session_cap_truncation() {
+        let make = |index: usize| crate::NativeSessionSummary {
+            harness: HARNESS_CLAUDE_CODE.to_owned(),
+            native_session_id: format!("s-{index}"),
+            cwd: "/repo".to_owned(),
+            title: None,
+            first_prompt: None,
+            model: None,
+            created_at: None,
+            updated_at: Some(format!(
+                "2026-01-01T{:02}:{:02}:{:02}Z",
+                index / 3600,
+                (index / 60) % 60,
+                index % 60
+            )),
+            usage: crate::NativeUsage::default(),
+            subagent_count: 0,
+            message_count: 1,
+            branch_count: 1,
+            source_path: "/repo/s.jsonl".to_owned(),
+            stats_truncated: false,
+        };
+
+        let within = crate::cap_list((0..2).map(make).collect());
+        assert!(!within.truncated);
+        assert_eq!(within.truncation_reason, None);
+
+        let over = crate::cap_list((0..=crate::MAX_LIST_SESSIONS).map(make).collect());
+        assert!(over.truncated);
+        assert_eq!(
+            over.truncation_reason,
+            Some(crate::ListTruncationReason::SessionCap)
+        );
+        assert_eq!(over.sessions.len(), crate::MAX_LIST_SESSIONS);
+        // Valid chronological timestamps order the newest row first; the cap drops the oldest.
+        assert_eq!(
+            over.sessions[0].native_session_id,
+            format!("s-{}", crate::MAX_LIST_SESSIONS)
+        );
+        assert_eq!(over.sessions.last().unwrap().native_session_id, "s-1");
     }
 }

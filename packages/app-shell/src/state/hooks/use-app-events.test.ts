@@ -2,6 +2,7 @@ import { act, waitFor } from "@testing-library/react";
 import { createChatStore, type ChatStore } from "@ora/chat";
 import type { AppEvent } from "@ora/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { toast } from "@ora/ui";
 import {
   createTestClient,
   type TestHandlers,
@@ -337,5 +338,89 @@ describe("useAppEvents", () => {
     );
 
     unmount();
+  });
+
+  it("reminds about an attention fact once, however often it is delivered", async () => {
+    const clientHandlers: TestHandlers = {
+      getNotificationPreferences: async () => ({
+        preferences: {
+          chatAndWorkflow: true,
+          chatTurns: true,
+          workflowAwaiting: true,
+        },
+      }),
+      listSessions: async () => ({
+        sessions: [
+          {
+            id: "session-1",
+            workspaceId: "workspace-1",
+            title: "Agent-written title",
+            agentRef: "ora-space/codex",
+            status: "stopped",
+            historyState: { type: "writable" },
+            mcpSelection: { mode: "automatic" },
+          },
+        ],
+      }),
+      listTasks: async () => ({
+        tasks: [
+          {
+            id: "task-1",
+            projectId: "project-1",
+            workspaceId: "workspace-1",
+            title: "Task",
+          },
+        ],
+      }),
+      listWorkspaces: async () => ({ workspaces: [] }),
+      listProjects: async () => ({
+        projects: [{ id: "project-1", name: "Payments" }],
+      }),
+    };
+    const client = createTestClient(clientHandlers);
+    const fact: AppEvent = {
+      type: "attention_required",
+      key: "session:session-1:7",
+      target: { kind: "session", sessionId: "session-1" },
+      kind: "turn_completed",
+    };
+    clientHandlers.watchAppEvents = async function* (
+      _request,
+      options,
+    ): AsyncGenerator<AppEvent> {
+      yield { type: "ready" };
+      yield fact;
+      yield fact;
+      // A later, distinct fact for the same target: once it shows, the duplicate has been
+      // through the same steps before it.
+      yield { ...fact, key: "session:session-1:9", kind: "turn_failed" };
+      await new Promise<void>((resolve) => {
+        const signal = options?.signal;
+        if (signal === undefined || signal.aborted) {
+          resolve();
+          return;
+        }
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    };
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const success = vi.spyOn(toast, "success").mockImplementation(() => "id");
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "id");
+
+    const { result, unmount } = renderHookWithClient(
+      () => useAppEvents(client),
+      client,
+    );
+
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    expect(success).toHaveBeenCalledTimes(1);
+    expect(success.mock.calls[0]?.[0]).toBe("Payments");
+    expect(success.mock.calls[0]?.[1]).toMatchObject({
+      id: "session:session-1",
+    });
+
+    unmount();
+    vi.restoreAllMocks();
   });
 });

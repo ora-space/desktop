@@ -130,7 +130,9 @@ turn locally until `startSession` returns.
   Admission waits for the attach and the MCP check, so a send that cannot reach an agent fails as a send.
 - **Rebuild.** An agent that cannot load the session, or fails to restore it, gets a replacement
   provider session from `session/new` with the same snapshot, and the next prompt carries the
-  recorded transcript, exactly as an agent switch does. A load can also report success for a
+  recorded transcript with a neutral rebuild preamble (instead of claiming a different coding
+  agent) unless an unsettled cross-agent switch is still owed across the restart. A load can also
+  report success for a
   session the agent no longer holds: when that channel's first prompt fails without any assistant
   output or tool call, the runtime closes it, rebuilds, publishes the new setup updates, and
   resends the prompt once with the transcript and the model the restored provider reported. If the
@@ -405,8 +407,13 @@ interfaces; they are generic parameters, so each host gets its own monomorphized
 | `AgentAttach`        | List agent plugins, attach to a process and its tap, stop it       | `PluginApi`                             | The execution's own one-plugin lifecycle |
 | `SessionSetup`       | The Session MCP view, revisions and health observation             | Session MCP resolver and MCP health     | `NoSessionMcp`                           |
 | `Skills`             | Current Available Skill catalog entries and readable storage roots | `DesktopSkillCatalog`                   | `NoSkillCatalog`                         |
-| `RuntimeEvents`      | Title and model-catalog notifications; every history line written  | `AppEventPublisher`                     | Each line becomes a Thread event         |
+| `RuntimeEvents`      | Title and model-catalog notifications; every history line written  | `DesktopRuntimeEvents`                  | Each line becomes a Thread event         |
 | `WorkspaceDirectory` | A Workspace's `cwd`                                                | Workspace repository plus the path base | The execution's checkout                 |
+
+`DesktopRuntimeEvents` forwards title and model-catalog notifications as application events. When an
+ordinary chat session's turn settles, it also publishes one attention fact for that turn. Sessions
+owned by a workflow node or a scheduled run publish none, and neither does a cancelled turn that did
+not fail: the user stopping it, or the session ending under it (`SessionEnd`).
 
 On Desktop, `ora-agent-runtime` injects `<available_skills>` (full catalog on a live session's first
 prompt, cold `session/load`, reopened stopped session, or post-compaction reset) and

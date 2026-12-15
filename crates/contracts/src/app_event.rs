@@ -39,6 +39,61 @@ pub enum AppEvent {
     /// Like the other invalidations, the event is best-effort: a missed announcement only
     /// leaves the client's view stale until the next refresh re-queries persistence.
     ScheduledTask(ScheduledTaskEvent),
+    /// Announces one committed fact that leaves a chat session or workflow node waiting on the
+    /// user; see `AttentionFact`.
+    ///
+    /// Like the invalidations, delivery is best-effort: a dropped fact only costs one reminder.
+    /// The fact carries identity and kind only, so no display name or session content reaches
+    /// the event stream.
+    AttentionRequired(AttentionFact),
+}
+
+/// One "needs the user" fact published after its history line or node row committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "app-event.ts")]
+pub struct AttentionFact {
+    /// Identical when the same fact is delivered again and distinct across facts, so a client
+    /// reminds at most once per fact.
+    pub key: String,
+    /// Where a reminder for this fact navigates.
+    pub target: AttentionTarget,
+    /// Which outcome the user is being told about.
+    pub kind: AttentionKind,
+}
+
+/// The object a reminder navigates to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "app-event.ts")]
+pub enum AttentionTarget {
+    /// An ordinary chat session whose turn settled.
+    Session { session_id: String },
+    /// A workflow run's node that parked waiting for the user.
+    WorkflowNode { run_id: String, node_id: String },
+}
+
+/// The outcome behind an attention fact; it selects the reminder text, never a model output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "app-event.ts")]
+pub enum AttentionKind {
+    /// The turn ended normally and the agent waits for the next prompt.
+    TurnCompleted,
+    /// The turn stopped at a token or turn-request limit.
+    TurnTruncated,
+    /// The model refused the request.
+    TurnRefused,
+    /// The turn ended with a recorded failure.
+    TurnFailed,
+    /// An interactive node parked for the user to continue or confirm.
+    NodeAwaitingInput,
+    /// A node parked abnormally and needs the user to handle it.
+    NodeParkedAbnormally,
 }
 
 /// Opens the application event stream without filtering or ownership metadata.
@@ -50,13 +105,16 @@ pub struct WatchAppEventsRequest {}
 /// Exports the application event contract family for the generated frontend package.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     AppEvent::export(config)?;
+    AttentionFact::export(config)?;
+    AttentionTarget::export(config)?;
+    AttentionKind::export(config)?;
     WatchAppEventsRequest::export(config)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AppEvent, WatchAppEventsRequest};
+    use super::{AppEvent, AttentionFact, AttentionKind, AttentionTarget, WatchAppEventsRequest};
     use pretty_assertions::assert_eq;
 
     /// Verifies the stream lifecycle and invalidation variants retain their wire shape.
@@ -173,6 +231,45 @@ mod tests {
                 "taskId": "task-1",
                 "scheduledAt": 1_000,
                 "reason": "app_not_running",
+            }),
+        );
+    }
+
+    /// Verifies an attention fact carries only its key, navigation identity, and kind, so no
+    /// display name, model output, or failure message can reach the event stream.
+    #[test]
+    fn serializes_attention_facts_with_identity_only() {
+        assert_eq!(
+            serde_json::to_value(AppEvent::AttentionRequired(AttentionFact {
+                key: "session:session-1:7".to_string(),
+                target: AttentionTarget::Session {
+                    session_id: "session-1".to_string(),
+                },
+                kind: AttentionKind::TurnFailed,
+            }))
+            .expect("chat attention serializes"),
+            serde_json::json!({
+                "type": "attention_required",
+                "key": "session:session-1:7",
+                "target": { "kind": "session", "sessionId": "session-1" },
+                "kind": "turn_failed",
+            }),
+        );
+        assert_eq!(
+            serde_json::to_value(AppEvent::AttentionRequired(AttentionFact {
+                key: "node:node-run-1:12".to_string(),
+                target: AttentionTarget::WorkflowNode {
+                    run_id: "run-1".to_string(),
+                    node_id: "node-a".to_string(),
+                },
+                kind: AttentionKind::NodeParkedAbnormally,
+            }))
+            .expect("node attention serializes"),
+            serde_json::json!({
+                "type": "attention_required",
+                "key": "node:node-run-1:12",
+                "target": { "kind": "workflow_node", "runId": "run-1", "nodeId": "node-a" },
+                "kind": "node_parked_abnormally",
             }),
         );
     }

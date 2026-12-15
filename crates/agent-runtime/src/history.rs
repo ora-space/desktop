@@ -226,7 +226,8 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         self.events.record_preview(&self.session_id, &pending);
     }
 
-    /// Records that the conversation moved to another agent.
+    /// Records that the conversation rebound onto a new provider session (cross-agent switch or
+    /// same-agent rebuild).
     pub(super) fn record_agent_switch(
         &mut self,
         from: AgentRef,

@@ -1,5 +1,5 @@
 import { createChatStore } from "@ora/chat";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
   createTestQueryClient,
 } from "../../test/hook-harness";
 import { createStubPlatform } from "../../test/stub-platform";
+import { DesktopUpdateNotice } from "../workspace/desktop-update-notice";
 import { SettingsDialog } from "./settings-dialog";
 
 const RECORD_KEY = "ora.releaseNotes.promptedVersion";
@@ -38,8 +39,10 @@ const OFFERED: ReleaseNote = {
   entries: [{ category: "feature", "zh-CN": "可更新内容", "en-US": "Offered" }],
 };
 
-/** Renders the real dialog on a host whose updater offers one release. */
-function renderDialog(status: DesktopUpdateStatus) {
+/** Renders the update UI on a host that can publish an updated status snapshot. */
+function renderDialog(initialStatus: DesktopUpdateStatus, withNotice = false) {
+  let status = initialStatus;
+  const listeners = new Set<(next: DesktopUpdateStatus) => void>();
   const install = vi.fn().mockResolvedValue(undefined);
   const client = createTestClient({});
   const AppProviders = createHookWrapper(
@@ -53,17 +56,36 @@ function renderDialog(status: DesktopUpdateStatus) {
       getStatus: async () => status,
       install,
       check: async () => undefined,
-      onStatus: async () => () => undefined,
+      onStatus: async (listener: (next: DesktopUpdateStatus) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
     },
   };
-  render(<SettingsDialog />, {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <PlatformProvider adapter={platform}>
-        <AppProviders>{children}</AppProviders>
-      </PlatformProvider>
-    ),
-  });
-  return { install };
+  const { unmount } = render(
+    <>
+      {withNotice && <DesktopUpdateNotice />}
+      <SettingsDialog />
+    </>,
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <PlatformProvider adapter={platform}>
+          <AppProviders>{children}</AppProviders>
+        </PlatformProvider>
+      ),
+    },
+  );
+  return {
+    install,
+    listeners,
+    unmount,
+    publish: (next: DesktopUpdateStatus) => {
+      status = next;
+      for (const listener of listeners) listener(next);
+    },
+  };
 }
 
 describe("SettingsDialog release notes", () => {
@@ -76,6 +98,109 @@ describe("SettingsDialog release notes", () => {
       settingsCategory: "appearance",
     });
   });
+
+  it("announces host updates without opening Settings or installing a release", async () => {
+    const user = userEvent.setup();
+    useUiStore.setState({ settingsOpen: false });
+    const { install, listeners, publish, unmount } = renderDialog(
+      { kind: "current" },
+      true,
+    );
+    await waitFor(() => expect(listeners.size).toBe(1));
+    expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
+
+    const first: DesktopUpdateStatus = {
+      kind: "ready",
+      version: "0.8.0",
+      notes: [OFFERED],
+    };
+    act(() => publish(first));
+    expect(screen.getByRole("status").textContent).toBe("发现新版本 Ora 0.8.0");
+    await user.click(screen.getByRole("button", { name: "忽略此版本" }));
+    act(() => publish({ ...first }));
+    expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
+
+    unmount();
+    const restarted = renderDialog(first, true);
+    await waitFor(() => expect(restarted.listeners.size).toBe(1));
+    expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
+
+    act(() => useUiStore.getState().setSettingsOpen(true));
+    const ignoredBadge = await screen.findByTestId("desktop-update-badge");
+    expect(ignoredBadge.querySelector("[class*='animate-pulse']")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Ora 0.7.0，有可用更新" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    act(() => useUiStore.getState().setSettingsOpen(false));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() =>
+      restarted.publish({ kind: "ready", version: "0.9.0", notes: [] }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("发现新版本 Ora 0.9.0");
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "查看更新" }),
+    );
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByRole("region", { name: "可更新到 Ora 0.9.0" }),
+    ).not.toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByTestId("desktop-update-badge")
+        .querySelector("[class*='animate-pulse']"),
+    ).not.toBeNull();
+    expect(restarted.install).not.toHaveBeenCalled();
+  });
+
+  it("shows a manual update notice that leads to instructions without an install action", async () => {
+    const user = userEvent.setup();
+    useUiStore.setState({ settingsOpen: false });
+    const { install } = renderDialog(
+      {
+        kind: "manual_update",
+        version: "0.8.0",
+        notes: [OFFERED],
+        reason: "system_package",
+      },
+      true,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "查看更新" }));
+
+    const release = await screen.findByRole("region", {
+      name: "可更新到 Ora 0.8.0",
+    });
+    expect(within(release).getByText(/软件包管理器/)).not.toBeNull();
+    expect(
+      within(release).queryByRole("button", { name: "立即更新" }),
+    ).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it.each<DesktopUpdateStatus>([
+    { kind: "checking" },
+    { kind: "downloading", version: "0.8.0", downloaded: 1, total: 2 },
+    { kind: "failed", operation: "check", message: "offline" },
+  ])(
+    "keeps the floating card hidden while the updater is $kind",
+    async (status) => {
+      useUiStore.setState({ settingsOpen: false });
+      const { listeners, publish } = renderDialog({ kind: "current" }, true);
+      await waitFor(() => expect(listeners.size).toBe(1));
+
+      act(() => publish(status));
+
+      expect(screen.getByRole("status").textContent).toBe("");
+      expect(screen.queryByRole("button", { name: "查看更新" })).toBeNull();
+    },
+  );
 
   it.each<DesktopUpdateStatus>([
     { kind: "ready", version: "0.8.0", notes: [OFFERED] },
@@ -92,12 +217,33 @@ describe("SettingsDialog release notes", () => {
       const { install } = renderDialog(status);
 
       await user.click(
-        await screen.findByRole("button", { name: /发现新版本 0\.8\.0/ }),
+        await screen.findByRole("button", { name: "Ora 0.7.0，有可用更新" }),
       );
 
       const offered = await screen.findByRole("region", {
         name: "可更新到 Ora 0.8.0",
       });
+      const target =
+        status.kind === "ready"
+          ? within(offered).getByRole("button", { name: "立即更新" })
+          : offered;
+      expect(document.activeElement).toBe(target);
+      await user.click(
+        screen.getByRole("button", { name: "Ora 0.7.0，有可用更新" }),
+      );
+      if (status.kind === "ready") {
+        const confirmation = await screen.findByRole("alertdialog", {
+          name: "安装 Ora 0.8.0",
+        });
+        expect(install).not.toHaveBeenCalled();
+        await user.click(
+          within(confirmation).getByRole("button", { name: "取消" }),
+        );
+      } else {
+        expect(document.activeElement).toBe(target);
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+      }
+
       expect(within(offered).getByText("可更新内容")).not.toBeNull();
       const installed = screen.getByRole("region", { name: "0.7.0" });
       expect(

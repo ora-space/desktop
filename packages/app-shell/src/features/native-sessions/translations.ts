@@ -19,10 +19,18 @@ export const nativeSessionsTranslations = {
       "无法完整读取 Ora 绑定历史，暂不能确认该会话是否由 Ora 创建，因此不提供恢复命令",
     "nativeSessions.oraManagedHint":
       "该会话由 Ora 创建，请在对应的 Ora 会话中继续对话，避免与原 CLI 双写",
-    "nativeSessions.listTruncated":
-      "会话过多，列表仅保留每个 Agent 最近的部分会话；可用搜索或筛选缩小范围",
+    "nativeSessions.listTruncatedSessionCap":
+      "{{agents}} 的会话超过数量上限，列表仅保留最近的部分会话；查看更早会话请使用原 Agent CLI",
+    "nativeSessions.listTruncatedScanBudget":
+      "{{agents}} 的历史文件体积超过单次扫描预算，仅扫描了最近修改的部分文件；查看更早会话请使用原 Agent CLI",
+    "nativeSessions.storeReadFailed":
+      "{{agents}} 的本地会话存储读取失败（文件不可读、权限不足或超过安全读取上限）",
+    "nativeSessions.storeUnsupportedLayout":
+      "{{agents}} 的本地会话目录格式暂不支持，未纳入列表",
     "nativeSessions.detail.transcriptTruncated":
       "该会话历史过大，仅显示最近部分消息；完整历史请在原 Agent CLI 中查看",
+    "nativeSessions.detail.generationDrifted":
+      "分页期间该会话在后台发生了更新，已自动从最新视图重新加载",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.statsLowerBound":
       "会话文件过大，统计仅基于头尾有界扫描，为下界（至少）",
@@ -76,10 +84,19 @@ export const nativeSessionsTranslations = {
     "nativeSessions.part.toolResult": "输出结果",
     "nativeSessions.part.toolError": "执行出错",
     "nativeSessions.part.input": "原始参数",
+    "nativeSessions.part.outputTruncated":
+      "输出过长，默认仅显示前 {{shown}} 行（共 {{total}} 行）",
+    "nativeSessions.part.showFullOutput": "展开全部输出",
+    "nativeSessions.part.collapseOutput": "收起输出",
     "nativeSessions.resume": "复制继续会话",
     "nativeSessions.resumeCopied": "已复制命令",
     "nativeSessions.resumePreview": "命令预览与 Shell 切换",
     "nativeSessions.resumeHint": "粘贴到终端即可使用原 Agent 继续这段对话",
+    "nativeSessions.resumeRejectedInvalid":
+      "无法生成恢复命令：该会话可能由 Ora 创建、归属未确认，或记录的工作目录不可用",
+    "nativeSessions.resumeRejectedNotFound":
+      "无法生成恢复命令：原 Agent 存储中已找不到该会话",
+    "nativeSessions.resumeRejectedFallback": "无法生成恢复命令：{{reason}}",
     "nativeSessions.resumeShell.power_shell": "PowerShell",
     "nativeSessions.resumeShell.posix": "Bash / Zsh",
     "nativeSessions.unavailable.not_installed": "未检测到本地目录",
@@ -87,6 +104,12 @@ export const nativeSessionsTranslations = {
     "nativeSessions.unavailable.read_failed": "读取失败",
     "nativeSessions.loadFailed": "读取本地会话失败：{{reason}}",
     "nativeSessions.transcriptFailed": "读取会话内容失败：{{reason}}",
+    "errors.native_session_not_found":
+      "原 Agent 存储中未找到该会话（可能已被删除或目录格式暂不支持）。",
+    "errors.native_session_store_too_large":
+      "该 Agent 的本地会话存储超过安全读取上限，Ora 未打开该存储以避免界面卡顿；请在原 Agent CLI 中查看。",
+    "errors.native_session_unprocessable":
+      "该 Agent 的本地会话存储正在被写入或包含无法解析的数据，请稍后刷新重试。",
   },
   "en-US": {
     "nativeSessions.title": "Local sessions",
@@ -108,10 +131,18 @@ export const nativeSessionsTranslations = {
       "Ora binding history could not be fully read, so this session's ownership is unverified and no resume command is offered",
     "nativeSessions.oraManagedHint":
       "Created by Ora; continue it in its Ora session instead of the original CLI",
-    "nativeSessions.listTruncated":
-      "Too many sessions: the list keeps only each agent's most recent ones; search or filter to narrow down",
+    "nativeSessions.listTruncatedSessionCap":
+      "{{agents}} exceeded the session count limit: only the most recent sessions are shown; use the original agent CLI for older history",
+    "nativeSessions.listTruncatedScanBudget":
+      "{{agents}} exceeded the scan size budget: only the most recently modified files were scanned; use the original agent CLI for older history",
+    "nativeSessions.storeReadFailed":
+      "Failed to read local session store for {{agents}} (file unreadable, permission denied, or exceeds safe size limit)",
+    "nativeSessions.storeUnsupportedLayout":
+      "Local session store layout for {{agents}} is not supported and was skipped",
     "nativeSessions.detail.transcriptTruncated":
       "This history is too large: only the most recent messages are shown; use the original agent CLI for the full history",
+    "nativeSessions.detail.generationDrifted":
+      "Session updated while paging; reloaded from the latest view",
     "nativeSessions.tokens": "{{count}} tokens",
     "nativeSessions.statsLowerBound":
       "Oversized session file: stats come from a bounded head/tail scan and are a lower bound (at least)",
@@ -165,11 +196,21 @@ export const nativeSessionsTranslations = {
     "nativeSessions.part.toolResult": "Output",
     "nativeSessions.part.toolError": "Error",
     "nativeSessions.part.input": "Raw input",
+    "nativeSessions.part.outputTruncated":
+      "Output truncated: showing first {{shown}} of {{total}} lines",
+    "nativeSessions.part.showFullOutput": "Show full output",
+    "nativeSessions.part.collapseOutput": "Collapse output",
     "nativeSessions.resume": "Copy resume command",
     "nativeSessions.resumeCopied": "Command copied",
     "nativeSessions.resumePreview": "Preview command & switch shell",
     "nativeSessions.resumeHint":
       "Paste into a terminal to continue in the original agent",
+    "nativeSessions.resumeRejectedInvalid":
+      "Cannot build resume command: this session may belong to Ora, have unverified ownership, or record an unavailable working directory",
+    "nativeSessions.resumeRejectedNotFound":
+      "Cannot build resume command: this session is no longer in the agent's store",
+    "nativeSessions.resumeRejectedFallback":
+      "Cannot build resume command: {{reason}}",
     "nativeSessions.resumeShell.power_shell": "PowerShell",
     "nativeSessions.resumeShell.posix": "Bash / Zsh",
     "nativeSessions.unavailable.not_installed": "Not detected",
@@ -177,5 +218,11 @@ export const nativeSessionsTranslations = {
     "nativeSessions.unavailable.read_failed": "Read failed",
     "nativeSessions.loadFailed": "Could not load local sessions: {{reason}}",
     "nativeSessions.transcriptFailed": "Could not load transcript: {{reason}}",
+    "errors.native_session_not_found":
+      "This session was not found in the agent's store (it may have been removed or uses an unsupported layout).",
+    "errors.native_session_store_too_large":
+      "This agent's session store exceeds the safe read limit and was not opened to keep Ora responsive; open it in the original agent CLI.",
+    "errors.native_session_unprocessable":
+      "The session store changed while reading or contains unparseable data; refresh and try again.",
   },
 } as const;

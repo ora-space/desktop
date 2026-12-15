@@ -5,9 +5,10 @@ use ora_application::{
     WorkflowValidationError,
 };
 use ora_contracts::{
-    EmptyErrorParams, PublicError, SkillFolderConflictParams, WorkflowMcpNotFoundParams,
-    WorkflowRunInputInvalidParams, WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
-    WorkflowSnapshotIncompatibleWithResumeParams,
+    EmptyErrorParams, PublicError, ScriptInvalidConfigParams, SkillFolderConflictParams,
+    WorkflowMcpNotFoundParams, WorkflowRunInputInvalidParams,
+    WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
+    WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
 };
 use std::sync::Arc;
 
@@ -421,6 +422,21 @@ impl From<ApplicationError> for BackendError {
                 })),
                 "workflow MCP not found",
             ),
+            ApplicationError::WorkflowScriptInterpreterNotFound {
+                node_id,
+                node_title,
+                runtime,
+            } => (
+                ErrorClassification::InvalidRequest,
+                PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                    WorkflowScriptInterpreterNotFoundParams {
+                        node_id: node_id.clone(),
+                        node_title: node_title.clone(),
+                        runtime: runtime.clone(),
+                    },
+                )),
+                "workflow script interpreter not found",
+            ),
             ApplicationError::WorkflowRoleNotFound { .. } => (
                 ErrorClassification::InvalidRequest,
                 PublicError::WorkflowRoleNotFound(EmptyErrorParams {}),
@@ -435,6 +451,15 @@ impl From<ApplicationError> for BackendError {
                 ErrorClassification::InvalidRequest,
                 PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
                 "workflow script execution blocked for non-local workflow",
+            ),
+            ApplicationError::ScriptInvalidConfig(error) => (
+                ErrorClassification::InvalidRequest,
+                PublicError::ScriptInvalidConfig(Box::new(ScriptInvalidConfigParams {
+                    node_id: error.node_id.clone(),
+                    node_title: error.node_title.clone(),
+                    keys: error.keys.clone(),
+                })),
+                "script node configuration is invalid",
             ),
             ApplicationError::WorkflowRunCancelTeardownPending { .. } => (
                 ErrorClassification::Conflict,

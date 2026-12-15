@@ -24,6 +24,7 @@ async fn assert_projection(
                 session_id: "session-1".into(),
                 history: state,
                 segments,
+                file_limit_exceeded: None,
             }],
         }
     );

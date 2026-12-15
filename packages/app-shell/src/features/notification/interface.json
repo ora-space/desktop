@@ -1,0 +1,10 @@
+{
+  "owner": "Desktop reminders",
+  "modules": {
+    "./translations": {
+      "exports": ["notificationTranslations"],
+      "purpose": "The single i18n composition loads the reminder text shown in system notifications and in-app toasts.",
+      "kind": "resources"
+    }
+  }
+}

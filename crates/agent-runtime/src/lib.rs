@@ -115,7 +115,7 @@ use ora_domain::{
     AgentRef, HistoryState, PromptInactivityPolicy, Session, SessionId, SessionMcpSelection,
     SessionStatus, SessionTitle, WorkspaceId,
 };
-use ora_history::{binding_needs_handoff, read_session_history};
+use ora_history::{HandoffReason, read_session_history};
 use ora_logging::{ora_debug, ora_warn};
 use ora_plugin_lifecycle::RedactionRegistry;
 use ora_scheduler::Scheduler;
@@ -473,7 +473,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                     channel: Some(channel),
                     recorder,
                     // The new agent knows nothing; the next prompt carries the transcript.
-                    handoff: HandoffDebt::Recorded,
+                    handoff: HandoffDebt::Recorded(HandoffReason::CrossAgentSwitch),
                     title_acquisition: TitleAcquisition::locked(),
                     live_mcp: LiveMcpState::Active(mcp_revision),
                     config_options: config_options.clone(),
@@ -723,11 +723,9 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             Some(reason) => self.settle_record(session, RecordOutcome::JustFailed { reason }),
             None => session,
         };
-        let handoff = if opened.handoff_pending {
-            HandoffDebt::Recorded
-        } else {
-            HandoffDebt::Settled
-        };
+        let handoff = opened
+            .handoff_reason
+            .map_or(HandoffDebt::Settled, HandoffDebt::Recorded);
         self.insert_actor(
             session,
             ActorSetup {

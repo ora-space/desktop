@@ -169,6 +169,29 @@ pub struct WorkflowMcpNotFoundParams {
     pub mcp_id: String,
 }
 
+/// Names the workflow script node and missing host runtime when preflight finds no executable
+/// interpreter for the node.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowScriptInterpreterNotFoundParams {
+    pub node_id: String,
+    /// Node label to show; equal to `node_id` when the node carries no title.
+    pub node_title: String,
+    /// Stable script runtime wire name (`python`, `javascript`, `bash`, `powershell`).
+    pub runtime: String,
+}
+
+/// Identifies the script node and every unsupported custom environment key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct ScriptInvalidConfigParams {
+    pub node_id: String,
+    pub node_title: String,
+    pub keys: Vec<String>,
+}
+
 /// Identifies one settled turn by the positions of its user message and its `TurnEnded`.
 ///
 /// Carried in the two completion-conflict errors so a client can show which turn it validated
@@ -476,9 +499,11 @@ pub enum PublicError {
     WorkflowSkillNotFound(Box<WorkflowSkillNotFoundParams>),
     WorkflowSkillAmbiguous(Box<WorkflowSkillAmbiguousParams>),
     WorkflowMcpNotFound(Box<WorkflowMcpNotFoundParams>),
+    WorkflowScriptInterpreterNotFound(Box<WorkflowScriptInterpreterNotFoundParams>),
     WorkflowRoleNotFound(EmptyErrorParams),
     WorkflowRunStartFailed(EmptyErrorParams),
     WorkflowScriptOriginBlocked(EmptyErrorParams),
+    ScriptInvalidConfig(Box<ScriptInvalidConfigParams>),
     WorkflowRunCancelTeardownPending(EmptyErrorParams),
     WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
@@ -500,6 +525,9 @@ pub enum PublicError {
     WorkflowDebugRequestConflict(EmptyErrorParams),
     WorkflowDebugPatchInvalid(WorkflowDebugPatchInvalidParams),
     WorkflowDebugTargetRejected(WorkflowDebugTargetRejectedParams),
+    NativeSessionNotFound(EmptyErrorParams),
+    NativeSessionStoreTooLarge(EmptyErrorParams),
+    NativeSessionUnprocessable(EmptyErrorParams),
 }
 
 impl PublicError {
@@ -639,9 +667,11 @@ impl PublicError {
             Self::WorkflowSkillNotFound(_) => "workflow_skill_not_found",
             Self::WorkflowSkillAmbiguous(_) => "workflow_skill_ambiguous",
             Self::WorkflowMcpNotFound(_) => "workflow_mcp_not_found",
+            Self::WorkflowScriptInterpreterNotFound(_) => "workflow_script_interpreter_not_found",
             Self::WorkflowRoleNotFound(_) => "workflow_role_not_found",
             Self::WorkflowRunStartFailed(_) => "workflow_run_start_failed",
             Self::WorkflowScriptOriginBlocked(_) => "workflow_script_origin_blocked",
+            Self::ScriptInvalidConfig(_) => "script_invalid_config",
             Self::WorkflowRunCancelTeardownPending(_) => "workflow_run_cancel_teardown_pending",
             Self::WorkflowRunCancelTeardownUnconfirmed(_) => {
                 "workflow_run_cancel_teardown_unconfirmed"
@@ -664,6 +694,9 @@ impl PublicError {
             Self::WorkflowDebugRequestConflict(_) => "workflow_debug_request_conflict",
             Self::WorkflowDebugPatchInvalid(_) => "workflow_debug_patch_invalid",
             Self::WorkflowDebugTargetRejected(_) => "workflow_debug_target_rejected",
+            Self::NativeSessionNotFound(_) => "native_session_not_found",
+            Self::NativeSessionStoreTooLarge(_) => "native_session_store_too_large",
+            Self::NativeSessionUnprocessable(_) => "native_session_unprocessable",
         }
     }
 }
@@ -714,7 +747,8 @@ mod tests {
         WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
         WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
         WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
-        WorkflowRunInputInvalidParams, WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
+        WorkflowRunInputInvalidParams, WorkflowScriptInterpreterNotFoundParams,
+        WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
         WorkflowSnapshotIncompatibleWithResumeParams,
     };
     use pretty_assertions::assert_eq;
@@ -927,6 +961,13 @@ mod tests {
                 node_title: "Review".to_string(),
                 mcp_id: "ora-space.github".to_string(),
             })),
+            PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                WorkflowScriptInterpreterNotFoundParams {
+                    node_id: "lint".to_string(),
+                    node_title: "Run linter".to_string(),
+                    runtime: "python".to_string(),
+                },
+            )),
             PublicError::WorkflowNodeNotFound(empty),
             PublicError::WorkflowNodeNotAwaitingInput(empty),
             PublicError::WorkflowNodeNotDiagnosable(empty),
@@ -969,8 +1010,16 @@ mod tests {
                 reason: "missing_input_evidence: start.text".to_string(),
             }),
             PublicError::WorkflowScriptOriginBlocked(EmptyErrorParams {}),
+            PublicError::ScriptInvalidConfig(Box::new(super::ScriptInvalidConfigParams {
+                node_id: "script".to_string(),
+                node_title: "Compute".to_string(),
+                keys: vec!["MODE".to_string()],
+            })),
             PublicError::WorkflowRunCancelTeardownPending(EmptyErrorParams {}),
             PublicError::WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams {}),
+            PublicError::NativeSessionNotFound(EmptyErrorParams {}),
+            PublicError::NativeSessionStoreTooLarge(EmptyErrorParams {}),
+            PublicError::NativeSessionUnprocessable(EmptyErrorParams {}),
         ];
 
         for error in &samples {
@@ -1100,9 +1149,11 @@ mod tests {
                 | PublicError::WorkflowSkillNotFound(_)
                 | PublicError::WorkflowSkillAmbiguous(_)
                 | PublicError::WorkflowMcpNotFound(_)
+                | PublicError::WorkflowScriptInterpreterNotFound(_)
                 | PublicError::WorkflowRoleNotFound(_)
                 | PublicError::WorkflowRunStartFailed(_)
                 | PublicError::WorkflowScriptOriginBlocked(_)
+                | PublicError::ScriptInvalidConfig(_)
                 | PublicError::WorkflowRunCancelTeardownPending(_)
                 | PublicError::WorkflowRunCancelTeardownUnconfirmed(_)
                 | PublicError::WorkflowRunNotRestartable(_)
@@ -1120,7 +1171,10 @@ mod tests {
                 | PublicError::WorkflowDebugOperationActive(_)
                 | PublicError::WorkflowDebugRequestConflict(_)
                 | PublicError::WorkflowDebugPatchInvalid(_)
-                | PublicError::WorkflowDebugTargetRejected(_) => {}
+                | PublicError::WorkflowDebugTargetRejected(_)
+                | PublicError::NativeSessionNotFound(_)
+                | PublicError::NativeSessionStoreTooLarge(_)
+                | PublicError::NativeSessionUnprocessable(_) => {}
             }
         }
 
@@ -1131,7 +1185,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 139);
+        assert_eq!(samples.len(), 144);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();
@@ -1142,6 +1196,32 @@ mod tests {
                 "code mismatch for {error:?}"
             );
         }
+    }
+
+    /// The missing-interpreter preflight error round-trips the node identity, title, and runtime.
+    #[test]
+    fn workflow_script_interpreter_not_found_round_trips_node_and_runtime() {
+        let error = PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+            WorkflowScriptInterpreterNotFoundParams {
+                node_id: "lint".to_string(),
+                node_title: "Run linter".to_string(),
+                runtime: "python".to_string(),
+            },
+        ));
+        let serialized = serde_json::to_value(&error).unwrap();
+        assert_eq!(
+            serialized,
+            json!({
+                "code": "workflow_script_interpreter_not_found",
+                "params": {
+                    "nodeId": "lint",
+                    "nodeTitle": "Run linter",
+                    "runtime": "python",
+                },
+            })
+        );
+        let deserialized: PublicError = serde_json::from_value(serialized).unwrap();
+        assert_eq!(deserialized, error);
     }
 
     /// The resume-switch conflict round-trips the machine-readable incompatibility reason.

@@ -10,8 +10,8 @@ use ora_contracts::*;
 use ora_db::SqliteSessionRepository;
 use ora_logging::ora_warn;
 use ora_session_store::{
-    NativeSessionStore, TranscriptRead, known_harnesses, process_env_lookup, resolve_stores,
-    resume_cli_command,
+    ListTruncationReason, NativeSessionStore, TranscriptRead, known_harnesses, process_env_lookup,
+    resolve_stores, resume_cli_command,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -45,6 +45,8 @@ pub struct NativeSessions {
 struct OraBindingSource {
     repository: SqliteSessionRepository,
     sessions_root: PathBuf,
+    cache: Arc<crate::session::bindings::BindingProjectionCache>,
+    limits: crate::session::bindings::BindingLimits,
 }
 
 impl std::fmt::Debug for NativeSessions {
@@ -73,6 +75,8 @@ impl NativeSessions {
             bindings: OraBindingSource {
                 repository,
                 sessions_root,
+                cache: Arc::new(crate::session::bindings::BindingProjectionCache::new()),
+                limits: crate::session::bindings::BindingLimits::DEFAULT,
             },
         }
     }
@@ -84,6 +88,16 @@ impl NativeSessions {
         lookup: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
     ) -> Self {
         self.lookup = Arc::new(lookup);
+        self
+    }
+
+    /// Overrides the streaming binding limits for deterministic limit tests without writing 1 GiB files.
+    #[cfg(test)]
+    pub(crate) fn with_binding_limits(
+        mut self,
+        limits: crate::session::bindings::BindingLimits,
+    ) -> Self {
+        self.bindings.limits = limits;
         self
     }
 
@@ -99,79 +113,107 @@ impl NativeSessions {
         let _ = request;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
-            let stores = resolve_stores(&*lookup);
-            let mut found_sessions = Vec::new();
-            let mut outcomes: HashMap<&'static str, (usize, &'static str, bool)> = HashMap::new();
-            for store in &stores {
-                match store.list_sessions() {
-                    Ok(found) => {
-                        let count = found.sessions.len();
-                        found_sessions.extend(found.sessions);
-                        outcomes.insert(store.harness_id(), (count, "available", found.truncated));
+            tracing::dispatcher::with_default(&dispatch, || {
+                let stores = resolve_stores(&*lookup);
+                let mut found_sessions = Vec::new();
+                let mut outcomes: HashMap<
+                    &'static str,
+                    (
+                        usize,
+                        &'static str,
+                        bool,
+                        Option<NativeListTruncationReason>,
+                    ),
+                > = HashMap::new();
+                for store in &stores {
+                    match store.list_sessions() {
+                        Ok(found) => {
+                            let count = found.sessions.len();
+                            found_sessions.extend(found.sessions);
+                            outcomes.insert(
+                                store.harness_id(),
+                                (
+                                    count,
+                                    "available",
+                                    found.truncated,
+                                    found.truncation_reason.map(truncation_reason_dto),
+                                ),
+                            );
+                        }
+                        Err(error) => {
+                            outcomes.insert(
+                                store.harness_id(),
+                                (0, unavailable_reason(&error), false, None),
+                            );
+                        }
                     }
+                }
+                // Ownership comes from Ora's binding facts, never from directory shape. When the
+                // projection is unreadable or incomplete, unmatched rows are marked "unknown"
+                // (never "external": no match found is not proof of external ownership), and
+                // resume generation fails closed separately.
+                let projection = match owned_projection(&bindings) {
+                    Ok(projection) => projection,
                     Err(error) => {
-                        outcomes.insert(store.harness_id(), (0, unavailable_reason(&error), false));
+                        ora_warn!(
+                            error = %error,
+                            "native session ownership projection unavailable; marking unknown"
+                        );
+                        OwnershipProjection {
+                            owned: HashSet::new(),
+                            complete: false,
+                            blocked_ids: HashSet::new(),
+                        }
                     }
+                };
+                let mut sessions: Vec<NativeSessionSummary> = found_sessions
+                    .into_iter()
+                    .map(|summary| {
+                        let origin = if projection
+                            .owned
+                            .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
+                        {
+                            "ora"
+                        } else if !projection.complete
+                            || projection.blocked_ids.contains(&summary.native_session_id)
+                        {
+                            "unknown"
+                        } else {
+                            "external"
+                        };
+                        summary_dto(summary, origin)
+                    })
+                    .collect();
+                sessions.sort_by(|left, right| {
+                    ora_session_store::cmp_optional_timestamp(
+                        right.updated_at.as_deref(),
+                        left.updated_at.as_deref(),
+                    )
+                });
+                let harnesses = known_harnesses()
+                    .iter()
+                    .map(|descriptor| {
+                        let (session_count, status, truncated, truncation_reason) = outcomes
+                            .get(descriptor.id)
+                            .copied()
+                            .unwrap_or((0, "not_installed", false, None));
+                        NativeHarnessDescriptor {
+                            id: descriptor.id.to_owned(),
+                            display_name: descriptor.display_name.to_owned(),
+                            session_count,
+                            status: status.to_owned(),
+                            truncated,
+                            truncation_reason,
+                        }
+                    })
+                    .collect();
+                ListNativeSessionsResponse {
+                    sessions,
+                    harnesses,
                 }
-            }
-            // Ownership comes from Ora's binding facts, never from directory shape. When the
-            // projection is unreadable or incomplete, unmatched rows are marked "unknown"
-            // (never "external": no match found is not proof of external ownership), and
-            // resume generation fails closed separately.
-            let projection = match owned_projection(&bindings) {
-                Ok(projection) => projection,
-                Err(error) => {
-                    ora_warn!(
-                        error = %error,
-                        "native session ownership projection unavailable; marking unknown"
-                    );
-                    OwnershipProjection {
-                        owned: HashSet::new(),
-                        complete: false,
-                        blocked_ids: HashSet::new(),
-                    }
-                }
-            };
-            let mut sessions: Vec<NativeSessionSummary> = found_sessions
-                .into_iter()
-                .map(|summary| {
-                    let origin = if projection
-                        .owned
-                        .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
-                    {
-                        "ora"
-                    } else if !projection.complete
-                        || projection.blocked_ids.contains(&summary.native_session_id)
-                    {
-                        "unknown"
-                    } else {
-                        "external"
-                    };
-                    summary_dto(summary, origin)
-                })
-                .collect();
-            sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-            let harnesses = known_harnesses()
-                .iter()
-                .map(|descriptor| {
-                    let (session_count, status, truncated) = outcomes
-                        .get(descriptor.id)
-                        .copied()
-                        .unwrap_or((0, "not_installed", false));
-                    NativeHarnessDescriptor {
-                        id: descriptor.id.to_owned(),
-                        display_name: descriptor.display_name.to_owned(),
-                        session_count,
-                        status: status.to_owned(),
-                        truncated,
-                    }
-                })
-                .collect();
-            ListNativeSessionsResponse {
-                sessions,
-                harnesses,
-            }
+            })
         })
         .await
         .map_err(|error| BackendError::internal("native session listing worker failed", error))
@@ -207,7 +249,7 @@ impl NativeSessions {
                 .map_err(|error| {
                     BackendError::with_source(
                         error_classification(&error),
-                        PublicError::InternalError(EmptyErrorParams {}),
+                        store_public_error(&error),
                         "failed to read the native transcript",
                         error,
                     )
@@ -235,58 +277,64 @@ impl NativeSessions {
         let shell = request.shell;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
-            let stores = resolve_stores(&*lookup);
-            let store = stores
-                .iter()
-                .find(|store| store.harness_id() == harness)
-                .ok_or_else(|| missing_store(&harness))?;
-            let summary = store
-                .session_summary(&native_session_id)
-                .map_err(|error| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                let stores = resolve_stores(&*lookup);
+                let store = stores
+                    .iter()
+                    .find(|store| store.harness_id() == harness)
+                    .ok_or_else(|| missing_store(&harness))?;
+                let summary = store
+                    .session_summary(&native_session_id)
+                    .map_err(|error| {
+                        BackendError::with_source(
+                            error_classification(&error),
+                            store_public_error(&error),
+                            "failed to read the native session's record",
+                            error,
+                        )
+                    })?
+                    .ok_or_else(|| missing_session(&harness, &native_session_id))?;
+                let cwd = resume_directory(&summary.cwd)?;
+                let projection = owned_projection(&bindings).map_err(|error| {
                     BackendError::with_source(
-                        error_classification(&error),
-                        PublicError::InternalError(EmptyErrorParams {}),
-                        "failed to read the native session's record",
+                        ErrorClassification::HostUnavailable,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "cannot verify whether this native session belongs to Ora; resume refused",
                         error,
                     )
-                })?
-                .ok_or_else(|| missing_session(&harness, &native_session_id))?;
-            let cwd = resume_directory(&summary.cwd)?;
-            let projection = owned_projection(&bindings).map_err(|error| {
-                BackendError::with_source(
-                    ErrorClassification::HostUnavailable,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "cannot verify whether this native session belongs to Ora; resume refused",
-                    error,
-                )
-            })?;
-            if !projection.complete {
-                return Err(BackendError::new(
-                    ErrorClassification::HostUnavailable,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "Ora binding history is incomplete; resume refused until ownership is verifiable"
-                        .to_owned(),
-                ));
-            }
-            if projection.blocked_ids.contains(&native_session_id) {
-                return Err(BackendError::new(
-                    ErrorClassification::HostUnavailable,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "this session's id matches a binding under an unregistered agent; resume refused until ownership is verifiable"
-                        .to_owned(),
-                ));
-            }
-            if projection.owned.contains(&(harness.clone(), native_session_id.clone())) {
-                return Err(BackendError::new(
-                    ErrorClassification::InvalidRequest,
-                    PublicError::InvalidRequest(EmptyErrorParams {}),
-                    "this native session was created by Ora; continue it in its Ora session"
-                        .to_owned(),
-                ));
-            }
-            Ok(GetNativeResumeCommandResponse {
-                command: render_resume_command(&harness, &native_session_id, &cwd, shell)?,
+                })?;
+                if !projection.complete {
+                    return Err(BackendError::new(
+                        ErrorClassification::HostUnavailable,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "Ora binding history is incomplete; resume refused until ownership is verifiable"
+                            .to_owned(),
+                    ));
+                }
+                if projection.blocked_ids.contains(&native_session_id) {
+                    return Err(BackendError::new(
+                        ErrorClassification::HostUnavailable,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "this session's id matches a binding under an unregistered agent; resume refused until ownership is verifiable"
+                            .to_owned(),
+                    ));
+                }
+                if projection
+                    .owned
+                    .contains(&(harness.clone(), native_session_id.clone()))
+                {
+                    return Err(BackendError::new(
+                        ErrorClassification::InvalidRequest,
+                        PublicError::InvalidRequest(EmptyErrorParams {}),
+                        "this native session was created by Ora; continue it in its Ora session"
+                            .to_owned(),
+                    ));
+                }
+                Ok(GetNativeResumeCommandResponse {
+                    command: render_resume_command(&harness, &native_session_id, &cwd, shell)?,
+                })
             })
         })
         .await
@@ -303,10 +351,20 @@ impl NativeSessions {
 fn owned_projection(
     bindings: &OraBindingSource,
 ) -> Result<OwnershipProjection, ora_application::RepositoryError> {
-    let owned = crate::session::bindings::owned_agent_session_ids(
+    let owned = crate::session::bindings::owned_agent_session_ids_with_limits(
         &bindings.repository,
         &bindings.sessions_root,
+        &bindings.cache,
+        bindings.limits,
     )?;
+    for (session_id, limit) in &owned.oversized_files {
+        ora_warn!(
+            session_id = %session_id,
+            history_file = %limit.history_file,
+            max_bytes = limit.max_bytes,
+            "session binding history exceeded abnormal file protection limit; ownership projection failed closed",
+        );
+    }
     let complete = owned.complete;
     let mut set = HashSet::new();
     let mut blocked_ids = HashSet::new();
@@ -391,17 +449,32 @@ fn validate_resume_target(
     Ok((request.harness.clone(), id.to_owned()))
 }
 
+/// Reports whether `ch` is a Unicode bidirectional formatting character that could visually
+/// reorder a rendered shell command (Trojan Source / bidi spoofing).
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Validates the working directory recorded for a session before it is placed in a command.
+///
+/// Leading and trailing spaces are preserved verbatim because POSIX paths may legitimately
+/// contain them; only empty strings, control characters, and Unicode bidi formatting characters
+/// are refused.
 fn resume_directory(cwd: &str) -> Result<String, BackendError> {
-    let cwd = cwd.trim();
     if cwd.is_empty() {
         return Err(invalid_request(
             "the native session records no working directory to resume in",
         ));
     }
-    if cwd.chars().any(char::is_control) {
+    if cwd
+        .chars()
+        .any(|character| character.is_control() || is_bidi_control(character))
+    {
         return Err(invalid_request(
-            "the native session's working directory contains control characters",
+            "the native session's working directory contains control or bidirectional formatting characters",
         ));
     }
     Ok(cwd.to_owned())
@@ -467,6 +540,14 @@ fn summary_dto(
     }
 }
 
+/// Converts one store truncation reason into the contract enum.
+fn truncation_reason_dto(reason: ListTruncationReason) -> NativeListTruncationReason {
+    match reason {
+        ListTruncationReason::SessionCap => NativeListTruncationReason::SessionCap,
+        ListTruncationReason::ScanBudget => NativeListTruncationReason::ScanBudget,
+    }
+}
+
 /// Converts one transcript page into the contract response.
 fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
     GetNativeTranscriptResponse {
@@ -485,6 +566,7 @@ fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
         usage: usage_dto(read.transcript.usage),
         next_offset: read.next_offset,
         truncated: read.transcript.truncated,
+        generation: read.generation,
     }
 }
 
@@ -550,11 +632,31 @@ fn error_classification(error: &ora_session_store::SessionStoreError) -> ErrorCl
     }
 }
 
+/// Maps a store failure onto the public contract error code so the UI can distinguish
+/// missing sessions, oversized stores, and transient unprocessable reads from internal faults.
+fn store_public_error(error: &ora_session_store::SessionStoreError) -> PublicError {
+    use ora_session_store::SessionStoreError;
+    match error {
+        SessionStoreError::UnsupportedLayout { .. } => {
+            PublicError::NativeSessionNotFound(EmptyErrorParams {})
+        }
+        SessionStoreError::StoreTooLarge { .. } => {
+            PublicError::NativeSessionStoreTooLarge(EmptyErrorParams {})
+        }
+        SessionStoreError::Parse { .. } | SessionStoreError::SnapshotInconsistent { .. } => {
+            PublicError::NativeSessionUnprocessable(EmptyErrorParams {})
+        }
+        SessionStoreError::Io { .. } | SessionStoreError::Sqlite { .. } => {
+            PublicError::InternalError(EmptyErrorParams {})
+        }
+    }
+}
+
 /// Builds the error for a harness whose store is not present on this machine.
 fn missing_store(harness: &str) -> BackendError {
     BackendError::new(
         ErrorClassification::NotFound,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::NativeSessionNotFound(EmptyErrorParams {}),
         format!("no native session store is installed for {harness}"),
     )
 }
@@ -563,7 +665,7 @@ fn missing_store(harness: &str) -> BackendError {
 fn missing_session(harness: &str, native_session_id: &str) -> BackendError {
     BackendError::new(
         ErrorClassification::NotFound,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::NativeSessionNotFound(EmptyErrorParams {}),
         format!("no native session {native_session_id} in the {harness} store"),
     )
 }
@@ -606,7 +708,8 @@ fn powershell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, unavailable_reason,
+        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, store_public_error,
+        unavailable_reason,
     };
     use crate::error::ErrorClassification;
     use crate::test_backend::backend_paths;
@@ -803,6 +906,50 @@ mod tests {
             )
             .unwrap();
         }
+        /// Writes one Claude Code session file with an explicit `timestamp`, so ordering tests
+        /// can mix parsable and unparsable values across harnesses.
+        fn write_claude_session_at(&self, native_session_id: &str, cwd: &str, timestamp: &str) {
+            let directory = self
+                .temporary
+                .path()
+                .join("claude")
+                .join("projects")
+                .join("p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let line = serde_json::json!({
+                "type": "user", "cwd": cwd, "sessionId": native_session_id,
+                "timestamp": timestamp,
+                "message": {"role": "user", "content": "hello"}
+            });
+            std::fs::write(
+                directory.join(format!("{native_session_id}.jsonl")),
+                format!("{line}\n"),
+            )
+            .unwrap();
+        }
+
+        /// Writes one Pi session file with an explicit `timestamp` (see
+        /// [`Self::write_claude_session_at`]).
+        fn write_pi_session_at(&self, native_session_id: &str, cwd: &str, timestamp: &str) {
+            let directory = self.temporary.path().join("pi-sessions").join("--p");
+            std::fs::create_dir_all(&directory).unwrap();
+            let header = serde_json::json!({
+                "type": "session", "version": 3, "id": native_session_id,
+                "timestamp": timestamp, "cwd": cwd
+            });
+            let message = serde_json::json!({
+                "type": "message", "id": "m1", "parentId": null,
+                "timestamp": timestamp,
+                "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+            });
+            std::fs::write(
+                directory.join(format!(
+                    "2026-11-20T08-00-00-000Z_{native_session_id}.jsonl"
+                )),
+                format!("{header}\n{message}\n"),
+            )
+            .unwrap();
+        }
     }
 
     /// A resume request names only the session and shell; the directory comes from the store.
@@ -848,6 +995,20 @@ mod tests {
         assert_eq!(
             dashed.command,
             "cd -- '-weird/dir\\name' && claude --resume dash-dir"
+        );
+
+        // Leading and trailing spaces are valid POSIX directory characters and must not be trimmed.
+        fixture.write_claude_session("spaced-dir", " /tmp/trailing space ");
+        let spaced = fixture
+            .resume(resume_request(
+                "claude_code",
+                "spaced-dir",
+                NativeResumeShell::Posix,
+            ))
+            .expect("spaced directory");
+        assert_eq!(
+            spaced.command,
+            "cd -- ' /tmp/trailing space ' && claude --resume spaced-dir"
         );
     }
 
@@ -1018,7 +1179,17 @@ mod tests {
         fixture.write_claude_session("no-cwd", "");
         fixture.write_claude_session("bell-cwd", "D:/work\u{7}");
         fixture.write_claude_session("newline-cwd", "D:/work\nrm -rf /");
-        for id in ["no-cwd", "bell-cwd", "newline-cwd"] {
+        fixture.write_claude_session("bidi-rlo", "D:/work/\u{202E}txt");
+        fixture.write_claude_session("bidi-lri", "D:/work/\u{2066}dir\u{2069}");
+        fixture.write_claude_session("bidi-rlm", "D:/work/\u{200F}dir");
+        for id in [
+            "no-cwd",
+            "bell-cwd",
+            "newline-cwd",
+            "bidi-rlo",
+            "bidi-lri",
+            "bidi-rlm",
+        ] {
             for shell in [NativeResumeShell::Posix, NativeResumeShell::PowerShell] {
                 let error = fixture
                     .resume(resume_request("claude_code", id, shell))
@@ -1029,6 +1200,15 @@ mod tests {
                     "{id}"
                 );
             }
+        }
+        // Cover every Unicode bidi range directly.
+        for bidi in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+            '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            let error = super::resume_directory(&format!("/tmp/a{bidi}b"))
+                .expect_err("bidi character must be rejected");
+            assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
         }
     }
 
@@ -1089,12 +1269,90 @@ mod tests {
             limit_bytes: 1,
         };
         assert_eq!(unavailable_reason(&too_large), "read_failed");
+        assert_eq!(
+            store_public_error(&too_large),
+            ora_contracts::PublicError::NativeSessionStoreTooLarge(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        let inconsistent = SessionStoreError::SnapshotInconsistent {
+            path: PathBuf::from("/x"),
+        };
+        assert_eq!(unavailable_reason(&inconsistent), "read_failed");
+        assert_eq!(
+            store_public_error(&inconsistent),
+            ora_contracts::PublicError::NativeSessionUnprocessable(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        assert_eq!(
+            store_public_error(&unsupported),
+            ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
+        assert_eq!(
+            store_public_error(&io),
+            ora_contracts::PublicError::InternalError(ora_contracts::EmptyErrorParams {})
+        );
     }
 
-    /// A transcript page request above the hard cap is rejected before any store read.
+    /// Transcript responses carry a non-empty generation token that changes when the store grows,
+    /// and missing sessions return `NativeSessionNotFound`.
+    #[test]
+    fn transcript_carries_generation_and_missing_returns_not_found_public_error() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session("gen-1", "/repo");
+        let first =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "gen-1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 10,
+                    },
+                ))
+                .expect("transcript");
+        assert!(!first.generation.is_empty());
+
+        let missing =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "absent".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 10,
+                    },
+                ))
+                .expect_err("missing session");
+        assert_eq!(
+            missing.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
+    }
+
+    /// A transcript page request at the exact hard cap (500) is accepted, while one entry above
+    /// (501) is rejected before any store read.
     #[test]
     fn rejects_transcript_pages_above_the_hard_cap() {
         let fixture = Fixture::new();
+        fixture.write_claude_session("id-1", "/tmp/proj");
+        let accepted =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: "id-1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: super::MAX_PAGE_ENTRIES,
+                    },
+                ))
+                .expect("exact page cap must be accepted");
+        assert_eq!(accepted.entries.len(), 1);
+
         let error =
             fixture
                 .runtime
@@ -1103,11 +1361,148 @@ mod tests {
                         harness: "claude_code".to_owned(),
                         native_session_id: "id-1".to_owned(),
                         offset_entries: 0,
-                        max_entries: 501,
+                        max_entries: super::MAX_PAGE_ENTRIES + 1,
                     },
                 ))
                 .expect_err("must reject");
         assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+    }
+
+    /// The default per-harness scan budget is 256 MiB, list truncation projects onto the
+    /// harness descriptor's `truncated` flag, and a hard-limit failure (`StoreTooLarge`) in one
+    /// harness leaves the remaining harnesses `available` and readable.
+    #[test]
+    fn projects_truncation_and_isolates_hard_limit_failures_across_harnesses() {
+        assert_eq!(
+            ora_session_store::MAX_LIST_SCAN_TOTAL_BYTES,
+            256 * 1024 * 1024
+        );
+        let fixture = Fixture::new();
+        // Claude hits the list cap (2001 sessions -> truncated = true, status = available).
+        for index in 0..=ora_session_store::MAX_LIST_SESSIONS {
+            fixture.write_claude_session(&format!("c-{index}"), "/tmp/claude");
+        }
+        // OpenCode exceeds MAX_SNAPSHOT_BYTES -> StoreTooLarge -> status = read_failed.
+        fixture.write_opencode_session("oc-1", "/tmp/opencode");
+        let wal = fixture
+            .temporary
+            .path()
+            .join("data")
+            .join("opencode")
+            .join("opencode.db-wal");
+        let wal_file = std::fs::File::create(&wal).unwrap();
+        wal_file
+            .set_len(ora_session_store::MAX_SNAPSHOT_BYTES + 1)
+            .unwrap();
+        drop(wal_file);
+        // Pi stays healthy and under every limit.
+        fixture.write_pi_session("pi-healthy", "/tmp/pi");
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list succeeds despite one harness hitting hard limit");
+        let harness = |id: &str| {
+            response
+                .harnesses
+                .iter()
+                .find(|descriptor| descriptor.id == id)
+                .unwrap_or_else(|| panic!("descriptor for {id}"))
+        };
+        let claude = harness("claude_code");
+        assert_eq!(claude.status, "available");
+        assert!(claude.truncated);
+        assert_eq!(claude.session_count, ora_session_store::MAX_LIST_SESSIONS);
+
+        let opencode = harness("opencode");
+        assert_eq!(opencode.status, "read_failed");
+        assert!(!opencode.truncated);
+        assert_eq!(opencode.session_count, 0);
+
+        let pi = harness("pi");
+        assert_eq!(pi.status, "available");
+        assert!(!pi.truncated);
+        assert_eq!(pi.session_count, 1);
+
+        // Remaining healthy harnesses stay readable for transcripts and resume commands.
+        let pi_transcript =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "pi".to_owned(),
+                        native_session_id: "pi-healthy".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 50,
+                    },
+                ))
+                .expect("pi transcript remains readable");
+        assert_eq!(pi_transcript.entries.len(), 1);
+        let pi_resume = fixture
+            .resume(resume_request("pi", "pi-healthy", NativeResumeShell::Posix))
+            .expect("pi resume remains available");
+        assert_eq!(
+            pi_resume.command,
+            "cd -- '/tmp/pi' && pi --session pi-healthy"
+        );
+    }
+
+    /// Cross-harness ordering stays a total order when parsable and unparsable timestamps mix:
+    /// the list must never panic (a cyclic comparator fails every harness at once) and
+    /// unknown-time rows land on one fixed side instead of interleaving with real instants.
+    /// A timestamp whose UTC conversion leaves the supported range joins them: normalization must
+    /// fall back to the raw string instead of panicking the whole list.
+    #[test]
+    fn cross_harness_sort_with_unparsable_timestamps_stays_a_total_order() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session_at("claude-parsable", "/tmp/claude", "2026-11-20T08:00:00Z");
+        fixture.write_claude_session_at(
+            "claude-fraction",
+            "/tmp/claude",
+            "2026-11-20T08:00:00.001Z",
+        );
+        // No offset: unparsable, and lexicographically between the two instants above.
+        fixture.write_claude_session_at(
+            "claude-unparsable",
+            "/tmp/claude",
+            "2026-11-20T08:00:00.5",
+        );
+        fixture.write_pi_session_at("pi-parsable", "/tmp/pi", "2026-11-20T09:00:00Z");
+        fixture.write_pi_session_at("pi-unparsable", "/tmp/pi", "not-a-timestamp");
+        // Parsable, but its UTC conversion would leave the supported range and panic.
+        fixture.write_claude_session_at(
+            "claude-out-of-range",
+            "/tmp/claude",
+            "9999-12-31T23:59:59-01:00",
+        );
+
+        let response = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("mixed timestamps must not fail the list");
+        assert_eq!(
+            response
+                .sessions
+                .iter()
+                .map(|session| session.native_session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "claude-out-of-range",
+                "pi-parsable",
+                "claude-fraction",
+                "claude-parsable",
+                "pi-unparsable",
+                "claude-unparsable",
+            ]
+        );
     }
 
     /// The registry keys on the full source-derived agent_ref: a same-identifier plugin from
@@ -1352,9 +1747,9 @@ mod tests {
         assert!(allowed.command.contains(free_id));
     }
 
-    /// An old binding that only exists past the 8 MiB history truncation point is unknown, not
-    /// external: the truncated projection fails closed and the rotated native session is neither
-    /// marked external nor resumable.
+    /// An old binding that only exists past the 8 MiB matched binding record budget is unknown,
+    /// not external: once the streamed binding records exceed that budget the projection fails
+    /// closed and the rotated native session is neither marked external nor resumable.
     #[test]
     fn truncated_history_fails_the_projection_closed() {
         use ora_history::{AgentSwitch, HistoryLine, HistoryRecord, SCHEMA_VERSION, SessionMeta};
@@ -1365,8 +1760,8 @@ mod tests {
         fixture.write_claude_session(old_id, "D:/plain/project");
         fixture.seed_session("session-1", "official/ora-space.claude", current_id);
 
-        // Rebuild the history past the 8 MiB cap: Meta, then enough rotations to push the
-        // switch back to old_id beyond the truncation point.
+        // Rebuild the history past the 8 MiB matched binding record budget: Meta, then enough
+        // rotations to push the switch back to old_id beyond that budget.
         let root = fixture.temporary.path().join("sessions");
         let path = ora_history::history_path(&root, "session-1").unwrap();
         let agent = AgentRef::parse("official/ora-space.claude").unwrap();
@@ -1393,7 +1788,8 @@ mod tests {
         );
         bytes.push('\n');
         let mut seq = 1u32;
-        // Each padded rotation is ~300 bytes; 40000 of them exceed the 8 MiB read cap.
+        // Each padded rotation is ~300 bytes; 40000 of them exceed the 8 MiB matched binding
+        // record budget.
         for index in 0..40_000 {
             let switch = HistoryRecord::AgentSwitched(AgentSwitch {
                 from: agent.clone(),

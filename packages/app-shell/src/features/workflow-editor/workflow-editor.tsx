@@ -63,6 +63,7 @@ import {
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
+import { registerWorkflowEditorLeave } from "../../state/stores/workflow-editor-leave";
 import {
   createMockWorkflowCapabilities,
   createMockWorkflowLoopGroup,
@@ -265,7 +266,11 @@ function deselectCanvasElement<T extends { selected?: boolean }>(
   return element.selected ? { ...element, selected: false } : element;
 }
 
-/** Rebuilds the persisted workflow from React Flow's mixed editor-node snapshot. */
+/**
+ * Rebuilds the live editor workflow from React Flow's mixed editor-node snapshot.
+ * Selection survives because the editor owns it as UI state (the inspector reads it);
+ * the persisted definition drops it at its own boundary.
+ */
 function workflowFromCanvasSnapshot(
   workflow: DemoWorkflow,
   graph: ReactFlowJsonObject<WorkflowCanvasNode, Edge>,
@@ -297,7 +302,11 @@ function workflowFromCanvasSnapshot(
   };
 }
 
-/** Removes render-only React Flow fields before a graph is saved or exported. */
+/**
+ * Removes render-only React Flow fields before a graph is saved or exported.
+ * `selected` is deliberately kept: it is editor UI state, not a render probe, and
+ * dropping it here would close the open node inspector on every autosave publish.
+ */
 function stripDerivedWorkflowNodeFields(
   node: Node<WorkflowNodeData, "workflow">,
 ): Node<WorkflowNodeData, "workflow"> {
@@ -307,7 +316,6 @@ function stripDerivedWorkflowNodeFields(
   delete persisted.hidden;
   delete persisted.zIndex;
   delete persisted.measured;
-  delete persisted.selected;
   delete persisted.dragging;
   delete persisted.resizing;
   const data = { ...node.data };
@@ -3000,6 +3008,18 @@ function WorkflowEditorContent({
     };
   }, [registerActions]);
 
+  // Shared state must leave a mounted editor through this flow: notification navigation
+  // would otherwise close the pane flag and drop an unsaved draft to the unmount's
+  // best-effort save.
+  useLayoutEffect(() => {
+    registerWorkflowEditorLeave(
+      () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
+    );
+    return () => {
+      registerWorkflowEditorLeave(null);
+    };
+  }, []);
+
   return (
     <main
       id="main-content"
@@ -3358,6 +3378,11 @@ function WorkflowEditorContent({
             >
               <WorkflowInspector
                 node={selectedNode}
+                workflowOrigin={
+                  draftQuery.data?.workflow.id === workflow?.id
+                    ? draftQuery.data?.workflow.origin
+                    : undefined
+                }
                 capabilities={capabilities}
                 variableCatalog={variableCatalog}
                 graphNodes={workflow?.nodes ?? []}

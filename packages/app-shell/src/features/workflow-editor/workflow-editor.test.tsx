@@ -58,6 +58,7 @@ import {
 import { renderHookWithClient } from "../../test/hook-harness";
 import { createStubPlatform } from "../../test/stub-platform";
 import { useUiStore } from "../../state/stores/ui-store";
+import { leaveWorkflowEditor } from "../../state/stores/workflow-editor-leave";
 import {
   useCreateWorkflow,
   useDeleteWorkflow,
@@ -322,6 +323,12 @@ function renderEditor(
       </PlatformProvider>
     </Wrapper>,
   );
+}
+
+/** Mirrors WorkspaceView: the editor is mounted only while its pane flag is open. */
+function EditorHost() {
+  const open = useUiStore((state) => state.workflowEditorOpen);
+  return open ? <WorkflowEditor /> : null;
 }
 
 /** Reads graph-space coordinates exposed by the React Flow node card. */
@@ -4051,6 +4058,115 @@ describe("WorkflowEditor", () => {
     expect(useUiStore.getState().workflowEditorOpen).toBe(true);
   });
 
+  it("routes the shared leave guard through the mounted editor's draft flush", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    renderEditor();
+
+    await screen.findByLabelText("工作流名称");
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(false);
+  });
+
+  it("keeps the editor open through the shared leave guard when the draft cannot flush", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    renderEditor(undefined, createFixtureState(), (handlers) => {
+      handlers.updateDraft = async () => {
+        throw new Error("disk full");
+      };
+    });
+
+    await screen.findByLabelText("工作流名称");
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(false);
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+  });
+
+  it("stops owning the shared leave guard once the editor unmounts", async () => {
+    const updateDraft = vi.fn();
+    const { unmount } = renderEditor(
+      undefined,
+      createFixtureState(),
+      (handlers) => {
+        const original = handlers.updateDraft;
+        if (original === undefined) {
+          throw new Error("fixture handlers must expose updateDraft");
+        }
+        handlers.updateDraft = async (req) => {
+          updateDraft(req);
+          return original(req);
+        };
+      },
+    );
+
+    await screen.findByLabelText("工作流名称");
+    unmount();
+    const callsBeforeLeave = updateDraft.mock.calls.length;
+
+    useUiStore.setState({ workflowEditorOpen: true });
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    // An unmounted editor owns no draft, so the stale flag closes without a write.
+    expect(updateDraft.mock.calls.length).toBe(callsBeforeLeave);
+    expect(useUiStore.getState().workflowEditorOpen).toBe(false);
+  });
+
+  it("reports a successful leave when the host unmounts the editor as the flag closes", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    renderEditor(<EditorHost />);
+
+    await screen.findByLabelText("工作流名称");
+    await act(async () => {
+      await expect(leaveWorkflowEditor()).resolves.toBe(true);
+    });
+
+    // Closing the flag unmounts the editor, and its layout-effect cleanup clears the
+    // registration before the guard reports: that must still count as a successful leave.
+    expect(useUiStore.getState().workflowEditorOpen).toBe(false);
+    expect(screen.queryByLabelText("工作流名称")).not.toBeInTheDocument();
+  });
+
+  it("blocks a stale leave while the user has reopened the editor", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    const save = deferred();
+    renderEditor(<EditorHost />, createFixtureState(), (handlers) => {
+      handlers.updateDraft = async () => {
+        await save.promise;
+        throw new Error("disk full");
+      };
+    });
+
+    await screen.findByLabelText("工作流名称");
+    let pending: Promise<boolean> | undefined;
+    await act(async () => {
+      pending = leaveWorkflowEditor();
+    });
+
+    // Another pane closes the editor and the user reopens it while the first save is writing.
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: false });
+    });
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: true });
+    });
+    await screen.findByLabelText("工作流名称");
+
+    await act(async () => {
+      save.resolve();
+      await expect(pending).resolves.toBe(false);
+    });
+
+    // The reopened editor owns a draft, so the stale flush never authorizes navigation.
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+    expect(screen.getByLabelText("工作流名称")).toBeInTheDocument();
+  });
+
   it("shows the empty-library action only after the library loads with no workflows", async () => {
     renderEditor(undefined, createFixtureState(), undefined, false);
 
@@ -4524,6 +4640,197 @@ describe("WorkflowEditor", () => {
         expect(within(dialog).queryByText(/项启用依赖尚未就绪/)).toBeNull();
     },
   );
+
+  /** Stubs the blank pane so middle-drag panning works under jsdom's missing layout. */
+  function canvasPaneForPan(canvas: HTMLElement): HTMLElement {
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      ...canvas.getBoundingClientRect(),
+      left: 0,
+      top: 0,
+      width: 800,
+      height: 600,
+      right: 800,
+      bottom: 600,
+    });
+    const pane = canvas.querySelector<HTMLElement>(".react-flow__pane")!;
+    pane.setPointerCapture = () => {};
+    pane.releasePointerCapture = () => {};
+    pane.hasPointerCapture = () => false;
+    return pane;
+  }
+
+  /** Pans the canvas with the middle button, the gesture users pan with in pointer mode. */
+  async function middleDragPan(pane: HTMLElement): Promise<void> {
+    await act(async () => {
+      pane.dispatchEvent(
+        windowedMouseEvent("mousedown", {
+          button: 1,
+          clientX: 300,
+          clientY: 300,
+        }),
+      );
+      window.dispatchEvent(
+        windowedMouseEvent("mousemove", {
+          button: 1,
+          clientX: 340,
+          clientY: 320,
+        }),
+      );
+      window.dispatchEvent(
+        windowedMouseEvent("mouseup", {
+          button: 1,
+          clientX: 340,
+          clientY: 320,
+        }),
+      );
+    });
+  }
+
+  /** Reads the draft graph the autosave actually persisted for the open workflow. */
+  function persistedDraftGraph(state: FixtureState): string {
+    const record = state.workflows.find(
+      (candidate) => candidate.workflow.id === "code-review",
+    )!;
+    return record.draft.graph;
+  }
+
+  it("keeps the inspector open when the draft autosaves after a wheel zoom", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    const canvas = await screen.findByLabelText("工作流画布");
+    const pane = canvasPaneForPan(canvas);
+    const agentNode = (
+      await screen.findByLabelText("Agent节点: 理解改动")
+    ).closest(".react-flow__node")!;
+    const initialViewport = parseWorkflowGraph(
+      persistedDraftGraph(state),
+    ).viewport;
+
+    await user.click(agentNode);
+    const transformBeforeZoom = flowViewport()?.style.transform;
+    await act(async () => {
+      fireEvent.wheel(pane, {
+        deltaY: -120,
+        clientX: 300,
+        clientY: 300,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(flowViewport()?.style.transform).not.toBe(transformBeforeZoom);
+
+    await waitFor(() => {
+      expect(
+        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+      ).not.toEqual(initialViewport);
+    });
+
+    // Any viewport change reaches the same autosave publish path, not just panning.
+    expect(agentNode).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+  }, 20_000);
+
+  it("keeps the inspector open when a middle-drag pan is followed by a node switch and hovering its controls", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    const canvas = await screen.findByLabelText("工作流画布");
+    const pane = canvasPaneForPan(canvas);
+    const startNode = (await screen.findByLabelText("开始节点: 开始")).closest(
+      ".react-flow__node",
+    )!;
+    const agentNode = screen
+      .getByLabelText("Agent节点: 理解改动")
+      .closest(".react-flow__node")!;
+    const initialViewport = parseWorkflowGraph(
+      persistedDraftGraph(state),
+    ).viewport;
+
+    await user.click(startNode);
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+
+    const transformBeforePan = flowViewport()?.style.transform;
+    await middleDragPan(pane);
+    expect(flowViewport()?.style.transform).not.toBe(transformBeforePan);
+
+    // Switching nodes reopens the inspector on the newly selected card.
+    await user.click(agentNode);
+    expect(agentNode).toHaveClass("selected");
+    const closeButton = screen.getByRole("button", { name: "收起节点配置" });
+    await user.hover(closeButton);
+    await act(async () => {
+      fireEvent.pointerMove(closeButton, {
+        buttons: 0,
+        clientX: 700,
+        clientY: 120,
+        pointerId: 1,
+        isPrimary: true,
+        bubbles: true,
+      });
+    });
+
+    // The panned viewport reaches the backend through the debounced draft autosave.
+    await waitFor(() => {
+      expect(
+        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+      ).not.toEqual(initialViewport);
+    });
+
+    // Autosave publishes a graph snapshot; it must not clear the live selection.
+    expect(agentNode).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+    expect(document.getElementById("workflow-inspector")).not.toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    // Selection stays editor-only: the persisted draft never carries it.
+    expect(persistedDraftGraph(state)).not.toContain('"selected"');
+
+    // Explicit dismissal still works after the autosave.
+    await user.click(closeButton);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "收起节点配置" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(agentNode).not.toHaveClass("selected");
+  }, 20_000);
+
+  it("keeps the inspector open when the draft autosaves after a middle-drag pan without a node switch", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state);
+    const canvas = await screen.findByLabelText("工作流画布");
+    const pane = canvasPaneForPan(canvas);
+    const agentNode = (
+      await screen.findByLabelText("Agent节点: 理解改动")
+    ).closest(".react-flow__node")!;
+    const initialViewport = parseWorkflowGraph(
+      persistedDraftGraph(state),
+    ).viewport;
+
+    await user.click(agentNode);
+    await middleDragPan(pane);
+    expect(agentNode).toHaveClass("selected");
+
+    await waitFor(() => {
+      expect(
+        parseWorkflowGraph(persistedDraftGraph(state)).viewport,
+      ).not.toEqual(initialViewport);
+    });
+
+    expect(agentNode).toHaveClass("selected");
+    expect(
+      screen.getByRole("button", { name: "收起节点配置" }),
+    ).toBeInTheDocument();
+  }, 20_000);
 });
 
 describe("useCreateWorkflow", () => {

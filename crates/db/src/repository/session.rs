@@ -1,4 +1,4 @@
-use ora_application::{RepositoryError, SessionRepository};
+use ora_application::{RepositoryError, SessionOwner, SessionRepository};
 use ora_domain::{
     AgentRef, AuditFields, DomainModelError, HistoryState, Session, SessionHostCapabilities,
     SessionId, SessionMcpSelection, SessionStatus, SessionTitle, WorkspaceId,
@@ -6,6 +6,11 @@ use ora_domain::{
 use rusqlite::{Row, params};
 
 use crate::repository::{RepositoryPool, connection::bool_to_sqlite};
+
+/// Asks both owning features whether they bind a session; migration 0032 indexes both lookups.
+pub(crate) const SESSION_OWNER_SQL: &str = "SELECT
+     EXISTS(SELECT 1 FROM workflow_node_runs WHERE session_id = ?1),
+     EXISTS(SELECT 1 FROM scheduled_runs WHERE session_id = ?1)";
 
 /// Persists session snapshots through SQLite while hiding storage details from handlers.
 #[derive(Clone, Debug)]
@@ -126,6 +131,24 @@ impl SessionRepository for SqliteSessionRepository {
                 }
 
                 Ok(sessions)
+            })
+            .map_err(session_repository_error_from_database)
+    }
+
+    fn session_owner(&self, session_id: &SessionId) -> Result<SessionOwner, RepositoryError> {
+        // Node runs are matched whether or not they are soft-deleted, for the same reason as
+        // `list_standalone_sessions`: restart retires node runs but keeps their conversations.
+        self.pool
+            .with_connection(|connection| {
+                let (workflow_node, scheduled_run): (bool, bool) =
+                    connection.query_row(SESSION_OWNER_SQL, [session_id.as_ref()], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
+                Ok(match (workflow_node, scheduled_run) {
+                    (true, _) => SessionOwner::WorkflowNode,
+                    (false, true) => SessionOwner::ScheduledRun,
+                    (false, false) => SessionOwner::Standalone,
+                })
             })
             .map_err(session_repository_error_from_database)
     }

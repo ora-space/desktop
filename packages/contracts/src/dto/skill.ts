@@ -70,7 +70,7 @@ export type Skill = {
 /**
  * Reports whether a catalog skill still has a loadable on-disk package.
  */
-export type SkillAvailability = "available" | "unavailable";
+export type SkillAvailability = "available" | "unavailable" | "unknown";
 
 /**
  * Describes one skill together with the Markdown body from its SKILL.md.

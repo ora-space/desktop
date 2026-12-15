@@ -45,7 +45,11 @@ import {
   recordedAttemptNumber,
   type PersistedFailedAttempt,
 } from "./workflow-run-retry";
-import type { ResumeRollbackMode, WorkflowRunSummary } from "@ora/contracts";
+import type {
+  ContractsClient,
+  ResumeRollbackMode,
+  WorkflowRunSummary,
+} from "@ora/contracts";
 import { activeLocale } from "../../i18n/i18n-instance";
 
 /** Persisted runs deliberately do not share the mock runtime detail tuple. */
@@ -271,6 +275,27 @@ export function usePreviewWorkflowRunResume() {
   });
 }
 
+/** Previews script nodes in a non-local workflow run that require explicit user confirmation. */
+export function usePreviewWorkflowRunScriptConfirmation() {
+  const client = useContractsClient();
+  return useMutation({
+    mutationFn: (input: { runId: string; snapshotId?: string }) =>
+      client.workflowRun.previewScriptConfirmation(input),
+  });
+}
+
+/** Persists explicit user confirmations bound to the reviewed script fingerprints of a run. */
+export function useConfirmWorkflowRunScripts() {
+  const client = useContractsClient();
+  return useMutation({
+    mutationFn: (input: {
+      runId: string;
+      snapshotId?: string;
+      confirmations: Array<{ nodeId: string; fingerprint: string }>;
+    }) => client.workflowRun.confirmScripts(input),
+  });
+}
+
 /** Resumes one failed or cancelled workflow run from its failed nodes, keeping succeeded work. */
 export function useResumeWorkflowRun() {
   const client = useContractsClient();
@@ -419,6 +444,43 @@ export function useRenameWorkflowRun() {
 }
 
 /**
+ * Fetches one run detail in the shape cached under `workflowRunKeys.detail`.
+ *
+ * Every reader of that cache entry goes through this function, so the Theater and the
+ * reminder text never store different shapes under the same key.
+ */
+export async function fetchRealWorkflowRunDetail(
+  client: ContractsClient,
+  queryClient: QueryClient,
+  runId: string,
+): Promise<RealWorkflowRunDetail> {
+  const detail = await client.workflowRun.get({ runId });
+  const { snapshot } = await client.workflow.getSnapshot({
+    snapshotId: detail.run.snapshotId,
+  });
+  const run = buildDisplayRun(detail, snapshot.graph);
+  // Theater polls faster than the sidebar list and is the source of truth for
+  // HITL (`awaiting_input`). Copy that status onto the list cache so the tree
+  // dot cannot stay on a stale `running` / `succeeded` colour.
+  queryClient.setQueryData<WorkflowRunSummary[]>(
+    workflowRunKeys.byProject(detail.projectId),
+    (current) =>
+      current?.map((item) =>
+        item.id === run.id
+          ? { ...item, status: toListRunStatus(run.status) }
+          : item,
+      ),
+  );
+  return {
+    run,
+    sessionExecutions: workflowSessionExecutions(detail),
+    snapshotGraph: snapshot.graph,
+    workspaceId: detail.workspaceId,
+    projectId: detail.projectId,
+  };
+}
+
+/**
  * Loads one persisted workflow run and projects it into the frontend display model.
  *
  * The backend run is lean (no name, graph, or node state), so the adapter composes the run
@@ -430,32 +492,7 @@ export function useRealWorkflowRun(runId: string | null | undefined) {
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: workflowRunKeys.detail(runId ?? ""),
-    queryFn: async (): Promise<RealWorkflowRunDetail> => {
-      const detail = await client.workflowRun.get({ runId: runId! });
-      const { snapshot } = await client.workflow.getSnapshot({
-        snapshotId: detail.run.snapshotId,
-      });
-      const run = buildDisplayRun(detail, snapshot.graph);
-      // Theater polls faster than the sidebar list and is the source of truth for
-      // HITL (`awaiting_input`). Copy that status onto the list cache so the tree
-      // dot cannot stay on a stale `running` / `succeeded` colour.
-      queryClient.setQueryData<WorkflowRunSummary[]>(
-        workflowRunKeys.byProject(detail.projectId),
-        (current) =>
-          current?.map((item) =>
-            item.id === run.id
-              ? { ...item, status: toListRunStatus(run.status) }
-              : item,
-          ),
-      );
-      return {
-        run,
-        sessionExecutions: workflowSessionExecutions(detail),
-        snapshotGraph: snapshot.graph,
-        workspaceId: detail.workspaceId,
-        projectId: detail.projectId,
-      };
-    },
+    queryFn: () => fetchRealWorkflowRunDetail(client, queryClient, runId!),
     enabled: runId != null && runId !== "",
     // Poll while the run is still executing so status, node states, and reasons stay live.
     refetchInterval: (query) =>

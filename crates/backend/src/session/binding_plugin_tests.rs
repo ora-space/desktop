@@ -135,7 +135,8 @@ fn diagnostic_queries_do_not_start_stopped_plugins_or_call_a_running_generation(
                 sessions: vec![SessionBindings::Available {
                     session_id: "session-1".into(),
                     history: BindingHistoryState::Readable,
-                    segments
+                    segments,
+                    file_limit_exceeded: None,
                 }]
             }
         );

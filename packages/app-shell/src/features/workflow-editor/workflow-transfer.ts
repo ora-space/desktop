@@ -422,6 +422,21 @@ interface WorkflowExportEnvelope {
 }
 
 /**
+ * Drops editor-only selection from an exported element. Selection is live UI state
+ * that the editor keeps on its graph, while an export file is a pure graph document.
+ */
+function withoutExportedSelection<T extends { selected?: boolean }>(
+  element: T,
+): T {
+  if (element.selected === undefined) {
+    return element;
+  }
+  const exported = { ...element };
+  delete exported.selected;
+  return exported;
+}
+
+/**
  * Builds the exact document written by export: the workflow identity plus either its draft
  * graph or a published snapshot's graph. Shared by the file preview and the save path.
  */
@@ -446,24 +461,27 @@ export function workflowExportDocument(
         };
   return {
     ...source,
+    annotations: source.annotations?.map(withoutExportedSelection),
     nodes: source.nodes.map((node) =>
-      node.data.kind !== "agent" || node.data.agentConfig == null
-        ? node
-        : {
-            ...node,
-            data: {
-              ...node.data,
-              agentConfig: {
-                ...node.data.agentConfig,
-                skills: node.data.agentConfig.skills?.map((binding) => ({
-                  ...binding,
-                  skillId: Object.hasOwn(localSkillNames, binding.skillId)
-                    ? localSkillNames[binding.skillId]!
-                    : binding.skillId,
-                })),
+      withoutExportedSelection(
+        node.data.kind !== "agent" || node.data.agentConfig == null
+          ? node
+          : {
+              ...node,
+              data: {
+                ...node.data,
+                agentConfig: {
+                  ...node.data.agentConfig,
+                  skills: node.data.agentConfig.skills?.map((binding) => ({
+                    ...binding,
+                    skillId: Object.hasOwn(localSkillNames, binding.skillId)
+                      ? localSkillNames[binding.skillId]!
+                      : binding.skillId,
+                  })),
+                },
               },
             },
-          },
+      ),
     ),
   };
 }

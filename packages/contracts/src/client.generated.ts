@@ -60,6 +60,10 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       getTranscript: (request, options) => executeOperation("getNativeTranscript", request, transport, options),
       list: (request, options) => executeOperation("listNativeSessions", request, transport, options),
     },
+    notificationPreferences: {
+      get: (request, options) => executeOperation("getNotificationPreferences", request, transport, options),
+      set: (request, options) => executeOperation("setNotificationPreferences", request, transport, options),
+    },
     plugin: {
       activate: (request, options) => executeOperation("activatePlugin", request, transport, options),
       addSource: (request, options) => executeOperation("addMarketplaceSource", request, transport, options),
@@ -178,6 +182,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     workflowRun: {
       cancel: (request, options) => executeOperation("cancelWorkflowRun", request, transport, options),
       completeNode: (request, options) => executeOperation("completeWorkflowNode", request, transport, options),
+      confirmScripts: (request, options) => executeOperation("confirmWorkflowRunScripts", request, transport, options),
       create: (request, options) => executeOperation("createWorkflowRun", request, transport, options),
       debugAttempt: (request, options) => executeOperation("getWorkflowDebugAttempt", request, transport, options),
       debugCommit: (request, options) => executeOperation("commitWorkflowDebug", request, transport, options),
@@ -191,6 +196,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       listByWorkflow: (request, options) => executeOperation("listWorkflowRunsByWorkflow", request, transport, options),
       listNodeRuns: (request, options) => executeOperation("listWorkflowNodeRuns", request, transport, options),
       previewResume: (request, options) => executeOperation("previewWorkflowRunResume", request, transport, options),
+      previewScriptConfirmation: (request, options) => executeOperation("previewWorkflowRunScriptConfirmation", request, transport, options),
       rename: (request, options) => executeOperation("renameWorkflowRun", request, transport, options),
       restart: (request, options) => executeOperation("restartWorkflowRun", request, transport, options),
       resumeFromFailure: (request, options) => executeOperation("resumeWorkflowRunFromFailure", request, transport, options),

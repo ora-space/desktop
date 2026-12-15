@@ -42,7 +42,7 @@ pub use scheduled_task::{
 };
 pub use session::{
     DeleteSessionHandler, GetSessionHandler, ListSessionsHandler, RenameSessionHandler,
-    SessionIdGenerator, SessionRepository, UuidSessionIdGenerator,
+    SessionIdGenerator, SessionOwner, SessionRepository, UuidSessionIdGenerator,
 };
 pub use skill::{
     BACKUP_DIR_NAME, CreateHandle, CreateSkillHandler, DeleteHandle, DeleteSkillHandler,
@@ -72,7 +72,7 @@ pub use task::{
 pub use task::{PROVISIONING_LEASE_DURATION_MS, ProvisioningLeaseRenewal, TaskWorkspaceCommit};
 pub use user_config::{
     DeveloperMode, NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings,
-    ParseNetworkProxyModeError, UserConfigService,
+    NotificationPreferences, ParseNetworkProxyModeError, UserConfigService,
 };
 pub use workflow::{
     ActivateVersionResult, ActivateWorkflowHandler, ConflictSkipCommit, CreateWorkflowHandler,
@@ -104,19 +104,21 @@ pub use workflow_run::{
     OriginScriptExecutionGate, ProjectedNodeState, RETRY_CHAIN_KEY, RETRY_WAIT_KEY,
     RenameWorkflowRunHandler, RestartWorkflowRunResult, ResumeWorkflowRunResult, RoundOutcome,
     RunInputRejection, RunInputRejectionReason, ScheduleNodeRetryResult, ScriptConfig,
-    ScriptExecutionGate, ScriptInputBinding, ScriptOutputField, ScriptRuntime, ScriptSource,
-    SnapshotIncompatibility, SnapshotSwitchPlan, StartPrerequisitesError, StartWorkflowRunResult,
-    StructuredOutputError, StructuredTextExposure, UnknownNodeType, UnrecognizedAuthoringNode,
-    UpdateWorkflowRunInputResult, UuidWorkflowNodeRunIdGenerator, UuidWorkflowRunIdGenerator,
-    VariableTemplateError, WorkflowGraph, WorkflowGraphNode, WorkflowNodeRunIdGenerator,
-    WorkflowRetryRepository, WorkflowRetryTimer, WorkflowRunCallback, WorkflowRunControlHandler,
-    WorkflowRunCreateOutcome, WorkflowRunEngine, WorkflowRunEngineRepository,
-    WorkflowRunIdGenerator, WorkflowRunInvalidationPublisher, WorkflowRunPayload,
-    WorkflowRunPayloadError, WorkflowRunRepository, WorkflowRunWorkspaceInitializer,
-    WorkflowSkillReceipt, WorkflowValidationError, WorkflowVariablePool, WorkflowVariablePoolError,
-    WorkspaceRepository, extract_json_object, plan_snapshot_switch, render_variable_template,
-    resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id, retry_chain_from_payload,
+    ScriptEnvironmentError, ScriptExecutionGate, ScriptInputBinding, ScriptOutputField,
+    ScriptRuntime, ScriptSource, SnapshotIncompatibility, SnapshotSwitchPlan,
+    StartPrerequisitesError, StartWorkflowRunResult, StructuredOutputError, StructuredTextExposure,
+    UnknownNodeType, UnrecognizedAuthoringNode, UpdateWorkflowRunInputResult,
+    UuidWorkflowNodeRunIdGenerator, UuidWorkflowRunIdGenerator, VariableTemplateError,
+    WorkflowGraph, WorkflowGraphNode, WorkflowNodeRunIdGenerator, WorkflowRetryRepository,
+    WorkflowRetryTimer, WorkflowRunCallback, WorkflowRunControlHandler, WorkflowRunCreateOutcome,
+    WorkflowRunEngine, WorkflowRunEngineRepository, WorkflowRunIdGenerator,
+    WorkflowRunInvalidationPublisher, WorkflowRunPayload, WorkflowRunPayloadError,
+    WorkflowRunRepository, WorkflowRunWorkspaceInitializer, WorkflowSkillReceipt,
+    WorkflowValidationError, WorkflowVariablePool, WorkflowVariablePoolError, WorkspaceRepository,
+    extract_json_object, plan_snapshot_switch, render_variable_template, resume_clear_node_ids,
+    resume_unit_member_ids, resume_unit_owner_id, retry_chain_from_payload,
     running_row_blocks_resume, script_origin_blocked_message, validate_against_schema,
+    validate_script_environment,
 };
 pub use workspace_diff::{
     CommitWorkspaceChangesHandler, CommitWorkspaceGitRequest, GitWorkspaceDiffReader,

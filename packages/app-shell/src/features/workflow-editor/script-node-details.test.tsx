@@ -11,6 +11,47 @@ describe("ScriptNodeDetails", () => {
     await appI18n.changeLanguage("en-US");
   });
 
+  it("explains the restriction for unknown origins and lets the author remove custom variables", async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn();
+    const node = createMockWorkflowNode({
+      kind: "script",
+      sequence: 1,
+      position: { x: 0, y: 0 },
+      locale: "en-US",
+    });
+    node.data.scriptConfig = {
+      ...node.data.scriptConfig!,
+      env: { APP_MODE: "report", " REGION ": "east" },
+    };
+    const details = (origin?: string) => (
+      <AppI18nProvider>
+        <ScriptNodeDetails
+          node={node}
+          workflowOrigin={origin}
+          header={null}
+          onUpdate={onUpdate}
+          variableCatalog={[]}
+        />
+      </AppI18nProvider>
+    );
+    const { rerender } = render(details());
+    const notice = /remove custom environment variables before running/i;
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: "Value of APP_MODE" }),
+    ).toBeEnabled();
+    await user.click(screen.getByDisplayValue(/REGION/));
+    await user.tab();
+    expect(onUpdate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Remove APP_MODE" }));
+    expect(onUpdate.mock.calls[0]?.[0].data.scriptConfig.env).toEqual({
+      " REGION ": "east",
+    });
+    rerender(details("local"));
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+
   it("adds inputs/outputs and toggles automatic retry on a script node", async () => {
     const user = userEvent.setup();
     const onUpdate = vi.fn();

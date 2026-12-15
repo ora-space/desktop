@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod aggregator_persistence_tests;
 mod api;
+pub(crate) mod attention;
 mod checkpoint;
 mod completion_snapshot;
 mod debug;
@@ -55,6 +56,8 @@ mod rollback_content_tests;
 #[cfg(test)]
 mod rollback_tests;
 pub(crate) mod script;
+#[cfg(test)]
+mod script_confirmation_tests;
 #[cfg(test)]
 mod script_engine_tests;
 mod snapshot_switch;

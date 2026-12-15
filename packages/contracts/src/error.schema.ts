@@ -61,6 +61,18 @@ export const workflowMcpNotFoundParamsSchema = z.object({
     mcpId: z.string()
 });
 
+export const workflowScriptInterpreterNotFoundParamsSchema = z.object({
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+    runtime: z.string()
+});
+
+export const scriptInvalidConfigParamsSchema = z.object({
+    nodeId: z.string(),
+    nodeTitle: z.string(),
+    keys: z.array(z.string())
+});
+
 export const workflowSnapshotIncompatibleWithResumeParamsSchema = z.object({
     reason: z.string()
 });
@@ -578,6 +590,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_mcp_not_found"),
         "params": workflowMcpNotFoundParamsSchema
     }), z.object({
+        "code": z.literal("workflow_script_interpreter_not_found"),
+        "params": workflowScriptInterpreterNotFoundParamsSchema
+    }), z.object({
         "code": z.literal("workflow_role_not_found"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -586,6 +601,9 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("workflow_script_origin_blocked"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("script_invalid_config"),
+        "params": scriptInvalidConfigParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_cancel_teardown_pending"),
         "params": emptyErrorParamsSchema
@@ -640,6 +658,15 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("workflow_debug_target_rejected"),
         "params": workflowDebugTargetRejectedParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_not_found"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_store_too_large"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_unprocessable"),
+        "params": emptyErrorParamsSchema
     })]);
 
 export const contractErrorSchema = z.object({
@@ -1020,6 +1047,9 @@ export const contractErrorSchema = z.object({
         "code": z.literal("workflow_mcp_not_found"),
         "params": workflowMcpNotFoundParamsSchema
     }), z.object({
+        "code": z.literal("workflow_script_interpreter_not_found"),
+        "params": workflowScriptInterpreterNotFoundParamsSchema
+    }), z.object({
         "code": z.literal("workflow_role_not_found"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1028,6 +1058,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_script_origin_blocked"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("script_invalid_config"),
+        "params": scriptInvalidConfigParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_cancel_teardown_pending"),
         "params": emptyErrorParamsSchema
@@ -1082,4 +1115,13 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_debug_target_rejected"),
         "params": workflowDebugTargetRejectedParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_not_found"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_store_too_large"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_unprocessable"),
+        "params": emptyErrorParamsSchema
     })]));

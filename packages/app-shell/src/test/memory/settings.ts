@@ -1,4 +1,5 @@
 import {
+  type NotificationPreferences,
   type ProxyMode,
   type ProxySettings,
   type RuntimeLogLevelStateResponse,
@@ -11,6 +12,7 @@ export interface SettingsMemoryState {
   proxyMode?: ProxyMode;
   proxyCheckUrl: string;
   developerMode: { enabled: boolean };
+  notificationPreferences: NotificationPreferences;
   runtimeLogLevel: RuntimeLogLevelStateResponse;
 }
 
@@ -20,6 +22,11 @@ export function createSettingsMemory(): SettingsMemoryState {
     proxySettings: null,
     proxyCheckUrl: "https://google.com",
     developerMode: { enabled: false },
+    notificationPreferences: {
+      chatAndWorkflow: true,
+      chatTurns: true,
+      workflowAwaiting: true,
+    },
     runtimeLogLevel: {
       configuredLevel: "info",
       effectiveLevel: "info",
@@ -69,6 +76,13 @@ export function settingsHandlers(state: SettingsMemoryState) {
     setDeveloperMode: async (request) => {
       state.developerMode = { enabled: request.enabled };
       return { ...state.developerMode };
+    },
+    getNotificationPreferences: async () => ({
+      preferences: { ...state.notificationPreferences },
+    }),
+    setNotificationPreferences: async ({ preferences }) => {
+      state.notificationPreferences = { ...preferences };
+      return { preferences: { ...state.notificationPreferences } };
     },
     getRuntimeLogLevel: async () => ({ ...state.runtimeLogLevel }),
     setRuntimeLogLevel: async (request) => {

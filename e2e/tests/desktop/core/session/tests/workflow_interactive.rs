@@ -540,9 +540,22 @@ fn a_stale_loaded_session_rebuilds_and_retries_the_first_prompt() -> TestResult 
             prompts.matches("[fail-times:1]").count() >= 2,
             "the retry resends the same prompt after the rebuild: {prompts}"
         );
+        // A stale-`session/load` retry rebuild is a same-agent rebuild: the handoff still carries
+        // the pre-restart transcript, but its preamble only states that the provider session was
+        // rebuilt and must not claim that a different coding agent handled the conversation
+        // (specs `decisions/desktop/core/agent/session/20261211-record-rebuilt-binding-in-history.md` D3).
         assert!(
-            prompts.contains("previously handled by a different coding agent"),
+            prompts.contains("<ora_session_handoff>")
+                && prompts.contains("Fake agent received: review the plan"),
             "the retry carries the transcript of the pre-restart conversation: {prompts}"
+        );
+        assert!(
+            prompts.contains("The current provider session was rebuilt."),
+            "the retry preamble positively states the provider session was rebuilt: {prompts}"
+        );
+        assert!(
+            !prompts.contains("previously handled by a different coding agent"),
+            "a same-agent rebuild must not claim a different coding agent handled the conversation: {prompts}"
         );
         Ok(())
     })

@@ -15,6 +15,8 @@ pub enum ConfigKey {
     NetworkProxySettings,
     NetworkProxyMode,
     NetworkProxyCheckUrl,
+    /// Which chat and workflow reminders Desktop shows; one JSON value.
+    NotificationPreferences,
     WorktreeRoot,
 }
 
@@ -28,6 +30,7 @@ impl ConfigKey {
             Self::NetworkProxyMode => "network_proxy_mode",
             Self::NetworkProxyCheckUrl => "network_proxy_check_url",
             Self::LogLevel => "log_level",
+            Self::NotificationPreferences => "notification_preferences",
             Self::WorktreeRoot => "worktree_root",
         }
     }
@@ -235,6 +238,10 @@ mod tests {
         );
         assert_eq!(ConfigKey::DeveloperMode.as_str(), "developer_mode");
         assert_eq!(ConfigKey::LogLevel.as_str(), "log_level");
+        assert_eq!(
+            ConfigKey::NotificationPreferences.as_str(),
+            "notification_preferences"
+        );
         assert_eq!(ConfigKey::WorktreeRoot.as_str(), "worktree_root");
     }
 

@@ -1,5 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import type {
   GetNativeTranscriptResponse,
   ListNativeSessionsResponse,
@@ -24,6 +33,7 @@ import { NativeSessionsPane } from "./native-sessions-pane";
 import { NativeSessionsSidebar } from "./native-sessions-sidebar";
 import { useNativeSessionsStore } from "./native-sessions-store";
 import {
+  nativeTranscriptUrlTransform,
   normalizeTranscript,
   projectLabel,
   splitInjectedContext,
@@ -67,23 +77,43 @@ function makeSession(
   };
 }
 
+function makeContractError(
+  code:
+    | "invalid_request"
+    | "native_session_not_found"
+    | "native_session_store_too_large"
+    | "native_session_unprocessable",
+) {
+  return new RemoteContractError(
+    {
+      code,
+      params: {},
+      requestId: "00000000-0000-4000-8000-000000000001",
+    },
+    null,
+  );
+}
+
 function renderWithClient(options: {
   list: ListNativeSessionsResponse;
   transcript?: GetNativeTranscriptResponse;
+  /** Replaces the default transcript handler for paging, errors, or race tests. */
+  transcriptHandler?: NonNullable<TestHandlers["getNativeTranscript"]>;
   resumeCommand?: string;
   /** Replaces the default resume handler, for sequences such as succeed-then-refuse. */
   resumeHandler?: NonNullable<TestHandlers["getNativeResumeCommand"]>;
   /** Spies that observe every transcript and resume call the view makes. */
   transcriptSpy?: NonNullable<TestHandlers["getNativeTranscript"]>;
   resumeSpy?: NonNullable<TestHandlers["getNativeResumeCommand"]>;
+  queryClient?: QueryClient;
 }) {
-  const transcriptPage =
-    options.transcript ?? {
-      entries: [],
-      usage: EMPTY_USAGE,
-      nextOffset: null,
-      truncated: false,
-    };
+  const transcriptPage: GetNativeTranscriptResponse = options.transcript ?? {
+    entries: [],
+    usage: EMPTY_USAGE,
+    nextOffset: null,
+    truncated: false,
+    generation: "gen-1",
+  };
   const resumeCommand = {
     command:
       options.resumeCommand ??
@@ -93,7 +123,10 @@ function renderWithClient(options: {
     listNativeSessions: () => Promise.resolve(options.list),
     getNativeTranscript: (request, callOptions) => {
       void options.transcriptSpy?.(request, callOptions);
-      return Promise.resolve(transcriptPage);
+      return (
+        options.transcriptHandler?.(request, callOptions) ??
+        Promise.resolve(transcriptPage)
+      );
     },
     getNativeResumeCommand: (request, callOptions) => {
       void options.resumeSpy?.(request, callOptions);
@@ -104,7 +137,7 @@ function renderWithClient(options: {
     },
   };
   const client = createTestClient(handlers);
-  const queryClient = createTestQueryClient();
+  const queryClient = options.queryClient ?? createTestQueryClient();
   const chatStore = createChatStore(client.session);
   const Wrapper = createHookWrapper(client, queryClient, chatStore);
   const platform = createStubPlatform();
@@ -125,19 +158,91 @@ function renderWithClient(options: {
   );
 }
 
+describe("nativeTranscriptUrlTransform security", () => {
+  const imgNode = {
+    type: "element",
+    tagName: "img",
+    properties: {},
+    children: [],
+  } as Parameters<typeof nativeTranscriptUrlTransform>[2];
+  const anchorNode = {
+    type: "element",
+    tagName: "a",
+    properties: {},
+    children: [],
+  } as Parameters<typeof nativeTranscriptUrlTransform>[2];
+
+  it("allows data:image/* only on <img src> and blocks it on links", () => {
+    expect(
+      nativeTranscriptUrlTransform(
+        "data:image/png;base64,AAAA",
+        "src",
+        imgNode,
+      ),
+    ).toBe("data:image/png;base64,AAAA");
+    expect(
+      nativeTranscriptUrlTransform(
+        "data:image/png;base64,AAAA",
+        "href",
+        anchorNode,
+      ),
+    ).toBe("");
+    expect(
+      nativeTranscriptUrlTransform(
+        "data:text/html,<script>alert(1)</script>",
+        "src",
+        imgNode,
+      ),
+    ).toBe("");
+    expect(
+      nativeTranscriptUrlTransform(
+        "data:text/html,<script>alert(1)</script>",
+        "href",
+        anchorNode,
+      ),
+    ).toBe("");
+  });
+
+  it("allows only http, https, and mailto on link href and blocks external img src and dangerous schemes", () => {
+    expect(
+      nativeTranscriptUrlTransform("https://example.com/a", "href", anchorNode),
+    ).toBe("https://example.com/a");
+    expect(
+      nativeTranscriptUrlTransform("http://example.com/b", "href", anchorNode),
+    ).toBe("http://example.com/b");
+    expect(
+      nativeTranscriptUrlTransform("mailto:dev@ora.space", "href", anchorNode),
+    ).toBe("mailto:dev@ora.space");
+    expect(
+      nativeTranscriptUrlTransform("javascript:alert(1)", "href", anchorNode),
+    ).toBe("");
+    expect(
+      nativeTranscriptUrlTransform("file:///etc/passwd", "href", anchorNode),
+    ).toBe("");
+    expect(
+      nativeTranscriptUrlTransform("https://example.com/a.png", "src", imgNode),
+    ).toBe("");
+    expect(
+      nativeTranscriptUrlTransform("javascript:alert(1)", "src", imgNode),
+    ).toBe("");
+  });
+});
+
 describe("native sessions formatting and layout", () => {
-  beforeEach(() => {
-    void appI18n.changeLanguage("en-US");
+  beforeEach(async () => {
+    await act(() => appI18n.changeLanguage("en-US"));
     // jsdom performs no layout; @tanstack/react-virtual reads offsetHeight for its viewport.
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(640);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(320);
-    useNativeSessionsStore.setState({
-      selectedKey: null,
-      selectedHarnesses: [],
-      selectedProject: null,
-      searchQuery: "",
-      showEmpty: false,
+    await act(() => {
+      useNativeSessionsStore.setState({
+        selectedKey: null,
+        selectedHarnesses: [],
+        selectedProject: null,
+        searchQuery: "",
+        showEmpty: false,
+      });
     });
   });
 
@@ -231,7 +336,10 @@ describe("native sessions formatting and layout", () => {
     expect(projectLabel("D:\\project\\circus")).toBe("circus");
   });
 
-  it("hides zero-message empty sessions by default and displays Pi Agent sessions", async () => {
+  it("hides zero-message empty sessions by default, displays Pi Agent sessions, and fetches resume on demand", async () => {
+    const user = userEvent.setup();
+    const resumeSpy =
+      vi.fn<NonNullable<TestHandlers["getNativeResumeCommand"]>>();
     renderWithClient({
       list: {
         sessions: [
@@ -257,6 +365,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
           {
             id: "opencode",
@@ -264,6 +373,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
           {
             id: "claude_code",
@@ -271,6 +381,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 0,
             status: "not_installed",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -304,32 +415,34 @@ describe("native sessions formatting and layout", () => {
         },
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
       resumeCommand:
         "Set-Location -LiteralPath 'D:/ora-project'; pi --session pi_1",
+      resumeSpy,
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Pi branch check")).toBeTruthy();
-    });
+    expect(await screen.findByText("Pi branch check")).toBeInTheDocument();
     expect(screen.queryByText("Empty shell")).toBeNull();
 
-    fireEvent.click(screen.getByText("Pi branch check"));
+    await user.click(screen.getByText("Pi branch check"));
 
-    await waitFor(() => {
-      expect(screen.getByText("Real question")).toBeTruthy();
-    });
+    expect(await screen.findByText("Real question")).toBeInTheDocument();
     expect(screen.getByText(/1 injected context block hidden/i)).toBeTruthy();
     expect(screen.getByText("2 branches")).toBeTruthy();
+    // Selecting a session must not eagerly fetch the resume command.
+    expect(resumeSpy).not.toHaveBeenCalled();
 
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
-    const resumeBtn = await screen.findByRole("button", {
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    const resumeBtn = screen.getByRole("button", {
       name: /copy resume command/i,
     });
-    await waitFor(() => expect(resumeBtn).not.toBeDisabled());
-    fireEvent.click(resumeBtn);
+    expect(resumeBtn).toBeEnabled();
+    await user.click(resumeBtn);
     await waitFor(() => {
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
       expect(writeText).toHaveBeenCalledWith(
         "Set-Location -LiteralPath 'D:/ora-project'; pi --session pi_1",
       );
@@ -337,6 +450,7 @@ describe("native sessions formatting and layout", () => {
   });
 
   it("keeps activity groups with non-zero tool exits collapsed and avoids destructive red borders or text", async () => {
+    const user = userEvent.setup();
     const { container } = renderWithClient({
       list: {
         sessions: [
@@ -353,6 +467,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -391,17 +506,12 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Timeout history")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Timeout history"));
-
-    await waitFor(() => {
-      expect(screen.getByText(/2 steps/i)).toBeTruthy();
-    });
+    await user.click(await screen.findByText("Timeout history"));
+    expect(await screen.findByText(/2 steps/i)).toBeInTheDocument();
 
     // Activity group stays collapsed by default and uses neutral borders instead of red.
     expect(screen.queryByText("Checking repository status")).toBeNull();
@@ -409,20 +519,18 @@ describe("native sessions formatting and layout", () => {
     expect(container.querySelector(".text-destructive")).toBeNull();
 
     // Expanding the group and tool row still renders output in neutral text, not destructive red.
-    fireEvent.click(screen.getByText(/2 steps/i));
-    await waitFor(() => {
-      expect(screen.getByText("bash")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("bash"));
-    await waitFor(() => {
-      expect(
-        screen.getByText("Command timed out after 60 seconds"),
-      ).toBeTruthy();
-    });
+    await user.click(screen.getByText(/2 steps/i));
+    await user.click(await screen.findByText("bash"));
+    expect(
+      await screen.findByText("Command timed out after 60 seconds"),
+    ).toBeInTheDocument();
     expect(container.querySelector(".text-destructive")).toBeNull();
   });
 
-  it("offers no resume command for an Ora-owned session and explains where to continue", async () => {
+  it("marks Ora-owned sessions on the list row and offers neither copy nor preview resume controls", async () => {
+    const user = userEvent.setup();
+    const resumeSpy =
+      vi.fn<NonNullable<TestHandlers["getNativeResumeCommand"]>>();
     renderWithClient({
       list: {
         sessions: [
@@ -440,30 +548,41 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
+      resumeSpy,
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Ora managed run")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Ora managed run"));
+    const rowButton = (await screen.findByText("Ora managed run")).closest(
+      "button",
+    );
+    expect(rowButton).not.toBeNull();
+    // List row itself displays the Ora origin badge before even selecting the session.
+    expect(within(rowButton!).getByText("Ora")).toBeInTheDocument();
 
-    // The Ora badge replaces the resume control; no copy-resume button is rendered.
-    await waitFor(() => {
-      expect(screen.getByText("Ora session")).toBeTruthy();
-    });
+    await user.click(rowButton!);
+
+    // The Ora badge replaces the resume control; neither copy nor preview button is rendered.
+    expect(await screen.findByText("Ora session")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
-    // The reason is visible status text, not only a tooltip.
     expect(
-      screen.getByText(/continue it in its Ora session instead of the original CLI/i),
-    ).toBeTruthy();
+      screen.queryByRole("button", {
+        name: "Preview command & switch shell",
+      }),
+    ).toBeNull();
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        /continue it in its Ora session instead of the original CLI/i,
+      ),
+    ).toBeInTheDocument();
   });
 
-  it("shows a truncation notice when a harness list exceeds the hard cap", async () => {
+  it("distinguishes session-cap vs scan-budget truncation and names every affected agent without misleading search copy", async () => {
     renderWithClient({
       list: {
         sessions: [makeSession({ title: "Newest kept session" })],
@@ -474,20 +593,148 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 2000,
             status: "available",
             truncated: true,
+            truncationReason: "session_cap",
+          },
+          {
+            id: "claude_code",
+            displayName: "Claude Code",
+            sessionCount: 50,
+            status: "available",
+            truncated: true,
+            truncationReason: "scan_budget",
+          },
+          {
+            id: "pi",
+            displayName: "Pi Agent",
+            sessionCount: 20,
+            status: "available",
+            truncated: true,
+            truncationReason: "scan_budget",
           },
         ],
       },
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Newest kept session")).toBeTruthy();
+    expect(await screen.findByText("Newest kept session")).toBeInTheDocument();
+    const capBanner = screen.getByText(
+      /OpenCode exceeded the session count limit/i,
+    );
+    const budgetBanner = screen.getByText(
+      /Claude Code, Pi Agent exceeded the scan size budget/i,
+    );
+    expect(capBanner).toBeInTheDocument();
+    expect(budgetBanner).toBeInTheDocument();
+    // Must never claim client-side search/filter can narrow or recover dropped sessions.
+    expect(capBanner.textContent).not.toMatch(/search or filter/i);
+    expect(budgetBanner.textContent).not.toMatch(/search or filter/i);
+  });
+
+  it("surfaces read_failed and unsupported_layout stores in top-of-list banners without opening the filter popover", async () => {
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Healthy OpenCode run" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+          {
+            id: "claude_code",
+            displayName: "Claude Code",
+            sessionCount: 0,
+            status: "read_failed",
+            truncated: false,
+            truncationReason: null,
+          },
+          {
+            id: "pi",
+            displayName: "Pi Agent",
+            sessionCount: 0,
+            status: "unsupported_layout",
+            truncated: false,
+            truncationReason: null,
+          },
+          {
+            id: "codex",
+            displayName: "Codex",
+            sessionCount: 0,
+            status: "not_installed",
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+      },
     });
+
+    expect(await screen.findByText("Healthy OpenCode run")).toBeInTheDocument();
     expect(
-      screen.getByText(/the list keeps only each agent's most recent ones/i),
-    ).toBeTruthy();
+      screen.getByText(/Failed to read local session store for Claude Code/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Local session store layout for Pi Agent is not supported/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Codex/)).toBeNull();
+  });
+
+  it("displays readable transcript error messages for StoreTooLarge, unprocessable, and not_found", async () => {
+    const user = userEvent.setup();
+    const cases = [
+      {
+        code: "native_session_store_too_large" as const,
+        expected: /exceeds the safe read limit/i,
+      },
+      {
+        code: "native_session_unprocessable" as const,
+        expected: /changed while reading or contains unparseable data/i,
+      },
+      {
+        code: "native_session_not_found" as const,
+        expected: /not found in the agent's store/i,
+      },
+    ];
+
+    for (const testCase of cases) {
+      await act(() => {
+        useNativeSessionsStore.setState({ selectedKey: null });
+      });
+      const { unmount } = renderWithClient({
+        list: {
+          sessions: [
+            makeSession({
+              nativeSessionId: `ses_${testCase.code}`,
+              title: `Session ${testCase.code}`,
+            }),
+          ],
+          harnesses: [
+            {
+              id: "opencode",
+              displayName: "OpenCode",
+              sessionCount: 1,
+              status: "available",
+              truncated: false,
+              truncationReason: null,
+            },
+          ],
+        },
+        transcriptHandler: () =>
+          Promise.reject(makeContractError(testCase.code)),
+      });
+
+      await user.click(await screen.findByText(`Session ${testCase.code}`));
+      expect(await screen.findByText(testCase.expected)).toBeInTheDocument();
+      expect(screen.queryByText(/internal error/i)).toBeNull();
+      unmount();
+    }
   });
 
   it("shows a truncation banner when the transcript only covers the tail window", async () => {
+    const user = userEvent.setup();
     renderWithClient({
       list: {
         sessions: [makeSession({ title: "Huge history" })],
@@ -498,6 +745,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -514,23 +762,21 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: true,
+        generation: "gen-1",
       },
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Huge history")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Huge history"));
-
-    await waitFor(() => {
-      expect(screen.getByText("Recent tail answer")).toBeTruthy();
-    });
+    await user.click(await screen.findByText("Huge history"));
+    expect(await screen.findByText("Recent tail answer")).toBeInTheDocument();
     expect(
       screen.getByText(/only the most recent messages are shown/i),
-    ).toBeTruthy();
+    ).toBeInTheDocument();
   });
 
   it("offers no resume command when ownership is unverified", async () => {
+    const user = userEvent.setup();
+    const resumeSpy =
+      vi.fn<NonNullable<TestHandlers["getNativeResumeCommand"]>>();
     renderWithClient({
       list: {
         sessions: [
@@ -546,29 +792,34 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
+      resumeSpy,
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Unverified ownership run")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Unverified ownership run"));
+    await user.click(await screen.findByText("Unverified ownership run"));
 
-    await waitFor(() => {
-      expect(screen.getByText("Ownership unverified")).toBeTruthy();
-    });
+    expect(await screen.findByText("Ownership unverified")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /copy resume command/i }),
     ).toBeNull();
     expect(
-      screen.getByText(/ownership is unverified and no resume command is offered/i),
-    ).toBeTruthy();
+      screen.queryByRole("button", {
+        name: "Preview command & switch shell",
+      }),
+    ).toBeNull();
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        /ownership is unverified and no resume command is offered/i,
+      ),
+    ).toBeInTheDocument();
   });
 
   // Remote, reference-style, local-path and `file:` images in both the user bubble and the
-  // assistant body all render as placeholders; only embedded data: images become <img>.
+  // assistant body all render as placeholders; only embedded data:image/* renders as <img>.
   const IMAGE_SPELLINGS = [
     "![remote](https://example.com/a.png)",
     "![secure](http://example.com/b.png)",
@@ -580,8 +831,14 @@ describe("native sessions formatting and layout", () => {
   ];
   const IMAGE_DEFINITIONS = "[shot]: https://example.com/ref.png";
 
-  it("never requests external markdown images from the user bubble or the assistant body", async () => {
-    const body = [IMAGE_DEFINITIONS, ...IMAGE_SPELLINGS].join("\n\n");
+  it("never requests external markdown images and strips data: links from href", async () => {
+    const user = userEvent.setup();
+    const body = [
+      IMAGE_DEFINITIONS,
+      ...IMAGE_SPELLINGS,
+      "[bad data link](data:image/png;base64,AAAA)",
+      "[safe link](https://example.com/docs)",
+    ].join("\n\n");
     const { container } = renderWithClient({
       list: {
         sessions: [makeSession({ title: "External image history" })],
@@ -592,6 +849,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -615,29 +873,36 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("External image history")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("External image history"));
+    await user.click(await screen.findByText("External image history"));
 
-    // Six blocked spellings per role: two placeholders per image spelling...
     await waitFor(() => {
       expect(screen.getAllByText(/external image not loaded/i)).toHaveLength(
         (IMAGE_SPELLINGS.length - 1) * 2,
       );
     });
-    // ...and exactly the two embedded data: images render, one per role.
     const images = Array.from(container.querySelectorAll("img"));
     expect(images).toHaveLength(2);
     for (const image of images) {
       expect(image.getAttribute("src")).toBe("data:image/png;base64,AAAA");
     }
+    // `data:` links must be stripped from anchor href while https links remain intact.
+    const anchors = Array.from(container.querySelectorAll("a"));
+    expect(
+      anchors.some((a) => (a.getAttribute("href") ?? "").startsWith("data:")),
+    ).toBe(false);
+    expect(
+      anchors.some(
+        (a) => a.getAttribute("href") === "https://example.com/docs",
+      ),
+    ).toBe(true);
   });
 
   it("renders an embedded image part as a thumbnail that previews in place", async () => {
+    const user = userEvent.setup();
     renderWithClient({
       list: {
         sessions: [makeSession({ title: "Screenshot session" })],
@@ -648,6 +913,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -667,23 +933,20 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Screenshot session")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Screenshot session"));
+    await user.click(await screen.findByText("Screenshot session"));
 
     const thumbnail = await screen.findByRole("button", {
       name: "Image preview",
     });
-    expect(
-      thumbnail.querySelector("img")?.getAttribute("src"),
-    ).toBe("data:image/jpeg;base64,BBBB");
+    expect(thumbnail.querySelector("img")?.getAttribute("src")).toBe(
+      "data:image/jpeg;base64,BBBB",
+    );
 
-    fireEvent.click(thumbnail);
-    // The preview opens in a dialog portal; both images stay on the embedded data: source.
+    await user.click(thumbnail);
     const dialog = await screen.findByRole("dialog");
     const preview = dialog.querySelector("img");
     expect(preview?.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
@@ -691,16 +954,12 @@ describe("native sessions formatting and layout", () => {
     expect(screen.queryByText(/external image not loaded/i)).toBeNull();
   });
 
-  it("refresh refetches the open transcript and its resume command along with the list", async () => {
-    const transcriptSpy = vi.fn<
-      NonNullable<TestHandlers["getNativeTranscript"]>
-    >();
-    const resumeSpy = vi.fn<
-      NonNullable<TestHandlers["getNativeResumeCommand"]>
-    >();
+  it("loads subsequent transcript pages normally when generation matches and resets to page 1 on refresh", async () => {
+    const user = userEvent.setup();
+    const transcriptOffsets: number[] = [];
     renderWithClient({
       list: {
-        sessions: [makeSession({ title: "Live history" })],
+        sessions: [makeSession({ title: "Paged history" })],
         harnesses: [
           {
             id: "opencode",
@@ -708,69 +967,190 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
-      transcript: {
-        entries: [
-          {
-            role: "assistant",
-            timestamp: null,
-            model: null,
-            subagentOf: null,
-            parts: [{ kind: "text", text: "Answer so far" }],
-          },
-        ],
-        usage: EMPTY_USAGE,
-        nextOffset: null,
-        truncated: false,
+      transcriptHandler: async (request) => {
+        transcriptOffsets.push(request.offsetEntries);
+        if (request.offsetEntries === 0) {
+          return {
+            entries: [
+              {
+                role: "user",
+                timestamp: null,
+                model: null,
+                subagentOf: null,
+                parts: [{ kind: "text", text: "First page entry" }],
+              },
+            ],
+            usage: EMPTY_USAGE,
+            nextOffset: 1,
+            truncated: false,
+            generation: "gen-1",
+          };
+        }
+        return {
+          entries: [
+            {
+              role: "assistant",
+              timestamp: null,
+              model: null,
+              subagentOf: null,
+              parts: [{ kind: "text", text: "Second page entry" }],
+            },
+          ],
+          usage: EMPTY_USAGE,
+          nextOffset: null,
+          truncated: false,
+          generation: "gen-1",
+        };
       },
-      transcriptSpy,
-      resumeSpy,
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Live history")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Live history"));
-    await waitFor(() => {
-      expect(screen.getByText("Answer so far")).toBeTruthy();
-    });
-    expect(transcriptSpy).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(resumeSpy).toHaveBeenCalledTimes(1));
+    await user.click(await screen.findByText("Paged history"));
+    expect(await screen.findByText("First page entry")).toBeInTheDocument();
 
-    // Agent files change outside Ora's event stream; one refresh re-reads everything shown.
-    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+    await user.click(
+      screen.getByRole("button", { name: "Load more messages" }),
+    );
+    expect(await screen.findByText("Second page entry")).toBeInTheDocument();
+    expect(transcriptOffsets).toEqual([0, 1]);
+    expect(
+      screen.queryByText(/Session updated while paging/i),
+    ).not.toBeInTheDocument();
+
+    // Refresh must reset to page 1 (`offsetEntries: 0`) and never replay offset 1.
+    await user.click(screen.getByRole("button", { name: "Refresh list" }));
     await waitFor(() => {
-      expect(transcriptSpy).toHaveBeenCalledTimes(2);
-      expect(resumeSpy).toHaveBeenCalledTimes(2);
+      expect(transcriptOffsets).toEqual([0, 1, 0]);
     });
+    expect(screen.queryByText("Second page entry")).not.toBeInTheDocument();
   });
 
-  it("stops offering the resume command once the backend refuses it after a refresh", async () => {
-    let calls = 0;
-    const resumeSpy = vi.fn<
-      NonNullable<TestHandlers["getNativeResumeCommand"]>
-    >(() => {
-      calls += 1;
-      // The first read succeeds; the refresh re-reads a store that no longer proves the
-      // session external (the bindings changed underneath it), and the backend refuses.
-      return calls === 1
-        ? Promise.resolve({
-            command:
-              "Set-Location -LiteralPath 'D:/ora-project' -ErrorAction Stop; opencode --session ses_1",
-          })
-        : Promise.reject(
-            new RemoteContractError(
+  it("resets transcript to page 1 and displays a drift notice when generation changes mid-pagination", async () => {
+    const user = userEvent.setup();
+    const transcriptOffsets: number[] = [];
+    let phase: "initial" | "drifted" = "initial";
+
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Live updating session" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+      },
+      transcriptHandler: async (request) => {
+        transcriptOffsets.push(request.offsetEntries);
+        if (request.offsetEntries === 0 && phase === "initial") {
+          return {
+            entries: [
               {
-                code: "invalid_request",
-                params: {},
-                requestId: "00000000-0000-4000-8000-000000000001",
+                role: "user",
+                timestamp: null,
+                model: null,
+                subagentOf: null,
+                parts: [{ kind: "text", text: "Old page 1 entry" }],
               },
-              null,
-            ),
-          );
+            ],
+            usage: EMPTY_USAGE,
+            nextOffset: 1,
+            truncated: false,
+            generation: "gen-1",
+          };
+        }
+        if (request.offsetEntries === 1) {
+          phase = "drifted";
+          return {
+            entries: [
+              {
+                role: "assistant",
+                timestamp: null,
+                model: null,
+                subagentOf: null,
+                parts: [{ kind: "text", text: "Mismatched page 2 entry" }],
+              },
+            ],
+            usage: EMPTY_USAGE,
+            nextOffset: null,
+            truncated: false,
+            generation: "gen-2",
+          };
+        }
+        return {
+          entries: [
+            {
+              role: "user",
+              timestamp: null,
+              model: null,
+              subagentOf: null,
+              parts: [{ kind: "text", text: "Fresh reloaded page 1 entry" }],
+            },
+          ],
+          usage: EMPTY_USAGE,
+          nextOffset: null,
+          truncated: false,
+          generation: "gen-2",
+        };
+      },
     });
+
+    await user.click(await screen.findByText("Live updating session"));
+    expect(await screen.findByText("Old page 1 entry")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Load more messages" }),
+    );
+
+    expect(
+      await screen.findByText("Fresh reloaded page 1 entry"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Session updated while paging; reloaded from the latest view/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Mismatched page 2 entry"),
+    ).not.toBeInTheDocument();
+    expect(transcriptOffsets).toEqual([0, 1, 0]);
+  });
+
+  it("evicts all shell resume caches on refresh, does not retry rejections, and disables both resume buttons", async () => {
+    const user = userEvent.setup();
+    let refuse = false;
+    const resumeCalls: Array<{
+      harness: string;
+      nativeSessionId: string;
+      shell: string;
+    }> = [];
+    const resumeHandler: NonNullable<TestHandlers["getNativeResumeCommand"]> = (
+      request,
+    ) => {
+      resumeCalls.push(request);
+      if (refuse) {
+        return Promise.reject(makeContractError("invalid_request"));
+      }
+      return Promise.resolve({
+        command:
+          request.shell === "power_shell"
+            ? "Set-Location -LiteralPath 'D:/ora-project' -ErrorAction Stop; opencode --session ses_1"
+            : "cd -- 'D:/ora-project' && opencode --session ses_1",
+      });
+    };
+
+    // Use a QueryClient with default retry (3) to verify `useNativeResumeCommand` enforces `retry: false`.
+    const realRetryQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 3, retryDelay: 1 } },
+    });
+
     renderWithClient({
       list: {
         sessions: [makeSession({ title: "Newly Ora-owned" })],
@@ -781,35 +1161,282 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
-      resumeHandler: resumeSpy,
+      resumeHandler,
+      queryClient: realRetryQueryClient,
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Newly Ora-owned")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Newly Ora-owned"));
-    const resumeBtn = await screen.findByRole("button", {
+    await user.click(await screen.findByText("Newly Ora-owned"));
+    const copyBtn = screen.getByRole("button", {
       name: /copy resume command/i,
     });
-    await waitFor(() => expect(resumeBtn).not.toBeDisabled());
-    // The request names only the session and the shell: the directory comes from the store.
-    expect(resumeSpy.mock.calls[0]?.[0]).toEqual({
+    const previewBtn = screen.getByRole("button", {
+      name: "Preview command & switch shell",
+    });
+    expect(copyBtn).toBeEnabled();
+    expect(previewBtn).toBeEnabled();
+    expect(resumeCalls).toHaveLength(0);
+
+    // Open preview -> fetches default shell (`posix` on stub platform), then switch to PowerShell.
+    await user.click(previewBtn);
+    expect(
+      await screen.findByText(
+        "cd -- 'D:/ora-project' && opencode --session ses_1",
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "PowerShell" }));
+    expect(
+      await screen.findByText(
+        "Set-Location -LiteralPath 'D:/ora-project' -ErrorAction Stop; opencode --session ses_1",
+      ),
+    ).toBeInTheDocument();
+    expect(resumeCalls.map((c) => c.shell)).toEqual(["posix", "power_shell"]);
+
+    // Close preview, flip backend to refuse, and click Refresh -> clears BOTH shell caches.
+    await user.click(previewBtn);
+    refuse = true;
+    await user.click(screen.getByRole("button", { name: "Refresh list" }));
+
+    // Clicking Copy fetches fresh (does not reuse stale PowerShell cache) and gets refused once (no retries!).
+    await user.click(copyBtn);
+    expect(
+      await screen.findByText(
+        /Cannot build resume command: this session may belong to Ora/i,
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(copyBtn).toBeDisabled();
+      expect(previewBtn).toBeDisabled();
+    });
+    // Exactly 1 rejection request (retry: false).
+    expect(resumeCalls).toHaveLength(3);
+    expect(resumeCalls[2]).toEqual({
       harness: "opencode",
       nativeSessionId: "ses_1",
-      shell: "posix",
+      shell: "power_shell",
+    });
+  });
+
+  it("shows a readable not-found rejection reason when a session disappears before resume", async () => {
+    const user = userEvent.setup();
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Vanished session" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+      },
+      resumeHandler: () =>
+        Promise.reject(makeContractError("native_session_not_found")),
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
-    await waitFor(() => expect(resumeSpy).toHaveBeenCalledTimes(2));
-    // react-query keeps the last good `data` on a failed refetch; the stale command must
-    // not stay copyable.
-    await waitFor(() => expect(resumeBtn).toBeDisabled());
+    await user.click(await screen.findByText("Vanished session"));
+    const copyBtn = screen.getByRole("button", {
+      name: /copy resume command/i,
+    });
+    const previewBtn = screen.getByRole("button", {
+      name: "Preview command & switch shell",
+    });
+    await user.click(copyBtn);
+
+    expect(
+      await screen.findByText(/no longer in the agent's store/i),
+    ).toBeInTheDocument();
+    expect(copyBtn).toBeDisabled();
+    expect(previewBtn).toBeDisabled();
+  });
+
+  it("keeps header stats and >= lower-bound markers consistent with session summary across harnesses", async () => {
+    const user = userEvent.setup();
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            harness: "opencode",
+            nativeSessionId: "oc_exact",
+            title: "Exact OpenCode stats",
+            usage: {
+              ...EMPTY_USAGE,
+              inputTokens: 1200,
+              outputTokens: 300,
+              costUsd: 0.02,
+            },
+            branchCount: 1,
+            statsTruncated: false,
+          }),
+          makeSession({
+            harness: "pi",
+            nativeSessionId: "pi_big",
+            title: "Windowed Pi stats",
+            usage: {
+              ...EMPTY_USAGE,
+              inputTokens: 5000,
+              outputTokens: 500,
+              costUsd: 0.15,
+            },
+            branchCount: 3,
+            statsTruncated: true,
+          }),
+        ],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+          {
+            id: "pi",
+            displayName: "Pi Agent",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+      },
+      // OpenCode returns empty transcript usage; Pi returns only active-branch usage.
+      // Header must stay anchored to session summary stats in both cases.
+      transcript: {
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: "Loaded body" }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+        generation: "gen-1",
+      },
+    });
+
+    // List row shows >= only for statsTruncated session.
+    const exactRow = (await screen.findByText("Exact OpenCode stats")).closest(
+      "button",
+    )!;
+    const bigRow = screen.getByText("Windowed Pi stats").closest("button")!;
+    expect(within(exactRow).getByText("1.5k")).toBeInTheDocument();
+    expect(within(bigRow).getByText("≥5.5k")).toBeInTheDocument();
+
+    // OpenCode header preserves summary tokens & cost even after transcript returns EMPTY_USAGE, with no >=.
+    await user.click(exactRow);
+    expect(await screen.findByText("Loaded body")).toBeInTheDocument();
+    expect(screen.getByText(/1\.5k tokens/)).toBeInTheDocument();
+    expect(screen.getByText(/\$0\.02/)).toBeInTheDocument();
+    expect(screen.queryByText(/≥1\.5k/)).toBeNull();
+
+    // Windowed Pi header uses session summary with >= on tokens, cost, and branches.
+    await user.click(bigRow);
+    expect(await screen.findByText(/≥5\.5k tokens/)).toBeInTheDocument();
+    expect(screen.getByText(/≥\$0\.15/)).toBeInTheDocument();
+    expect(screen.getByText(/≥3 branches/)).toBeInTheDocument();
+  });
+
+  it("prevents cross-contamination when rapidly switching sessions while requests are in flight", async () => {
+    const user = userEvent.setup();
+    let resolveA!: (value: GetNativeTranscriptResponse) => void;
+    let resolveB!: (value: GetNativeTranscriptResponse) => void;
+
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            harness: "claude_code",
+            nativeSessionId: "ses_a",
+            title: "Session Alpha",
+          }),
+          makeSession({
+            harness: "claude_code",
+            nativeSessionId: "ses_b",
+            title: "Session Beta",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "claude_code",
+            displayName: "Claude Code",
+            sessionCount: 2,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+      },
+      transcriptHandler: (request) =>
+        new Promise<GetNativeTranscriptResponse>((resolve) => {
+          if (request.nativeSessionId === "ses_a") resolveA = resolve;
+          else resolveB = resolve;
+        }),
+    });
+
+    await user.click(await screen.findByText("Session Alpha"));
+    await user.click(screen.getByText("Session Beta"));
+
+    // Resolve Beta first, then resolve Alpha late.
+    await act(async () => {
+      resolveB({
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: "Beta transcript content" }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+        generation: "gen-b",
+      });
+    });
+    expect(
+      await screen.findByText("Beta transcript content"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveA({
+        entries: [
+          {
+            role: "assistant",
+            timestamp: null,
+            model: null,
+            subagentOf: null,
+            parts: [{ kind: "text", text: "Alpha transcript content" }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+        generation: "gen-a",
+      });
+    });
+
+    // Detail pane must keep Beta and never leak Alpha's late response.
+    expect(screen.getByText("Beta transcript content")).toBeInTheDocument();
+    expect(screen.queryByText("Alpha transcript content")).toBeNull();
   });
 
   it("shows no ownership guidance for an external session", async () => {
+    const user = userEvent.setup();
+    const resumeSpy =
+      vi.fn<NonNullable<TestHandlers["getNativeResumeCommand"]>>();
     renderWithClient({
       list: {
         sessions: [makeSession({ title: "Plain external history" })],
@@ -820,25 +1447,29 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
+      resumeSpy,
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Plain external history")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("Plain external history"));
+    await user.click(await screen.findByText("Plain external history"));
     await waitFor(() => {
       expect(
         screen.getByRole("button", { name: /copy resume command/i }),
       ).not.toBeDisabled();
     });
+    expect(resumeSpy).not.toHaveBeenCalled();
     expect(
-      screen.queryByText(/continue it in its Ora session instead of the original CLI/i),
+      screen.queryByText(
+        /continue it in its Ora session instead of the original CLI/i,
+      ),
     ).toBeNull();
     expect(
-      screen.queryByText(/ownership is unverified and no resume command is offered/i),
+      screen.queryByText(
+        /ownership is unverified and no resume command is offered/i,
+      ),
     ).toBeNull();
     expect(screen.queryByText("Ora session")).toBeNull();
     expect(screen.queryByText("Ownership unverified")).toBeNull();
@@ -855,6 +1486,7 @@ describe("native sessions formatting and layout", () => {
             sessionCount: 1,
             status: "available",
             truncated: false,
+            truncationReason: null,
           },
         ],
       },
@@ -876,13 +1508,11 @@ describe("native sessions formatting and layout", () => {
         usage: EMPTY_USAGE,
         nextOffset: null,
         truncated: false,
+        generation: "gen-1",
       },
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("External image history")).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText("External image history"));
+    fireEvent.click(await screen.findByText("External image history"));
 
     await waitFor(() => {
       expect(
@@ -892,6 +1522,6 @@ describe("native sessions formatting and layout", () => {
     // The remote image became a placeholder; only the embedded data: image renders.
     const images = container.querySelectorAll("img");
     expect(images).toHaveLength(1);
-    expect(images[0]?.getAttribute("src")).toMatch(/^data:/);
+    expect(images[0]?.getAttribute("src")).toMatch(/^data:image\//);
   });
 });

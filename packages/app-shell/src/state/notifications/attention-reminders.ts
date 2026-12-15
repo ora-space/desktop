@@ -1,0 +1,314 @@
+import type {
+  AttentionFact,
+  AttentionKind,
+  ContractsClient,
+  NotificationPreferences,
+  Project,
+  Session,
+  Task,
+  Workspace,
+} from "@ora/contracts";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { appI18n } from "../../i18n/i18n-instance";
+import { sessionKeys } from "../data/sessions";
+import { settingsKeys } from "../data/settings";
+import { findSessionPlacement, workspaceKeys } from "../data/workspace";
+import {
+  fetchRealWorkflowRunDetail,
+  workflowRunKeys,
+  type RealWorkflowRunDetail,
+} from "../data/workflow-runs";
+import { useUiStore } from "../stores/ui-store";
+import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
+import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
+import type { Reminder } from "./reminder-presenter";
+
+/** Data the reminder text and navigation read; the client is the only source. */
+export interface AttentionDeps {
+  client: ContractsClient;
+  queryClient: QueryClient;
+}
+
+/**
+ * Reads the switches before every reminder; an unreadable value keeps the default, all on.
+ * The cached value is authoritative because every save writes its response back.
+ */
+async function preferences({
+  client,
+  queryClient,
+}: AttentionDeps): Promise<NotificationPreferences | null> {
+  try {
+    const response = await queryClient.ensureQueryData({
+      queryKey: settingsKeys.notificationPreferences,
+      queryFn: () => client.notificationPreferences.get({}),
+    });
+    return response.preferences;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the user's switches allow a reminder of this kind (ADR D7). */
+function allowed(
+  kind: AttentionKind,
+  switches: NotificationPreferences | null,
+): boolean {
+  if (switches === null) return true;
+  if (!switches.chatAndWorkflow) return false;
+  switch (kind) {
+    case "turn_completed":
+    case "turn_truncated":
+    case "turn_refused":
+    case "turn_failed":
+      return switches.chatTurns;
+    case "node_awaiting_input":
+    case "node_parked_abnormally":
+      return switches.workflowAwaiting;
+  }
+}
+
+/**
+ * Reads a list from its cache, fetching once when it is absent or lacks `wanted`: a fact can
+ * name a session or task created after the list was last loaded.
+ */
+async function list<T>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  queryFn: () => Promise<T[]>,
+  wanted: (item: T) => boolean,
+): Promise<T[]> {
+  const cached = queryClient.getQueryData<T[]>(queryKey);
+  if (cached?.some(wanted)) return cached;
+  try {
+    return await queryClient.fetchQuery({ queryKey, queryFn, staleTime: 0 });
+  } catch {
+    return cached ?? [];
+  }
+}
+
+/** Where a session lives in the tree, or `null` when it no longer exists. */
+async function sessionPlacement(
+  deps: AttentionDeps,
+  sessionId: string,
+): Promise<{ projectId: string; taskId: string | null } | null> {
+  const { client, queryClient } = deps;
+  const sessions = await list<Session>(
+    queryClient,
+    sessionKeys.sessions,
+    () => client.session.list({}).then((response) => response.sessions),
+    (session) => session.id === sessionId,
+  );
+  const session = sessions.find((candidate) => candidate.id === sessionId);
+  if (session === undefined) return null;
+  await Promise.all([
+    list<Task>(
+      queryClient,
+      workspaceKeys.tasks,
+      () => client.task.list({}).then((response) => response.tasks),
+      (task) => task.workspaceId === session.workspaceId,
+    ),
+    list<Workspace>(
+      queryClient,
+      workspaceKeys.workspaces,
+      () => client.workspace.list({}).then((response) => response.workspaces),
+      (workspace) => workspace.id === session.workspaceId,
+    ),
+  ]);
+  const { task, projectId } = findSessionPlacement(queryClient, session);
+  if (projectId === undefined) return null;
+  return { projectId, taskId: task?.id ?? null };
+}
+
+/**
+ * The run detail the Theater caches, or `null` when the run cannot be read. Text may use a
+ * cached detail; navigation reads it fresh so a deleted run fails instead of opening.
+ */
+async function runDetail(
+  { client, queryClient }: AttentionDeps,
+  runId: string,
+  read: "cached" | "fresh",
+): Promise<RealWorkflowRunDetail | null> {
+  const options = {
+    queryKey: workflowRunKeys.detail(runId),
+    queryFn: () => fetchRealWorkflowRunDetail(client, queryClient, runId),
+  };
+  try {
+    return read === "cached"
+      ? await queryClient.ensureQueryData(options)
+      : await queryClient.fetchQuery({ ...options, staleTime: 0 });
+  } catch {
+    return null;
+  }
+}
+
+/** True while no pane or dialog covers the chat or run view the selection points at. */
+function workspaceInView(): boolean {
+  const ui = useUiStore.getState();
+  return (
+    !ui.settingsOpen &&
+    !ui.workflowEditorOpen &&
+    !ui.scheduledTasksOpen &&
+    !ui.nativeSessionsOpen
+  );
+}
+
+/** Closes the session-only panes that would cover the target once it is selected. */
+function revealWorkspace(projectId: string, taskId: string | null): void {
+  const ui = useUiStore.getState();
+  ui.setScheduledTasksOpen(false);
+  ui.setNativeSessionsOpen(false);
+  ui.expandProject(projectId);
+  if (taskId !== null) ui.expandTask(taskId);
+}
+
+const TURN_BODY: Record<
+  Extract<
+    AttentionKind,
+    "turn_completed" | "turn_truncated" | "turn_refused" | "turn_failed"
+  >,
+  string
+> = {
+  turn_completed: "notification.turnCompleted",
+  turn_truncated: "notification.turnTruncated",
+  turn_refused: "notification.turnRefused",
+  turn_failed: "notification.turnFailed",
+};
+
+/**
+ * A chat reminder is titled by its project, never by the session title: titles are usually
+ * written by the Agent from the conversation and would put model output on the lock screen.
+ */
+async function sessionReminder(
+  deps: AttentionDeps,
+  fact: AttentionFact,
+  sessionId: string,
+  kind: keyof typeof TURN_BODY,
+): Promise<Reminder> {
+  const t = appI18n.t.bind(appI18n);
+  const placement = await sessionPlacement(deps, sessionId);
+  const projects =
+    placement === null
+      ? []
+      : await list<Project>(
+          deps.queryClient,
+          workspaceKeys.projects,
+          () =>
+            deps.client.project.list({}).then((response) => response.projects),
+          (project) => project.id === placement.projectId,
+        );
+  const projectName = projects.find(
+    (project) => project.id === placement?.projectId,
+  )?.name;
+  return {
+    key: fact.key,
+    target: `session:${sessionId}`,
+    title: projectName ?? t("notification.chatFallbackTitle"),
+    body: t(TURN_BODY[kind]),
+    tone: kind === "turn_failed" ? "error" : "success",
+    viewing: "silence_while_viewing",
+    isViewing: () =>
+      workspaceInView() &&
+      useWorkspaceSelectionStore.getState().selection.sessionId === sessionId,
+    open: async () => {
+      const current = await sessionPlacement(deps, sessionId);
+      if (current === null) return false;
+      if (!(await leaveWorkflowEditor())) return false;
+      revealWorkspace(current.projectId, current.taskId);
+      const selection = useWorkspaceSelectionStore.getState();
+      if (current.taskId === null) {
+        selection.selectSessionBeforeTask(sessionId, current.projectId);
+      } else {
+        selection.selectSession(sessionId, current.taskId, current.projectId);
+      }
+      return true;
+    },
+  };
+}
+
+/** A node reminder names the run and the node; both are written by the user. */
+async function nodeReminder(
+  deps: AttentionDeps,
+  fact: AttentionFact,
+  runId: string,
+  nodeId: string,
+  kind: "node_awaiting_input" | "node_parked_abnormally",
+): Promise<Reminder> {
+  const t = appI18n.t.bind(appI18n);
+  const detail = await runDetail(deps, runId, "cached");
+  const nodeTitle = detail?.run.definitionSnapshot.nodes
+    .find((node) => node.id === nodeId)
+    ?.data.title.trim();
+  const awaiting = kind === "node_awaiting_input";
+  const body =
+    nodeTitle === undefined || nodeTitle === ""
+      ? t(
+          awaiting
+            ? "notification.nodeAwaitingInputUnnamed"
+            : "notification.nodeParkedAbnormallyUnnamed",
+        )
+      : t(
+          awaiting
+            ? "notification.nodeAwaitingInput"
+            : "notification.nodeParkedAbnormally",
+          { node: nodeTitle },
+        );
+  return {
+    key: fact.key,
+    target: `node:${runId}:${nodeId}`,
+    title: detail?.run.name || t("notification.workflowFallbackTitle"),
+    body,
+    tone: awaiting ? "success" : "error",
+    viewing: "silence_while_viewing",
+    // The run view shows every node's state, so looking at the run is looking at the node.
+    isViewing: () =>
+      workspaceInView() &&
+      useWorkspaceSelectionStore.getState().selection.workflowRunId === runId,
+    open: async () => {
+      const current = await runDetail(deps, runId, "fresh");
+      if (current === null) return false;
+      // A run started from a task's own Workspace belongs to that task, the way the sidebar
+      // selects it: the branch expands, the row highlights, and a new chat lands there.
+      const tasks = await list<Task>(
+        deps.queryClient,
+        workspaceKeys.tasks,
+        () => deps.client.task.list({}).then((response) => response.tasks),
+        (task) => task.workspaceId === current.workspaceId,
+      );
+      const taskId = tasks.find(
+        (task) => task.workspaceId === current.workspaceId,
+      )?.id;
+      if (!(await leaveWorkflowEditor())) return false;
+      revealWorkspace(current.projectId, taskId ?? null);
+      useWorkspaceSelectionStore
+        .getState()
+        .selectWorkflowRun(runId, current.projectId, taskId);
+      return true;
+    },
+  };
+}
+
+/**
+ * Turns one attention fact into a reminder, or `null` when the user's switches silence it.
+ * Names are resolved here, never carried by the event, so the fact stays identity only.
+ */
+export async function attentionReminder(
+  deps: AttentionDeps,
+  fact: AttentionFact,
+): Promise<Reminder | null> {
+  if (!allowed(fact.kind, await preferences(deps))) return null;
+  const { target, kind } = fact;
+  switch (kind) {
+    case "turn_completed":
+    case "turn_truncated":
+    case "turn_refused":
+    case "turn_failed":
+      return target.kind === "session"
+        ? sessionReminder(deps, fact, target.sessionId, kind)
+        : null;
+    case "node_awaiting_input":
+    case "node_parked_abnormally":
+      return target.kind === "workflow_node"
+        ? nodeReminder(deps, fact, target.runId, target.nodeId, kind)
+        : null;
+  }
+}

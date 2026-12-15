@@ -37,7 +37,7 @@
 
 对每个使用 Skill 的节点，创建运行只冻结按节点的回执 `{ node_id, skill_id, invocation_name }`——不冻结内容、版本或路径。节点派发时按 `skill_id` 重新解析当前正式存储中的 `SKILL.md` 绝对路径（本地 Skill 在 `<数据根目录>/atoms/skills/<name>/SKILL.md`，插件 Skill 在行记录校验后的 `package_root` 内），并忽略升级前旧运行里冻结的工作树相对 `packagePaths`。运行中途升级 Skill 后，后续节点读到新版本路径；若中途卸载，被派发的节点直接以 `workflow_skill_not_found` 失败，不回退到其他同名 Skill 或旧路径。
 
-启动、重启或续跑在派发节点前，用当前角色与 Skill 目录（要求各 `skill_id` 能解析为正式存储 `SKILL.md` 存在且可解析的 Available Skill）、已安装的 MCP 包检查即将执行的整张图。创建运行时校验角色和 Skill；启用的 MCP 绑定在开始调度时需要有效的 MCP 包。Skill 或 MCP 不可用时，`workflow_skill_not_found` 或 `workflow_mcp_not_found` 指出节点及其缺失的依赖，恢复依赖后同一运行可继续。对运行中的工作流再次启动会返回当前运行，重启则返回 `workflow_run_not_restartable`。Agent 是否安装不属于这项预检：runtime 在节点打开会话时解析冻结的 Agent 身份，缺失时以 `agent_not_installed` 失败。
+启动、重启或续跑在派发节点前，用当前角色与 Skill 目录（要求各 `skill_id` 能解析为正式存储 `SKILL.md` 存在且可解析的 Available Skill）、已安装的 MCP 包以及脚本节点所需的本机解释器检查即将执行的整张图。创建运行时校验角色和 Skill；启用的 MCP 绑定在开始调度时需要有效的 MCP 包。Skill、MCP 或脚本解释器不可用时，`workflow_skill_not_found`、`workflow_mcp_not_found` 或 `workflow_script_interpreter_not_found` 指出节点及其缺失的依赖或解释器，恢复依赖后同一运行可继续。对运行中的工作流再次启动会返回当前运行，重启则返回 `workflow_run_not_restartable`。Agent 是否安装不属于这项预检：runtime 在节点打开会话时解析冻结的 Agent 身份，缺失时以 `agent_not_installed` 失败。
 
 续跑切换快照时，会在恢复检查点或改动工作树之前检查目标图，切换时只为目标快照冻结 `{ node_id, skill_id, invocation_name }`。保留快照时继续使用已有的冻结回执。派发后，节点会话建立时处理此时已移除或配置不完整的 MCP 以及 Agent 能力不足等情况，拒绝交付不完整的选择。任何 Agent 都可执行带 Skill 的节点而无需声明 Skill 交付能力；只有同一运行中两个不同 Skill 解析出相同调用名时仍在启动时拒绝。
 
@@ -82,6 +82,8 @@
 workflow 自己发起的首轮回合本身从不读作 ready：它的 `EndTurn` 只表示 agent 结束了这次回复，而这次回复可能在向用户提问。快照因此带 `turn_unconfirmed` blocker。步骤卡片提供「确认并完成」（发送 `confirmInitialTurn` 的普通完成，不写强制审计）与「继续当前步骤」，右下角推进按钮在该回合 ready 之前不可用。由用户回复开启的回合仍按上面的规则：`EndTurn` 且没有 blocker 时正常完成，卡片重新给出「完成并进入下一步」。`agent` 策略的首轮有信号时，确认必须同时带 `confirmInitialTurn` 与 `confirmAgentCompletion`，一个字段不能解除另一个 gate；首轮没有信号时，用户仍可通过二次确认路径同时发送 `confirmInitialTurn` 与 `force` 推进并写入强制审计，单独 `force` 会被 `turn_unconfirmed` 拒绝；其余同时设置两个字段的请求返回 `invalid_request`。
 
 每次停靠都在写入处分类：`parkKind` 为 `awaiting_user` 的包括首轮未确认、等待 agent 信号或确认、用户主动停止和 provisional 快照，超时、截断、拒答、未知终态、会话崩溃、流断开与输出契约失败都是 `abnormal`；`stopCause` 记录 owning prompt 的结束原因（`user_stopped`、`prompt_timed_out`、`stream_dropped`、`session_crashed`、`unknown`）。异常停靠的卡片显示原因，只提供继续或二次确认后的强制完成；右下角按钮只对 ready 的回合启用。缺这些字段的旧快照沿用原来的「已暂停／状态未知」展示，provisional 快照被修复时保留它停靠时的 origin 与 stop cause。
+
+停靠提交后还会为该节点发布一条 `AttentionRequired` 事实：`abnormal` 停靠为 `node_parked_abnormally`，其他停靠（包括用户主动停止）为 `node_awaiting_input`。key 为 `node:{nodeRunId}:turn{endedSeq}`，指向停靠它的已定型回合；快照没有已定型回合时为 `node:{nodeRunId}:at{updatedAt}`。被拒绝的停靠，以及恢复一个从未开始的回合，都不发布。首轮从不自动接受，所以立即发布。可能自动接受的节点，其人工回合的事实会先暂存，等这次尝试给出结果：节点已完成就不提醒；其他结果都会提醒，但只在节点仍以同一次停靠处于 `pending` 时发布，期间发生取消、手动完成或下一轮回合都会丢弃它。
 
 如果流在 stop reason 持久化前被 drop，节点按最后一次可读历史写 provisional 快照：保留它描述的 `userSeq`，并带 `turn_not_settled` warning；之后完成时，只要同一 user 消息的回合已经收敛就修复该快照。升级前停靠、完全没有快照的节点由第一次完成尝试在读取会话历史后物化快照，再走同一套 blocker 门禁，所以未完成的回合同样会被拒绝，不会静默推进。
 

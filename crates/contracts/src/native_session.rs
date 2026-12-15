@@ -9,6 +9,17 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Why a harness's session list dropped older sessions.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "native-session.ts")]
+pub enum NativeListTruncationReason {
+    /// Older sessions were dropped to stay within the per-harness row cap.
+    SessionCap,
+    /// Older session files were skipped after exhausting the per-harness scan byte budget.
+    ScanBudget,
+}
+
 /// Dynamic metadata for one agent harness the backend knows how to scan.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -23,9 +34,11 @@ pub struct NativeHarnessDescriptor {
     pub session_count: usize,
     /// Availability state: `"available"`, `"not_installed"`, `"unsupported_layout"`, or `"read_failed"`.
     pub status: String,
-    /// True when older sessions were dropped to stay within the per-harness list cap; the UI
-    /// shows a truncation notice and `sessionCount` is the number of rows actually returned.
+    /// True when older sessions were dropped to stay within the per-harness list cap or scan budget;
+    /// the UI shows a truncation notice and `sessionCount` is the number of rows actually returned.
     pub truncated: bool,
+    /// Why older sessions were dropped when `truncated` is true; `None` when the list is complete.
+    pub truncation_reason: Option<NativeListTruncationReason>,
 }
 
 /// Token and cost counters an agent persisted for one session.
@@ -173,6 +186,9 @@ pub struct GetNativeTranscriptResponse {
     /// True when a source file exceeded the transcript byte cap and only its tail window was
     /// read; earlier entries are not available and the UI shows a truncation notice.
     pub truncated: bool,
+    /// Opaque fingerprint of the underlying session state for this page; comparing it across
+    /// pages lets clients detect concurrent updates and reload cleanly from page 1.
+    pub generation: String,
 }
 
 /// Requests the shell command that resumes a native session in its own agent.
@@ -212,6 +228,7 @@ pub struct GetNativeResumeCommandResponse {
 
 /// Exports the native-session DTO family into one TypeScript module.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+    NativeListTruncationReason::export(config)?;
     NativeHarnessDescriptor::export(config)?;
     NativeUsage::export(config)?;
     NativeSessionSummary::export(config)?;
@@ -260,6 +277,7 @@ mod tests {
                     session_count: 0,
                     status: "not_installed".to_owned(),
                     truncated: false,
+                    truncation_reason: None,
                 }],
             })
             .expect("response"),
@@ -288,7 +306,8 @@ mod tests {
                     "displayName": "OpenCode",
                     "sessionCount": 0,
                     "status": "not_installed",
-                    "truncated": false
+                    "truncated": false,
+                    "truncationReason": null
                 }],
             })
         );
@@ -342,6 +361,39 @@ mod tests {
                 "offsetEntries": 2,
                 "maxEntries": 50,
             })
+        );
+    }
+
+    /// Verifies transcript responses carry generation and harness truncation reasons serialize in snake_case.
+    #[test]
+    fn serializes_generation_and_truncation_reason_wire_shape() {
+        assert_eq!(
+            serde_json::to_value(GetNativeTranscriptResponse {
+                entries: Vec::new(),
+                usage: NativeUsage::default(),
+                next_offset: Some(200),
+                truncated: false,
+                generation: "pi:128:99:leaf_1".to_owned(),
+            })
+            .expect("response"),
+            json!({
+                "entries": [],
+                "usage": {
+                    "inputTokens": 0, "outputTokens": 0, "reasoningTokens": 0,
+                    "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": null
+                },
+                "nextOffset": 200,
+                "truncated": false,
+                "generation": "pi:128:99:leaf_1",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(NativeListTruncationReason::SessionCap).unwrap(),
+            json!("session_cap")
+        );
+        assert_eq!(
+            serde_json::to_value(NativeListTruncationReason::ScanBudget).unwrap(),
+            json!("scan_budget")
         );
     }
 }

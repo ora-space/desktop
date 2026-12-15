@@ -214,6 +214,65 @@ describe("workflow dependency failures", () => {
       "The skill name 'code_review' referenced by node 'Code review' is ambiguous and matches multiple skills (local-uuid (local), plugin:local/review-pack:code_review (local/review-pack)). Select a specific skill for this node, then retry.",
     );
   });
+
+  it("names the script node and missing runtime interpreter in Chinese and English", async () => {
+    const missingPython = new RemoteContractError(
+      {
+        code: "workflow_script_interpreter_not_found",
+        requestId: "00000000-0000-4000-8000-000000000009",
+        params: {
+          nodeId: "lint",
+          nodeTitle: "Run linter",
+          runtime: "python",
+        },
+      },
+      {},
+    );
+    const missingPowerShell = new RemoteContractError(
+      {
+        code: "workflow_script_interpreter_not_found",
+        requestId: "00000000-0000-4000-8000-000000000010",
+        params: {
+          nodeId: "deploy",
+          nodeTitle: "deploy",
+          runtime: "powershell",
+        },
+      },
+      {},
+    );
+    const missingUnknownRuntime = new RemoteContractError(
+      {
+        code: "workflow_script_interpreter_not_found",
+        requestId: "00000000-0000-4000-8000-000000000011",
+        params: {
+          nodeId: "custom",
+          nodeTitle: "Custom script",
+          runtime: "ruby",
+        },
+      },
+      {},
+    );
+
+    await appI18n.changeLanguage("zh-CN");
+    expect(localizeContractError(missingPython, appI18n.t)).toBe(
+      "节点「Run linter」需要的 Python 脚本解释器未安装或不在 PATH 中，请安装并配置后再重试。",
+    );
+    expect(localizeContractError(missingPowerShell, appI18n.t)).toBe(
+      "节点「deploy」需要的 PowerShell 脚本解释器未安装或不在 PATH 中，请安装并配置后再重试。",
+    );
+    expect(localizeContractError(missingUnknownRuntime, appI18n.t)).toBe(
+      "节点「Custom script」需要的 ruby 脚本解释器未安装或不在 PATH 中，请安装并配置后再重试。",
+    );
+    expect(hasDiagnosticRequestId(missingPython)).toBe(false);
+
+    await appI18n.changeLanguage("en-US");
+    expect(localizeContractError(missingPython, appI18n.t)).toBe(
+      "The Python script interpreter required by node 'Run linter' was not found in PATH. Install it and ensure it is on PATH, then retry.",
+    );
+    expect(localizeContractError(missingPowerShell, appI18n.t)).toBe(
+      "The PowerShell script interpreter required by node 'deploy' was not found in PATH. Install it and ensure it is on PATH, then retry.",
+    );
+  });
 });
 
 describe("diagnostic request IDs", () => {

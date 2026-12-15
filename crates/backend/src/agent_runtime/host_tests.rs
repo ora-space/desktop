@@ -8,10 +8,10 @@ use crate::app_event::AppEventHub;
 use crate::clock::SystemClock;
 use crate::plugin::PluginApi;
 use crate::settings::Settings;
-use ora_agent_runtime::{AgentAttach, RuntimeEvents};
-use ora_contracts::{AppEvent, ScanPluginsRequest};
+use ora_agent_runtime::AgentAttach;
+use ora_contracts::ScanPluginsRequest;
 use ora_db::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
-use ora_domain::{AgentRef, PluginId, SessionId};
+use ora_domain::PluginId;
 use pretty_assertions::assert_eq;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,42 +79,5 @@ async fn reports_scanned_agent_packages_as_installed_agents() {
     assert_eq!(
         [agent, absent].map(|plugin_id| plugin_api.is_installed(&plugin_id)),
         [true, false],
-    );
-}
-
-/// Verifies runtime notifications reach clients as the application events they re-query on.
-///
-/// An agent is identified by its whole canonical plugin id, so the invalidation carries that
-/// string: it is what a client keys its model discovery query by.
-#[tokio::test]
-async fn publishes_runtime_notifications_as_application_events() {
-    let hub = AppEventHub::new();
-    let mut events = hub.subscribe();
-    let publisher = hub.publisher();
-
-    publisher.session_title_updated(&SessionId::new("session-1"));
-    publisher.session_options_changed(&SessionId::new("session-1"));
-    publisher.agent_models_invalidated(
-        &AgentRef::parse("official/ora-space.opencode").expect("agent identity"),
-    );
-
-    let mut received = Vec::new();
-    for _ in 0..4 {
-        received.push(events.recv().await.expect("stream is open").expect("event"));
-    }
-    assert_eq!(
-        received,
-        vec![
-            AppEvent::Ready,
-            AppEvent::SessionTitleUpdated {
-                session_id: "session-1".to_string(),
-            },
-            AppEvent::SessionOptionsChanged {
-                session_id: "session-1".to_string(),
-            },
-            AppEvent::AgentModelsInvalidated {
-                agent_ref: "official/ora-space.opencode".to_string(),
-            },
-        ],
     );
 }

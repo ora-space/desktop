@@ -2,6 +2,7 @@ use super::{SavedCloudServer, Settings};
 use crate::BackendError;
 use ora_application::{
     DeveloperMode, NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings,
+    NotificationPreferences,
 };
 use ora_contracts::{ContractError, EmptyErrorParams, PublicError, RequestId};
 use ora_db::{DatabaseBootstrapper, DatabaseLocation, RepositoryPool, default_migration_catalog};
@@ -136,6 +137,81 @@ fn preferences_round_trip_without_opening_the_application_runtime() {
                 .await
                 .expect("cleared proxy"),
             None
+        );
+    });
+}
+
+/// Reminder preferences start all on, persist a change across a reopen, read a category a
+/// stored value lacks as on, and surface a corrupt value instead of silently re-enabling.
+#[test]
+fn notification_preferences_default_on_and_persist() {
+    run_test(async {
+        let temporary = TempDir::new().expect("settings fixture");
+        let path = temporary.path().join("ora.sqlite3");
+        let (pool, settings) = open_settings(&path);
+        let all_on = NotificationPreferences {
+            chat_and_workflow: true,
+            chat_turns: true,
+            workflow_awaiting: true,
+        };
+        assert_eq!(
+            settings
+                .notification_preferences()
+                .await
+                .expect("default preferences"),
+            all_on
+        );
+        let chat_off = NotificationPreferences {
+            chat_turns: false,
+            ..all_on
+        };
+        assert_eq!(
+            settings
+                .set_notification_preferences(chat_off)
+                .await
+                .expect("save preferences"),
+            chat_off
+        );
+        drop(settings);
+        drop(pool);
+
+        let (_pool, reopened) = open_settings(&path);
+        assert_eq!(
+            reopened
+                .notification_preferences()
+                .await
+                .expect("reopened preferences"),
+            chat_off
+        );
+
+        let connection = rusqlite::Connection::open(&path).expect("fixture connection");
+        connection
+            .execute(
+                "UPDATE user_config SET value = ?1 WHERE key = 'notification_preferences'",
+                [r#"{"chat_and_workflow":false}"#],
+            )
+            .expect("store a value written before the categories existed");
+        assert_eq!(
+            reopened
+                .notification_preferences()
+                .await
+                .expect("partial preferences"),
+            NotificationPreferences {
+                chat_and_workflow: false,
+                ..all_on
+            }
+        );
+        connection
+            .execute(
+                "UPDATE user_config SET value = 'broken-json' WHERE key = 'notification_preferences'",
+                [],
+            )
+            .expect("corrupt the stored value");
+        assert_storage_failure(
+            reopened
+                .notification_preferences()
+                .await
+                .expect_err("a corrupt value must not read as the default"),
         );
     });
 }

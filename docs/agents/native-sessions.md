@@ -22,16 +22,18 @@ paired with dynamic descriptors so adding new agents requires no frontend enum c
 
 Each agent owns its store. Ora resolves the same locations the agent's CLI uses:
 
-| Agent       | Location                                                                                                 | Format                                                                                     |
-| ----------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Agent       | Location                                                                                                 | Format                                                                                                     |
+| ----------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Claude Code | `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`               | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<id>.jsonl` directory |
-| OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`     |
-| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root |
+| OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`                     |
+| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root   |
 
 A store is discovered on every request rather than cached, so an agent installed while Desktop
 is running appears without a restart. The list response returns `harnesses[]` descriptors with
 each agent's display name, returned session count, availability status (`available`,
-`not_installed`, `unsupported_layout`, `read_failed`), and a `truncated` flag, so the filter
+`not_installed`, `unsupported_layout`, `read_failed`), a `truncated` flag, and a
+`truncationReason` (`session_cap` when the row cap dropped older sessions, `scan_budget` when
+the per-query scan budget dropped the remaining files), so the filter
 menu stays dynamic and never crowds the header as more agents are added.
 
 ## Reading without disturbing the agent
@@ -56,8 +58,13 @@ session id for the same harness. Directory shape is never used as evidence.
   terminal would double-write it against Ora.
 - Ownership is keyed by the **full source-derived agent reference** (`official/ora-space.claude`,
   `official/ora-space.opencode`); same-identifier plugins from other sources are different
-  plugins and never match. When the binding history cannot be fully read (missing, empty,
-  corrupted, or truncated at its 8 MiB cap), unmatched sessions are marked **ownership unverified**
+  plugins and never match. Binding history is streamed line-by-line (skipping conversation
+  `Update` bodies) with an in-process `(path, len, mtime)` read-only cache, bounded by a 1 MiB
+  line buffer, an 8 MiB matched-binding budget, and a 1 GiB abnormal-file protection cap.
+  Oversized non-binding lines are validated in constant memory (UTF-8, object start, bounded
+  nesting and top-level tokens); violations fail closed. When
+  any visible session's binding history cannot be fully read (missing, empty, corrupted, or
+  hitting one of those caps), unmatched sessions are marked **ownership unverified**
   (`origin: "unknown"`, never "external") and every resume command is refused. A binding under
   an unregistered agent blocks only the sessions whose id equals that binding's session id;
   other sessions stay resumable.
@@ -67,17 +74,24 @@ session id for the same harness. Directory shape is never used as evidence.
 Browsing local history is bounded; exceeding a limit degrades explicitly instead of reading
 without bound:
 
-| Resource                          | Limit                          | Degradation                                                            |
-| --------------------------------- | ------------------------------ | ---------------------------------------------------------------------- |
-| List rows per harness             | 2000, newest activity first    | Older rows dropped; descriptor `truncated: true`; sidebar notice       |
+| Resource                          | Limit                           | Degradation                                                                                                                |
+| --------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncated: true`; sidebar notice                                                           |
 | List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head, last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
-| Total list scan per harness query | 256 MiB, newest files first    | Remaining files dropped; descriptor `truncated: true`; sidebar notice  |
-| Bytes read per JSONL transcript   | 64 MiB tail window             | Window starts at the first complete line; response `truncated: true`; reader notice |
-| SQLite snapshot copy (main + WAL) | 256 MiB combined               | Nothing copied or opened; harness status `read_failed`                 |
-| Transcript entries per page       | 500 (default 200)              | Larger requests rejected                                               |
+| Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncated: true`; sidebar notice                                                      |
+| Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                        |
+| SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                     |
+| Transcript entries per page       | 500 (default 200)               | Larger requests rejected                                                                                                   |
 
 The full history always remains with the owning agent; use its own CLI to read beyond these
 limits.
+
+Every degradation names the agents it affects instead of degrading silently. The list shows
+one notice per reason — `session_cap` (the 2000-row cap dropped older sessions) and
+`scan_budget` (the 256 MiB scan budget dropped the remaining files) — plus separate notices
+for harnesses whose store could not be read (`read_failed`) and whose directory layout is not
+supported (`unsupported_layout`). None of these notices suggest searching inside Ora for what
+was dropped: dropped rows and unscanned files are readable only in the owning agent's CLI.
 
 ## Presentation and formatting
 
@@ -92,6 +106,17 @@ limits.
   with colored line diffs for file edits and terminal styling for shell commands. Only images
   embedded in the session record render (with click-to-preview); any other image source shows
   a placeholder and is never requested, because the main WebView has no CSP.
+- **Bounded diffs and tool output**: file edits render through the same `DiffView` Ora's own
+  chat uses. Before running the synchronous line diff it caps the input at 800 lines and
+  100,000 characters and shows an explicit "diff too large" notice instead of freezing the
+  UI; the cap applies to Ora's own main-chat tool-call blocks as well, not only to native
+  sessions. Tool and shell output is folded behind a bounded block (first 400 lines and
+  64,000 characters) with an explicit control to show the full output.
+- **Paging with a generation token**: transcripts load page by page, and every page carries a
+  `generation` token (Claude Code main and subagent file stamps, Pi file stamps plus the
+  active leaf id, OpenCode's session-level fingerprint). When a later page reports a
+  different generation than the first one, the reader drops the pages read so far, resets to
+  page 1, and shows a notice that the session was updated while paging.
 
 ## Resuming in the agent
 
@@ -113,8 +138,17 @@ reproduces exactly and nothing in a name can end the quoted string. `-ErrorActio
 moved or deleted directory a terminating error, so the agent command after it never runs in
 whatever directory the shell happens to be in.
 
-The sidebar refresh re-reads the list, the open transcript and its resume command together,
-because agent files change outside Ora's event stream.
+The resume command is fetched on demand — when the preview is opened, when the shell is
+switched, or when copy is clicked — never merely because a session is selected, and a refused
+request is never retried. When the backend refuses (`invalid_request` for a session Ora
+created, one with unverified ownership, or one whose recorded working directory is unusable;
+`native_session_not_found` when the agent's store no longer holds it; any other typed error),
+the reader shows the reason in place and disables both copy and preview. Sessions Ora created
+and sessions whose ownership is unverified never request a command at all.
+
+The sidebar refresh re-reads the list and resets the open transcript back to page 1, because
+agent files change outside Ora's event stream; cached resume commands are dropped in the same
+pass, so a changed ownership or directory fact is never served stale.
 
 ## Scope
 

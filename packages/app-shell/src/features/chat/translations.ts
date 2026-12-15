@@ -20,6 +20,8 @@ export const chatTranslations = {
     "chat.bindingNotFound": "会话不存在或已删除",
     "chat.bindingHistory_unavailable": "历史不可用；不能确认是否存在旧绑定",
     "chat.bindingHistory_incomplete": "历史不完整；仅显示可验证的绑定",
+    "chat.bindingHistoryFileLimitExceeded":
+      "会话 {{sessionId}} 的历史文件 {{historyFile}} 超过异常保护上限（{{limit}}），已停止扫描；仅显示可验证的绑定。",
     "chat.bindingHistory_unsupported": "历史格式不受支持",
     "chat.bindingCurrent": "当前",
     "chat.bindingUnrecorded": "当前行绑定，尚无对应历史记录；时间未知",
@@ -339,6 +341,8 @@ export const chatTranslations = {
     "chat.rawData": "原始数据",
     "chat.diffExpand": "展开完整差异",
     "chat.diffCollapse": "收起完整差异",
+    "chat.diffTooLarge":
+      "变更过大（共 {{lines}} 行），已跳过行内差异计算以避免界面卡顿",
     "chat.turnDiff.title": "已编辑 {{count}} 个文件",
     "chat.turnDiff.title_one": "已编辑 {{count}} 个文件",
     "chat.turnDiff.title_other": "已编辑 {{count}} 个文件",
@@ -429,6 +433,8 @@ export const chatTranslations = {
       "History unavailable; earlier bindings may be missing",
     "chat.bindingHistory_incomplete":
       "History incomplete; showing verified bindings only",
+    "chat.bindingHistoryFileLimitExceeded":
+      "History file {{historyFile}} for session {{sessionId}} exceeded the abnormal-file protection limit ({{limit}}); scanning stopped and only verified bindings are shown.",
     "chat.bindingHistory_unsupported": "Unsupported history format",
     "chat.bindingCurrent": "Current",
     "chat.bindingUnrecorded":
@@ -792,6 +798,8 @@ export const chatTranslations = {
     "chat.rawData": "Raw data",
     "chat.diffExpand": "Show full diff",
     "chat.diffCollapse": "Collapse full diff",
+    "chat.diffTooLarge":
+      "Diff is too large ({{lines}} lines); skipped inline diff calculation to keep the UI responsive",
     "chat.turnDiff.title": "Edited {{count}} files",
     "chat.turnDiff.title_one": "Edited {{count}} file",
     "chat.turnDiff.title_other": "Edited {{count}} files",

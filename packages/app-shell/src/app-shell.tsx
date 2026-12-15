@@ -18,6 +18,7 @@ import { ChatStoreContext } from "./chat-store-context";
 import { WorkspaceSidebar } from "./features/workspace/workspace-sidebar";
 import { WorkspaceView } from "./features/workspace/workspace-view";
 import { WorkspaceDialogs } from "./features/workspace/workspace-dialogs";
+import { DesktopUpdateNotice } from "./features/workspace/desktop-update-notice";
 import { SettingsDialog } from "./features/settings/settings-dialog";
 import { MarketplaceAutoSyncBridge } from "./features/settings/marketplace-auto-sync-bridge";
 import { PluginOperationEventBridge } from "./features/settings/plugin-operation-event-bridge";
@@ -68,16 +69,18 @@ export function AppShell({
   return (
     <QueryClientProvider client={queryClient}>
       <AppI18nProvider>
-        <AppEventGate client={client} chatStore={chatStore}>
-          <WorkflowRuntimeProvider runtime={workflowRuntime}>
-            <AppShellContent
-              client={client}
-              chatStore={chatStore}
-              platform={platform}
-              user={user}
-            />
-          </WorkflowRuntimeProvider>
-        </AppEventGate>
+        {/* Above the event gate: the subscription reads the host's focus and notifications. */}
+        <PlatformProvider adapter={platform}>
+          <AppEventGate client={client} chatStore={chatStore}>
+            <WorkflowRuntimeProvider runtime={workflowRuntime}>
+              <AppShellContent
+                client={client}
+                chatStore={chatStore}
+                user={user}
+              />
+            </WorkflowRuntimeProvider>
+          </AppEventGate>
+        </PlatformProvider>
       </AppI18nProvider>
     </QueryClientProvider>
   );
@@ -100,9 +103,8 @@ function DefaultAgentAdoption() {
 function AppShellContent({
   client,
   chatStore,
-  platform,
   user: injectedUser,
-}: AppShellProps) {
+}: Omit<AppShellProps, "platform" | "workflowRuntime">) {
   // Right-click stays inside Ora: suppress the browser/OS context menu on every
   // surface without its own listener, while custom menus (Base UI triggers)
   // keep working because they stop propagation before this document listener.
@@ -158,82 +160,81 @@ function AppShellContent({
   return (
     <ContractsClientContext.Provider value={client}>
       <ChatStoreContext.Provider value={chatStore}>
-        <PlatformProvider adapter={platform}>
-          <TooltipProvider>
-            <a
-              href="#main-content"
-              className="fixed left-3 top-3 z-50 -translate-y-20 rounded-md bg-foreground px-3 py-2 text-sm text-background shadow-lg transition-transform focus:translate-y-0"
-            >
-              {t("common.skipToContent")}
-            </a>
-            <div className="flex h-dvh overflow-hidden bg-background text-foreground">
-              <ResizablePanelGroup orientation="horizontal">
-                <ResizablePanel
-                  id="workspace-sidebar"
-                  panelRef={sidebarPanelRef}
-                  defaultSize={sidebarCollapsed ? 0 : DEFAULT_SIDEBAR_WIDTH}
-                  minSize={MIN_SIDEBAR_WIDTH}
-                  maxSize={MAX_SIDEBAR_WIDTH}
-                  collapsedSize={0}
-                  collapsible
-                  groupResizeBehavior="preserve-pixel-size"
-                  onResize={(size) => {
-                    const collapsed = size.inPixels < 1;
-                    const ui = useUiStore.getState();
-                    if (ui.sidebarCollapsed !== collapsed) {
-                      ui.setSidebarCollapsed(collapsed);
-                    }
-                  }}
-                >
-                  <div
-                    className="flex min-h-0 min-w-0 flex-1 flex-col"
-                    aria-hidden={sidebarCollapsed || undefined}
-                    inert={sidebarCollapsed || undefined}
-                  >
-                    <WorkspaceSidebar
-                      user={user}
-                      followCloudAccount={injectedUser === undefined}
-                    />
-                  </div>
-                </ResizablePanel>
-                <ResizableHandle
-                  withHandle
-                  aria-label={t("sidebar.resize")}
-                  title={t("sidebar.resize")}
-                  aria-hidden={sidebarCollapsed || undefined}
-                  className={cn(
-                    "z-20 bg-sidebar-border transition-colors hover:bg-ring focus-visible:bg-ring",
-                    sidebarCollapsed && "pointer-events-none invisible",
-                  )}
-                  onDoubleClick={() =>
-                    sidebarPanelRef.current?.resize(DEFAULT_SIDEBAR_WIDTH)
+        <TooltipProvider>
+          <a
+            href="#main-content"
+            className="fixed left-3 top-3 z-50 -translate-y-20 rounded-md bg-foreground px-3 py-2 text-sm text-background shadow-lg transition-transform focus:translate-y-0"
+          >
+            {t("common.skipToContent")}
+          </a>
+          <div className="flex h-dvh overflow-hidden bg-background text-foreground">
+            <ResizablePanelGroup orientation="horizontal">
+              <ResizablePanel
+                id="workspace-sidebar"
+                panelRef={sidebarPanelRef}
+                defaultSize={sidebarCollapsed ? 0 : DEFAULT_SIDEBAR_WIDTH}
+                minSize={MIN_SIDEBAR_WIDTH}
+                maxSize={MAX_SIDEBAR_WIDTH}
+                collapsedSize={0}
+                collapsible
+                groupResizeBehavior="preserve-pixel-size"
+                onResize={(size) => {
+                  const collapsed = size.inPixels < 1;
+                  const ui = useUiStore.getState();
+                  if (ui.sidebarCollapsed !== collapsed) {
+                    ui.setSidebarCollapsed(collapsed);
                   }
-                />
-                <ResizablePanel
-                  id="workspace-content"
-                  minSize={MIN_WORKSPACE_WIDTH}
+                }}
+              >
+                <div
+                  className="flex min-h-0 min-w-0 flex-1 flex-col"
+                  aria-hidden={sidebarCollapsed || undefined}
+                  inert={sidebarCollapsed || undefined}
                 >
-                  <WorkspaceView userName={user.name} />
-                </ResizablePanel>
-              </ResizablePanelGroup>
-              <SettingsDialog />
-              <DefaultAgentAdoption />
-              <PluginOperationEventBridge />
-              <MarketplaceAutoSyncBridge />
-              <SurfaceEventBridge />
-              <SurfaceDownloadToaster />
-              <SurfaceDownloadPrompt />
-              <ReleaseNotesCard align={surfaceVisible ? "left" : "right"} />
-              {/* Mounted here, not in the sidebar, so collapsing the sidebar does
+                  <WorkspaceSidebar
+                    user={user}
+                    followCloudAccount={injectedUser === undefined}
+                  />
+                </div>
+              </ResizablePanel>
+              <ResizableHandle
+                withHandle
+                aria-label={t("sidebar.resize")}
+                title={t("sidebar.resize")}
+                aria-hidden={sidebarCollapsed || undefined}
+                className={cn(
+                  "z-20 bg-sidebar-border transition-colors hover:bg-ring focus-visible:bg-ring",
+                  sidebarCollapsed && "pointer-events-none invisible",
+                )}
+                onDoubleClick={() =>
+                  sidebarPanelRef.current?.resize(DEFAULT_SIDEBAR_WIDTH)
+                }
+              />
+              <ResizablePanel
+                id="workspace-content"
+                minSize={MIN_WORKSPACE_WIDTH}
+              >
+                <WorkspaceView userName={user.name} />
+              </ResizablePanel>
+            </ResizablePanelGroup>
+            <SettingsDialog />
+            <DefaultAgentAdoption />
+            <PluginOperationEventBridge />
+            <MarketplaceAutoSyncBridge />
+            <SurfaceEventBridge />
+            <SurfaceDownloadToaster />
+            <SurfaceDownloadPrompt />
+            <ReleaseNotesCard align={surfaceVisible ? "left" : "right"} />
+            <DesktopUpdateNotice surfaceVisible={surfaceVisible} />
+            {/* Mounted here, not in the sidebar, so collapsing the sidebar does
                   not take the workspace dialogs down with it. */}
-              <WorkspaceDialogs />
-            </div>
-            <Toaster
-              position={surfaceVisible ? "bottom-left" : "bottom-right"}
-              closeButton
-            />
-          </TooltipProvider>
-        </PlatformProvider>
+            <WorkspaceDialogs />
+          </div>
+          <Toaster
+            position={surfaceVisible ? "bottom-left" : "bottom-right"}
+            closeButton
+          />
+        </TooltipProvider>
       </ChatStoreContext.Provider>
     </ContractsClientContext.Provider>
   );

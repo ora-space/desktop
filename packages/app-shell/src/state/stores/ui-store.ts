@@ -78,6 +78,7 @@ export type SettingsCategory =
   | "proxy"
   | "cloud"
   | "privacy"
+  | "notifications"
   | "developer"
   | "releaseNotes";
 
@@ -325,7 +326,10 @@ export const useUiStore = create<UiState>()(
         }),
       clearPluginSettingsRequest: () => set({ pluginSettingsRequest: null }),
       openScheduledTaskHistory: (scheduledTaskHistoryRequest) =>
-        set({ scheduledTasksOpen: true, scheduledTaskHistoryRequest }),
+        set({
+          ...sessionPanePatch(get(), "scheduledTasksOpen", true),
+          scheduledTaskHistoryRequest,
+        }),
       clearScheduledTaskHistoryRequest: () =>
         set({ scheduledTaskHistoryRequest: null }),
       setWorkflowEditorOpen: (workflowEditorOpen) =>

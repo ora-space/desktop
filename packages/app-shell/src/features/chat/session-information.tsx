@@ -230,6 +230,17 @@ function SessionInformationBody({
   );
 }
 
+/** Formats a byte protection limit into a compact human-readable unit (GiB / MiB / KiB / B). */
+function formatByteLimit(bytes: number): string {
+  const gib = 1024 * 1024 * 1024;
+  const mib = 1024 * 1024;
+  const kib = 1024;
+  if (bytes >= gib && bytes % gib === 0) return `${bytes / gib} GiB`;
+  if (bytes >= mib && bytes % mib === 0) return `${bytes / mib} MiB`;
+  if (bytes >= kib && bytes % kib === 0) return `${bytes / kib} KiB`;
+  return `${bytes} B`;
+}
+
 /** Renders verified segments only; unavailable histories never masquerade as never-created. */
 export function BindingTimeline({ result }: { result?: SessionBindings }) {
   const { t } = useTranslation();
@@ -248,8 +259,14 @@ export function BindingTimeline({ result }: { result?: SessionBindings }) {
   return (
     <>
       {result.history !== "readable" && (
-        <p role="status" className="text-muted-foreground">
-          {t(`chat.bindingHistory_${result.history}`)}
+        <p role="status" className="text-muted-foreground break-all">
+          {result.fileLimitExceeded !== undefined
+            ? t("chat.bindingHistoryFileLimitExceeded", {
+                sessionId: result.sessionId,
+                historyFile: result.fileLimitExceeded.historyFile,
+                limit: formatByteLimit(result.fileLimitExceeded.maxBytes),
+              })
+            : t(`chat.bindingHistory_${result.history}`)}
         </p>
       )}
       {result.segments.length === 0 && result.history === "readable" && (

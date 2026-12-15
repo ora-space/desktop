@@ -197,9 +197,14 @@ export type ContractError =
       "params": WorkflowSkillAmbiguousParams;
     }
     | { "code": "workflow_mcp_not_found"; "params": WorkflowMcpNotFoundParams }
+    | {
+      "code": "workflow_script_interpreter_not_found";
+      "params": WorkflowScriptInterpreterNotFoundParams;
+    }
     | { "code": "workflow_role_not_found"; "params": EmptyErrorParams }
     | { "code": "workflow_run_start_failed"; "params": EmptyErrorParams }
     | { "code": "workflow_script_origin_blocked"; "params": EmptyErrorParams }
+    | { "code": "script_invalid_config"; "params": ScriptInvalidConfigParams }
     | {
       "code": "workflow_run_cancel_teardown_pending";
       "params": EmptyErrorParams;
@@ -245,6 +250,9 @@ export type ContractError =
       "code": "workflow_debug_target_rejected";
       "params": WorkflowDebugTargetRejectedParams;
     }
+    | { "code": "native_session_not_found"; "params": EmptyErrorParams }
+    | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
+    | { "code": "native_session_unprocessable"; "params": EmptyErrorParams }
   );
 
 /**
@@ -481,9 +489,14 @@ export type PublicError =
     "params": WorkflowSkillAmbiguousParams;
   }
   | { "code": "workflow_mcp_not_found"; "params": WorkflowMcpNotFoundParams }
+  | {
+    "code": "workflow_script_interpreter_not_found";
+    "params": WorkflowScriptInterpreterNotFoundParams;
+  }
   | { "code": "workflow_role_not_found"; "params": EmptyErrorParams }
   | { "code": "workflow_run_start_failed"; "params": EmptyErrorParams }
   | { "code": "workflow_script_origin_blocked"; "params": EmptyErrorParams }
+  | { "code": "script_invalid_config"; "params": ScriptInvalidConfigParams }
   | {
     "code": "workflow_run_cancel_teardown_pending";
     "params": EmptyErrorParams;
@@ -528,12 +541,24 @@ export type PublicError =
   | {
     "code": "workflow_debug_target_rejected";
     "params": WorkflowDebugTargetRejectedParams;
-  };
+  }
+  | { "code": "native_session_not_found"; "params": EmptyErrorParams }
+  | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
+  | { "code": "native_session_unprocessable"; "params": EmptyErrorParams };
 
 /**
  * Identifies one Ora request across adapters, spans, responses, and completion events.
  */
 export type RequestId = string;
+
+/**
+ * Identifies the script node and every unsupported custom environment key.
+ */
+export type ScriptInvalidConfigParams = {
+  nodeId: string;
+  nodeTitle: string;
+  keys: Array<string>;
+};
 
 /**
  * Carries a secret-free Session MCP setup or refresh failure.
@@ -741,6 +766,22 @@ export type WorkflowNodeTurnKey = { userSeq: number; endedSeq: number };
 export type WorkflowRunInputInvalidParams = {
   variable: string;
   reason: string;
+};
+
+/**
+ * Names the workflow script node and missing host runtime when preflight finds no executable
+ * interpreter for the node.
+ */
+export type WorkflowScriptInterpreterNotFoundParams = {
+  nodeId: string;
+  /**
+   * Node label to show; equal to `node_id` when the node carries no title.
+   */
+  nodeTitle: string;
+  /**
+   * Stable script runtime wire name (`python`, `javascript`, `bash`, `powershell`).
+   */
+  runtime: string;
 };
 
 /**

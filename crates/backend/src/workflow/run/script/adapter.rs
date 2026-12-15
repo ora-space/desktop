@@ -55,6 +55,8 @@ pub trait ScriptLanguageAdapter: Send + Sync {
         inputs: &Map<String, Value>,
         workspace_root: &Path,
         temp_dir: &Path,
+        workspace_snapshot: Option<&Path>,
+        isolated: bool,
     ) -> Result<PreparedInvocation, AdapterError>;
 }
 
@@ -126,7 +128,7 @@ fn write_io_files(
 }
 
 /// Creates a file readable and writable only by the current user (`0600` on Unix).
-fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -229,14 +231,24 @@ impl ScriptLanguageAdapter for PythonAdapter {
         inputs: &Map<String, Value>,
         workspace_root: &Path,
         temp_dir: &Path,
+        workspace_snapshot: Option<&Path>,
+        isolated: bool,
     ) -> Result<PreparedInvocation, AdapterError> {
         let interpreter = self.resolve_interpreter()?;
         let (inputs_file, output_file) = write_io_files(temp_dir, inputs)?;
         let mut extra_env = base_script_env(&inputs_file, &output_file);
-        extra_env.insert("PYTHONUTF8".to_string(), "1".to_string());
-        extra_env.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
 
         let mut args = interpreter.prefix_args;
+        if isolated {
+            // `-I` implies `-E -s -P`, ignoring all `PYTHON*` env vars and user site-packages.
+            // `-X utf8` replaces `PYTHONUTF8` / `PYTHONIOENCODING`, which `-E` drops.
+            args.push(OsString::from("-I"));
+            args.push(OsString::from("-X"));
+            args.push(OsString::from("utf8"));
+        } else {
+            extra_env.insert("PYTHONUTF8".to_string(), "1".to_string());
+            extra_env.insert("PYTHONIOENCODING".to_string(), "utf-8".to_string());
+        }
         match &config.source {
             ScriptSource::Inline { code } => {
                 let user_file = temp_dir.join("user_script.py");
@@ -250,7 +262,10 @@ impl ScriptLanguageAdapter for PythonAdapter {
                 path,
                 args: user_args,
             } => {
-                let resolved = resolve_workspace_file(workspace_root, path)?;
+                let resolved = workspace_snapshot.map_or_else(
+                    || resolve_workspace_file(workspace_root, path),
+                    |snapshot| Ok(snapshot.to_path_buf()),
+                )?;
                 args.push(resolved.into_os_string());
                 args.extend(user_args.iter().map(OsString::from));
             }
@@ -279,6 +294,8 @@ impl ScriptLanguageAdapter for JavaScriptAdapter {
         inputs: &Map<String, Value>,
         workspace_root: &Path,
         temp_dir: &Path,
+        workspace_snapshot: Option<&Path>,
+        _isolated: bool,
     ) -> Result<PreparedInvocation, AdapterError> {
         let interpreter = self.resolve_interpreter()?;
         let (inputs_file, output_file) = write_io_files(temp_dir, inputs)?;
@@ -301,7 +318,10 @@ impl ScriptLanguageAdapter for JavaScriptAdapter {
                 path,
                 args: user_args,
             } => {
-                let resolved = resolve_workspace_file(workspace_root, path)?;
+                let resolved = workspace_snapshot.map_or_else(
+                    || resolve_workspace_file(workspace_root, path),
+                    |snapshot| Ok(snapshot.to_path_buf()),
+                )?;
                 args.push(resolved.into_os_string());
                 args.extend(user_args.iter().map(OsString::from));
             }
@@ -330,6 +350,8 @@ impl ScriptLanguageAdapter for BashAdapter {
         inputs: &Map<String, Value>,
         workspace_root: &Path,
         temp_dir: &Path,
+        workspace_snapshot: Option<&Path>,
+        _isolated: bool,
     ) -> Result<PreparedInvocation, AdapterError> {
         let interpreter = self.resolve_interpreter()?;
         let (inputs_file, output_file) = write_io_files(temp_dir, inputs)?;
@@ -349,7 +371,10 @@ impl ScriptLanguageAdapter for BashAdapter {
                 path,
                 args: user_args,
             } => {
-                let resolved = resolve_workspace_file(workspace_root, path)?;
+                let resolved = workspace_snapshot.map_or_else(
+                    || resolve_workspace_file(workspace_root, path),
+                    |snapshot| Ok(snapshot.to_path_buf()),
+                )?;
                 args.push(resolved.into_os_string());
                 args.extend(user_args.iter().map(OsString::from));
             }
@@ -380,6 +405,8 @@ impl ScriptLanguageAdapter for PowerShellAdapter {
         inputs: &Map<String, Value>,
         workspace_root: &Path,
         temp_dir: &Path,
+        workspace_snapshot: Option<&Path>,
+        _isolated: bool,
     ) -> Result<PreparedInvocation, AdapterError> {
         let interpreter = self.resolve_interpreter()?;
         let (inputs_file, output_file) = write_io_files(temp_dir, inputs)?;
@@ -411,7 +438,10 @@ impl ScriptLanguageAdapter for PowerShellAdapter {
                 path,
                 args: user_args,
             } => {
-                let resolved = resolve_workspace_file(workspace_root, path)?;
+                let resolved = workspace_snapshot.map_or_else(
+                    || resolve_workspace_file(workspace_root, path),
+                    |snapshot| Ok(snapshot.to_path_buf()),
+                )?;
                 args.push(OsString::from("-File"));
                 args.push(resolved.into_os_string());
                 args.extend(user_args.iter().map(OsString::from));

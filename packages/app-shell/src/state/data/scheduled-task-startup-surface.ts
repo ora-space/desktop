@@ -8,8 +8,10 @@ import type { QueryClient } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
 import type { PlatformAdapter } from "../../platform";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
-import { useUiStore } from "../stores/ui-store";
-import { notifyFailedScheduledFact } from "./scheduled-task-events";
+import {
+  notifyFailedScheduledFact,
+  openTaskHistory,
+} from "./scheduled-task-events";
 
 const SEEN_STORAGE_KEY = "ora.scheduledTaskFactsSeenAt";
 const SEEN_FACTS_STORAGE_KEY = "ora.scheduledTaskFactsSeen";
@@ -401,8 +403,7 @@ async function surfaceStartupScheduledFactsOnce(
         platform,
         title,
         `${task.name} · ${reason}`,
-        () =>
-          useUiStore.getState().openScheduledTaskHistory({ taskId: task.id }),
+        () => openTaskHistory(task.id),
       );
       markSeen(key, factAt);
     }

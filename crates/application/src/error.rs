@@ -1,7 +1,8 @@
 use crate::skill::SkillStorageError;
 use crate::skill_import::SkillImportError;
 use crate::workflow_run::{
-    EngineError, GraphError, StartPrerequisitesError, WorkflowValidationError,
+    EngineError, GraphError, ScriptEnvironmentError, StartPrerequisitesError,
+    WorkflowValidationError,
 };
 use crate::{
     BoxRepositorySource, BranchListingError, RepositoryError, TaskWorktreeProvisionerError,
@@ -266,12 +267,20 @@ pub enum ApplicationError {
         node_title: String,
         mcp_id: String,
     },
+    #[error("workflow script interpreter for node {node_id} not found: {runtime}")]
+    WorkflowScriptInterpreterNotFound {
+        node_id: String,
+        node_title: String,
+        runtime: String,
+    },
     #[error("workflow role not found: {role_id}")]
     WorkflowRoleNotFound { role_id: String },
     #[error("workflow run start failed: {message}")]
     WorkflowRunStartFailed { message: String },
     #[error("{message}")]
     WorkflowScriptOriginBlocked { message: String },
+    #[error(transparent)]
+    ScriptInvalidConfig(#[from] ScriptEnvironmentError),
     #[error(
         "workflow run `{run_id}` is still stopping cancelled attempts; retry after teardown completes"
     )]
@@ -774,6 +783,22 @@ impl PartialEq for ApplicationError {
                     mcp_id: right_mcp,
                 },
             ) => left_node == right_node && left_title == right_title && left_mcp == right_mcp,
+            (
+                WorkflowScriptInterpreterNotFound {
+                    node_id: left_node,
+                    node_title: left_title,
+                    runtime: left_runtime,
+                },
+                WorkflowScriptInterpreterNotFound {
+                    node_id: right_node,
+                    node_title: right_title,
+                    runtime: right_runtime,
+                },
+            ) => {
+                left_node == right_node
+                    && left_title == right_title
+                    && left_runtime == right_runtime
+            }
             (WorkflowRoleNotFound { role_id: left }, WorkflowRoleNotFound { role_id: right }) => {
                 left == right
             }
@@ -785,6 +810,7 @@ impl PartialEq for ApplicationError {
                 WorkflowScriptOriginBlocked { message: left },
                 WorkflowScriptOriginBlocked { message: right },
             ) => left == right,
+            (ScriptInvalidConfig(left), ScriptInvalidConfig(right)) => left == right,
             (
                 WorkflowRunCancelTeardownPending { run_id: left },
                 WorkflowRunCancelTeardownPending { run_id: right },

@@ -57,6 +57,11 @@ export type GetNativeTranscriptResponse = {
    * read; earlier entries are not available and the UI shows a truncation notice.
    */
   truncated: boolean;
+  /**
+   * Opaque fingerprint of the underlying session state for this page; comparing it across
+   * pages lets clients detect concurrent updates and reload cleanly from page 1.
+   */
+  generation: string;
 };
 
 /**
@@ -96,11 +101,20 @@ export type NativeHarnessDescriptor = {
    */
   status: string;
   /**
-   * True when older sessions were dropped to stay within the per-harness list cap; the UI
-   * shows a truncation notice and `sessionCount` is the number of rows actually returned.
+   * True when older sessions were dropped to stay within the per-harness list cap or scan budget;
+   * the UI shows a truncation notice and `sessionCount` is the number of rows actually returned.
    */
   truncated: boolean;
+  /**
+   * Why older sessions were dropped when `truncated` is true; `None` when the list is complete.
+   */
+  truncationReason: NativeListTruncationReason | null;
 };
+
+/**
+ * Why a harness's session list dropped older sessions.
+ */
+export type NativeListTruncationReason = "session_cap" | "scan_budget";
 
 /**
  * One content block of a transcript entry.

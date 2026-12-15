@@ -62,10 +62,12 @@ same-named Skill or stale path.
 
 Before start, restart, or resume dispatches a node, Desktop checks the entire graph it will run
 against the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
-Skill whose formal storage `SKILL.md` is present and readable) and installed MCP packages. Creation
-checks roles and Skills; an enabled MCP binding first needs a valid MCP package at dispatch. A
-missing Skill or unavailable MCP fails with `workflow_skill_not_found` or `workflow_mcp_not_found`,
-naming the node and dependency. Repairing the dependency allows the same run to proceed. A repeated
+Skill whose formal storage `SKILL.md` is present and readable), installed MCP packages, and host
+interpreters for any script nodes. Creation checks roles and Skills; an enabled MCP binding first
+needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script
+interpreter fails with `workflow_skill_not_found`, `workflow_mcp_not_found`, or
+`workflow_script_interpreter_not_found`, naming the node and dependency or runtime. Repairing the
+dependency allows the same run to proceed. A repeated
 start of a running run returns that run; restart of a running run returns
 `workflow_run_not_restartable`. Whether an Agent is installed is not part of this precheck: the
 runtime resolves the frozen Agent identity when it opens the node's session and fails with
@@ -193,6 +195,15 @@ names why the owning prompt ended (`user_stopped`, `prompt_timed_out`, `stream_d
 continue or a confirmed forced completion; the bottom-right action is enabled only for a ready turn.
 Older snapshots without these fields keep their previous paused/unknown display, and a repaired
 provisional snapshot keeps the turn origin and stop cause it was parked with.
+
+A committed park also publishes one `AttentionRequired` fact for the node:
+`node_parked_abnormally` for an `abnormal` park, `node_awaiting_input` for any other, including
+the user's own stop. Its key is `node:{nodeRunId}:turn{endedSeq}` for the settled turn that parked
+the node, or `node:{nodeRunId}:at{updatedAt}` for a snapshot without one. A rejected park, and
+restoring a turn that never started, publish nothing. The opening turn never auto-accepts, so it
+publishes at once. A human turn whose node may auto-accept holds the fact until the attempt reports:
+a completed node is never announced; any other outcome announces it, but only if the node is still
+`pending` in the same park, so a cancel, a manual completion or the next turn in between drops it.
 
 A turn whose stream dropped before its stop reason became durable parks provisionally from the last
 readable history: the snapshot keeps the `userSeq` it describes and a `turn_not_settled` warning, and
