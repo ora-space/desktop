@@ -15,6 +15,20 @@ export const commonTranslations = {
       "要安装的版本已被更新的版本替换，请查看新版本后再安装。",
     "errors.desktop_update_no_pending_update":
       "确认的版本已不能安装，请查看当前的更新状态。",
+    "errors.diagnostic_export_destination_protected":
+      "无法保存到 Ora 内部目录，请换一个保存位置重试。",
+    "errors.diagnostic_export_destination_busy":
+      "另一个导出任务正在写入该文件，请等待其完成或更换保存位置。",
+    "errors.diagnostic_export_in_progress":
+      "已有诊断导出正在进行，请等待当前导出完成。",
+    "errors.diagnostic_export_destination_unavailable":
+      "所选保存位置不可用，请检查目标文件夹后重试。",
+    "errors.diagnostic_export_permission_denied":
+      "没有该目录的写入权限，请更换保存位置或检查权限。",
+    "errors.diagnostic_export_storage_full":
+      "磁盘空间不足，请清理空间或换到其他磁盘后重试。",
+    "errors.diagnostic_export_session_unavailable":
+      "当前会话不可导出，可能已被删除或无效。",
     "errors.unknown": "发生未知错误。请提供请求编号 {{requestId}} 以便排查。",
     "errors.exportLogs": "前往导出日志",
     "errors.diagnosticsExported": "诊断包已导出。",
@@ -62,6 +76,20 @@ export const commonTranslations = {
       "A newer release replaced the one you confirmed. Review it before installing.",
     "errors.desktop_update_no_pending_update":
       "The release you confirmed can no longer be installed. Check the current update status.",
+    "errors.diagnostic_export_destination_protected":
+      "Cannot save inside Ora's internal directories. Choose a different folder and try again.",
+    "errors.diagnostic_export_destination_busy":
+      "Another export is already writing to this file. Wait for it to finish or choose another save location.",
+    "errors.diagnostic_export_in_progress":
+      "Another diagnostic export is already running. Wait for it to finish.",
+    "errors.diagnostic_export_destination_unavailable":
+      "The selected save location is unavailable. Check the target folder and try again.",
+    "errors.diagnostic_export_permission_denied":
+      "No write permission for the selected folder. Choose another location or check permissions.",
+    "errors.diagnostic_export_storage_full":
+      "Not enough disk space. Free up space or choose another drive and try again.",
+    "errors.diagnostic_export_session_unavailable":
+      "This session cannot be exported because it is missing or invalid.",
     "errors.unknown":
       "An unknown error occurred. Provide request ID {{requestId}} for support.",
     "errors.exportLogs": "Go to log export",
