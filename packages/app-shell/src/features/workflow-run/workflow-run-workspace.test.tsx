@@ -425,7 +425,7 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("defers mounting review controls on a non-main workspace until tasks resolve, and falls back to project if tasks fail", async () => {
+  it("holds the loading gate until tasks settle so WorkspaceReviewLayout mounts once with the task context", async () => {
     const state = seedRun();
     state.workspaces.push({
       id: "workspace-task-1",
@@ -473,14 +473,14 @@ describe("WorkflowRunWorkspace", () => {
     await waitFor(() => {
       expect(screen.getByText("审查流程 1")).toBeInTheDocument();
     });
-    // While tasks are still pending for an isolated workspace, review controls stay hidden
-    // so a cold start cannot apply the project review snapshot to a Task worktree.
+    // While tasks are still pending, stay on the loading spinner gate rather than
+    // mounting WorkspaceReviewLayout with `none` (which would later remount the stage).
     expect(
-      screen.queryByRole("button", { name: /^变更$|^Changes$/ }),
+      screen.queryByRole("group", {
+        name: /工作区审查面板|Workspace review panel/,
+      }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /^文件$|^Files$/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/开始/)).not.toBeInTheDocument();
 
     await act(async () => {
       resolveTasks({ tasks: [...state.tasks] });
@@ -490,6 +490,7 @@ describe("WorkflowRunWorkspace", () => {
     const changesButton = await screen.findByRole("button", {
       name: /^变更$|^Changes$/,
     });
+    expect(screen.getByLabelText(/开始/)).toBeInTheDocument();
     await user.click(changesButton);
     await waitFor(() => {
       const diffPanel = screen.getByRole("region", { name: "Task diff" });
@@ -502,8 +503,20 @@ describe("WorkflowRunWorkspace", () => {
 
     view.unmount();
     runtime.dispose();
+  });
 
-    // If listTasks fails, degrade cleanly to a project review context.
+  it("falls back to a project review context when loading tasks fails", async () => {
+    const state = seedRun();
+    state.workspaces.push({
+      id: "workspace-task-1",
+      projectId: "p1",
+      kind: "isolated",
+      lifecycle: "active",
+      directory: { kind: "present", git: "repository" },
+    });
+    state.workflowRuns[0].workspaceId = "workspace-task-1";
+
+    const baseHandlers = createFixtureHandlers(state);
     const errorClient = createTestClient({
       ...baseHandlers,
       listTasks: async () => {
@@ -517,6 +530,7 @@ describe("WorkflowRunWorkspace", () => {
       createChatStore(errorClient.session),
       errorRuntime,
     );
+    const user = userEvent.setup();
 
     const errorView = render(
       <PlatformProvider adapter={createStubPlatform()}>

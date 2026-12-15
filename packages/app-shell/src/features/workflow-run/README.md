@@ -145,10 +145,12 @@ Keep these stacks separate — shared chrome only where noted.
   `WorkspaceReviewLayout` used by chat, deriving the review context from the
   run's `workspaceId` (runs in a Task worktree use `kind: "task"` with branch /
   committed diff baseline and task-scoped Files; main-checkout or non-Task runs
-  use `kind: "project"`). Non-main workspaces wait for workspace/task metadata
-  to settle before mounting the review panel (falling back to `project` if task
-  loading fails) so a cold start never applies the project review snapshot to a
-  Task worktree. Clicking a changed file in a node conversation or act inspector
+  use `kind: "project"`). While the task list is still pending on a cold start,
+  the run workspace stays on its loading gate before mounting
+  `WorkspaceReviewLayout` (falling back to `project` if task loading fails), so
+  the layout mounts once with its final context instead of applying the project
+  review snapshot to a Task worktree or remounting the stage through `none`.
+  Clicking a changed file in a node conversation or act inspector
   jumps straight to its diff preview. Live diff sync tracks the run's node
   sessions against that `workspaceId`, and persisted node progress/file-change
   transitions also invalidate workspace review caches for unopened or script
