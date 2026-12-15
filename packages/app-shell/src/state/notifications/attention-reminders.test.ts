@@ -232,6 +232,9 @@ function nodeFact(
   };
 }
 
+/** A click no later one competes with. */
+const onlyClick = () => true;
+
 async function remind(fact: AttentionFact, testHandlers = handlers()) {
   return attentionReminder(
     {
@@ -440,12 +443,12 @@ describe("attention reminders", () => {
     const node = (await remind(nodeFact("node_awaiting_input")))!;
     useUiStore.setState({ nativeSessionsOpen: true });
 
-    const openedChat = await chat.open();
+    const openedChat = await chat.open(onlyClick);
     const afterChat = {
       selection: useWorkspaceSelectionStore.getState().selection,
       nativeSessionsOpen: useUiStore.getState().nativeSessionsOpen,
     };
-    const openedNode = await node.open();
+    const openedNode = await node.open(onlyClick);
 
     expect([
       openedChat,
@@ -494,7 +497,7 @@ describe("attention reminders", () => {
     const waitingRoundStaged = node.isViewing();
     useWorkspaceSelectionStore.getState().clearSelection();
 
-    const opened = await node.open();
+    const opened = await node.open(onlyClick);
 
     expect([
       earlierRoundStaged,
@@ -515,7 +518,7 @@ describe("attention reminders", () => {
     registerWorkflowEditorLeave(async () => {
       throw new Error("draft could not be saved");
     });
-    const refused = await chat.open();
+    const refused = await chat.open(onlyClick);
     const afterRefusal = useWorkspaceSelectionStore.getState().selection;
     const editorOpenAfterRefusal = useUiStore.getState().workflowEditorOpen;
 
@@ -535,11 +538,51 @@ describe("attention reminders", () => {
       refused,
       afterRefusal.sessionId,
       editorOpenAfterRefusal,
-      await goneChat.open(),
-      await goneNode.open(),
+      await goneChat.open(onlyClick),
+      await goneNode.open(onlyClick),
       useWorkspaceSelectionStore.getState().selection.workflowRunId,
       useRunNodeFocusStore.getState().request,
     ]).toEqual([false, null, true, false, false, null, null]);
+  });
+
+  it("does not navigate once a later click took over", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    const node = (await remind(nodeFact("node_awaiting_input")))!;
+    const before = useWorkspaceSelectionStore.getState().selection;
+    // The editor the user opened meanwhile must stay open as well.
+    useUiStore.setState({ workflowEditorOpen: true });
+    const leave = vi.fn(async () => undefined);
+    registerWorkflowEditorLeave(leave);
+
+    expect([
+      await chat.open(() => false),
+      await node.open(() => false),
+      useWorkspaceSelectionStore.getState().selection,
+      useRunNodeFocusStore.getState().request,
+      leave.mock.calls.length,
+    ]).toEqual([false, false, before, null, 0]);
+  });
+
+  it("does not navigate when a later click came while the editor was saving", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    const node = (await remind(nodeFact("node_awaiting_input")))!;
+    const before = useWorkspaceSelectionStore.getState().selection;
+    const openWhileSaving = async (reminder: typeof chat) => {
+      let latest = true;
+      useUiStore.setState({ workflowEditorOpen: true });
+      registerWorkflowEditorLeave(async () => {
+        latest = false;
+        useUiStore.setState({ workflowEditorOpen: false });
+      });
+      return reminder.open(() => latest);
+    };
+
+    expect([
+      await openWhileSaving(chat),
+      await openWhileSaving(node),
+      useWorkspaceSelectionStore.getState().selection,
+      useRunNodeFocusStore.getState().request,
+    ]).toEqual([false, false, before, null]);
   });
 
   it("opens a node only through the editor's leave flow, reading the run fresh", async () => {
@@ -551,7 +594,7 @@ describe("attention reminders", () => {
       throw new Error("draft could not be saved");
     });
     registerWorkflowEditorLeave(leave);
-    const refused = await node.open();
+    const refused = await node.open(onlyClick);
     const afterRefusal = {
       editorOpen: useUiStore.getState().workflowEditorOpen,
       workflowRunId:
@@ -565,7 +608,7 @@ describe("attention reminders", () => {
     testHandlers.getWorkflowRun = async () => {
       throw new Error("workflow run not found");
     };
-    const openedDeleted = await node.open();
+    const openedDeleted = await node.open(onlyClick);
 
     expect([
       refused,

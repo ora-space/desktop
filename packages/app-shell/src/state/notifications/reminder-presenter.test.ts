@@ -84,7 +84,7 @@ function reminder(
   options: {
     viewing?: ViewingRule;
     isViewing?: () => boolean;
-    open?: () => Promise<boolean>;
+    open?: Reminder["open"];
   } = {},
 ): Reminder {
   return {
@@ -373,6 +373,39 @@ describe("ReminderPresenter", () => {
         ["inApp", "title k2"],
       ],
     ]);
+  });
+
+  it("tells a slower navigation that a later click took over and keeps its toast", async () => {
+    const focus = focusDouble();
+    const { channels, click, dismissed, toasts } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    let finishSlowRead: () => void = () => undefined;
+    const slowRead = new Promise<void>((resolve) => {
+      finishSlowRead = resolve;
+    });
+    presenter.present(
+      reminder("k1", "session:slow", {
+        open: async (isLatestClick) => {
+          await slowRead;
+          return isLatestClick();
+        },
+      }),
+    );
+    presenter.present(
+      reminder("k2", "session:fast", {
+        open: async (isLatestClick) => isLatestClick(),
+      }),
+    );
+
+    click("session:slow");
+    click("session:fast");
+    await settle();
+    finishSlowRead();
+    await settle();
+
+    expect([dismissed, toasts.map(({ id, lasting }) => [id, lasting])]).toEqual(
+      [["session:fast"], [["session:slow", "until_closed"]]],
+    );
   });
 
   it("shows the toast again when a clicked notification cannot open its target", async () => {

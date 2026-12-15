@@ -217,10 +217,12 @@ async function sessionReminder(
     isViewing: () =>
       workspaceInView() &&
       useWorkspaceSelectionStore.getState().selection.sessionId === sessionId,
-    open: async () => {
+    open: async (isLatestClick) => {
       const current = await sessionPlacement(deps, sessionId);
       if (current === null) return false;
+      if (!isLatestClick()) return false;
       if (!(await leaveWorkflowEditor())) return false;
+      if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, current.taskId);
       const selection = useWorkspaceSelectionStore.getState();
       if (current.taskId === null) {
@@ -287,7 +289,7 @@ async function nodeReminder(
         staged.roundId === roundId
       );
     },
-    open: async () => {
+    open: async (isLatestClick) => {
       const current = await runDetail(deps, runId, "fresh");
       if (current === null) return false;
       // A run started from a task's own Workspace belongs to that task, the way the sidebar
@@ -301,7 +303,9 @@ async function nodeReminder(
       const taskId = tasks.find(
         (task) => task.workspaceId === current.workspaceId,
       )?.id;
+      if (!isLatestClick()) return false;
       if (!(await leaveWorkflowEditor())) return false;
+      if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, taskId ?? null);
       // Requested before the run is selected so the run view finds it on its first render.
       useRunNodeFocusStore

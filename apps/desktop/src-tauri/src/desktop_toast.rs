@@ -34,6 +34,7 @@ use windows_toast as platform;
 pub enum ToastGroup {
     Chat,
     Workflow,
+    ScheduledTask,
 }
 
 impl ToastGroup {
@@ -41,6 +42,7 @@ impl ToastGroup {
         match self {
             Self::Chat => "chat",
             Self::Workflow => "workflow",
+            Self::ScheduledTask => "scheduled_task",
         }
     }
 }
@@ -121,6 +123,32 @@ pub async fn show_desktop_toast(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// The names the frontend sends. A group the host does not know rejects the whole request, so
+    /// those reminders would never appear as a notification.
+    #[test]
+    fn a_request_accepts_every_group_the_frontend_sends() {
+        let groups = ["chat", "workflow", "scheduled_task"].map(|group| {
+            serde_json::from_value::<ShowDesktopToastRequest>(serde_json::json!({
+                "key": "key",
+                "target": "target",
+                "group": group,
+                "title": "title",
+                "body": "body",
+            }))
+            .map(|request| request.group)
+            .map_err(|error| error.to_string())
+        });
+
+        assert_eq!(
+            groups,
+            [
+                Ok(ToastGroup::Chat),
+                Ok(ToastGroup::Workflow),
+                Ok(ToastGroup::ScheduledTask)
+            ]
+        );
+    }
 
     #[test]
     fn a_target_maps_to_one_short_tag() {

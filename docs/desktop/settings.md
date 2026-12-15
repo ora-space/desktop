@@ -130,6 +130,13 @@ and keeps their own values for when it is turned back on. These switches do not 
 notifications. Reminders are a convenience, not a record: one missed while Ora was closed or its
 event stream was reconnecting is not shown later.
 
+Scheduled task notifications (a run started, failed or timed out, or an occurrence was missed)
+follow the same foreground rule and the same click behaviour: a start opens the run's session, the
+others open the task's run history. Unlike chat and workflow reminders they are shown even while
+that session or history is on screen, so no failure goes unannounced. Also unlike them, failures and
+misses recorded while Ora was closed or its event stream was reconnecting are announced once Ora is
+connected again; several for one task leave only the newest notification.
+
 ## Cloud connection
 
 The server address (a normalized origin) is stored as `user_config.cloud_server`; the sign-in token is

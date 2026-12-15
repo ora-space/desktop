@@ -307,7 +307,7 @@ export interface NavigableNotification {
   key: string;
   /** The target's identity; a newer notification for the same target replaces the older one. */
   target: string;
-  group: "chat" | "workflow";
+  group: "chat" | "workflow" | "scheduled_task";
   title: string;
   body: string;
 }

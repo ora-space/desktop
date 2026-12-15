@@ -75,7 +75,7 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
             wasDisconnected = false;
             // Facts recorded while no subscriber existed (startup recovery of missed
             // occurrences and interrupted runs) live in persistence; surface them once.
-            void surfaceStartupScheduledFacts(client, queryClient, platform);
+            void surfaceStartupScheduledFacts(client, queryClient, reminders);
           } else if (event.type === "session_title_updated") {
             void invalidateSessions(queryClient);
           } else if (event.type === "session_options_changed") {
@@ -101,10 +101,10 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
               },
             );
           } else if (event.type === "scheduled_task") {
-            // The event announces a persisted fact; navigation and OS notifications are
-            // handled together with the history invalidation. Persist the dedupe baseline
-            // before showing durable failure or missed facts, so a stream reconnect cannot
-            // replay the same fact through the startup recovery surface.
+            // The event announces a persisted fact; its reminder goes through the same
+            // presenter as chat and workflow reminders. Persist the dedupe baseline before
+            // showing durable failure or missed facts, so a stream reconnect cannot replay
+            // the same fact through the startup recovery surface.
             void (async () => {
               if (
                 event.kind === "occurrence_missed" ||
@@ -118,7 +118,7 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
                 if (!shouldSurface) return;
               }
               await surfaceScheduledTaskEvent(
-                platform,
+                reminders,
                 event,
                 queryClient,
                 client,
