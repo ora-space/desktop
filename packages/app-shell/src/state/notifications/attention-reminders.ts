@@ -311,9 +311,13 @@ async function nodeReminder(
       if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, taskId ?? null);
       // Requested before the run is selected so the run view finds it on its first render.
-      useRunNodeFocusStore
-        .getState()
-        .requestFocus(runId, nodeId, latestMemberRoundId(current.run, nodeId));
+      useRunNodeFocusStore.getState().requestFocus(
+        runId,
+        nodeId,
+        // The round the reminder named, as `isViewing` compares it: the loop may have moved on
+        // before the click. Unknown only when the run could not be read back then.
+        roundId ?? latestMemberRoundId(current.run, nodeId),
+      );
       useWorkspaceSelectionStore
         .getState()
         .selectWorkflowRun(runId, current.projectId, taskId);
