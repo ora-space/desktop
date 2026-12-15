@@ -4,7 +4,8 @@ use super::engine::{ConcreteWorkflowRunEngine, reconcile_running_workflow_runs};
 use crate::clock::SystemClock;
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    Clock, CompositeRegion, NodeType, RepositoryError, WorkflowGraph, WorkflowRunEngineRepository,
+    Clock, CompositeRegion, NodeType, RepositoryError, TransitionOrigin, WorkflowGraph,
+    WorkflowRunEndOutcome, WorkflowRunEnded, WorkflowRunEngineRepository,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
@@ -43,12 +44,20 @@ use std::sync::Arc;
 /// parked, and ordinary recovery performs it. If sweeping one run fails, its confirmation is
 /// deliberately left `stopping`, so the fence keeps holding and the next boot sweeps first again;
 /// until then that run does nothing in this process and can only be cancelled.
+///
+/// No run end committed anywhere in the sweep is announced (ADR "workflow run end attention" D1,
+/// D2): the interruption happened while Ora was not running. The sweep's own failures write the
+/// repository directly, and every engine call — reconcile, and the debug recovery's rejected
+/// projection — goes through a `BootSweep` view of the engine, so the origin is explicit per call
+/// rather than inferred from timing. Work the sweep dispatched reports back through the live
+/// engine's callbacks and announces its later end normally.
 pub(crate) fn run_workflow_run_boot_sweep(
     pool: &RepositoryPool,
     engine: &Arc<ConcreteWorkflowRunEngine>,
     run_locks: &Arc<KeyedResourceLocks>,
     clock: SystemClock,
 ) {
+    let engine = Arc::new(engine.for_origin(TransitionOrigin::BootSweep));
     let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
     let run_ids = match repository.list_recoverable_runs() {
         Ok(run_ids) => run_ids,
@@ -85,13 +94,24 @@ pub(crate) fn run_workflow_run_boot_sweep(
             ora_error!(run_id = %run_id, error = %error, "workflow run boot sweep failed to sweep one run");
             continue;
         }
-        if let Err(error) = store.recover_stopping(run_id.as_ref(), now, |tx, preview| {
+        match store.recover_stopping(run_id.as_ref(), now, |tx, preview| {
             super::debug::strategy::settle(tx, run_id.as_ref(), now, preview)
         }) {
-            ora_error!(run_id=%run_id,error=%error,"could not recover debug intent after sweep");
+            // A rejected projection fails no single node run.
+            Ok(transition) => engine.report_run_end(
+                transition,
+                WorkflowRunEnded {
+                    run_id: run_id.clone(),
+                    finished_at: now,
+                    outcome: WorkflowRunEndOutcome::Failed { failed: None },
+                },
+            ),
+            Err(error) => {
+                ora_error!(run_id=%run_id,error=%error,"could not recover debug intent after sweep");
+            }
         }
     }
-    reconcile_running_workflow_runs(engine, run_locks, pool);
+    reconcile_running_workflow_runs(&engine, run_locks, pool);
 }
 
 /// The crash-sweep decision for one recoverable run.

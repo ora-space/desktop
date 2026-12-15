@@ -13,7 +13,7 @@ use crate::workflow_run::engine::iteration::{
 };
 use crate::workflow_run::engine::ports::ExecutionContext;
 use crate::workflow_run::engine::skill_delivery::WorkflowRunPayload;
-use ora_domain::{WorkflowNodeRun, WorkflowNodeStatus};
+use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus};
 use serde_json::Value;
 
 /// The iteration runtime: foreach semantics over one array variable.
@@ -149,11 +149,15 @@ impl CompositeNodeRuntime for IterationRuntime {
             .and_then(|items| items.get(current as usize))
             .cloned()
             .unwrap_or(Value::Null);
-        let entry = settle_round_outcome(config, &region_rows, current, item, payload)?;
+        let SettledRound {
+            outcome: entry,
+            failed_member,
+        } = settle_round_outcome(config, &region_rows, current, item, payload)?;
         let continuation = match (&entry, config.error_strategy) {
             (RoundOutcome::Failed { error, .. }, IterationErrorStrategy::Fail) => {
                 CompositeContinuation::Fail {
                     error: format!("iteration round {current} failed: {error}"),
+                    failed_member,
                 }
             }
             _ if current + 1 < rounds => {
@@ -277,6 +281,12 @@ fn resolve_iterator_source(
     Ok(value)
 }
 
+/// One drained round's ledger entry plus the member that failed it, which the ledger omits.
+struct SettledRound {
+    outcome: RoundOutcome,
+    failed_member: Option<WorkflowNodeRunId>,
+}
+
 /// Computes the settled outcome of one drained round from that round's rows and the pool.
 ///
 /// A failed round row records the row's error. Otherwise the structural check requires a
@@ -289,7 +299,7 @@ fn settle_round_outcome(
     round: u32,
     item: Value,
     payload: &WorkflowRunPayload,
-) -> Result<RoundOutcome, String> {
+) -> Result<SettledRound, String> {
     let round_rows: Vec<&&WorkflowNodeRun> = region_rows
         .iter()
         .filter(|row| row.iteration == Some(round))
@@ -298,9 +308,12 @@ fn settle_round_outcome(
         .iter()
         .find(|row| row.status == WorkflowNodeStatus::Failed)
     {
-        return Ok(RoundOutcome::Failed {
-            item,
-            error: failed.error.clone().unwrap_or_default(),
+        return Ok(SettledRound {
+            outcome: RoundOutcome::Failed {
+                item,
+                error: failed.error.clone().unwrap_or_default(),
+            },
+            failed_member: Some(failed.id.clone()),
         });
     }
     let collect = &config.collect_selector;
@@ -308,9 +321,13 @@ fn settle_round_outcome(
         .iter()
         .any(|row| row.node_id == collect.node_id && row.status == WorkflowNodeStatus::Succeeded);
     if !collect_succeeded {
-        return Ok(RoundOutcome::Failed {
-            item,
-            error: "collect target did not run this round".to_string(),
+        // No member failed: the round fails for the iteration's own reason.
+        return Ok(SettledRound {
+            outcome: RoundOutcome::Failed {
+                item,
+                error: "collect target did not run this round".to_string(),
+            },
+            failed_member: None,
         });
     }
     let output = payload
@@ -324,7 +341,10 @@ fn settle_round_outcome(
                 collect.qualified()
             )
         })?;
-    Ok(RoundOutcome::Succeeded { item, output })
+    Ok(SettledRound {
+        outcome: RoundOutcome::Succeeded { item, output },
+        failed_member: None,
+    })
 }
 
 #[cfg(test)]
@@ -712,7 +732,11 @@ mod tests {
         let payload = payload_with_source(json!([{ "id": 1 }, { "id": 2 }]));
         match plan(&graph, &node_runs, &payload).unwrap() {
             CompositeAdvancePlan::SettleRound { continuation, .. } => {
-                assert!(matches!(continuation, CompositeContinuation::Fail { .. }));
+                // The plan names the failed member, which the persisted ledger entry omits.
+                let CompositeContinuation::Fail { failed_member, .. } = continuation else {
+                    panic!("expected a failing continuation, got {continuation:?}");
+                };
+                assert_eq!(failed_member, Some(node_runs[0].id.clone()));
             }
             other => panic!("expected settlement, got {other:?}"),
         }

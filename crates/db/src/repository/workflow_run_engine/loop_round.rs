@@ -70,12 +70,15 @@ pub(super) fn start_ready_nodes(
 }
 
 /// Settles one round and atomically continues, succeeds, or fails its parent Loop.
+///
+/// Only a failing settlement can end the run; it reports `Ended` from the rows its guarded run
+/// update changed.
 pub(super) fn advance(
     repository: &SqliteWorkflowRunEngineRepository,
     scope_id: &WorkflowScopeId,
     advance: &LoopRoundAdvance,
     now: i64,
-) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+) -> Result<RunEndingAdvanceResult, RepositoryError> {
     repository
         .pool
         .with_connection_mut(|connection| {
@@ -115,14 +118,14 @@ pub(super) fn advance(
                 parent_payload,
             )) = round
             else {
-                return Ok(AdvanceWorkflowRunResult::NotFound);
+                return Ok(RunEndingAdvanceResult::NotFound);
             };
             if WorkflowScopeStatus::from_database_value(status)? != WorkflowScopeStatus::Running
                 || WorkflowNodeStatus::from_database_value(parent_status)?
                     != WorkflowNodeStatus::Running
                 || WorkflowRunStatus::from_database_value(run_status)? != WorkflowRunStatus::Running
             {
-                return Ok(AdvanceWorkflowRunResult::NotRunning);
+                return Ok(RunEndingAdvanceResult::NotRunning);
             }
             let active_children = transaction.query_row(
                 "SELECT EXISTS(
@@ -133,23 +136,24 @@ pub(super) fn advance(
                 |row| row.get::<_, bool>(0),
             )?;
             if active_children && !matches!(advance, LoopRoundAdvance::Fail { .. } | LoopRoundAdvance::RequestExit { .. }) {
-                return Ok(AdvanceWorkflowRunResult::NotRunning);
+                return Ok(RunEndingAdvanceResult::NotRunning);
             }
 
             let settlement;
             let advance = if let LoopRoundAdvance::FinishExit { node_run_id, cleanup } = advance {
                 let Some(outcome) = super::loop_exit::acknowledge(&transaction, scope_id, node_run_id, cleanup)? else {
-                    return Ok(AdvanceWorkflowRunResult::NotRunning);
+                    return Ok(RunEndingAdvanceResult::NotRunning);
                 };
                 settlement = outcome;
                 &settlement
             } else {
                 advance
             };
-            match advance {
+            let run = match advance {
                 LoopRoundAdvance::FinishExit { .. } => unreachable!("exit receipt already resolved"),
                 LoopRoundAdvance::RequestExit { node_run_id, result } => {
                     super::loop_exit::request(&transaction, scope_id, node_run_id, result, now)?;
+                    RunTransition::Unchanged
                 }
                 LoopRoundAdvance::Continue { next } => {
                     if next.parent_loop_node_run_id.as_ref() != parent_run_id
@@ -201,6 +205,7 @@ pub(super) fn advance(
                         &start,
                         now,
                     )?;
+                    RunTransition::Unchanged
                 }
                 LoopRoundAdvance::Succeed { outputs, reason } => {
                     let stop_reason = match reason {
@@ -252,6 +257,7 @@ pub(super) fn advance(
                         now,
                         |current_nodes| current_nodes.retain(|id| id != &parent_node_id),
                     )?;
+                    RunTransition::Unchanged
                 }
                 LoopRoundAdvance::Fail { error } => {
                     // The run fails with the round, so pending retries elsewhere never fire.
@@ -285,7 +291,7 @@ pub(super) fn advance(
                             now,
                         ],
                     )?;
-                    transaction.execute(
+                    let changed = transaction.execute(
                         "UPDATE workflow_runs SET run_status = ?2, error = ?3,
                                 finished_at = ?4, updated_at = ?4
                          WHERE id = ?1 AND run_status = 1 AND is_deleted = 0",
@@ -296,10 +302,11 @@ pub(super) fn advance(
                             now,
                         ],
                     )?;
+                    RunTransition::from_changed_rows(changed)
                 }
-            }
+            };
             transaction.commit()?;
-            Ok(AdvanceWorkflowRunResult::Advanced)
+            Ok(RunEndingAdvanceResult::Advanced { run })
         })
         .map_err(engine_repository_error_from_database)
 }

@@ -7,7 +7,8 @@
 use super::{engine_repository_error_from_database, insert_node_run, rewrite_current_nodes};
 use ora_application::{
     AdvanceWorkflowRunResult, IterationRoundContinuation, NodeRunToStart, RepositoryError,
-    RoundOutcome, WorkflowRunPayload, WorkflowVariablePool, WorkflowVariablePoolError,
+    RoundOutcome, RunEndingAdvanceResult, RunTransition, WorkflowRunPayload, WorkflowVariablePool,
+    WorkflowVariablePoolError,
 };
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -70,12 +71,12 @@ impl super::SqliteWorkflowRunEngineRepository {
         entry: RoundOutcome,
         continuation: IterationRoundContinuation,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<RunEndingAdvanceResult, RepositoryError> {
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
                 if !owner_row_is_running(&transaction, run_id, owner_node_id)? {
-                    return Ok(AdvanceWorkflowRunResult::NotRunning);
+                    return Ok(RunEndingAdvanceResult::NotRunning);
                 }
                 let serialized_payload = run_payload_of(&transaction, run_id)?;
                 let mut payload = parse_run_payload(serialized_payload.as_deref())?;
@@ -85,9 +86,9 @@ impl super::SqliteWorkflowRunEngineRepository {
                     .record_round_outcome(owner_node_id, round, entry)
                     .is_err()
                 {
-                    return Ok(AdvanceWorkflowRunResult::NotRunning);
+                    return Ok(RunEndingAdvanceResult::NotRunning);
                 }
-                match continuation {
+                let run = match continuation {
                     IterationRoundContinuation::StartNextRound {
                         round,
                         item,
@@ -109,6 +110,7 @@ impl super::SqliteWorkflowRunEngineRepository {
                         for node_run in &node_runs {
                             insert_node_run(&transaction, run_id, node_run, now)?;
                         }
+                        RunTransition::Unchanged
                     }
                     IterationRoundContinuation::Complete { exposed, output } => {
                         for (selector, value) in &exposed {
@@ -121,14 +123,15 @@ impl super::SqliteWorkflowRunEngineRepository {
                         }
                         persist_run_payload(&transaction, run_id.as_ref(), &payload)?;
                         complete_owner_row(&transaction, run_id, owner_node_id, output, now)?;
+                        RunTransition::Unchanged
                     }
                     IterationRoundContinuation::Fail { error } => {
                         persist_run_payload(&transaction, run_id.as_ref(), &payload)?;
-                        fail_owner_row(&transaction, run_id, owner_node_id, &error, now)?;
+                        fail_owner_row(&transaction, run_id, owner_node_id, &error, now)?
                     }
-                }
+                };
                 transaction.commit()?;
-                Ok(AdvanceWorkflowRunResult::Advanced)
+                Ok(RunEndingAdvanceResult::Advanced { run })
             })
             .map_err(engine_repository_error_from_database)
     }
@@ -393,13 +396,17 @@ fn complete_owner_row(
 
 /// Fails the composite owner's latest outer row together with its run (own failures always
 /// propagate; ADR "iteration composite runtime" D6).
+///
+/// The run update carries the same `Pending`/`Running` guard as every other terminal write: a
+/// settlement arriving after a sibling already ended the run must not rewrite its status, error,
+/// or `finished_at` (ADR "workflow run end attention" D2), and reports `Unchanged` instead.
 fn fail_owner_row(
     transaction: &Transaction<'_>,
     run_id: &WorkflowRunId,
     owner_node_id: &str,
     error: &str,
     now: i64,
-) -> Result<(), crate::DatabaseError> {
+) -> Result<RunTransition, crate::DatabaseError> {
     transaction.execute(
         "UPDATE workflow_node_runs SET status = ?3, error = ?4, finished_at = ?5, updated_at = ?5
          WHERE run_id = ?1 AND node_id = ?2 AND iteration IS NULL AND status = ?6 AND is_deleted = 0",
@@ -423,17 +430,19 @@ fn fail_owner_row(
         Some(super::retry::RETRY_ABANDONED),
         now,
     )?;
-    transaction.execute(
+    let changed = transaction.execute(
         "UPDATE workflow_runs SET run_status = ?2, error = ?3, finished_at = ?4, updated_at = ?4
-         WHERE id = ?1 AND is_deleted = 0",
+         WHERE id = ?1 AND is_deleted = 0 AND run_status IN (?5, ?6)",
         params![
             run_id.as_ref(),
             ora_domain::WorkflowRunStatus::Failed.database_value(),
             error,
             now,
+            ora_domain::WorkflowRunStatus::Pending.database_value(),
+            ora_domain::WorkflowRunStatus::Running.database_value(),
         ],
     )?;
-    Ok(())
+    Ok(RunTransition::from_changed_rows(changed))
 }
 
 /// Writes one declared pool variable strictly: an undeclared selector is a hard error instead

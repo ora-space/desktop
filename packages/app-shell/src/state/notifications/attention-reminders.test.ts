@@ -385,6 +385,24 @@ describe("attention reminders", () => {
     ]);
   });
 
+  it("does not remind about a run end yet, whatever its outcome", async () => {
+    const runFact = (
+      kind: AttentionFact["kind"],
+      failed: { nodeId: string; nodeRunId: string } | null,
+    ): AttentionFact => ({
+      key: `run:run-1:${kind}`,
+      target: { kind: "workflow_run", runId: "run-1", failed },
+      kind,
+    });
+    expect(
+      await Promise.all([
+        remind(runFact("run_succeeded", null)),
+        remind(runFact("run_failed", null)),
+        remind(runFact("run_failed", { nodeId: "review", nodeRunId: "nr-1" })),
+      ]),
+    ).toEqual([null, null, null]);
+  });
+
   // A node counts as viewed only on the run view's Theater stage (owner decision in the review
   // of ora-space/desktop#935): Overview shows the run, not the node's waiting conversation.
   it("reports viewing only while the target is selected and no pane covers it", async () => {

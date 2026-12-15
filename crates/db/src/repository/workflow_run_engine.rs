@@ -2,9 +2,9 @@ use ora_application::{
     AdvanceWorkflowRunResult, BindWorkflowNodeSessionResult, CancelWorkflowRunResult,
     ExecutionContext, FailurePropagation, FileChange, IterationRoundContinuation, LoopRoundAdvance,
     LoopRoundExecutionState, LoopRoundToStart, NodeFailure, NodeRunToStart, RepositoryError,
-    RestartWorkflowRunResult, ResumeWorkflowRunResult, RoundOutcome, RunInputRejection,
-    StartWorkflowRunResult, UpdateWorkflowRunInputResult, WorkflowRunEngineRepository,
-    WorkflowRunPayload,
+    RestartWorkflowRunResult, ResumeWorkflowRunResult, RoundOutcome, RunEndingAdvanceResult,
+    RunInputRejection, RunTransition, StartWorkflowRunResult, UpdateWorkflowRunInputResult,
+    WorkflowRunEngineRepository, WorkflowRunPayload,
 };
 use ora_domain::{
     SessionId, SessionStatus, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
@@ -491,7 +491,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         scope_id: &WorkflowScopeId,
         advance: &LoopRoundAdvance,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<RunEndingAdvanceResult, RepositoryError> {
         loop_round::advance(self, scope_id, advance, now)
     }
 
@@ -523,7 +523,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         failure: NodeFailure,
         propagation: FailurePropagation,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<RunEndingAdvanceResult, RepositoryError> {
         scoped_node::fail(self, node_run_id, failure, propagation, now)
     }
 
@@ -547,7 +547,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         entry: RoundOutcome,
         continuation: IterationRoundContinuation,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<RunEndingAdvanceResult, RepositoryError> {
         self.iteration_settle_round(run_id, owner_node_id, round, entry, continuation, now)
     }
 
@@ -602,7 +602,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         run_id: &WorkflowRunId,
         output: Option<String>,
         now: i64,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<RunTransition, RepositoryError> {
         finish::finish_run(&self.pool, run_id, output, now)
     }
 
@@ -611,7 +611,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         run_id: &WorkflowRunId,
         failure: &NodeFailure,
         now: i64,
-    ) -> Result<bool, RepositoryError> {
+    ) -> Result<RunTransition, RepositoryError> {
         finish::fail_run(&self.pool, run_id, failure, now)
     }
 

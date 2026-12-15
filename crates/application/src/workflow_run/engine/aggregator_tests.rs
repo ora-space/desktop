@@ -324,7 +324,7 @@ impl WorkflowRunEngineRepository for Harness {
         _scope_id: &WorkflowScopeId,
         _advance: &crate::workflow_run::engine::ports::LoopRoundAdvance,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
         unreachable!("no Loop node in these graphs")
     }
 
@@ -506,25 +506,28 @@ impl WorkflowRunEngineRepository for Harness {
         failure: NodeFailure,
         propagation: FailurePropagation,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
         let mut state = self.lock();
         let Some(node) = state
             .node_runs
             .iter_mut()
             .find(|node| node.id == *node_run_id)
         else {
-            return Ok(AdvanceWorkflowRunResult::NotFound);
+            return Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotFound);
         };
         if node.status != WorkflowNodeStatus::Running {
-            return Ok(AdvanceWorkflowRunResult::NotRunning);
+            return Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotRunning);
         }
         node.status = WorkflowNodeStatus::Failed;
         node.error = Some(failure.message.clone());
         state.last_failure = Some((node.node_id.clone(), failure.kind, failure.message.clone()));
-        if propagation == FailurePropagation::Run {
+        let run = if propagation == FailurePropagation::Run {
             state.context.run.status = WorkflowRunStatus::Failed;
-        }
-        Ok(AdvanceWorkflowRunResult::Advanced)
+            crate::workflow_run::engine::RunTransition::Ended
+        } else {
+            crate::workflow_run::engine::RunTransition::Unchanged
+        };
+        Ok(crate::workflow_run::engine::RunEndingAdvanceResult::Advanced { run })
     }
 
     fn start_iteration_round(
@@ -547,8 +550,8 @@ impl WorkflowRunEngineRepository for Harness {
         _entry: crate::workflow_run::engine::RoundOutcome,
         _continuation: crate::workflow_run::engine::IterationRoundContinuation,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
-        Ok(AdvanceWorkflowRunResult::NotFound)
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
+        Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotFound)
     }
 
     fn complete_iteration_node(
@@ -595,11 +598,11 @@ impl WorkflowRunEngineRepository for Harness {
         _run_id: &WorkflowRunId,
         _output: Option<String>,
         _now: i64,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunTransition, RepositoryError> {
         let mut state = self.lock();
         state.finish_run_calls += 1;
         state.context.run.status = WorkflowRunStatus::Succeeded;
-        Ok(())
+        Ok(crate::workflow_run::engine::RunTransition::Ended)
     }
 
     fn cancel_run(

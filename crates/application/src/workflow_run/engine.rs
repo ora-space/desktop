@@ -27,6 +27,7 @@ mod node_type;
 mod ports;
 mod region;
 mod retry;
+mod run_end;
 mod script;
 mod script_dry_run;
 mod skill_delivery;
@@ -79,6 +80,10 @@ pub use retry::{
     AUTO_RETRY_KEY, AgentRetryPolicy, BeginNodeRetryResult, NoRetryTimer, NodeAutoRetry,
     NodeRetryToSchedule, NodeRetryWait, RETRY_CHAIN_KEY, RETRY_WAIT_KEY, ScheduleNodeRetryResult,
     WorkflowRetryRepository, WorkflowRetryTimer, retry_chain_from_payload,
+};
+pub use run_end::{
+    EndingNodeRun, RunEndingAdvanceResult, RunTransition, TransitionOrigin, WorkflowRunEndOutcome,
+    WorkflowRunEnded,
 };
 pub use script::{
     ScriptConfig, ScriptEnvironmentError, ScriptInputBinding, ScriptOutputField, ScriptRuntime,
