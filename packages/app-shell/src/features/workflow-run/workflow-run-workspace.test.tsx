@@ -20,7 +20,10 @@ import {
   createTestClient,
   type TestHandlers,
 } from "../../test/contracts-transport";
-import { createWorkspaceMemory } from "../../test/memory/workspaces";
+import {
+  createWorkspaceMemory,
+  workspaceHandlers,
+} from "../../test/memory/workspaces";
 import {
   createWorkflowMemory,
   workflowHandlers,
@@ -49,6 +52,7 @@ type FixtureState = ReturnType<typeof createFixtureState>;
 /** Explicit domain composition for the behaviors exercised by this test file. */
 function createFixtureHandlers(state: FixtureState): TestHandlers {
   return {
+    ...workspaceHandlers(state),
     ...workflowHandlers(state),
     ...workflowRunHandlers(state),
   };
@@ -58,16 +62,19 @@ vi.mock("../diff/task-diff-view", () => ({
   TaskDiffView: ({
     workspaceId,
     fileRequest,
+    hasBaseline,
     toolbar,
   }: {
     workspaceId: string;
     fileRequest?: { path: string };
+    hasBaseline?: boolean;
     toolbar?: ReactNode;
   }) => (
     <section
       aria-label="Task diff"
       data-workspace-id={workspaceId}
       data-requested-path={fileRequest?.path ?? ""}
+      data-has-baseline={String(hasBaseline ?? false)}
     >
       <header data-diff-toolbar>{toolbar}</header>
     </section>
@@ -75,8 +82,22 @@ vi.mock("../diff/task-diff-view", () => ({
 }));
 
 vi.mock("../files/workspace-review-files-panel", () => ({
-  WorkspaceReviewFilesPanel: ({ toolbar }: { toolbar?: ReactNode }) => (
-    <section aria-label="Files panel">{toolbar}</section>
+  WorkspaceReviewFilesPanel: ({
+    projectId,
+    taskId,
+    toolbar,
+  }: {
+    projectId: string;
+    taskId?: string;
+    toolbar?: ReactNode;
+  }) => (
+    <section
+      aria-label="Files panel"
+      data-project-id={projectId}
+      data-task-id={taskId ?? ""}
+    >
+      {toolbar}
+    </section>
   ),
 }));
 
@@ -284,7 +305,7 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("exposes both Changes (Diff) and Files panels for the Workspace-owned review surface", async () => {
+  it("derives a project review context without baseline for non-task runs", async () => {
     const state = seedRun();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
     const client = createTestClient(clientHandlers);
@@ -325,15 +346,81 @@ describe("WorkflowRunWorkspace", () => {
 
     await user.click(changesButton);
     const diffPanel = screen.getByRole("region", { name: "Task diff" });
-    expect(diffPanel).toBeInTheDocument();
     expect(diffPanel).toHaveAttribute("data-workspace-id", "workspace-run-1");
+    expect(diffPanel).toHaveAttribute("data-has-baseline", "false");
 
     await user.click(
       within(diffPanel).getByRole("button", { name: /^文件$|^Files$/ }),
     );
-    expect(
-      screen.getByRole("region", { name: "Files panel" }),
-    ).toBeInTheDocument();
+    const filesPanel = screen.getByRole("region", { name: "Files panel" });
+    expect(filesPanel).toHaveAttribute("data-project-id", "p1");
+    expect(filesPanel).toHaveAttribute("data-task-id", "");
+
+    runtime.dispose();
+  });
+
+  it("derives a task review context with branch diff baseline when the run belongs to a Task workspace", async () => {
+    const state = seedRun();
+    state.workspaces.push({
+      id: "workspace-task-1",
+      projectId: "p1",
+      kind: "isolated",
+      lifecycle: "active",
+      directory: { kind: "present", git: "repository" },
+    });
+    state.tasks.push({
+      id: "task-1",
+      projectId: "p1",
+      workspaceId: "workspace-task-1",
+      title: "Fix branch diff",
+    });
+    state.workflowRuns[0].workspaceId = "workspace-task-1";
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    const client = createTestClient(clientHandlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const user = userEvent.setup();
+
+    render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+    });
+    const reviewControls = await screen.findByRole("group", {
+      name: /工作区审查面板|Workspace review panel/,
+    });
+    const changesButton = await within(reviewControls).findByRole("button", {
+      name: /^变更$|^Changes$/,
+    });
+    await user.click(changesButton);
+
+    await waitFor(() => {
+      const diffPanel = screen.getByRole("region", { name: "Task diff" });
+      expect(diffPanel).toHaveAttribute(
+        "data-workspace-id",
+        "workspace-task-1",
+      );
+      expect(diffPanel).toHaveAttribute("data-has-baseline", "true");
+    });
+
+    const diffPanel = screen.getByRole("region", { name: "Task diff" });
+    await user.click(
+      within(diffPanel).getByRole("button", { name: /^文件$|^Files$/ }),
+    );
+    const filesPanel = screen.getByRole("region", { name: "Files panel" });
+    expect(filesPanel).toHaveAttribute("data-project-id", "p1");
+    expect(filesPanel).toHaveAttribute("data-task-id", "task-1");
 
     runtime.dispose();
   });

@@ -48,6 +48,8 @@ import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
+import { useTasks } from "../../state/hooks/use-tasks";
+import { useWorkspaces } from "../../state/hooks/use-workspaces";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -162,6 +164,24 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     }
   }, [queryClient, runDiffSignature, runId, workspaceId]);
   const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
+  const tasksQuery = useTasks();
+  const workspacesQuery = useWorkspaces();
+  const runWorkspace = useMemo(
+    () =>
+      workspaceId === null
+        ? undefined
+        : workspacesQuery.data?.find((item) => item.id === workspaceId),
+    [workspaceId, workspacesQuery.data],
+  );
+  // Only non-main workspaces can belong to a Task worktree; checking `kind === "main"`
+  // lets main-checkout runs mount review controls immediately without waiting for `tasks`.
+  const runTask = useMemo(
+    () =>
+      workspaceId === null || runWorkspace?.kind === "main"
+        ? undefined
+        : tasksQuery.data?.find((item) => item.workspaceId === workspaceId),
+    [runWorkspace?.kind, tasksQuery.data, workspaceId],
+  );
   const startRun = useStartWorkflowRun();
   const updateRunInput = useUpdateWorkflowRunInput();
   const cancelRun = useCancelWorkflowRun();
@@ -479,18 +499,40 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     cancelRun.isPending ||
     rerun.isPending;
 
-  // WorkflowRun has no implicit worktree Task. Its detail already carries the
-  // project and Workspace identities needed to scope both Changes (Diff) and Files.
+  // Derive review context from the run's workspace ownership: runs launched inside
+  // a Task worktree get `kind: "task"` (enabling branch/committed diff and task-scoped
+  // file browsing); project-level runs use `kind: "project"`. For non-main workspaces,
+  // wait for workspaces/tasks queries to settle so a cold start never mounts the project
+  // review snapshot onto a Task worktree before its task ownership resolves.
   const reviewContext = useMemo<WorkspaceReviewContext>(() => {
     const runProjectId = runQuery.data?.projectId ?? projectId;
-    return runProjectId !== null
-      ? {
-          kind: "project",
-          projectId: runProjectId,
-          ...(workspaceId !== null ? { workspaceId } : {}),
-        }
-      : { kind: "none" };
-  }, [projectId, runQuery.data?.projectId, workspaceId]);
+    if (runProjectId === null || workspaceId === null) {
+      return { kind: "none" };
+    }
+    if (workspacesQuery.isPending) {
+      return { kind: "none" };
+    }
+    if (runWorkspace?.kind !== "main" && tasksQuery.isPending) {
+      return { kind: "none" };
+    }
+    if (runTask !== undefined) {
+      return {
+        kind: "task",
+        taskId: runTask.id,
+        projectId: runProjectId,
+        workspaceId,
+      };
+    }
+    return { kind: "project", projectId: runProjectId, workspaceId };
+  }, [
+    projectId,
+    runQuery.data?.projectId,
+    runTask,
+    runWorkspace?.kind,
+    tasksQuery.isPending,
+    workspaceId,
+    workspacesQuery.isPending,
+  ]);
 
   // If the run finishes while the stop dialog is open, dismiss it so Confirm
   // (which preventDefault + early-returns when !canStop) cannot leave a stuck modal.

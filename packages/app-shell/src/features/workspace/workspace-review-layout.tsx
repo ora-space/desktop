@@ -59,13 +59,13 @@ const EXPANDED_PANEL_EXIT_MS = 180;
 const REVIEW_PANEL_SLIDE_MS = 180;
 const REVIEW_PANEL_COLLAPSE_THRESHOLD = MIN_REVIEW_WIDTH / 2;
 
-// `workspaceId` gates the Changes surface: it is the workspace-diff API's identity for either
-// an isolated task worktree or a project's main checkout, so a producer that has not resolved
-// one yet (or chooses not to) simply gets a Changes-less review, same as `kind: "none"` today.
+// Every non-empty review context carries a concrete `workspaceId` backing the Changes surface
+// (either an isolated task worktree or a project's main checkout). Callers that have not
+// resolved a workspace yet pass `{ kind: "none" }`.
 export type WorkspaceReviewContext =
   | { kind: "none" }
-  | { kind: "project"; projectId: string; workspaceId?: string }
-  | { kind: "task"; taskId: string; projectId: string; workspaceId?: string };
+  | { kind: "project"; projectId: string; workspaceId: string }
+  | { kind: "task"; taskId: string; projectId: string; workspaceId: string };
 
 interface WorkspaceReviewLayoutProps {
   context: WorkspaceReviewContext;
@@ -132,7 +132,6 @@ export function WorkspaceReviewLayout({
   const panelWidthTouchedRef = useRef(false);
   /** Host whose width drives the responsive opening width. */
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const workspaceId = context.kind === "none" ? undefined : context.workspaceId;
   const contextKey = reviewContextKey(context) ?? "none";
   const [previousContextKey, setPreviousContextKey] = useState(contextKey);
   const [restoredForContextKey, setRestoredForContextKey] = useState<
@@ -241,11 +240,7 @@ export function WorkspaceReviewLayout({
       return;
     }
 
-    // A context with no resolved workspace id has no Changes surface to restore into.
-    const panelToOpen =
-      saved.panel === "changes" && workspaceId === undefined
-        ? "files"
-        : saved.panel;
+    const panelToOpen = saved.panel;
 
     panelWidthRef.current = saved.width;
     panelCurrentWidthRef.current = saved.width;
@@ -260,7 +255,6 @@ export function WorkspaceReviewLayout({
     contextKind,
     restoredForContextKey,
     setReviewOpen,
-    workspaceId,
   ]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
@@ -375,9 +369,7 @@ export function WorkspaceReviewLayout({
     }
     setWorkspaceDirectoryRequest(undefined);
     setWorkspaceArtifactRequest(undefined);
-    // A context with no resolved workspace id has no Changes surface; coerce so
-    // the toolbar chrome matches the content that will actually render.
-    if (workspaceId === undefined && panel === "changes") setPanel("files");
+    if (context.kind === "none" && panel === "changes") setPanel("files");
   }
 
   const openWorkspaceFile = useCallback(
@@ -445,11 +437,7 @@ export function WorkspaceReviewLayout({
 
   const openDiff = useCallback(
     (path: string, location?: FileNavigationLocation) => {
-      // A context with no resolved workspace id has no Changes surface to open.
-      if (workspaceId === undefined) {
-        openWorkspaceFile(path, location);
-        return;
-      }
+      if (context.kind === "none") return;
       fileRequestSequence.current += 1;
       setFileRequest({
         path,
@@ -466,13 +454,7 @@ export function WorkspaceReviewLayout({
       // A close slide may still be in flight; switch it back to opening.
       if (panelAnimationRef.current !== null) slidePanelOpen();
     },
-    [
-      openWorkspaceFile,
-      releaseSurface,
-      setReviewOpen,
-      slidePanelOpen,
-      workspaceId,
-    ],
+    [context.kind, releaseSurface, setReviewOpen, slidePanelOpen],
   );
 
   // The panel mounts collapsed, so opening (or re-opening after a context switch)
@@ -613,21 +595,21 @@ export function WorkspaceReviewLayout({
           <span className="mx-0.5 h-4 w-px bg-border/70" aria-hidden="true" />
         </>
       )}
-      {workspaceId !== undefined && (
-        <PanelButton
-          active={open && panel === "changes"}
-          icon={<IconGitBranch />}
-          label={t("diff.changes")}
-          onClick={() => selectPanel("changes")}
-        />
-      )}
       {context.kind !== "none" && (
-        <PanelButton
-          active={open && panel === "files"}
-          icon={<IconFolderOpen />}
-          label={t("files.files")}
-          onClick={() => selectPanel("files")}
-        />
+        <>
+          <PanelButton
+            active={open && panel === "changes"}
+            icon={<IconGitBranch />}
+            label={t("diff.changes")}
+            onClick={() => selectPanel("changes")}
+          />
+          <PanelButton
+            active={open && panel === "files"}
+            icon={<IconFolderOpen />}
+            label={t("files.files")}
+            onClick={() => selectPanel("files")}
+          />
+        </>
       )}
     </div>
   );
@@ -641,11 +623,10 @@ export function WorkspaceReviewLayout({
           toolbar={context.kind === "none" ? undefined : controls}
         />
       )
-    ) : context.kind === "none" ? null : panel === "changes" &&
-      workspaceId !== undefined ? (
+    ) : context.kind === "none" ? null : panel === "changes" ? (
       <TaskDiffView
-        key={workspaceId}
-        workspaceId={workspaceId}
+        key={context.workspaceId}
+        workspaceId={context.workspaceId}
         hasBaseline={context.kind === "task"}
         viewType={viewType}
         fileTreeOpen={fileTreeOpen}

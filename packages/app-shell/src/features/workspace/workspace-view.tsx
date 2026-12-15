@@ -240,7 +240,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             projectId: project.id,
             workspaceId: task.workspaceId,
           }
-        : project !== undefined
+        : project !== undefined && selectedWorkspaceId !== undefined
           ? {
               kind: "project",
               projectId: project.id,
