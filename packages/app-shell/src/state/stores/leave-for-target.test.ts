@@ -88,4 +88,37 @@ describe("leaveForTarget", () => {
       ),
     ).toEqual({ target: null, settingsOpen: false, workflowEditorOpen: true });
   });
+
+  it("refuses when Settings was opened again while the target was read or the editor saved", async () => {
+    const openSettings = () => useUiStore.getState().setSettingsOpen(true);
+    coverTarget();
+    let reads = 0;
+    const duringRead = await outcome(
+      leaveForTarget(
+        async () => {
+          reads += 1;
+          if (reads === 2) openSettings();
+          return "target";
+        },
+        () => true,
+      ),
+    );
+
+    coverTarget();
+    registerWorkflowEditorLeave(async () => {
+      useUiStore.getState().setWorkflowEditorOpen(false);
+      openSettings();
+    });
+    const duringSave = await outcome(
+      leaveForTarget(
+        async () => "target",
+        () => true,
+      ),
+    );
+
+    expect([duringRead, duringSave]).toEqual([
+      { target: null, settingsOpen: true, workflowEditorOpen: true },
+      { target: null, settingsOpen: true, workflowEditorOpen: false },
+    ]);
+  });
 });
