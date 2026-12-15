@@ -475,4 +475,99 @@ describe("TauriPlatformAdapter", () => {
     resolvers[0]!(null);
     await expect(firstSelection).resolves.toBeNull();
   });
+
+  it("releases the native dialog lock after the save dialog closes while diagnostic export runs", async () => {
+    let resolveSaveDialog: ((path: string | null) => void) | undefined;
+    let resolveExport: (() => void) | undefined;
+    saveMock.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSaveDialog = resolve;
+        }),
+    );
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveExport = resolve;
+        }),
+    );
+    const adapter = createTauriPlatformAdapter();
+
+    const exportPromise = adapter.diagnosticLogs.exportLogs();
+
+    // While the native save dialog is open, other native dialogs are still rejected.
+    await expect(
+      adapter.selectPath({ kind: "directory" }),
+    ).rejects.toBeInstanceOf(PathSelectionInProgressError);
+    await expect(
+      adapter.selectSavePath({ defaultFileName: "other.json" }),
+    ).rejects.toBeInstanceOf(PathSelectionInProgressError);
+
+    // Once the user picks a destination and the dialog closes, the lock is released even while
+    // the host is still packaging the ZIP in the background.
+    resolveSaveDialog!("/home/ora/ora-logs.zip");
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("export_logs", {
+        request: { destination: "/home/ora/ora-logs.zip" },
+      }),
+    );
+
+    openMock.mockResolvedValueOnce("/home/ora/worktrees");
+    await expect(adapter.selectPath({ kind: "directory" })).resolves.toBe(
+      "/home/ora/worktrees",
+    );
+
+    saveMock.mockResolvedValueOnce("/home/ora/other.json");
+    await expect(
+      adapter.selectSavePath({ defaultFileName: "other.json" }),
+    ).resolves.toBe("/home/ora/other.json");
+
+    resolveExport!();
+    await expect(exportPromise).resolves.toBe(true);
+  });
+
+  it("releases the native dialog lock after the save dialog closes while saveTextFile writes", async () => {
+    let resolveSaveDialog: ((path: string | null) => void) | undefined;
+    let resolveWrite: (() => void) | undefined;
+    saveMock.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSaveDialog = resolve;
+        }),
+    );
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve;
+        }),
+    );
+    const adapter = createTauriPlatformAdapter();
+
+    const savePromise = adapter.saveTextFile({
+      defaultFileName: "workflow.reactflow.json",
+      content: '{"id":"workflow"}\n',
+    });
+
+    await expect(adapter.selectPath({ kind: "file" })).rejects.toBeInstanceOf(
+      PathSelectionInProgressError,
+    );
+
+    resolveSaveDialog!("/home/ora/workflow.reactflow.json");
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("write_workflow_export", {
+        request: {
+          path: "/home/ora/workflow.reactflow.json",
+          content: '{"id":"workflow"}\n',
+        },
+      }),
+    );
+
+    openMock.mockResolvedValueOnce("/home/ora/import.json");
+    await expect(adapter.selectPath({ kind: "file" })).resolves.toBe(
+      "/home/ora/import.json",
+    );
+
+    resolveWrite!();
+    await expect(savePromise).resolves.toBe(true);
+  });
 });
