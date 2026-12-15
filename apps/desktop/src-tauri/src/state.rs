@@ -2,7 +2,7 @@ use crate::surface::DesktopSurfaceService;
 use crate::workspace_files::WorkspaceFileApi;
 use ora_backend::{Backend, BackendPreferredLogLevelStore};
 use ora_runtime_settings::RuntimeLogLevelManager;
-use ora_utils::fs::ExclusiveFileLock;
+use ora_utils::fs::{ExclusiveFileLock, PathWriteLocks};
 use std::path::PathBuf;
 use std::sync::Arc;
 use thiserror::Error;
@@ -135,6 +135,8 @@ pub struct DesktopState {
     pub workspace_files: Arc<WorkspaceFileApi>,
     pub binary_paths: BundledBinaryPaths,
     pub streams: crate::stream_registry::StreamRegistry,
+    /// Rejects overlapping host export/download writes targeting the same destination file.
+    pub export_write_locks: PathWriteLocks,
     /// Plugin surface host: native webviews, download delivery, plugin process linkage.
     pub surfaces: Arc<DesktopSurfaceService>,
 }

@@ -12,6 +12,7 @@ use ora_backend::{Plugins, SessionExportContext};
 use ora_contracts::{
     GetPluginLogLevelRequest, InstalledPlugin, ListInstalledPluginsRequest, RuntimeLogLevel,
 };
+use ora_utils::fs::PathWriteLocks;
 use package::{
     OraInfo, PackageKind, PackagePlan, PluginPlan, SessionPlan, UnreadablePlugin, write_package,
 };
@@ -71,7 +72,13 @@ pub async fn export_logs(
     let _slot = ExportSlot::acquire()?;
     let directories = Directories::resolve(&app)?;
     let plan = base_plan(&app, &state, PackageKind::Logs, &directories, None).await?;
-    publish(plan, directories, request.destination).await
+    publish(
+        plan,
+        directories,
+        request.destination,
+        state.export_write_locks.clone(),
+    )
+    .await
 }
 
 /// Exports the logs plus one session's raw history as one ZIP.
@@ -97,7 +104,13 @@ pub async fn export_session_diagnostics(
         Some(session_plan(&context)),
     )
     .await?;
-    publish(plan, directories, request.destination).await
+    publish(
+        plan,
+        directories,
+        request.destination,
+        state.export_write_locks.clone(),
+    )
+    .await
 }
 
 /// The two roots an export reads from, and the places it must never write into.
@@ -136,17 +149,23 @@ async fn publish(
     plan: PackagePlan,
     directories: Directories,
     destination: PathBuf,
+    write_locks: PathWriteLocks,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let protected = directories.protected();
-        validate_destination(&destination, &protected)?;
-        // The package takes long enough to write for the save directory to be re-pointed, so the
-        // destination is checked again right before it replaces anything.
-        write_package(&plan, &destination, || {
-            validate_destination(&destination, &protected)
-                .map_err(|reason| std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason))
-        })
-        .map_err(|error| format!("diagnostic export failed: {error}"))
+        write_locks
+            .with_lock(&destination, || {
+                let protected = directories.protected();
+                validate_destination(&destination, &protected)?;
+                // The package takes long enough to write for the save directory to be re-pointed, so the
+                // destination is checked again right before it replaces anything.
+                write_package(&plan, &destination, || {
+                    validate_destination(&destination, &protected).map_err(|reason| {
+                        std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason)
+                    })
+                })
+                .map_err(|error| format!("diagnostic export failed: {error}"))
+            })
+            .map_err(|error| format!("diagnostic export failed: {error}"))?
     })
     .await
     .map_err(|error| format!("diagnostic export task failed: {error}"))?

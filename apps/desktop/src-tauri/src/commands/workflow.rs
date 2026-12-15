@@ -1,8 +1,11 @@
 //! Desktop workflow operations.
 
+use crate::state::DesktopState;
 use ora_contracts::*;
+use ora_utils::fs::PathWriteLocks;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use tauri::State;
 
 backend_command!(
     analyze_workflow,
@@ -22,11 +25,28 @@ pub struct WriteWorkflowExportRequest {
 
 /// Writes a workflow export after the desktop save dialog has selected its exact destination.
 #[tauri::command]
-pub async fn write_workflow_export(request: WriteWorkflowExportRequest) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || std::fs::write(request.path, request.content))
-        .await
-        .map_err(|error| format!("workflow export task failed: {error}"))?
-        .map_err(|error| format!("workflow export write failed: {error}"))
+pub async fn write_workflow_export(
+    state: State<'_, DesktopState>,
+    request: WriteWorkflowExportRequest,
+) -> Result<(), String> {
+    write_workflow_export_to(&state.export_write_locks, request.path, request.content).await
+}
+
+/// Writes serialized workflow JSON to `path` while rejecting overlapping writes to that path.
+async fn write_workflow_export_to(
+    write_locks: &PathWriteLocks,
+    path: PathBuf,
+    content: String,
+) -> Result<(), String> {
+    let write_locks = write_locks.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        write_locks
+            .with_lock(&path, || std::fs::write(&path, &content))
+            .map_err(|error| format!("workflow export write failed: {error}"))?
+            .map_err(|error| format!("workflow export write failed: {error}"))
+    })
+    .await
+    .map_err(|error| format!("workflow export task failed: {error}"))?
 }
 
 /// Carries a user-dropped filesystem path for the import picker.
@@ -182,3 +202,106 @@ backend_command!(
     workflows.get_snapshot,
     "Gets one snapshot by id through the shared Backend."
 );
+
+#[cfg(test)]
+mod tests {
+    use super::write_workflow_export_to;
+    use crate::diagnostic_logs::copy_plugin_log;
+    use ora_utils::fs::PathWriteLocks;
+    use pretty_assertions::assert_eq;
+    use tempfile::TempDir;
+
+    /// Refuses an overlapping workflow export to a locked destination while allowing concurrent
+    /// exports to distinct paths, and succeeds once the lock is released.
+    #[tokio::test]
+    async fn rejects_overlapping_workflow_export_and_allows_distinct_destinations() {
+        let temp = TempDir::new().expect("temp dir");
+        let shared_destination = temp.path().join("workflow.json");
+        let other_destination = temp.path().join("workflow-other.json");
+        std::fs::write(&shared_destination, "{\"existing\":true}").expect("seed destination");
+
+        let locks = PathWriteLocks::new();
+        let active_guard = locks
+            .try_acquire(&shared_destination)
+            .expect("hold destination lock");
+
+        let (conflict, parallel_other) = tokio::join!(
+            write_workflow_export_to(
+                &locks,
+                shared_destination.clone(),
+                "{\"second\":true}".to_owned(),
+            ),
+            write_workflow_export_to(
+                &locks,
+                other_destination.clone(),
+                "{\"other\":true}".to_owned(),
+            ),
+        );
+
+        assert!(conflict.is_err());
+        assert_eq!(parallel_other, Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&shared_destination).expect("read shared destination"),
+            "{\"existing\":true}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&other_destination).expect("read other destination"),
+            "{\"other\":true}"
+        );
+
+        drop(active_guard);
+
+        assert_eq!(
+            write_workflow_export_to(
+                &locks,
+                shared_destination.clone(),
+                "{\"updated\":true}".to_owned(),
+            )
+            .await,
+            Ok(())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&shared_destination).expect("read updated destination"),
+            "{\"updated\":true}"
+        );
+    }
+
+    /// Rejects cross-command overlap when a workflow export and a plugin log download target the
+    /// same destination through the shared lock table, and releases the lock after write failure.
+    #[tokio::test]
+    async fn shares_destination_exclusion_across_export_commands_and_releases_on_error() {
+        let temp = TempDir::new().expect("temp dir");
+        let shared_destination = temp.path().join("shared-target.txt");
+        let plugin_log_source = temp.path().join("plugin.log");
+        std::fs::write(&plugin_log_source, "log-bytes").expect("write plugin log");
+
+        let locks = PathWriteLocks::new();
+        let guard = locks
+            .try_acquire(&shared_destination)
+            .expect("hold shared destination");
+        let (workflow_err, log_err) = tokio::join!(
+            write_workflow_export_to(&locks, shared_destination.clone(), "{}".to_owned()),
+            copy_plugin_log(&locks, plugin_log_source, shared_destination.clone()),
+        );
+        assert_eq!((workflow_err.is_err(), log_err.is_err()), (true, true));
+        drop(guard);
+
+        // A failed write into a missing directory must not leak the destination lock.
+        let missing_dir = temp.path().join("missing-dir");
+        let retry_destination = missing_dir.join("workflow.json");
+        let failure =
+            write_workflow_export_to(&locks, retry_destination.clone(), "{}".to_owned()).await;
+        assert!(failure.is_err());
+
+        std::fs::create_dir_all(&missing_dir).expect("create missing dir");
+        assert_eq!(
+            write_workflow_export_to(&locks, retry_destination.clone(), "{\"ok\":1}".to_owned())
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&retry_destination).expect("read retried workflow"),
+            "{\"ok\":1}"
+        );
+    }
+}
