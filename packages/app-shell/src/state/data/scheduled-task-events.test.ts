@@ -392,6 +392,78 @@ describe("scheduled task event surfacing", () => {
     ]);
   });
 
+  it.each([
+    {
+      slow: "the run's session",
+      targets: (wait: Promise<void>): TestHandlers => ({
+        ...TARGETS,
+        listTasks: async () => {
+          await wait;
+          return { tasks: [RUN_WORKTREE] };
+        },
+      }),
+      clicks: ["started", "failed"] as const,
+      shown: { scheduledTasksOpen: true, sessionId: null },
+    },
+    {
+      slow: "the task's history",
+      targets: (wait: Promise<void>): TestHandlers => ({
+        ...TARGETS,
+        listScheduledTasks: async () => {
+          await wait;
+          return { tasks: [TASK] };
+        },
+      }),
+      clicks: ["failed", "started"] as const,
+      shown: { scheduledTasksOpen: false, sessionId: "session-1" },
+    },
+  ])(
+    "stays on the target clicked last when reading $slow finishes late",
+    async ({ targets, clicks, shown }) => {
+      const { reminders } = createPlatform();
+      let finishRead: () => void = () => undefined;
+      const slowRead = new Promise<void>((resolve) => {
+        finishRead = resolve;
+      });
+      await surface(
+        reminders,
+        {
+          kind: "run_started",
+          taskId: "scheduled-1",
+          sessionId: "session-1",
+          worktreeTaskId: "worktree-task-1",
+          projectId: "project-1",
+        },
+        targets(slowRead),
+      );
+      await surface(
+        reminders,
+        {
+          kind: "run_finished",
+          taskId: "scheduled-1",
+          runId: "run-1",
+          status: "failed",
+          failureReason: "timeout",
+        },
+        targets(slowRead),
+      );
+      const view = {
+        started: successToast.mock.calls[0]?.[1]?.action,
+        failed: errorToast.mock.calls[0]?.[1]?.action,
+      };
+
+      const earlier = view[clicks[0]]?.onClick(viewClick);
+      await view[clicks[1]]?.onClick(viewClick);
+      finishRead();
+      await earlier;
+
+      expect({
+        scheduledTasksOpen: useUiStore.getState().scheduledTasksOpen,
+        sessionId: useWorkspaceSelectionStore.getState().selection.sessionId,
+      }).toEqual(shown);
+    },
+  );
+
   it("announces a missed occurrence and deep-links to task history while closing native sessions", async () => {
     useUiStore.setState({ nativeSessionsOpen: true });
     const { reminders, show } = createPlatform();

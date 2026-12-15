@@ -86,6 +86,7 @@ async function stillListed<T extends { id: string }>(
 async function openTaskHistory(
   { client, queryClient }: ScheduledReminderDeps,
   taskId: string,
+  isLatestClick: () => boolean,
 ): Promise<boolean> {
   const exists = await stillListed(
     queryClient,
@@ -95,6 +96,7 @@ async function openTaskHistory(
   );
   if (!exists) return false;
   if (!(await leaveWorkflowEditor())) return false;
+  if (!isLatestClick()) return false;
   useUiStore.getState().openScheduledTaskHistory({ taskId });
   return true;
 }
@@ -108,6 +110,7 @@ async function openRunSession(
   sessionId: string,
   worktreeTaskId: string,
   projectId: string,
+  isLatestClick: () => boolean,
 ): Promise<boolean> {
   const [sessionExists, worktreeExists] = await Promise.all([
     stillListed(
@@ -125,6 +128,7 @@ async function openRunSession(
   ]);
   if (!sessionExists || !worktreeExists) return false;
   if (!(await leaveWorkflowEditor())) return false;
+  if (!isLatestClick()) return false;
   const ui = useUiStore.getState();
   ui.setScheduledTasksOpen(false);
   ui.setNativeSessionsOpen(false);
@@ -147,7 +151,7 @@ function scheduledReminder(fields: {
   tone: Reminder["tone"];
   title: string;
   body: string;
-  open: () => Promise<boolean>;
+  open: Reminder["open"];
 }): Reminder {
   return {
     ...fields,
@@ -173,7 +177,8 @@ export function presentFailedScheduledFact(
       tone: "error",
       title: fact.title,
       body: fact.body,
-      open: () => openTaskHistory(deps, fact.taskId),
+      open: (isLatestClick) =>
+        openTaskHistory(deps, fact.taskId, isLatestClick),
     }),
   );
 }
@@ -207,12 +212,13 @@ export async function surfaceScheduledTaskEvent(
         tone: "success",
         title: t("scheduledTask.notificationStartedTitle"),
         body: t("scheduledTask.notificationStartedBody", { name }),
-        open: () =>
+        open: (isLatestClick) =>
           openRunSession(
             deps,
             event.sessionId,
             event.worktreeTaskId,
             event.projectId,
+            isLatestClick,
           ),
       }),
     );

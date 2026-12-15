@@ -34,9 +34,13 @@ export interface Reminder {
   isViewing(): boolean;
   /**
    * Opens the target. Resolves `false` when the view did not change: the target is gone, a
-   * query failed, or the workflow editor refused to be left.
+   * query failed, the workflow editor refused to be left, or a later click took over.
+   *
+   * Opening reads the target and leaves the editor first, so two clicks can finish in either
+   * order. An implementation checks `isLatestClick` after its last wait and before it changes
+   * the view; otherwise a slow earlier click would undo the one the user made last.
    */
-  open(): Promise<boolean>;
+  open(isLatestClick: () => boolean): Promise<boolean>;
 }
 
 /** An in-app toast; `id` makes a newer toast for the same target replace the older one. */
@@ -117,6 +121,8 @@ export class ReminderPresenter implements ReminderSink {
   private readonly unsubscribeActivations: () => void;
   /** A reminder resolved after the stream closed belongs to no subscriber any more. */
   private disposed = false;
+  /** Counts clicks on any reminder, so a navigation can tell whether a later one began. */
+  private clicks = 0;
 
   constructor(
     private readonly channels: ReminderChannels,
@@ -261,8 +267,9 @@ export class ReminderPresenter implements ReminderSink {
    * way back by showing it again until the user closes it.
    */
   private openOrShowAgain(reminder: Reminder): Promise<void> {
+    const click = ++this.clicks;
     return reminder
-      .open()
+      .open(() => click === this.clicks)
       .catch(() => false)
       .then((opened) => {
         if (opened) this.channels.dismiss(reminder.target);
