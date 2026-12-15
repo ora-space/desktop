@@ -15,11 +15,15 @@ import { useReviewStore } from "../../state/stores/review-store";
 
 vi.mock("./task-diff-view", () => ({
   TaskDiffView: ({
+    workspaceId,
+    hasBaseline,
     toolbar,
     fileRequest,
     onFileNotFound,
     onPreviewPathChange,
   }: {
+    workspaceId: string;
+    hasBaseline?: boolean;
     toolbar?: ReactNode;
     fileRequest?: {
       path: string;
@@ -29,7 +33,11 @@ vi.mock("./task-diff-view", () => ({
     onFileNotFound?: (path: string, location?: FileNavigationLocation) => void;
     onPreviewPathChange?: (path: string) => void;
   }) => (
-    <section aria-label="Task diff">
+    <section
+      aria-label="Task diff"
+      data-workspace-id={workspaceId}
+      data-has-baseline={String(hasBaseline ?? false)}
+    >
       <header data-diff-toolbar>
         <button type="button">Commit</button>
         {toolbar}
@@ -376,13 +384,17 @@ describe("WorkspaceReviewLayout", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows only Files for a project review context", async () => {
+  it("shows both Changes (without baseline) and Files for a project review context", async () => {
     const user = userEvent.setup();
     render(
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <WorkspaceReviewLayout
-            context={{ kind: "project", projectId: "project-1" }}
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
           >
             <main>Project</main>
           </WorkspaceReviewLayout>
@@ -390,13 +402,22 @@ describe("WorkspaceReviewLayout", () => {
       </PlatformProvider>,
     );
 
-    expect(
-      screen.queryByRole("button", { name: /变更|Changes/ }),
-    ).not.toBeInTheDocument();
+    const changesButton = screen.getByRole("button", { name: /变更|Changes/ });
+    expect(changesButton).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /文件|Files/ }),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /文件|Files/ }));
+    await user.click(changesButton);
+    const diffPanel = screen.getByRole("region", { name: "Task diff" });
+    expect(diffPanel).toHaveAttribute(
+      "data-workspace-id",
+      "workspace-project-1",
+    );
+    expect(diffPanel).toHaveAttribute("data-has-baseline", "false");
+
+    await user.click(
+      within(diffPanel).getByRole("button", { name: /文件|Files/ }),
+    );
     expect(
       screen.getByRole("region", { name: "Files panel" }),
     ).toBeInTheDocument();
@@ -408,7 +429,11 @@ describe("WorkspaceReviewLayout", () => {
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <WorkspaceReviewLayout
-            context={{ kind: "project", projectId: "project-1" }}
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
           >
             <main>Project</main>
           </WorkspaceReviewLayout>
@@ -430,7 +455,7 @@ describe("WorkspaceReviewLayout", () => {
     expect(screen.getByTestId("files-target")).toHaveTextContent("task-1");
   });
 
-  it("switches an open Changes panel to Files when entering project context", async () => {
+  it("keeps an open Changes panel open and drops baseline when switching from task to project context", async () => {
     const user = userEvent.setup();
     const { rerender } = render(
       <PlatformProvider adapter={createStubPlatform()}>
@@ -442,39 +467,68 @@ describe("WorkspaceReviewLayout", () => {
       </PlatformProvider>,
     );
     await user.click(screen.getByRole("button", { name: /变更|Changes/ }));
-    expect(
-      screen.getByRole("region", { name: "Task diff" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", {
-        name: /宽屏展开变更面板|Expand changes panel/,
-      }),
-    ).toBeInTheDocument();
+    const taskDiff = screen.getByRole("region", { name: "Task diff" });
+    expect(taskDiff).toHaveAttribute("data-workspace-id", "workspace-1");
+    expect(taskDiff).toHaveAttribute("data-has-baseline", "true");
 
     rerender(
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <WorkspaceReviewLayout
-            context={{ kind: "project", projectId: "project-1" }}
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
           >
             <main>Project</main>
           </WorkspaceReviewLayout>
         </AppI18nProvider>
       </PlatformProvider>,
     );
-    expect(
-      screen.queryByRole("region", { name: "Task diff" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByTestId("files-panel")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", {
-        name: /宽屏展开变更面板|Expand changes panel/,
-      }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /文件|Files/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
+    const projectDiff = screen.getByRole("region", { name: "Task diff" });
+    expect(projectDiff).toHaveAttribute(
+      "data-workspace-id",
+      "workspace-project-1",
     );
+    expect(projectDiff).toHaveAttribute("data-has-baseline", "false");
+  });
+
+  it("remounts TaskDiffView when the same workspaceId upgrades from project to task context", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-1",
+            }}
+          >
+            <main>Run</main>
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /变更|Changes/ }));
+    const initialDiff = screen.getByRole("region", { name: "Task diff" });
+    expect(initialDiff).toHaveAttribute("data-has-baseline", "false");
+
+    rerender(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout context={taskContext}>
+            <main>Run</main>
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
+    );
+    const upgradedDiff = screen.getByRole("region", { name: "Task diff" });
+    expect(upgradedDiff).toHaveAttribute("data-workspace-id", "workspace-1");
+    expect(upgradedDiff).toHaveAttribute("data-has-baseline", "true");
+    // Remounting resets TaskDiffView's initial scope state from "unstaged" to "branch".
+    expect(upgradedDiff).not.toBe(initialDiff);
   });
 
   it("notifies when the review panel opens or closes", async () => {
@@ -536,13 +590,17 @@ describe("WorkspaceReviewLayout", () => {
     );
   });
 
-  it("routes openDiff to Files when the review context has no task", async () => {
+  it("opens TaskDiffView without baseline when openDiff is invoked in a project context", async () => {
     const user = userEvent.setup();
     render(
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <WorkspaceReviewLayout
-            context={{ kind: "project", projectId: "project-1" }}
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
           >
             <OpenChangedFileButton />
           </WorkspaceReviewLayout>
@@ -551,9 +609,50 @@ describe("WorkspaceReviewLayout", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Open changed file" }));
-    expect(screen.getByTestId("files-panel")).toBeInTheDocument();
-    expect(screen.getByTestId("files-request")).toHaveTextContent(
-      "src/main.ts:",
+    const diffPanel = screen.getByRole("region", { name: "Task diff" });
+    expect(diffPanel).toHaveAttribute(
+      "data-workspace-id",
+      "workspace-project-1",
+    );
+    expect(diffPanel).toHaveAttribute("data-has-baseline", "false");
+    expect(screen.getByTestId("requested-file")).toHaveTextContent(
+      "src/main.ts",
+    );
+  });
+
+  it("ignores openDiff when the review context is none", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout context={{ kind: "none" }}>
+            <OpenChangedFileButton />
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Open changed file" }));
+    expect(
+      screen.queryByRole("region", { name: "Task diff" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("files-panel")).not.toBeInTheDocument();
+
+    // Switching to a real context must not pop open Changes from the ignored click.
+    rerender(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
+          >
+            <OpenChangedFileButton />
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
     );
     expect(
       screen.queryByRole("region", { name: "Task diff" }),
@@ -587,6 +686,7 @@ describe("WorkspaceReviewLayout", () => {
               kind: "task",
               taskId: "task-2",
               projectId: "project-1",
+              workspaceId: "workspace-2",
             }}
           >
             <OpenWorkspaceFileButton />
@@ -635,6 +735,7 @@ describe("WorkspaceReviewLayout", () => {
               kind: "task",
               taskId: "task-2",
               projectId: "project-1",
+              workspaceId: "workspace-2",
             }}
           >
             <main>Task 2</main>
@@ -661,19 +762,23 @@ describe("WorkspaceReviewLayout", () => {
     expect(screen.getByTestId("files-request")).toHaveTextContent("src/a.ts:");
   });
 
-  it("opens the Files panel for a project when persisted Changes is invalid", async () => {
+  it("restores a persisted Changes panel for a project review context", async () => {
     useReviewStore.getState().upsertContext("project:project-1", {
       open: true,
       panel: "changes",
       width: 640,
-      files: { files: { path: "README.md", line: 2 } },
+      files: { changes: { path: "README.md", line: 2 } },
     });
 
     render(
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <WorkspaceReviewLayout
-            context={{ kind: "project", projectId: "project-1" }}
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
           >
             <main>Project</main>
           </WorkspaceReviewLayout>
@@ -681,13 +786,13 @@ describe("WorkspaceReviewLayout", () => {
       </PlatformProvider>,
     );
 
-    expect(screen.getByTestId("files-panel")).toBeInTheDocument();
-    expect(screen.getByTestId("files-request")).toHaveTextContent(
-      "README.md:2",
+    const diffPanel = screen.getByRole("region", { name: "Task diff" });
+    expect(diffPanel).toHaveAttribute(
+      "data-workspace-id",
+      "workspace-project-1",
     );
-    expect(
-      screen.queryByRole("region", { name: "Task diff" }),
-    ).not.toBeInTheDocument();
+    expect(diffPanel).toHaveAttribute("data-has-baseline", "false");
+    expect(screen.getByTestId("requested-file")).toHaveTextContent("README.md");
   });
 
   it("does not replace a Files preview path when switching to Changes without a selection", async () => {
