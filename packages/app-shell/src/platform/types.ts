@@ -63,6 +63,8 @@ export type LocationTarget = "explorer" | "terminal" | "vscode";
  * Workspace or task directory, then opening it in the chosen target.
  */
 export interface LocationActionsCapability {
+  /** Whether `open("explorer", path)` can reveal a file in the host file manager. */
+  readonly canRevealInFileManager?: boolean;
   /** Resolves the absolute working directory backing one isolated worktree task. */
   resolveTaskCwd(taskId: string): Promise<string>;
   /** Resolves the absolute local directory backing one Workspace. */
@@ -264,18 +266,28 @@ export interface SurfaceCapability {
   onEvent(listener: (event: SurfaceEvent) => void): Promise<() => void>;
 }
 
+/** Lifecycle hooks for a host-driven diagnostic ZIP export. */
+export interface DiagnosticExportOptions {
+  /** Called once the user confirms a destination and the host begins packaging. */
+  readonly onExportStart?: (destination: string) => void;
+}
+
 /** Lets the shell export diagnostics without learning any private path of the host. */
 export interface DiagnosticLogsCapability {
   /**
    * Opens a host save flow for a ZIP of every retained Ora log and every installed plugin's logs,
-   * and reports whether the user completed it. A dismissed dialog resolves to `false`.
+   * and returns the destination path chosen by the user. A dismissed dialog resolves to `null`.
    */
-  exportLogs(): Promise<boolean>;
+  exportLogs(options?: DiagnosticExportOptions): Promise<string | null>;
   /**
    * Opens a host save flow for a ZIP of those logs plus the raw history of one session. The shell
-   * names only the session; the host resolves where its history lives.
+   * names only the session; the host resolves where its history lives and returns the saved path,
+   * or `null` when the dialog is dismissed.
    */
-  exportSessionDiagnostics(sessionId: string): Promise<boolean>;
+  exportSessionDiagnostics(
+    sessionId: string,
+    options?: DiagnosticExportOptions,
+  ): Promise<string | null>;
   /**
    * Opens a host save flow for one installed plugin's own log and reports whether the user
    * completed the download. `fileStem` only seeds the suggested file name.

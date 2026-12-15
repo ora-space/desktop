@@ -195,7 +195,7 @@ describe("session information", () => {
 
   it("exports a diagnostic package for exactly the open session and warns about its contents", async () => {
     const user = userEvent.setup();
-    const exportSessionDiagnostics = vi.fn(async () => false);
+    const exportSessionDiagnostics = vi.fn(async () => null);
     const Surface = fixture(
       {
         getSessionBindings: ({ sessionIds }: { sessionIds: string[] }) => ({
@@ -205,7 +205,7 @@ describe("session information", () => {
       {
         ...createStubPlatform(),
         diagnosticLogs: {
-          exportLogs: async () => false,
+          exportLogs: async () => null,
           exportSessionDiagnostics,
           downloadPluginLog: async () => false,
         },
@@ -230,7 +230,10 @@ describe("session information", () => {
       screen.getByRole("button", { name: "Export diagnostic package" }),
     );
 
-    expect(exportSessionDiagnostics).toHaveBeenCalledExactlyOnceWith("ora-1");
+    expect(exportSessionDiagnostics).toHaveBeenCalledExactlyOnceWith(
+      "ora-1",
+      expect.objectContaining({ onExportStart: expect.any(Function) }),
+    );
   });
 
   it("offers no export when the host cannot export diagnostics", async () => {

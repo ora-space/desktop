@@ -7,6 +7,7 @@ export {
   type DesktopNotificationsCapability,
   type LocationActionsCapability,
   type DesktopUpdateCapability,
+  type DiagnosticExportOptions,
   type DiagnosticLogsCapability,
   type InstallationCapability,
   type DesktopUpdateStatus,

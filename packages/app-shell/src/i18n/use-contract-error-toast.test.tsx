@@ -19,7 +19,7 @@ function ErrorTrigger({ error }: { error: unknown }) {
 }
 
 it("points an internal-error toast action at the log export settings", async () => {
-  const exportLogs = vi.fn(async () => true);
+  const exportLogs = vi.fn(async () => "/home/ora/ora-logs.zip");
   const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
   const successToast = vi
     .spyOn(toast, "success")
@@ -36,7 +36,7 @@ it("points an internal-error toast action at the log export settings", async () 
     ...createStubPlatform(),
     diagnosticLogs: {
       exportLogs,
-      exportSessionDiagnostics: async () => false,
+      exportSessionDiagnostics: async () => null,
       downloadPluginLog: async () => false,
     },
   };

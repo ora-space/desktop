@@ -31,7 +31,13 @@ export const commonTranslations = {
       "当前会话不可导出，可能已被删除或无效。",
     "errors.unknown": "发生未知错误。请提供请求编号 {{requestId}} 以便排查。",
     "errors.exportLogs": "前往导出日志",
+    "errors.logsExported": "日志包已导出。",
     "errors.diagnosticsExported": "诊断包已导出。",
+    "errors.diagnosticsExporting":
+      "正在打包诊断文件，日志较大时可能需要一些时间…",
+    "errors.diagnosticsShowInFolder": "在文件夹中显示",
+    "errors.diagnosticsRevealFailed":
+      "无法在文件夹中显示该文件，请按导出路径手动打开。",
     "errors.diagnosticsExportFailed": "导出失败，请稍后重试。",
     "errors.transport.tauri_invoke_failure": "桌面命令调用失败。",
     "errors.transport.malformed_response": "Ora 返回了无法识别的响应。",
@@ -93,7 +99,13 @@ export const commonTranslations = {
     "errors.unknown":
       "An unknown error occurred. Provide request ID {{requestId}} for support.",
     "errors.exportLogs": "Go to log export",
+    "errors.logsExported": "Log package exported.",
     "errors.diagnosticsExported": "Diagnostic package exported.",
+    "errors.diagnosticsExporting":
+      "Packaging diagnostic files… Large logs may take a moment.",
+    "errors.diagnosticsShowInFolder": "Show in folder",
+    "errors.diagnosticsRevealFailed":
+      "Could not show the exported file in your file manager.",
     "errors.diagnosticsExportFailed": "Could not export. Try again later.",
     "errors.transport.tauri_invoke_failure": "The Desktop command failed.",
     "errors.transport.malformed_response":

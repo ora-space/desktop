@@ -190,8 +190,8 @@ it("downloads the plugin log through the platform save flow when the host offers
   const platform: PlatformAdapter = {
     ...createStubPlatform(),
     diagnosticLogs: {
-      exportLogs: async () => true,
-      exportSessionDiagnostics: async () => true,
+      exportLogs: async () => "/home/ora/ora-logs.zip",
+      exportSessionDiagnostics: async () => "/home/ora/ora-diagnostics.zip",
       downloadPluginLog,
     },
   };
