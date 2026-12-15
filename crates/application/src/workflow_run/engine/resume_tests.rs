@@ -132,7 +132,7 @@ impl WorkflowRunEngineRepository for RecordingRepository {
         _scope_id: &ora_domain::WorkflowScopeId,
         _advance: &crate::workflow_run::engine::ports::LoopRoundAdvance,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
         unreachable!("no Loop node in these graphs")
     }
 
@@ -233,8 +233,8 @@ impl WorkflowRunEngineRepository for RecordingRepository {
         _failure: super::NodeFailure,
         _propagation: super::FailurePropagation,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
-        Ok(AdvanceWorkflowRunResult::NotFound)
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
+        Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotFound)
     }
 
     fn start_iteration_round(
@@ -257,8 +257,8 @@ impl WorkflowRunEngineRepository for RecordingRepository {
         _entry: super::RoundOutcome,
         _continuation: super::IterationRoundContinuation,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
-        Ok(AdvanceWorkflowRunResult::NotFound)
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
+        Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotFound)
     }
 
     fn complete_iteration_node(
@@ -305,8 +305,8 @@ impl WorkflowRunEngineRepository for RecordingRepository {
         _run_id: &WorkflowRunId,
         _output: Option<String>,
         _now: i64,
-    ) -> Result<(), RepositoryError> {
-        Ok(())
+    ) -> Result<crate::workflow_run::engine::RunTransition, RepositoryError> {
+        Ok(crate::workflow_run::engine::RunTransition::Ended)
     }
 
     fn cancel_run(

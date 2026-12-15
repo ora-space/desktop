@@ -1,4 +1,5 @@
 use super::*;
+use ora_application::RunTransition;
 use rusqlite::{Row, Transaction};
 
 const OPERATION: &str =
@@ -12,6 +13,17 @@ const OPERATION: &str =
 pub enum DebugClaim {
     Claimed(WorkflowDebugHistoryEntry),
     Existing(WorkflowDebugHistoryEntry),
+}
+
+/// What one apply committed: the operation receipt, and whether that same commit ended the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugApplyOutcome {
+    pub operation: WorkflowDebugOperation,
+    /// `Ended` only when a rejected projection failed a run that was still running. A rejection
+    /// while debugging an already-terminal run rolls the reopen back and leaves the run's own
+    /// outcome and `finished_at` in place, so it reports `Unchanged`, as does every applied or
+    /// replayed operation.
+    pub run: RunTransition,
 }
 
 impl WorkflowDebugStore {
@@ -76,11 +88,28 @@ impl WorkflowDebugStore {
         now: i64,
         settle: impl FnOnce(&Transaction<'_>, &WorkflowDebugPreview) -> Result<(), DatabaseError>,
     ) -> Result<WorkflowDebugOperation, DatabaseError> {
+        self.apply_after_stop_with_run_end(run, request, now, settle)
+            .map(|applied| applied.operation)
+    }
+
+    /// Applies like [`Self::apply_after_stop`] and also reports whether the commit ended the run,
+    /// for the coordinator and boot recovery that hand run ends to the engine's publisher.
+    ///
+    /// A rejected projection fails a still-running run with `now` as its `finished_at`.
+    pub fn apply_after_stop_with_run_end(
+        &self,
+        run: &str,
+        request: &str,
+        now: i64,
+        settle: impl FnOnce(&Transaction<'_>, &WorkflowDebugPreview) -> Result<(), DatabaseError>,
+    ) -> Result<DebugApplyOutcome, DatabaseError> {
         self.pool.with_connection_mut(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let entry = tx.query_row(&format!("{OPERATION} WHERE o.run_id=?1 AND o.request_id=?2"),
                 params![run,request],history_row).optional()?.ok_or(DebugRejection::InvalidTarget)?;
-            if entry.operation.phase != WorkflowDebugPhase::Stopping {return Ok(entry.operation);}
+            if entry.operation.phase != WorkflowDebugPhase::Stopping {
+                return Ok(DebugApplyOutcome { operation: entry.operation, run: RunTransition::Unchanged });
+            }
             let revision = run_version(&tx,run)?;
             if revision != entry.operation.base_revision {return Err(DebugRejection::StalePreview.into());}
             let target_current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workflow_debug_previews p
@@ -144,9 +173,12 @@ impl WorkflowDebugStore {
                         crate::SqliteWorkflowRunEngineRepository::abandon_retry_waits(&tx, run, now)?;
                     }
                     tx.commit()?;
-                    return Ok(WorkflowDebugOperation {
-                        phase: WorkflowDebugPhase::StopFailed { reason, unsettled_node_run_ids: Vec::new() },
-                        ..entry.operation
+                    return Ok(DebugApplyOutcome {
+                        operation: WorkflowDebugOperation {
+                            phase: WorkflowDebugPhase::StopFailed { reason, unsettled_node_run_ids: Vec::new() },
+                            ..entry.operation
+                        },
+                        run: RunTransition::from_changed_rows(failed),
                     });
                 }
                 result => result?,
@@ -169,7 +201,10 @@ impl WorkflowDebugStore {
                 params![live_before, entry.operation.operation_id],
             )?;
             tx.commit()?;
-            Ok(WorkflowDebugOperation { phase:WorkflowDebugPhase::Applied {revision}, ..entry.operation })
+            Ok(DebugApplyOutcome {
+                operation: WorkflowDebugOperation { phase:WorkflowDebugPhase::Applied {revision}, ..entry.operation },
+                run: RunTransition::Unchanged,
+            })
         })
     }
 

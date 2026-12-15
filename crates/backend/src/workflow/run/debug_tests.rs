@@ -82,6 +82,9 @@ impl WorkflowRunInvalidationPublisher for Invalidations {
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
         self.0.lock().unwrap().push(run_id.to_string());
     }
+
+    /// The coordinator's sink never ends runs.
+    fn publish_run_ended(&self, _ended: &ora_application::WorkflowRunEnded) {}
 }
 
 fn dispatched(executor: &RecordingExecutor, node_id: &str) -> usize {

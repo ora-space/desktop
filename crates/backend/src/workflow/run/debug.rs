@@ -11,13 +11,14 @@ use crate::clock::SystemClock;
 use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    ApplicationError, Clock, NodeType, WorkflowGraph, WorkflowRunEngineRepository,
+    ApplicationError, Clock, NodeType, WorkflowGraph, WorkflowRunEndOutcome, WorkflowRunEnded,
+    WorkflowRunEngineRepository,
 };
 use ora_contracts::{
     CommitWorkflowDebugRequest, PreviewWorkflowDebugRequest, StopSessionRequest,
     WorkflowDebugOperation, WorkflowDebugPreview,
 };
-use ora_db::workflow_debug::{DebugClaim, WorkflowDebugStore};
+use ora_db::workflow_debug::{DebugApplyOutcome, DebugClaim, WorkflowDebugStore};
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use std::future::Future;
@@ -251,12 +252,29 @@ impl WorkflowDebugCoordinator {
         // re-dispatch. The fence lifts with the applied operation, so the wave reads the new scope.
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         let now = self.clock.now_timestamp_millis();
-        let applied = store
-            .apply_after_stop(&request.run_id, &request.request_id, now, |tx, preview| {
-                strategy::settle(tx, &request.run_id, now, preview)
-            })
+        let DebugApplyOutcome {
+            operation: applied,
+            run: run_transition,
+        } = store
+            .apply_after_stop_with_run_end(
+                &request.run_id,
+                &request.request_id,
+                now,
+                |tx, preview| strategy::settle(tx, &request.run_id, now, preview),
+            )
             .map_err(store_error)?;
         self.transitions.publish_run_invalidated(&run_id);
+        // This commit is not the engine's, but its run end is announced by the engine's single
+        // decision point (ADR "workflow run end attention" D2). Only a projection rejected while
+        // the run was still running ends it, and no single node run caused that failure.
+        self.engine.report_run_end(
+            run_transition,
+            WorkflowRunEnded {
+                run_id: run_id.clone(),
+                finished_at: now,
+                outcome: WorkflowRunEndOutcome::Failed { failed: None },
+            },
+        );
         if matches!(
             applied.phase,
             ora_contracts::WorkflowDebugPhase::Applied { .. }

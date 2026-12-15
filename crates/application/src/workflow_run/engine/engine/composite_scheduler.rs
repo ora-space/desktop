@@ -68,9 +68,10 @@ where
             };
             let plan = match runtime.plan_advance(node, graph, node_runs, &payload) {
                 Ok(plan) => plan,
-                // A composite-own failure always propagates to the run (ADR D8).
+                // A composite-own failure always propagates to the run (ADR D8) and names the
+                // composite's own node run, never one of its members.
                 Err(error) => {
-                    self.repository.fail_node(
+                    let result = self.repository.fail_node(
                         &node_run.id,
                         NodeFailure::from_runtime(
                             node.node_type,
@@ -81,6 +82,7 @@ where
                         now,
                     )?;
                     self.run_events.publish_run_invalidated(run_id);
+                    self.report_failed_advance(run_id, result, ending(node_run), now);
                     return Ok(true);
                 }
             };
@@ -181,6 +183,10 @@ where
                 entry,
                 continuation,
             } => {
+                // A failed round names its failed member; a round that failed for the iteration's
+                // own reason names the iteration's own node run (ADR "workflow run end
+                // attention" D2). Only a `Fail` continuation can report that it ended the run.
+                let mut failed = ending(node_run);
                 let continuation = match continuation {
                     CompositeContinuation::StartNextRound {
                         round,
@@ -194,7 +200,15 @@ where
                     CompositeContinuation::Complete { exposed, output } => {
                         IterationRoundContinuation::Complete { exposed, output }
                     }
-                    CompositeContinuation::Fail { error } => {
+                    CompositeContinuation::Fail {
+                        error,
+                        failed_member,
+                    } => {
+                        if let Some(member) = failed_member
+                            .and_then(|member| node_runs.iter().find(|row| row.id == member))
+                        {
+                            failed = ending(member);
+                        }
                         IterationRoundContinuation::Fail { error }
                     }
                 };
@@ -213,7 +227,8 @@ where
                     continuation,
                     now,
                 )?;
-                Ok(matches!(result, AdvanceWorkflowRunResult::Advanced).then_some(started))
+                self.report_failed_advance(run_id, result, failed, now);
+                Ok(result.committed().then_some(started))
             }
             CompositeAdvancePlan::CompleteNode { exposed, output } => {
                 let result = self.repository.complete_iteration_node(
@@ -226,6 +241,7 @@ where
                 Ok(matches!(result, AdvanceWorkflowRunResult::Advanced)
                     .then_some((None, Vec::new())))
             }
+            // A settled failed round replayed from the ledger fails the composite itself.
             CompositeAdvancePlan::FailNode { error } => {
                 let result = self.repository.fail_node(
                     &node_run.id,
@@ -233,8 +249,8 @@ where
                     FailurePropagation::Run,
                     now,
                 )?;
-                Ok(matches!(result, AdvanceWorkflowRunResult::Advanced)
-                    .then_some((None, Vec::new())))
+                self.report_failed_advance(run_id, result, ending(node_run), now);
+                Ok(result.committed().then_some((None, Vec::new())))
             }
         }
     }

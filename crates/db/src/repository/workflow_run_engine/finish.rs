@@ -2,21 +2,24 @@ use super::current_nodes::current_nodes_to_state;
 use super::engine_repository_error_from_database;
 use super::failure_detail::persist_failed_node_run;
 use crate::repository::RepositoryPool;
-use ora_application::{NodeFailure, RepositoryError};
+use ora_application::{NodeFailure, RepositoryError, RunTransition};
 use ora_domain::{WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 /// Finishes a run as succeeded with the given output.
+///
+/// Reports `Ended` only when the guarded update moved the run out of `Pending`/`Running`, so a
+/// duplicate scheduling wave against an already-finished run reports `Unchanged`.
 pub(super) fn finish_run(
     pool: &RepositoryPool,
     run_id: &WorkflowRunId,
     output: Option<String>,
     now: i64,
-) -> Result<(), RepositoryError> {
+) -> Result<RunTransition, RepositoryError> {
     pool.with_connection_mut(|connection| {
         let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
         let state = current_nodes_to_state(&[])?;
-        transaction.execute(
+        let changed = transaction.execute(
             "UPDATE workflow_runs SET run_status = ?2, output = ?3, finished_at = ?4, updated_at = ?4, state = ?5
              WHERE id = ?1 AND is_deleted = 0 AND run_status IN (0, 1)",
             params![
@@ -28,7 +31,7 @@ pub(super) fn finish_run(
             ],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(RunTransition::from_changed_rows(changed))
     })
     .map_err(engine_repository_error_from_database)
 }
@@ -41,7 +44,7 @@ pub(super) fn fail_run(
     run_id: &WorkflowRunId,
     failure: &NodeFailure,
     now: i64,
-) -> Result<bool, RepositoryError> {
+) -> Result<RunTransition, RepositoryError> {
     pool.with_connection_mut(|connection| {
         let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
         let state = current_nodes_to_state(&[])?;
@@ -102,7 +105,7 @@ pub(super) fn fail_run(
             )?;
         }
         transaction.commit()?;
-        Ok(changed > 0)
+        Ok(RunTransition::from_changed_rows(changed))
     })
     .map_err(engine_repository_error_from_database)
 }

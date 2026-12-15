@@ -26,7 +26,7 @@ where
             .cleanup_loop_exit(context, &parent.id, &scope.id)
         {
             LoopExitCleanup::Complete => {
-                self.settle_loop_exit(&context.run.id, &parent.id, &scope.id, Ok(()))?;
+                self.settle_loop_exit(&context.run.id, parent, &scope.id, Ok(()))?;
                 Ok(LoopScheduleOutcome::Progressed)
             }
             LoopExitCleanup::Pending => Ok(LoopScheduleOutcome::Waiting),
@@ -41,7 +41,9 @@ where
         scope_id: &WorkflowScopeId,
         result: Result<(), String>,
     ) -> Result<(), EngineError> {
-        self.settle_loop_exit(run_id, parent_id, scope_id, result)?;
+        if let Some(parent) = self.repository.find_node_run_by_id(parent_id)? {
+            self.settle_loop_exit(run_id, &parent, scope_id, result)?;
+        }
         self.run_events.publish_run_invalidated(run_id);
         self.run_schedule(run_id)
     }
@@ -50,11 +52,11 @@ where
     fn settle_loop_exit(
         &self,
         run_id: &WorkflowRunId,
-        parent_id: &WorkflowNodeRunId,
+        parent: &WorkflowNodeRun,
         scope_id: &WorkflowScopeId,
         result: Result<(), String>,
     ) -> Result<(), EngineError> {
-        let Some(scope) = self.repository.find_active_loop_round(parent_id)? else {
+        let Some(scope) = self.repository.find_active_loop_round(&parent.id)? else {
             return Ok(());
         };
         if scope.id != *scope_id || scope.run_id != *run_id {
@@ -67,14 +69,17 @@ where
         let Some(exit) = state.exit else {
             return Ok(());
         };
-        self.repository.advance_loop_round(
-            scope_id,
+        // The receipt settles through the same Loop-owned advance as every other round
+        // transition, so a failed exit ends the run on the Loop's own node run.
+        self.advance_loop(
+            run_id,
+            parent,
+            &scope,
             &LoopRoundAdvance::FinishExit {
                 node_run_id: exit.node_run_id,
                 cleanup: result,
             },
             self.clock.now_timestamp_millis(),
-        )?;
-        Ok(())
+        )
     }
 }

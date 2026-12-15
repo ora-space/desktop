@@ -128,13 +128,16 @@ pub(super) fn complete(
 /// Root-scope nodes follow design rule D2: only the failed row and the run change state, and
 /// in-flight siblings finish on their own merits. Inside a Loop round the round is isolated,
 /// so its active siblings are cancelled and the failure climbs to the parent Loop node.
+///
+/// The result reports whether this transaction is the one that failed the run: a late sibling
+/// failure still fails its own row but leaves an already-terminal run `Unchanged`.
 pub(super) fn fail(
     repository: &SqliteWorkflowRunEngineRepository,
     node_run_id: &WorkflowNodeRunId,
     failure: NodeFailure,
     propagation: FailurePropagation,
     now: i64,
-) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+) -> Result<RunEndingAdvanceResult, RepositoryError> {
     repository
         .pool
         .with_connection_mut(|connection| {
@@ -164,10 +167,10 @@ pub(super) fn fail(
                 )
                 .optional()?
             else {
-                return Ok(AdvanceWorkflowRunResult::NotFound);
+                return Ok(RunEndingAdvanceResult::NotFound);
             };
             if WorkflowNodeStatus::from_database_value(status)? != WorkflowNodeStatus::Running {
-                return Ok(AdvanceWorkflowRunResult::NotRunning);
+                return Ok(RunEndingAdvanceResult::NotRunning);
             }
             persist_failed_node_run(
                 &transaction,
@@ -184,7 +187,9 @@ pub(super) fn fail(
                     nodes.retain(|id| id != &node_id);
                 })?;
                 transaction.commit()?;
-                return Ok(AdvanceWorkflowRunResult::Advanced);
+                return Ok(RunEndingAdvanceResult::Advanced {
+                    run: RunTransition::Unchanged,
+                });
             }
             // The run fails now, so no pending retry of any node may fire into it.
             SqliteWorkflowRunEngineRepository::abandon_retry_waits(&transaction, &run_id, now)?;
@@ -232,7 +237,7 @@ pub(super) fn fail(
             })?;
             // D2: only promote the run while it is still Running so a late sibling failure
             // cannot overwrite an already-terminal run.
-            transaction.execute(
+            let changed = transaction.execute(
                 "UPDATE workflow_runs SET run_status = ?2, error = ?3, finished_at = ?4, updated_at = ?4
                  WHERE id = ?1 AND is_deleted = 0 AND run_status = ?5",
                 params![
@@ -244,7 +249,9 @@ pub(super) fn fail(
                 ],
             )?;
             transaction.commit()?;
-            Ok(AdvanceWorkflowRunResult::Advanced)
+            Ok(RunEndingAdvanceResult::Advanced {
+                run: RunTransition::from_changed_rows(changed),
+            })
         })
         .map_err(engine_repository_error_from_database)
 }

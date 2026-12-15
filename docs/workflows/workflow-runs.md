@@ -93,6 +93,22 @@ interactive node parking, a human turn beginning or ending), the backend publish
 persisted run, and polling (every 1.5 s on the run detail) remains a loss-tolerant fallback. Agent
 output streams on the ACP session stream.
 
+When a transition moves a run from `pending` or `running` to `succeeded` or `failed`, the engine
+also publishes one `AttentionRequired` fact after the commit: `run_succeeded` or `run_failed`, keyed
+`run:{runId}:{finishedAt}` with the `finishedAt` that transition wrote, so the same end keeps its key
+and every later end of the run (after a resume, restart, or debug edit) gets a new one. The target is
+the run; a failure also names the node run whose failure ended it: the failed node, the failed
+member of an Iteration under `fail` or of a Loop round, or the Iteration or Loop itself when it
+failed for its own reason (a round whose collect target did not run, a source over its ceiling, the
+Loop round limit). A run failed by the script dispatch gate, or by a debug edit whose projection
+could not be proven while the run was still running, names no node run. Every terminal write is
+guarded by the run's status, so a late sibling result, a duplicate callback, or a settlement after
+the run already ended announces nothing. Cancelling, a failure covered by automatic retry, a failure
+a `continue` Iteration absorbs, a rejected debug edit of an already-ended run, and restoring a
+debugged run's previous outcome announce nothing either, and neither does any end committed during
+the boot sweep (including its reconciliation wave); work that wave dispatched announces its own later
+end normally. The desktop does not present run-end reminders yet.
+
 ### Reading and deleting
 
 Deletion refuses active runs (a `Running` run, a paused run with a non-terminal node, or a `Running`

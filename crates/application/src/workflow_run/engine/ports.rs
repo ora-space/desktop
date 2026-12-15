@@ -1,6 +1,7 @@
 use super::failure::{NodeFailure, NodeFailureKind};
 use super::iteration::RoundOutcome;
 use super::retry::WorkflowRetryRepository;
+use super::run_end::{RunEndingAdvanceResult, RunTransition, WorkflowRunEnded};
 use super::skill_delivery::WorkflowSkillReceipt;
 use crate::RepositoryError;
 use crate::workflow_run::engine::graph::WorkflowGraph;
@@ -200,23 +201,31 @@ pub trait WorkflowNodeRunIdGenerator {
     }
 }
 
-/// Publishes run invalidation events after run or node-run state transitions commit
-/// (ADR "node runtime orchestration" D7).
+/// The run-events port: publishes run invalidations after run or node-run state transitions
+/// commit (ADR "node runtime orchestration" D7), and the run-end fact after a transition ended
+/// a run (ADR "workflow run end attention" D2).
 ///
-/// Events carry no workflow state: they only signal that one run's persisted state changed so
-/// observers re-query the authoritative persistence. Publishing must be non-blocking, and a
-/// lost or reordered event may only leave a stale view that the next event or refresh clears;
-/// the persisted state remains the single source of truth.
+/// Invalidations carry no workflow state: they only signal that one run's persisted state changed
+/// so observers re-query the authoritative persistence. A run end carries identity only — the run,
+/// the ending node run, and the end's timestamp — never an error, output, or display name.
+/// Publishing must be non-blocking, and a lost or reordered event may only leave a stale view or
+/// cost one reminder; the persisted state remains the single source of truth.
 pub trait WorkflowRunInvalidationPublisher: Send + Sync {
     /// Signals that the persisted state of one run changed; observers should re-query it.
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId);
+
+    /// Announces a run end the engine decided to publish: the transition that committed it moved
+    /// the run out of `Pending`/`Running`, and it did not happen during the boot sweep.
+    fn publish_run_ended(&self, ended: &WorkflowRunEnded);
 }
 
-/// A publisher that drops every invalidation, for engines assembled without an event bus.
+/// A publisher that drops every event, for engines assembled without an event bus.
 pub struct NoRunInvalidations;
 
 impl WorkflowRunInvalidationPublisher for NoRunInvalidations {
     fn publish_run_invalidated(&self, _run_id: &WorkflowRunId) {}
+
+    fn publish_run_ended(&self, _ended: &WorkflowRunEnded) {}
 }
 
 /// Failures raised while setting up a run workspace's initial state at deploy time.
@@ -553,12 +562,15 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
     ) -> Result<(), RepositoryError>;
 
     /// Closes a drained Loop round and advances its parent atomically.
+    ///
+    /// Reports `RunTransition::Ended` only when this transaction failed the still-running run (a
+    /// `Fail` advance, or a `FinishExit` whose cleanup or exit outputs failed).
     fn advance_loop_round(
         &self,
         scope_id: &WorkflowScopeId,
         advance: &LoopRoundAdvance,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError>;
+    ) -> Result<RunEndingAdvanceResult, RepositoryError>;
 
     /// Marks one node-run succeeded, records its final assistant output, stop reason, and file
     /// changes, and removes it from `current_nodes`.
@@ -587,13 +599,16 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
     /// existing behavior: the row and its run fail in the same transaction.
     /// `FailurePropagation::Composite` fails only the row; the run stays active so the owning
     /// composite runtime settles the failed round and advances.
+    ///
+    /// Reports `RunTransition::Ended` only when this transaction moved a `Running` run to
+    /// `Failed`; a late sibling failure against an already-terminal run reports `Unchanged`.
     fn fail_node(
         &self,
         node_run_id: &WorkflowNodeRunId,
         failure: NodeFailure,
         propagation: FailurePropagation,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError>;
+    ) -> Result<RunEndingAdvanceResult, RepositoryError>;
 
     /// Starts one composite-region round atomically: binds the round's `item` and `index` pool
     /// variables and inserts the round's first node-run rows in one transaction, so a crash
@@ -616,6 +631,9 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
     /// terminal fact, and the continuation (next round start, node completion, or node
     /// failure) commit in one transaction. Recording an already-settled round is a no-op so
     /// replanning after a crash stays idempotent.
+    ///
+    /// A `Fail` continuation fails the run only while it is still `Pending`/`Running`, and reports
+    /// `RunTransition::Ended` only then.
     fn settle_iteration_round(
         &self,
         run_id: &WorkflowRunId,
@@ -624,7 +642,7 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         entry: RoundOutcome,
         continuation: IterationRoundContinuation,
         now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError>;
+    ) -> Result<RunEndingAdvanceResult, RepositoryError>;
 
     /// Completes one composite node-run, writing its ledger-derived exposed variables through
     /// the pool's typed `set` and the node's display `output` in one transaction. Used for the
@@ -669,13 +687,14 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         now: i64,
     ) -> Result<(), RepositoryError>;
 
-    /// Finishes a run as succeeded with the given output.
+    /// Finishes a `Pending`/`Running` run as succeeded with the given output, reporting whether
+    /// this call is the one that ended it.
     fn finish_run(
         &self,
         run_id: &WorkflowRunId,
         output: Option<String>,
         now: i64,
-    ) -> Result<(), RepositoryError>;
+    ) -> Result<RunTransition, RepositoryError>;
 
     /// Fails an active run atomically with an explicit structured run-level failure, fails any
     /// non-terminal node rows with its `error_detail`, and settles active execution scopes.
@@ -684,8 +703,8 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         _run_id: &WorkflowRunId,
         _failure: &NodeFailure,
         _now: i64,
-    ) -> Result<bool, RepositoryError> {
-        Ok(false)
+    ) -> Result<RunTransition, RepositoryError> {
+        Ok(RunTransition::Unchanged)
     }
 
     /// Cancels a running run: the run and its non-terminal node runs become `Cancelled` and

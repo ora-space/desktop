@@ -17,6 +17,9 @@ use crate::workflow_run::engine::ports::{
 };
 use crate::workflow_run::engine::region::region_failure_propagation;
 use crate::workflow_run::engine::retry::{NoRetryTimer, WorkflowRetryTimer};
+use crate::workflow_run::engine::run_end::{
+    EndingNodeRun, RunTransition, TransitionOrigin, WorkflowRunEndOutcome, WorkflowRunEnded,
+};
 use crate::workflow_run::engine::skill_delivery::WorkflowRunPayload;
 use crate::workflow_run::engine::start_input::validate_start_inputs;
 use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
@@ -34,6 +37,9 @@ mod composite_scheduler;
 mod loop_exit;
 mod loop_scheduler;
 mod retry_scheduler;
+mod run_end_publication;
+
+use run_end_publication::ending;
 
 /// Result of one scheduling pass inside a running Loop container.
 enum LoopScheduleOutcome {
@@ -57,6 +63,8 @@ pub struct WorkflowRunEngine<R, G, C> {
     clock: C,
     run_events: Arc<dyn WorkflowRunInvalidationPublisher>,
     retry_timer: Arc<dyn WorkflowRetryTimer>,
+    /// Whether run ends this engine commits are announced; see [`TransitionOrigin`].
+    origin: TransitionOrigin,
 }
 
 impl<R, G, C> WorkflowRunEngine<R, G, C> {
@@ -99,6 +107,7 @@ impl<R, G, C> WorkflowRunEngine<R, G, C> {
             clock,
             run_events,
             retry_timer: Arc::new(NoRetryTimer),
+            origin: TransitionOrigin::Live,
         }
     }
 
@@ -353,18 +362,17 @@ where
         } else {
             self.failure_propagation(run_id, &node_run)?
         };
-        match self
+        let result = self
             .repository
-            .fail_node(node_run_id, failure, propagation, now)?
-        {
-            AdvanceWorkflowRunResult::Advanced => {
-                self.run_events.publish_run_invalidated(run_id);
-                if propagation == FailurePropagation::Composite {
-                    // The absorbing runtime must settle the failed round and advance.
-                    self.run_schedule(run_id)?;
-                }
+            .fail_node(node_run_id, failure, propagation, now)?;
+        if result.committed() {
+            self.run_events.publish_run_invalidated(run_id);
+            // An absorbed failure never ends the run, so only a `Run` propagation can report one.
+            self.report_failed_advance(run_id, result, ending(&node_run), now);
+            if propagation == FailurePropagation::Composite {
+                // The absorbing runtime must settle the failed round and advance.
+                self.run_schedule(run_id)?;
             }
-            AdvanceWorkflowRunResult::NotRunning | AdvanceWorkflowRunResult::NotFound => {}
         }
         Ok(())
     }
@@ -421,9 +429,19 @@ where
             // so `continue`-strategy composites cannot absorb rejections, no sibling nodes are
             // dispatched, and dispatch never recurses.
             if let Some(failure) = self.check_run_dispatch_gate(&graph, &context) {
-                if self.repository.fail_run(run_id, &failure, now)? {
+                let transition = self.repository.fail_run(run_id, &failure, now)?;
+                if transition == RunTransition::Ended {
                     self.run_events.publish_run_invalidated(run_id);
                 }
+                // The refusal fails every unfinished node at once, so no one node run ended it.
+                self.report_run_end(
+                    transition,
+                    WorkflowRunEnded {
+                        run_id: run_id.clone(),
+                        finished_at: now,
+                        outcome: WorkflowRunEndOutcome::Failed { failed: None },
+                    },
+                );
                 return Ok(());
             }
             let node_runs = self
@@ -495,9 +513,10 @@ where
                             propagation,
                             now,
                         )?;
-                        if matches!(advanced, AdvanceWorkflowRunResult::Advanced) {
+                        if advanced.committed() {
                             self.run_events.publish_run_invalidated(run_id);
                         }
+                        self.report_failed_advance(run_id, advanced, ending(node_run), now);
                         if propagation == FailurePropagation::Composite {
                             // The absorbed failure settles as a failed round on the next pass.
                             completed_swift = true;
@@ -573,8 +592,16 @@ where
                     self.run_events.publish_run_invalidated(run_id);
                 } else if !projection.has_in_flight() && fence.is_none() {
                     let output = self.runtimes.compute_run_output(&node_runs);
-                    self.repository.finish_run(run_id, output, now)?;
+                    let transition = self.repository.finish_run(run_id, output, now)?;
                     self.run_events.publish_run_invalidated(run_id);
+                    self.report_run_end(
+                        transition,
+                        WorkflowRunEnded {
+                            run_id: run_id.clone(),
+                            finished_at: now,
+                            outcome: WorkflowRunEndOutcome::Succeeded,
+                        },
+                    );
                 }
                 return Ok(());
             }
@@ -668,9 +695,18 @@ where
             let advanced =
                 self.repository
                     .fail_node(node_run_id, *failure, FailurePropagation::Run, now)?;
-            if matches!(advanced, AdvanceWorkflowRunResult::Advanced) {
+            if advanced.committed() {
                 self.run_events.publish_run_invalidated(&context.run.id);
             }
+            self.report_failed_advance(
+                &context.run.id,
+                advanced,
+                EndingNodeRun {
+                    node_id: node.id.clone(),
+                    node_run_id: node_run_id.clone(),
+                },
+                now,
+            );
             return Ok(false);
         }
         runtime.dispatch(node_run_id, node, context, graph, scope_id, pool);

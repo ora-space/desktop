@@ -4,7 +4,8 @@ use crate::{
 };
 use ora_application::{
     AdvanceWorkflowRunResult, LoopRoundAdvance, LoopRoundToStart, NodeRunToStart,
-    RestartWorkflowRunResult, StartWorkflowRunResult, WorkflowRunEngineRepository,
+    RestartWorkflowRunResult, RunEndingAdvanceResult, RunTransition, StartWorkflowRunResult,
+    WorkflowRunEngineRepository,
 };
 use ora_domain::{WorkflowNodeRunId, WorkflowRunId, WorkflowScopeId, WorkflowScopeStatus};
 use ora_logging::with_trace_logging;
@@ -196,7 +197,7 @@ fn advances_loop_rounds_without_exposing_partial_child_state() {
                     /*now*/ 3,
                 )
                 .unwrap(),
-            AdvanceWorkflowRunResult::NotRunning
+            RunEndingAdvanceResult::NotRunning
         );
         assert_eq!(
             repository
@@ -295,7 +296,9 @@ fn advances_loop_rounds_without_exposing_partial_child_state() {
                     /*now*/ 6,
                 )
                 .unwrap(),
-            AdvanceWorkflowRunResult::Advanced
+            RunEndingAdvanceResult::Advanced {
+                run: RunTransition::Unchanged
+            }
         );
         assert_eq!(
             repository
@@ -331,13 +334,15 @@ fn advances_loop_rounds_without_exposing_partial_child_state() {
             repository
                 .advance_loop_round(&round_two_id, &succeed, /*now*/ 8)
                 .unwrap(),
-            AdvanceWorkflowRunResult::Advanced
+            RunEndingAdvanceResult::Advanced {
+                run: RunTransition::Unchanged
+            }
         );
         assert_eq!(
             repository
                 .advance_loop_round(&round_two_id, &succeed, /*now*/ 9)
                 .unwrap(),
-            AdvanceWorkflowRunResult::NotRunning
+            RunEndingAdvanceResult::NotRunning
         );
         let final_state = pool
             .with_connection(|connection| {
@@ -452,7 +457,9 @@ fn child_failure_settles_the_loop_scope() {
                     /*now*/ 5
                 )
                 .unwrap(),
-            AdvanceWorkflowRunResult::Advanced
+            RunEndingAdvanceResult::Advanced {
+                run: RunTransition::Ended
+            }
         );
         let settled = pool
             .with_connection(|connection| {

@@ -533,6 +533,8 @@ impl WorkflowRunInvalidationPublisher for RecordingInvalidations {
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
         self.published.lock().unwrap().push(run_id.to_string());
     }
+
+    fn publish_run_ended(&self, _ended: &ora_application::WorkflowRunEnded) {}
 }
 
 /// Builds a transition sink over the fixture pool whose invalidations are recorded, so tests

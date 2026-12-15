@@ -1,4 +1,4 @@
-use super::{EngineError, LoopScheduleOutcome, WorkflowRunEngine};
+use super::{EngineError, LoopScheduleOutcome, WorkflowRunEngine, ending};
 use crate::project::Clock;
 use crate::workflow_run::engine::branch_projection::BranchProjection;
 use crate::workflow_run::engine::engine::WorkflowValidationError;
@@ -39,13 +39,13 @@ where
         return Ok(LoopScheduleOutcome::Waiting);
     }
     let Some((config, body)) = graph.loop_body(&loop_node_run.node_id) else {
-        engine.repository.fail_node(
-            &loop_node_run.id,
+        engine.fail_loop_node(
+            run_id,
+            loop_node_run,
             NodeFailure::new(
                 NodeFailureKind::InvalidRunPayload,
                 format!("Loop {} has no executable body", loop_node_run.node_id),
             ),
-            FailurePropagation::Run,
             now,
         )?;
         return Ok(LoopScheduleOutcome::Progressed);
@@ -57,10 +57,10 @@ where
         let carried = match config.initialize_carried(outer_pool) {
             Ok(carried) => carried,
             Err(error) => {
-                engine.repository.fail_node(
-                    &loop_node_run.id,
+                engine.fail_loop_node(
+                    run_id,
+                    loop_node_run,
                     NodeFailure::new(NodeFailureKind::InvalidRunPayload, error.to_string()),
-                    FailurePropagation::Run,
                     now,
                 )?;
                 return Ok(LoopScheduleOutcome::Progressed);
@@ -69,10 +69,10 @@ where
         let round_pool = match graph.loop_round_pool(&loop_node_run.node_id, outer_pool, &carried) {
             Ok(pool) => pool,
             Err(error) => {
-                engine.repository.fail_node(
-                    &loop_node_run.id,
+                engine.fail_loop_node(
+                    run_id,
+                    loop_node_run,
                     NodeFailure::new(NodeFailureKind::InvalidRunPayload, error.to_string()),
-                    FailurePropagation::Run,
                     now,
                 )?;
                 return Ok(LoopScheduleOutcome::Progressed);
@@ -86,8 +86,10 @@ where
     let state = match serde_json::from_str::<LoopRoundExecutionState>(&scope.state) {
         Ok(state) => state,
         Err(error) => {
-            engine.repository.advance_loop_round(
-                &scope.id,
+            engine.advance_loop(
+                run_id,
+                loop_node_run,
+                &scope,
                 &LoopRoundAdvance::Fail {
                     error: format!("Loop round state is invalid: {error}"),
                 },
@@ -110,8 +112,10 @@ where
         let result = config
             .exit_outputs(&state.variable_pool)
             .map_err(|error| error.to_string());
-        engine.repository.advance_loop_round(
-            &scope.id,
+        engine.advance_loop(
+            run_id,
+            loop_node_run,
+            &scope,
             &LoopRoundAdvance::RequestExit {
                 node_run_id: exit_node.id.clone(),
                 result,
@@ -120,7 +124,7 @@ where
         )?;
         return Ok(LoopScheduleOutcome::Progressed);
     }
-    if engine.complete_loop_controls(&scope, body, context, &state, &node_runs, now)? {
+    if engine.complete_loop_controls(body, context, &state, &node_runs, now)? {
         return Ok(LoopScheduleOutcome::Progressed);
     }
 
@@ -188,7 +192,13 @@ where
                 match graph.loop_round_pool(&loop_node_run.node_id, outer_pool, &carried) {
                     Ok(pool) => pool,
                     Err(error) => {
-                        return engine.fail_loop_round(&scope, error.to_string(), now);
+                        return engine.fail_loop_round(
+                            run_id,
+                            loop_node_run,
+                            &scope,
+                            error.to_string(),
+                            now,
+                        );
                     }
                 };
             LoopRoundAdvance::Continue {
@@ -203,11 +213,11 @@ where
         Ok(LoopRoundDecision::Succeeded { outputs, reason }) => {
             LoopRoundAdvance::Succeed { outputs, reason }
         }
-        Err(error) => return engine.fail_loop_round(&scope, error.to_string(), now),
+        Err(error) => {
+            return engine.fail_loop_round(run_id, loop_node_run, &scope, error.to_string(), now);
+        }
     };
-    engine
-        .repository
-        .advance_loop_round(&scope.id, &advance, now)?;
+    engine.advance_loop(run_id, loop_node_run, &scope, &advance, now)?;
     Ok(LoopScheduleOutcome::Progressed)
 }
 
@@ -269,7 +279,6 @@ where
     /// Completes child control nodes against the current round pool before branch projection.
     fn complete_loop_controls(
         &self,
-        _scope: &WorkflowExecutionScope,
         body: &WorkflowGraph,
         context: &ExecutionContext,
         state: &LoopRoundExecutionState,
@@ -315,13 +324,15 @@ where
                     )?;
                     progressed = true;
                 }
+                // A member failure climbs to the Loop and its run, naming that member.
                 Err(error) => {
-                    self.repository.fail_node(
+                    let result = self.repository.fail_node(
                         &node_run.id,
                         NodeFailure::from_runtime(node.node_type, error, Some(completion.pool)),
                         FailurePropagation::Run,
                         now,
                     )?;
+                    self.report_failed_advance(&context.run.id, result, ending(node_run), now);
                     return Ok(true);
                 }
             }
@@ -332,12 +343,56 @@ where
     /// Persists a drained round decision failure without leaving its parent Loop active.
     fn fail_loop_round(
         &self,
+        run_id: &WorkflowRunId,
+        loop_node_run: &WorkflowNodeRun,
         scope: &WorkflowExecutionScope,
         error: String,
         now: i64,
     ) -> Result<LoopScheduleOutcome, EngineError> {
-        self.repository
-            .advance_loop_round(&scope.id, &LoopRoundAdvance::Fail { error }, now)?;
+        self.advance_loop(
+            run_id,
+            loop_node_run,
+            scope,
+            &LoopRoundAdvance::Fail { error },
+            now,
+        )?;
         Ok(LoopScheduleOutcome::Progressed)
+    }
+
+    /// Fails the Loop node itself, for a Loop that cannot even start a round.
+    ///
+    /// Its own setup failure ends the run on the Loop's node run: there is no member to blame.
+    fn fail_loop_node(
+        &self,
+        run_id: &WorkflowRunId,
+        loop_node_run: &WorkflowNodeRun,
+        failure: NodeFailure,
+        now: i64,
+    ) -> Result<(), EngineError> {
+        let result =
+            self.repository
+                .fail_node(&loop_node_run.id, failure, FailurePropagation::Run, now)?;
+        self.report_failed_advance(run_id, result, ending(loop_node_run), now);
+        Ok(())
+    }
+
+    /// Advances one Loop round and announces the run end a failed settlement caused.
+    ///
+    /// A round transition can only end the run through the Loop's own settlement (round limit
+    /// reached, exit evaluation or cleanup failed, next-round bindings failed, state invalid), so
+    /// the end names the Loop's own node run; member failures end the run through `fail_node`.
+    pub(super) fn advance_loop(
+        &self,
+        run_id: &WorkflowRunId,
+        loop_node_run: &WorkflowNodeRun,
+        scope: &WorkflowExecutionScope,
+        advance: &LoopRoundAdvance,
+        now: i64,
+    ) -> Result<(), EngineError> {
+        let result = self
+            .repository
+            .advance_loop_round(&scope.id, advance, now)?;
+        self.report_failed_advance(run_id, result, ending(loop_node_run), now);
+        Ok(())
     }
 }
