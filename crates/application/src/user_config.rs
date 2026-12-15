@@ -113,7 +113,7 @@ pub struct ParseDeveloperModeError;
 
 /// Which chat and workflow reminders Desktop shows (desktop notification ADR D7).
 ///
-/// The master switch silences both categories without clearing them, so turning it back on
+/// The master switch silences every category without clearing them, so turning it back on
 /// restores the user's earlier choice. Scheduled-task notifications are not covered: their
 /// ADR requires every failure and miss to be announced. Missing fields read as on, the
 /// default, so a value written before a category existed keeps that category enabled.
@@ -123,6 +123,7 @@ pub struct NotificationPreferences {
     pub chat_and_workflow: bool,
     pub chat_turns: bool,
     pub workflow_awaiting: bool,
+    pub workflow_run_ended: bool,
 }
 
 impl Default for NotificationPreferences {
@@ -131,6 +132,7 @@ impl Default for NotificationPreferences {
             chat_and_workflow: true,
             chat_turns: true,
             workflow_awaiting: true,
+            workflow_run_ended: true,
         }
     }
 }

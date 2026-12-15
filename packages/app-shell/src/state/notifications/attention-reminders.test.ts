@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttentionFact,
+  FailedNodeRun,
   NotificationPreferences,
   Session,
   WorkflowExecutionScope,
@@ -20,11 +21,13 @@ import { registerSettingsLeave } from "../stores/settings-leave";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import { attentionReminder } from "./attention-reminders";
+import { ReminderPresenter } from "./reminder-presenter";
 
 const ALL_ON: NotificationPreferences = {
   chatAndWorkflow: true,
   chatTurns: true,
   workflowAwaiting: true,
+  workflowRunEnded: true,
 };
 
 const SESSION: Session = {
@@ -123,6 +126,34 @@ function handlers(
   };
 }
 
+/** One running node-run row of the test run. */
+function row(
+  id: string,
+  scopeId: string,
+  nodeId: string,
+  nodeType: string,
+  iteration: number | null = null,
+): WorkflowNodeRun {
+  return {
+    id,
+    runId: "run-1",
+    scopeId,
+    nodeId,
+    nodeType,
+    sessionId: null,
+    status: "running",
+    input: null,
+    output: null,
+    error: null,
+    payload: null,
+    iteration,
+    startedAt: 1n,
+    finishedAt: null,
+    createdAt: 1n,
+    updatedAt: 1n,
+  };
+}
+
 /** A loop whose member `fixer` reaches one more round with each read of the run, up to three. */
 function loopHandlers(): TestHandlers {
   const base = handlers();
@@ -150,29 +181,6 @@ function loopHandlers(): TestHandlers {
     ],
     edges: [],
     viewport: { x: 0, y: 0, zoom: 1 },
-  });
-  const row = (
-    id: string,
-    scopeId: string,
-    nodeId: string,
-    nodeType: string,
-  ): WorkflowNodeRun => ({
-    id,
-    runId: "run-1",
-    scopeId,
-    nodeId,
-    nodeType,
-    sessionId: null,
-    status: "running",
-    input: null,
-    output: null,
-    error: null,
-    payload: null,
-    iteration: null,
-    startedAt: 1n,
-    finishedAt: null,
-    createdAt: 1n,
-    updatedAt: 1n,
   });
   const round = (index: number): WorkflowExecutionScope => ({
     id: `round-${index}`,
@@ -214,6 +222,51 @@ function loopHandlers(): TestHandlers {
   };
 }
 
+/** An iteration whose member `fix` ran for two items. */
+function iterationHandlers(): TestHandlers {
+  const base = handlers();
+  const graph = JSON.stringify({
+    nodes: [
+      {
+        id: "iter",
+        type: "workflow",
+        position: { x: 0, y: 0 },
+        data: { kind: "iteration", title: "Each file", description: "" },
+      },
+      {
+        id: "fix",
+        type: "workflow",
+        parentId: "iter",
+        position: { x: 40, y: 80 },
+        data: { kind: "agent", title: "Fix file", description: "" },
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+  return {
+    ...base,
+    getWorkflowRun: async (request) => ({
+      ...(await base.getWorkflowRun!(request)),
+      nodes: [
+        row("node-run-iter", "root:run-1", "iter", "iteration"),
+        row("node-run-fix-0", "root:run-1", "fix", "agent", 0),
+        row("node-run-fix-1", "root:run-1", "fix", "agent", 1),
+      ],
+    }),
+    getWorkflowSnapshot: async () => ({
+      snapshot: {
+        id: "snapshot-1",
+        workflowId: "workflow-1",
+        version: "1",
+        graph,
+        createdAt: 1n,
+        updatedAt: null,
+      },
+    }),
+  };
+}
+
 function chatFact(kind: AttentionFact["kind"]): AttentionFact {
   return {
     key: `session:session-1:${kind}`,
@@ -229,6 +282,18 @@ function nodeFact(
   return {
     key: `node:${nodeId}:${kind}`,
     target: { kind: "workflow_node", runId: "run-1", nodeId },
+    kind,
+  };
+}
+
+function runFact(
+  kind: "run_succeeded" | "run_failed",
+  failed: FailedNodeRun | null = null,
+  finishedAt = 40,
+): AttentionFact {
+  return {
+    key: `run:run-1:${finishedAt}`,
+    target: { kind: "workflow_run", runId: "run-1", failed },
     kind,
   };
 }
@@ -372,40 +437,230 @@ describe("attention reminders", () => {
         remind(nodeFact("node_awaiting_input"), handlers(preferences)).then(
           (reminder) => reminder !== null,
         ),
+        remind(runFact("run_succeeded"), handlers(preferences)).then(
+          (reminder) => reminder !== null,
+        ),
+        remind(runFact("run_failed"), handlers(preferences)).then(
+          (reminder) => reminder !== null,
+        ),
       ]);
     expect(
       await Promise.all([
         outcome(() => ({ ...ALL_ON, chatAndWorkflow: false })),
         outcome(() => ({ ...ALL_ON, chatTurns: false })),
         outcome(() => ({ ...ALL_ON, workflowAwaiting: false })),
+        outcome(() => ({ ...ALL_ON, workflowRunEnded: false })),
         outcome(() => {
           throw new Error("unreadable");
         }),
       ]),
     ).toEqual([
-      [false, false],
-      [false, true],
-      [true, false],
-      [true, true],
+      [false, false, false, false],
+      [false, true, true, true],
+      [true, false, true, true],
+      [true, true, false, false],
+      [true, true, true, true],
     ]);
   });
 
-  it("does not remind about a run end yet, whatever its outcome", async () => {
-    const runFact = (
-      kind: AttentionFact["kind"],
-      failed: { nodeId: string; nodeRunId: string } | null,
-    ): AttentionFact => ({
-      key: `run:run-1:${kind}`,
-      target: { kind: "workflow_run", runId: "run-1", failed },
-      kind,
+  it("says how a run ended by names only, never with its error or output", async () => {
+    const ended = handlers();
+    ended.getWorkflowRun = async (request) => {
+      const detail = await handlers().getWorkflowRun!(request);
+      return {
+        ...detail,
+        run: {
+          ...detail.run,
+          status: "failed",
+          error: "secret failure",
+          output: "secret output",
+        },
+      };
+    };
+    const offline: TestHandlers = {
+      ...handlers(),
+      getWorkflowRun: async () => {
+        throw new Error("offline");
+      },
+    };
+    const atReview = { nodeId: "review", nodeRunId: "node-run-review" };
+    const visible = (title: string, body: string, tone: string) => ({
+      target: "run:run-1",
+      title,
+      body,
+      tone,
+      viewing: "silence_while_viewing",
     });
+
     expect(
       await Promise.all([
-        remind(runFact("run_succeeded", null)),
-        remind(runFact("run_failed", null)),
-        remind(runFact("run_failed", { nodeId: "review", nodeRunId: "nr-1" })),
+        shown(runFact("run_succeeded"), ended),
+        shown(runFact("run_failed", atReview), ended),
+        shown(runFact("run_failed"), ended),
+        shown(runFact("run_succeeded"), offline),
+        shown(runFact("run_failed", atReview), offline),
       ]),
-    ).toEqual([null, null, null]);
+    ).toEqual([
+      visible("Nightly release", "The run finished", "success"),
+      visible(
+        "Nightly release",
+        "Node “Code review” failed and the run stopped",
+        "error",
+      ),
+      visible("Nightly release", "The run failed", "error"),
+      visible("Workflow run", "The run finished", "success"),
+      visible("Workflow run", "A node failed and the run stopped", "error"),
+    ]);
+  });
+
+  it("stays silent about a run's end in any view of that run, unless a pane covers it", async () => {
+    const end = (await remind(
+      runFact("run_failed", { nodeId: "review", nodeRunId: "gone" }),
+    ))!;
+    const selection = useWorkspaceSelectionStore.getState();
+    selection.selectWorkflowRun("run-2", "project-1");
+    const otherRun = end.isViewing();
+    selection.selectWorkflowRun("run-1", "project-1");
+    const overview = end.isViewing();
+    useRunNodeFocusStore
+      .getState()
+      .stage({ runId: "run-1", nodeId: "start", roundId: null });
+    const otherNodeStaged = end.isViewing();
+    useUiStore.setState({ scheduledTasksOpen: true });
+    const covered = end.isViewing();
+
+    expect([otherRun, overview, otherNodeStaged, covered]).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it("opens the result, or the execution that ended the run in the round it ran in", async () => {
+    const result = { runId: "run-1", view: "result" };
+    const node = (nodeId: string, round: unknown) => ({
+      runId: "run-1",
+      view: "node",
+      nodeId,
+      round,
+    });
+    /** Opens the reminder and reports what the run view is asked to show. */
+    const opened = async (fact: AttentionFact, testHandlers: TestHandlers) => {
+      useWorkspaceSelectionStore.getState().clearSelection();
+      useRunNodeFocusStore.setState({ request: null });
+      const reminder = (await remind(fact, testHandlers))!;
+      return [
+        await reminder.open(onlyClick),
+        useWorkspaceSelectionStore.getState().selection.workflowRunId,
+        useRunNodeFocusStore.getState().request,
+      ];
+    };
+    const failedAt = (nodeId: string, nodeRunId: string) =>
+      runFact("run_failed", { nodeId, nodeRunId });
+
+    expect([
+      await opened(runFact("run_succeeded"), handlers()),
+      await opened(runFact("run_failed"), handlers()),
+      // The exact execution wins over the member's latest round.
+      await opened(failedAt("fixer", "node-run-fixer-1"), loopHandlers()),
+      await opened(failedAt("loop", "node-run-loop"), loopHandlers()),
+      await opened(failedAt("fix", "node-run-fix-0"), iterationHandlers()),
+      // A resume or restart replaced the execution: the node's current state.
+      await opened(failedAt("fixer", "replaced"), loopHandlers()),
+      await opened(failedAt("fix", "replaced"), iterationHandlers()),
+      await opened(failedAt("review", "replaced"), handlers()),
+      // The node itself is gone: the run's result.
+      await opened(failedAt("removed", "replaced"), handlers()),
+    ]).toEqual(
+      [
+        result,
+        result,
+        node("fixer", { kind: "loop", roundId: "round-1" }),
+        node("loop", null),
+        node("fix", { kind: "iteration", iteration: 0 }),
+        node("fixer", { kind: "loop", roundId: "round-2" }),
+        node("fix", null),
+        node("review", null),
+        result,
+      ].map((request) => [true, "run-1", request]),
+    );
+  });
+
+  it("keeps a run-end reminder when the editor refuses to be left or the run is deleted", async () => {
+    const testHandlers = handlers();
+    const end = (await remind(runFact("run_succeeded"), testHandlers))!;
+    useUiStore.setState({ workflowEditorOpen: true });
+    registerWorkflowEditorLeave(async () => {
+      throw new Error("draft could not be saved");
+    });
+    const refused = await end.open(onlyClick);
+    registerWorkflowEditorLeave(null);
+    useUiStore.setState({ workflowEditorOpen: false });
+    testHandlers.getWorkflowRun = async () => {
+      throw new Error("workflow run not found");
+    };
+    const deleted = await end.open(onlyClick);
+
+    expect([
+      refused,
+      deleted,
+      useWorkspaceSelectionStore.getState().selection.workflowRunId,
+      useRunNodeFocusStore.getState().request,
+    ]).toEqual([false, false, null, null]);
+  });
+
+  // ADR "workflow run end attention" D3: a run keeps one run-end reminder whatever ended it,
+  // beside the reminders for its nodes.
+  it("replaces an earlier end of the same run and leaves its node reminder in place", async () => {
+    const system: string[] = [];
+    const inApp: Array<[string, string]> = [];
+    let focusChanged: (focused: boolean) => void = () => undefined;
+    let click: (target: string) => void = () => undefined;
+    const presenter = new ReminderPresenter(
+      {
+        system: async ({ target }) => {
+          system.push(target);
+        },
+        inApp: ({ id, body }) => {
+          inApp.push([id, body]);
+        },
+        dismiss: () => undefined,
+        onSystemActivated: (listener) => {
+          click = listener;
+          return () => undefined;
+        },
+      },
+      {
+        isFocused: async () => false,
+        onFocusChanged: (listener) => {
+          focusChanged = listener;
+          return () => undefined;
+        },
+      },
+      false,
+    );
+    const failed = { nodeId: "review", nodeRunId: "node-run-review" };
+    presenter.present((await remind(runFact("run_failed", failed, 40)))!);
+    presenter.present((await remind(nodeFact("node_awaiting_input")))!);
+    presenter.present((await remind(runFact("run_succeeded", null, 90)))!);
+    focusChanged(true);
+    click("run:run-1");
+
+    await vi.waitFor(() =>
+      expect(useRunNodeFocusStore.getState().request).toEqual({
+        runId: "run-1",
+        view: "result",
+      }),
+    );
+    presenter.dispose();
+    expect([system, inApp]).toEqual([
+      ["run:run-1", "node:run-1:review", "run:run-1"],
+      [
+        ["node:run-1:review", "Node “Code review” is waiting for you"],
+        ["run:run-1", "The run finished"],
+      ],
+    ]);
   });
 
   // A node counts as viewed only on the run view's Theater stage (owner decision in the review
@@ -478,7 +733,7 @@ describe("attention reminders", () => {
         workflowRunId: "run-1",
         draftId: null,
       },
-      { runId: "run-1", nodeId: "review", roundId: null },
+      { runId: "run-1", view: "node", nodeId: "review", round: null },
     ]);
   });
 
@@ -511,7 +766,12 @@ describe("attention reminders", () => {
       false,
       true,
       true,
-      { runId: "run-1", nodeId: "fixer", roundId: "round-2" },
+      {
+        runId: "run-1",
+        view: "node",
+        nodeId: "fixer",
+        round: { kind: "loop", roundId: "round-2" },
+      },
     ]);
   });
 

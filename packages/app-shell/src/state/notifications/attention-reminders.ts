@@ -2,6 +2,7 @@ import type {
   AttentionFact,
   AttentionKind,
   ContractsClient,
+  FailedNodeRun,
   NotificationPreferences,
   Project,
   Session,
@@ -9,7 +10,12 @@ import type {
   Workspace,
 } from "@ora/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { latestMemberRoundId, memberLoopId } from "@ora/workflow-runtime";
+import {
+  latestMemberRoundId,
+  locateNodeRun,
+  memberLoopId,
+  type GraphWorkflowRun,
+} from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { sessionKeys } from "../data/sessions";
 import { settingsKeys } from "../data/settings";
@@ -66,11 +72,9 @@ function allowed(
     case "node_awaiting_input":
     case "node_parked_abnormally":
       return switches.workflowAwaiting;
-    // Run ends get their own category switch together with their reminders; until then the
-    // backend publishes the fact and nothing presents it.
     case "run_succeeded":
     case "run_failed":
-      return false;
+      return switches.workflowRunEnded;
   }
 }
 
@@ -235,6 +239,72 @@ async function sessionReminder(
   };
 }
 
+/**
+ * Selects a run and lets `requestFocus` say what its view shows. The run is read fresh, so a
+ * deleted one keeps the reminder instead of opening an empty view.
+ */
+async function openRun(
+  deps: AttentionDeps,
+  runId: string,
+  isLatestClick: () => boolean,
+  requestFocus: (run: GraphWorkflowRun) => void,
+): Promise<boolean> {
+  const target = await leaveForTarget(async () => {
+    const current = await runDetail(deps, runId, "fresh");
+    if (current === null) return null;
+    // A run started from a task's own Workspace belongs to that task, the way the sidebar
+    // selects it: the branch expands, the row highlights, and a new chat lands there.
+    const tasks = await list<Task>(
+      deps.queryClient,
+      workspaceKeys.tasks,
+      () => deps.client.task.list({}).then((response) => response.tasks),
+      (task) => task.workspaceId === current.workspaceId,
+    );
+    const taskId = tasks.find(
+      (task) => task.workspaceId === current.workspaceId,
+    )?.id;
+    return { current, taskId };
+  }, isLatestClick);
+  if (target === null) return false;
+  const { current, taskId } = target;
+  revealWorkspace(current.projectId, taskId ?? null);
+  // Requested before the run is selected so the run view finds it on its first render.
+  requestFocus(current.run);
+  useWorkspaceSelectionStore
+    .getState()
+    .selectWorkflowRun(runId, current.projectId, taskId);
+  return true;
+}
+
+/**
+ * Asks for a node, in `roundId` when it is a loop member. An iteration opens on its latest round
+ * by itself.
+ */
+function requestNode(
+  run: GraphWorkflowRun,
+  nodeId: string,
+  roundId: string | null,
+): void {
+  useRunNodeFocusStore
+    .getState()
+    .requestFocus(
+      run.id,
+      nodeId,
+      roundId === null ? null : { kind: "loop", roundId },
+    );
+}
+
+/** The user-written title of a run's node, or `undefined` when it cannot be read or is blank. */
+function nodeTitle(
+  detail: RealWorkflowRunDetail | null,
+  nodeId: string,
+): string | undefined {
+  const title = detail?.run.definitionSnapshot.nodes
+    .find((node) => node.id === nodeId)
+    ?.data.title.trim();
+  return title === "" ? undefined : title;
+}
+
 /** A node reminder names the run and the node; both are written by the user. */
 async function nodeReminder(
   deps: AttentionDeps,
@@ -251,12 +321,10 @@ async function nodeReminder(
   const detail = inLoop ? await runDetail(deps, runId, "fresh") : cached;
   const roundId =
     detail === null ? null : latestMemberRoundId(detail.run, nodeId);
-  const nodeTitle = detail?.run.definitionSnapshot.nodes
-    .find((node) => node.id === nodeId)
-    ?.data.title.trim();
+  const title = nodeTitle(detail, nodeId);
   const awaiting = kind === "node_awaiting_input";
   const body =
-    nodeTitle === undefined || nodeTitle === ""
+    title === undefined
       ? t(
           awaiting
             ? "notification.nodeAwaitingInputUnnamed"
@@ -266,7 +334,7 @@ async function nodeReminder(
           awaiting
             ? "notification.nodeAwaitingInput"
             : "notification.nodeParkedAbnormally",
-          { node: nodeTitle },
+          { node: title },
         );
   return {
     key: fact.key,
@@ -289,39 +357,77 @@ async function nodeReminder(
         staged.roundId === roundId
       );
     },
-    open: async (isLatestClick) => {
-      const target = await leaveForTarget(async () => {
-        const current = await runDetail(deps, runId, "fresh");
-        if (current === null) return null;
-        // A run started from a task's own Workspace belongs to that task, the way the sidebar
-        // selects it: the branch expands, the row highlights, and a new chat lands there.
-        const tasks = await list<Task>(
-          deps.queryClient,
-          workspaceKeys.tasks,
-          () => deps.client.task.list({}).then((response) => response.tasks),
-          (task) => task.workspaceId === current.workspaceId,
-        );
-        const taskId = tasks.find(
-          (task) => task.workspaceId === current.workspaceId,
-        )?.id;
-        return { current, taskId };
-      }, isLatestClick);
-      if (target === null) return false;
-      const { current, taskId } = target;
-      revealWorkspace(current.projectId, taskId ?? null);
-      // Requested before the run is selected so the run view finds it on its first render.
-      useRunNodeFocusStore.getState().requestFocus(
-        runId,
-        nodeId,
+    open: (isLatestClick) =>
+      openRun(deps, runId, isLatestClick, (run) =>
         // The round the reminder named, as `isViewing` compares it: the loop may have moved on
         // before the click. Unknown only when the run could not be read back then.
-        roundId ?? latestMemberRoundId(current.run, nodeId),
-      );
-      useWorkspaceSelectionStore
-        .getState()
-        .selectWorkflowRun(runId, current.projectId, taskId);
-      return true;
-    },
+        requestNode(run, nodeId, roundId ?? latestMemberRoundId(run, nodeId)),
+      ),
+  };
+}
+
+/**
+ * Shows what ended the run: the failed node when the fact names one the run still has, otherwise
+ * the result. The exact execution comes first, so a member that ran in several rounds opens in
+ * the one that failed; a resume or restart may have replaced it, which leaves the node's current
+ * state.
+ */
+function requestRunEnd(
+  run: GraphWorkflowRun,
+  failed: FailedNodeRun | null,
+): void {
+  const focus = useRunNodeFocusStore.getState();
+  if (
+    failed === null ||
+    !run.definitionSnapshot.nodes.some((node) => node.id === failed.nodeId)
+  ) {
+    focus.requestResult(run.id);
+    return;
+  }
+  const ended = locateNodeRun(run, failed.nodeRunId);
+  if (ended !== null) {
+    focus.requestFocus(run.id, ended.nodeId, ended.round);
+    return;
+  }
+  requestNode(run, failed.nodeId, latestMemberRoundId(run, failed.nodeId));
+}
+
+/**
+ * A run-end reminder names the run and, for an attributable failure, the node that ended it. It
+ * never carries the run's error or output, which can hold model output. Its target is the run
+ * alone, so a later end replaces it while reminders for the run's nodes stay.
+ */
+async function runEndReminder(
+  deps: AttentionDeps,
+  fact: AttentionFact,
+  runId: string,
+  failed: FailedNodeRun | null,
+  kind: "run_succeeded" | "run_failed",
+): Promise<Reminder> {
+  const t = appI18n.t.bind(appI18n);
+  const detail = await runDetail(deps, runId, "cached");
+  const body = () => {
+    if (kind === "run_succeeded") return t("notification.runSucceeded");
+    if (failed === null) return t("notification.runFailed");
+    const title = nodeTitle(detail, failed.nodeId);
+    return title === undefined
+      ? t("notification.runFailedAtNodeUnnamed")
+      : t("notification.runFailedAtNode", { node: title });
+  };
+  return {
+    key: fact.key,
+    target: `run:${runId}`,
+    group: "workflow",
+    title: detail?.run.name || t("notification.workflowFallbackTitle"),
+    body: body(),
+    tone: kind === "run_succeeded" ? "success" : "error",
+    viewing: "silence_while_viewing",
+    // Either view of the run shows that it ended, so no node has to be on the stage.
+    isViewing: () =>
+      workspaceInView() &&
+      useWorkspaceSelectionStore.getState().selection.workflowRunId === runId,
+    open: (isLatestClick) =>
+      openRun(deps, runId, isLatestClick, (run) => requestRunEnd(run, failed)),
   };
 }
 
@@ -350,6 +456,8 @@ export async function attentionReminder(
         : null;
     case "run_succeeded":
     case "run_failed":
-      return null;
+      return target.kind === "workflow_run"
+        ? runEndReminder(deps, fact, target.runId, target.failed, kind)
+        : null;
   }
 }

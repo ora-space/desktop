@@ -10,7 +10,10 @@ import { useTranslation } from "react-i18next";
 import { Badge, cn } from "@ora/ui";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUpdateWorkflowRunInput } from "../../state/data/workflow-runs";
-import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
+import {
+  useRunNodeFocusStore,
+  type RunNodeFocusRequest,
+} from "../../state/stores/run-node-focus-store";
 import { filterArtifacts, latestArtifact } from "./artifact-filter";
 import {
   projectLoopRoundNodeStates,
@@ -83,10 +86,10 @@ interface RunTheaterProps {
   /** Reports a completed interactive node so the workspace can follow its successor. */
   onNodeCompleted?: (nodeId: string) => void;
   /**
-   * A loop round a reminder asked to open in place of the loop's first round. Applied once the
-   * round is in `run`, then reported through `onRequestedRoundApplied`.
+   * A node whose container round a reminder asked to open in place of the default one. Applied
+   * once the round is in `run`, then reported through `onRequestedRoundApplied`.
    */
-  requestedRound?: { runId: string; roundId: string } | null;
+  requestedRound?: RunNodeFocusRequest | null;
   onRequestedRoundApplied?: () => void;
 }
 
@@ -150,10 +153,12 @@ export function RunTheater({
     setLoopResultId(null);
   }
   // The round can trail the request: the run view may still hold a read from before it began.
-  const requestedLoopRound =
-    requestedRound?.runId === run.id
-      ? run.rounds?.find((round) => round.id === requestedRound.roundId)
-      : undefined;
+  const requested = requestedRound?.runId === run.id ? requestedRound : null;
+  const requestedLoopRoundId =
+    requested?.round?.kind === "loop" ? requested.round.roundId : null;
+  const requestedLoopRound = run.rounds?.find(
+    (round) => round.id === requestedLoopRoundId,
+  );
   if (
     requestedLoopRound !== undefined &&
     loopRoundSelection[requestedLoopRound.parentLoopNodeId] !==
@@ -165,9 +170,6 @@ export function RunTheater({
     }));
     setLoopResultId(null);
   }
-  useEffect(() => {
-    if (requestedLoopRound !== undefined) onRequestedRoundApplied?.();
-  }, [requestedLoopRound, onRequestedRoundApplied]);
 
   const visibleNodeStates = useMemo(
     () => projectLoopRoundNodeStates(run, loopRoundSelection),
@@ -345,6 +347,24 @@ export function RunTheater({
     setRoundRegionKey(regionSelectionKey);
     setSelectedRound(null);
   }
+  const requestedIteration =
+    requested?.round?.kind === "iteration" &&
+    requested.nodeId === primaryId &&
+    regionRoundNumbers.includes(requested.round.iteration)
+      ? requested.round.iteration
+      : null;
+  if (
+    requestedIteration !== null &&
+    regionSelectionKey === roundRegionKey &&
+    selectedRound !== requestedIteration
+  ) {
+    setSelectedRound(requestedIteration);
+  }
+  const requestedRoundApplied =
+    requestedLoopRound !== undefined || requestedIteration !== null;
+  useEffect(() => {
+    if (requestedRoundApplied) onRequestedRoundApplied?.();
+  }, [requestedRound, requestedRoundApplied, onRequestedRoundApplied]);
   const regionSelectedRound =
     regionSelectionKey === roundRegionKey ? selectedRound : null;
   const effectiveRegionRound =

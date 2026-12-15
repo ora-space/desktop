@@ -60,6 +60,7 @@ describe("NotificationSettings", () => {
         ["Chat and workflow reminders", true, true],
         ["Chat turn ended", true, true],
         ["Workflow waiting for you", true, true],
+        ["Workflow run ended", true, true],
       ]),
     );
     expect(
@@ -92,12 +93,34 @@ describe("NotificationSettings", () => {
         ["Chat and workflow reminders", false, true],
         ["Chat turn ended", false, false],
         ["Workflow waiting for you", true, false],
+        ["Workflow run ended", true, false],
       ]),
     );
     expect(state.notificationPreferences).toEqual({
       chatAndWorkflow: false,
       chatTurns: false,
       workflowAwaiting: true,
+      workflowRunEnded: true,
+    });
+  });
+
+  it("saves the run-end category on its own", async () => {
+    const user = userEvent.setup();
+    const state = createSettingsMemory();
+    renderSettings(createTestClient(settingsHandlers(state)));
+
+    const category = await screen.findByRole("switch", {
+      name: "Workflow run ended",
+    });
+    await waitFor(() => expect(category).toBeEnabled());
+    await user.click(category);
+
+    await waitFor(() => expect(category).not.toBeChecked());
+    expect(state.notificationPreferences).toEqual({
+      chatAndWorkflow: true,
+      chatTurns: true,
+      workflowAwaiting: true,
+      workflowRunEnded: false,
     });
   });
 
@@ -143,13 +166,14 @@ describe("NotificationSettings", () => {
         ["Chat and workflow reminders", false, true],
         ["Chat turn ended", true, false],
         ["Workflow waiting for you", true, false],
+        ["Workflow run ended", true, false],
       ]),
     );
 
     expect([
       whileSaving.map(([, , enabled]) => enabled),
       callsWhileSaving,
-    ]).toEqual([[false, false, false], 1]);
+    ]).toEqual([[false, false, false, false], 1]);
   });
 
   it("keeps the stored value after a failed save and allows one save at a time", async () => {

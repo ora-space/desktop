@@ -15,7 +15,10 @@ import {
 import { createPluginMemory, pluginHandlers } from "../../test/memory/plugins";
 import { createAgentMemory, agentHandlers } from "../../test/memory/agents";
 import { appI18n } from "../../i18n/i18n-instance";
-import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
+import {
+  useRunNodeFocusStore,
+  type RunNodeFocusRequest,
+} from "../../state/stores/run-node-focus-store";
 import { RunTheater } from "./run-theater";
 
 beforeEach(async () => {
@@ -208,7 +211,7 @@ function mount(
   }: {
     initialFocus?: string | null;
     handlers?: TestHandlers;
-    requestedRound?: { runId: string; roundId: string } | null;
+    requestedRound?: RunNodeFocusRequest | null;
     onRequestedRoundApplied?: () => void;
   } = {},
 ) {
@@ -498,7 +501,12 @@ it("publishes the act on stage with its loop round, and none on the run's result
 
 it("opens the loop round a reminder asked for, once that round is in the run", () => {
   const applied = vi.fn();
-  const requestedRound = { runId: "run", roundId: "scope-3" };
+  const requestedRound: RunNodeFocusRequest = {
+    runId: "run",
+    view: "node",
+    nodeId: "writer",
+    round: { kind: "loop", roundId: "scope-3" },
+  };
   const run = fixture();
   const view = mount(run, {
     initialFocus: "writer",

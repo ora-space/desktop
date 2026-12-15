@@ -32,7 +32,7 @@ import {
   createWorkflowRunMemory,
   workflowRunHandlers,
 } from "../../test/memory/workflow-runs";
-import "../../i18n/i18n-instance";
+import { appI18n } from "../../i18n/i18n-instance";
 import { createStubPlatform } from "../../test/stub-platform";
 import { useLocationActionsStore } from "../../state/stores/location-actions-store";
 import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
@@ -341,6 +341,135 @@ describe("WorkflowRunWorkspace", () => {
     });
   });
 
+  it("opens an iteration member in the round a reminder names, then the result over that pin", async () => {
+    const graph = JSON.stringify({
+      nodes: [
+        {
+          id: "iter",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: {
+            kind: "iteration",
+            title: "Each file",
+            description: "",
+            iterationConfig: {
+              iteratorSelector: ["start", "items"],
+              collectSelector: ["fix", "output"],
+              errorStrategy: "fail",
+              maxIterations: 10,
+            },
+          },
+        },
+        {
+          id: "fix",
+          type: "workflow",
+          parentId: "iter",
+          position: { x: 40, y: 160 },
+          data: { kind: "agent", title: "Fix file", description: "" },
+        },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graph);
+    state.workflowRuns[0].status = "failed";
+    const baseHandlers = createFixtureHandlers(state);
+    const row = (
+      id: string,
+      nodeId: string,
+      nodeType: string,
+      iteration: number | null,
+    ) => ({
+      id,
+      runId: "run-1",
+      scopeId: "root",
+      nodeId,
+      nodeType,
+      status: "failed" as const,
+      iteration,
+      sessionId: null,
+      input: null,
+      output: null,
+      error: null,
+      payload: null,
+      startedAt: 1n,
+      finishedAt: 2n,
+      createdAt: 1n,
+      updatedAt: 2n,
+    });
+    const client = createTestClient({
+      ...baseHandlers,
+      getWorkflowRun: async (request) => ({
+        ...(await baseHandlers.getWorkflowRun!(request)),
+        nodes: [
+          row("iter-run", "iter", "iteration", null),
+          ...[0, 1, 2].map((round) =>
+            row(`fix-run-${round}`, "fix", "agent", round),
+          ),
+        ],
+      }),
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const focus = useRunNodeFocusStore.getState();
+    focus.requestFocus("run-1", "fix", { kind: "iteration", iteration: 1 });
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    // Without the request the stage would follow the latest of the three rounds.
+    expect(
+      await screen.findByRole("button", {
+        name: appI18n.t("workflowRun.theater.selectRound"),
+      }),
+    ).toHaveTextContent(
+      appI18n.t("workflowRun.theater.roundPosition", { round: 2, total: 3 }),
+    );
+    expect(useRunNodeFocusStore.getState().staged).toEqual({
+      runId: "run-1",
+      nodeId: "fix",
+      roundId: null,
+    });
+
+    // The same view is asked again while open: another round, then the run's result.
+    act(() =>
+      focus.requestFocus("run-1", "fix", { kind: "iteration", iteration: 0 }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", {
+          name: appI18n.t("workflowRun.theater.selectRound"),
+        }),
+      ).toHaveTextContent(
+        appI18n.t("workflowRun.theater.roundPosition", { round: 1, total: 3 }),
+      ),
+    );
+    act(() => focus.requestResult("run-1"));
+    expect(
+      await screen.findByRole("heading", {
+        name: appI18n.t("workflowRun.result.title.failed"),
+      }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect([
+        useRunNodeFocusStore.getState().staged,
+        useRunNodeFocusStore.getState().request,
+      ]).toEqual([null, null]),
+    );
+    view.unmount();
+    runtime.dispose();
+  });
+
   it("opens the loop round a reminder asked for", async () => {
     const graph = JSON.stringify({
       nodes: [
@@ -437,7 +566,9 @@ describe("WorkflowRunWorkspace", () => {
       runtime,
     );
     // Without the requested round the stage would open the loop's first one.
-    useRunNodeFocusStore.getState().requestFocus("run-1", "writer", "scope-2");
+    useRunNodeFocusStore
+      .getState()
+      .requestFocus("run-1", "writer", { kind: "loop", roundId: "scope-2" });
 
     const view = render(
       <PlatformProvider adapter={createStubPlatform()}>

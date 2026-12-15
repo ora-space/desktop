@@ -153,6 +153,7 @@ fn notification_preferences_default_on_and_persist() {
             chat_and_workflow: true,
             chat_turns: true,
             workflow_awaiting: true,
+            workflow_run_ended: true,
         };
         assert_eq!(
             settings
@@ -198,6 +199,23 @@ fn notification_preferences_default_on_and_persist() {
                 .expect("partial preferences"),
             NotificationPreferences {
                 chat_and_workflow: false,
+                ..all_on
+            }
+        );
+        connection
+            .execute(
+                "UPDATE user_config SET value = ?1 WHERE key = 'notification_preferences'",
+                [r#"{"chat_and_workflow":true,"chat_turns":false,"workflow_awaiting":false}"#],
+            )
+            .expect("store a value written before the run-end category existed");
+        assert_eq!(
+            reopened
+                .notification_preferences()
+                .await
+                .expect("preferences without the run-end category"),
+            NotificationPreferences {
+                chat_turns: false,
+                workflow_awaiting: false,
                 ..all_on
             }
         );

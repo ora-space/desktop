@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { RunSessionIndex } from "./run-session-index";
 import {
   useRunNodeFocusStore,
+  type RunFocusRequest,
   type RunNodeFocusRequest,
 } from "../../state/stores/run-node-focus-store";
 import {
@@ -449,15 +450,13 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     }
   }
 
-  // A reminder opened one node of this run. Applied after priming so the primed mode cannot
-  // override it, and consumed so a later visit to the run starts fresh.
+  // A reminder opened one node of this run, or its result. Applied after priming so the primed
+  // mode cannot override it, and consumed so a later visit to the run starts fresh.
   const nodeFocusRequest = useRunNodeFocusStore((state) => state.request);
   const [appliedNodeFocus, setAppliedNodeFocus] =
+    useState<RunFocusRequest | null>(null);
+  const [requestedRound, setRequestedRound] =
     useState<RunNodeFocusRequest | null>(null);
-  const [requestedRound, setRequestedRound] = useState<{
-    runId: string;
-    roundId: string;
-  } | null>(null);
   const clearRequestedRound = useCallback(() => setRequestedRound(null), []);
   if (
     nodeFocusRequest !== null &&
@@ -466,13 +465,12 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     primedRunId === runId
   ) {
     setAppliedNodeFocus(nodeFocusRequest);
-    setRequestedRound(
-      nodeFocusRequest.roundId === null
-        ? null
-        : { runId, roundId: nodeFocusRequest.roundId },
-    );
+    const toNode = nodeFocusRequest.view === "node" ? nodeFocusRequest : null;
+    setRequestedRound(toNode !== null && toNode.round !== null ? toNode : null);
     setConversationNodeId(null);
-    setFocusNodeId(nodeFocusRequest.nodeId);
+    // The result act owns the stage only while nothing is pinned.
+    setFocusNodeId(toNode?.nodeId ?? null);
+    if (toNode === null) setCompletionAdvanceFromNodeId(null);
     setOpenInspectorOnTheaterEnter(false);
     setViewMode("theater");
   }

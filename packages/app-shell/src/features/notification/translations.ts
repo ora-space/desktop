@@ -11,6 +11,10 @@ export const notificationTranslations = {
     "notification.nodeParkedAbnormally": "节点「{{node}}」需要处理",
     "notification.nodeAwaitingInputUnnamed": "有节点等待参与",
     "notification.nodeParkedAbnormallyUnnamed": "有节点需要处理",
+    "notification.runSucceeded": "运行已完成",
+    "notification.runFailedAtNode": "节点「{{node}}」出错，运行已停止",
+    "notification.runFailedAtNodeUnnamed": "有节点出错，运行已停止",
+    "notification.runFailed": "运行失败",
   },
   "en-US": {
     "notification.view": "View",
@@ -24,5 +28,10 @@ export const notificationTranslations = {
     "notification.nodeParkedAbnormally": "Node “{{node}}” needs attention",
     "notification.nodeAwaitingInputUnnamed": "A node is waiting for you",
     "notification.nodeParkedAbnormallyUnnamed": "A node needs attention",
+    "notification.runSucceeded": "The run finished",
+    "notification.runFailedAtNode":
+      "Node “{{node}}” failed and the run stopped",
+    "notification.runFailedAtNodeUnnamed": "A node failed and the run stopped",
+    "notification.runFailed": "The run failed",
   },
 } as const;
