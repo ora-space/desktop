@@ -3,11 +3,32 @@ use crate::clock::SystemClock;
 use crate::error::BackendError;
 use ora_application::Clock;
 use ora_contracts::{
-    ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
-    PreviewWorkflowRunScriptConfirmationRequest, PreviewWorkflowRunScriptConfirmationResponse,
+    CommitWorkflowDebugRequest, ConfirmWorkflowRunScriptsRequest,
+    ConfirmWorkflowRunScriptsResponse, PreviewWorkflowRunScriptConfirmationRequest,
+    PreviewWorkflowRunScriptConfirmationResponse, WorkflowDebugOperation,
 };
 
 impl WorkflowRuns {
+    /// Confirms a debug preview and carries it through quiescence to the new dispatch.
+    ///
+    /// The coordinator checks script confirmations for new requests under the run gate.
+    pub async fn debug_commit(
+        &self,
+        request: CommitWorkflowDebugRequest,
+    ) -> Result<WorkflowDebugOperation, BackendError> {
+        let run_id = request.run_id.clone();
+        self.debug
+            .commit_checked(request, |graph| {
+                crate::workflow::run::script::ensure_debug_scripts_confirmed(
+                    &self.pool,
+                    &self.agent_runtime,
+                    &run_id,
+                    graph,
+                )
+            })
+            .await
+    }
+
     /// Previews every script node in a non-local workflow run that requires explicit confirmation.
     pub fn preview_script_confirmation(
         &self,

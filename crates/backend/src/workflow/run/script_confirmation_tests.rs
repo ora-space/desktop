@@ -13,12 +13,12 @@ use ora_application::{
     NodeFailureKind, ScriptExecutionGate, WorkflowGraph, WorkflowRunEngineRepository,
 };
 use ora_contracts::{
-    CommitWorkflowDebugRequest, ConfirmWorkflowRunScriptsRequest, CreateWorkflowRequest,
-    CreateWorkflowRunRequest, DeleteWorkflowRequest, DeleteWorkflowRunRequest,
-    GetWorkflowRunRequest, PreviewWorkflowRunScriptConfirmationRequest, PublicError,
-    PublishWorkflowRequest, RestartWorkflowRunRequest, ResumeWorkflowRunRequest,
-    ScriptInvalidConfigParams, StartWorkflowRunRequest, UpdateDraftRequest, WorkflowRunLocale,
-    WorkflowRunStatus, WorkflowScriptNodeConfirmation,
+    ConfirmWorkflowRunScriptsRequest, CreateWorkflowRequest, CreateWorkflowRunRequest,
+    DeleteWorkflowRequest, DeleteWorkflowRunRequest, GetWorkflowRunRequest,
+    PreviewWorkflowRunScriptConfirmationRequest, PublicError, PublishWorkflowRequest,
+    RestartWorkflowRunRequest, ResumeWorkflowRunRequest, ScriptInvalidConfigParams,
+    StartWorkflowRunRequest, UpdateDraftRequest, WorkflowRunLocale, WorkflowRunStatus,
+    WorkflowScriptNodeConfirmation,
 };
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowScriptConfirmationRepository};
 use ora_domain::{WorkflowId, WorkflowOrigin, WorkflowRunId};
@@ -663,20 +663,6 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         assert!(missing_preview.requires_confirmation);
         assert_eq!(missing_preview.scripts[0].file_status, "missing");
         assert_eq!(missing_preview.scripts[0].fingerprint, None);
-
-        // Check the public debug entry before an invalid preview could reach the coordinator.
-        let error = runs
-            .debug_commit(CommitWorkflowDebugRequest {
-                run_id: run_id.clone(),
-                preview_id: "missing-preview".to_string(),
-                request_id: "debug-without-confirmation".to_string(),
-            })
-            .await
-            .expect_err("debug must stop at script confirmation");
-        assert_eq!(
-            error.public_error().code(),
-            "workflow_script_origin_blocked"
-        );
 
         // Write the script file inside the workspace.
         let scripts_dir = temp.path().join("fixture-project").join("scripts");

@@ -196,23 +196,6 @@ impl WorkflowRuns {
         self.debug.preview(request)
     }
 
-    /// Confirms a debug preview and carries it through quiescence to the new dispatch.
-    ///
-    /// The cancel-teardown fence is checked inside `WorkflowDebugCoordinator::commit`'s run gate
-    /// so a concurrent `cancel` cannot slip between the fence check and `store.claim`.
-    pub async fn debug_commit(
-        &self,
-        request: CommitWorkflowDebugRequest,
-    ) -> Result<WorkflowDebugOperation, BackendError> {
-        super::script::ensure_run_scripts_confirmed(
-            &self.pool,
-            &self.agent_runtime,
-            &request.run_id,
-            None,
-        )?;
-        self.debug.commit(request).await
-    }
-
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
     pub(crate) fn new(setup: WorkflowRunSetup) -> Self {
         let cancel_fences = RunCancelFences::default();

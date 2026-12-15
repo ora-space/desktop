@@ -15,41 +15,36 @@ pub enum DebugClaim {
 }
 
 impl WorkflowDebugStore {
+    /// Reads the durable operation for this request and verifies the supplied receipt.
+    pub fn existing_operation(
+        &self,
+        request: &CommitWorkflowDebugRequest,
+    ) -> Result<Option<WorkflowDebugOperation>, DatabaseError> {
+        self.pool
+            .with_connection(|db| Ok(replay_claim(db, request)?.map(|entry| entry.operation)))
+    }
+
+    /// Resolves a new claim's effective graph under the caller's run gate, before any write.
+    pub fn effective_claim_graph(
+        &self,
+        request: &CommitWorkflowDebugRequest,
+    ) -> Result<WorkflowGraph, DatabaseError> {
+        self.pool.with_connection_mut(|db| {
+            let tx = db.transaction()?;
+            let preview = pending_preview(&tx, request)?;
+            let (_, input) = Self::confirmed_debug_input(&tx, &preview)?;
+            Ok(input.candidate)
+        })
+    }
+
     /// Checks an existing idempotency key before the read set, including after a lost response.
     pub fn claim(&self, request: &CommitWorkflowDebugRequest) -> Result<DebugClaim, DatabaseError> {
-        if request.request_id.trim().is_empty() {
-            return Err(DebugRejection::EmptyRequestId.into());
-        }
         self.pool.with_connection_mut(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let prior = tx
-                .query_row(
-                    &format!("{OPERATION} WHERE o.run_id=?1 AND o.request_id=?2"),
-                    params![request.run_id, request.request_id],
-                    history_row,
-                )
-                .optional()?;
-            if let Some(entry) = prior {
-                if entry.preview.preview_id != request.preview_id {
-                    return Err(DebugRejection::RequestConflict.into());
-                }
+            if let Some(entry) = replay_claim(&tx, request)? {
                 return Ok(DebugClaim::Existing(entry));
             }
-            // A new request meets the fence before its read set is revalidated: the page must
-            // learn that the run is still settling an earlier confirmation, not that this
-            // particular preview went stale.
-            fence::ensure_inactive(&tx, &request.run_id)?;
-            let revision = run_version(&tx, &request.run_id)?;
-            let receipt = tx.query_row(
-                "SELECT p.read_nodes,p.read_facts FROM workflow_debug_previews p
-                 WHERE p.id=?1 AND p.run_id=?2 AND p.base_revision=?3
-                   AND NOT EXISTS(SELECT 1 FROM workflow_debug_operations o WHERE o.preview_id=p.id)",
-                params![request.preview_id,request.run_id,revision],
-                |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))
-            ).optional()?.ok_or(DebugRejection::StalePreview)?;
-            if read_set::facts(&tx,&request.run_id,&receipt.0)? != serde_json::from_str::<Value>(&receipt.1)? {
-                return Err(DebugRejection::StalePreview.into());
-            }
+            pending_preview(&tx, request)?;
             // Acceptance also keeps the run as it is now: a terminal run returns to that state
             // and reason when the debugged scope does not settle successfully.
             tx.execute(
@@ -249,6 +244,53 @@ impl WorkflowDebugStore {
                 .collect::<Result<Vec<_>, _>>()?)
         })
     }
+}
+
+/// Checks the idempotency key before using current run or preview state.
+fn replay_claim(
+    db: &Connection,
+    request: &CommitWorkflowDebugRequest,
+) -> Result<Option<WorkflowDebugHistoryEntry>, DatabaseError> {
+    if request.request_id.trim().is_empty() {
+        return Err(DebugRejection::EmptyRequestId.into());
+    }
+    let prior = db
+        .query_row(
+            &format!("{OPERATION} WHERE o.run_id=?1 AND o.request_id=?2"),
+            params![request.run_id, request.request_id],
+            history_row,
+        )
+        .optional()?;
+    if prior
+        .as_ref()
+        .is_some_and(|entry| entry.preview.preview_id != request.preview_id)
+    {
+        return Err(DebugRejection::RequestConflict.into());
+    }
+    Ok(prior)
+}
+
+/// Resolves a usable receipt without claiming it so admission can check the candidate graph.
+fn pending_preview(
+    db: &Connection,
+    request: &CommitWorkflowDebugRequest,
+) -> Result<WorkflowDebugPreview, DatabaseError> {
+    fence::ensure_inactive(db, &request.run_id)?;
+    let revision = run_version(db, &request.run_id)?;
+    let (nodes, facts, plan): (String, String, String) = db
+        .query_row(
+            "SELECT p.read_nodes,p.read_facts,p.plan FROM workflow_debug_previews p
+         WHERE p.id=?1 AND p.run_id=?2 AND p.base_revision=?3
+           AND NOT EXISTS(SELECT 1 FROM workflow_debug_operations o WHERE o.preview_id=p.id)",
+            params![request.preview_id, request.run_id, revision],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(DebugRejection::StalePreview)?;
+    if read_set::facts(db, &request.run_id, &nodes)? != serde_json::from_str::<Value>(&facts)? {
+        return Err(DebugRejection::StalePreview.into());
+    }
+    Ok(serde_json::from_str(&plan)?)
 }
 
 /// Decodes typed JSON from a text column, naming the column when the stored value is corrupt.
