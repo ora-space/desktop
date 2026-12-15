@@ -396,6 +396,61 @@ describe("useWorkspaceDiffLiveSync", () => {
     queryClient.clear();
   });
 
+  it("reseeds snapshots for newly tracked sessions so turns finished while untracked do not trigger a late refresh", async () => {
+    const chatStore = makeChatStore();
+    // Both conversations exist on mount, so the initial subscription seeds both,
+    // while only SESSION is tracked in `sessions`.
+    chatStore.setState({
+      conversations: {
+        [SESSION.id]: conversation(false),
+        [SECOND_SESSION.id]: conversation(true),
+      },
+    });
+    const queryClient = new QueryClient();
+    const cancel = vi.spyOn(queryClient, "cancelQueries");
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const mounted = renderHook(
+      ({ sessions }: { sessions: Session[] }) =>
+        useWorkspaceDiffLiveSync(chatStore, sessions),
+      {
+        initialProps: { sessions: [SESSION] },
+        wrapper: wrapper(queryClient),
+      },
+    );
+
+    // SECOND_SESSION finishes its turn while not tracked in `sessions`.
+    act(() => {
+      chatStore.setState({
+        conversations: {
+          [SESSION.id]: conversation(false),
+          [SECOND_SESSION.id]: conversation(false),
+        },
+      });
+    });
+
+    // Adding SECOND_SESSION to `sessions` must reseed its snapshot from current state.
+    mounted.rerender({ sessions: [SESSION, SECOND_SESSION] });
+
+    // An unrelated chatStore update must not observe a stale `true -> false` transition.
+    await act(async () => {
+      chatStore.setState({
+        conversations: {
+          [SESSION.id]: conversation(false),
+          [SECOND_SESSION.id]: {
+            ...conversation(false),
+            sessionTitle: "Updated title",
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    expect(cancel).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+    mounted.unmount();
+    queryClient.clear();
+  });
+
   it("cancels scheduled refreshes on unmount", async () => {
     const chatStore = makeChatStore();
     chatStore.setState({ conversations: { [SESSION.id]: conversation(true) } });
