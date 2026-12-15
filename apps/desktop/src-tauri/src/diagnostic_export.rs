@@ -12,6 +12,7 @@ use ora_backend::{Plugins, SessionExportContext};
 use ora_contracts::{
     GetPluginLogLevelRequest, InstalledPlugin, ListInstalledPluginsRequest, RuntimeLogLevel,
 };
+use ora_utils::fs::PathWriteLocks;
 use package::{
     OraInfo, PackageKind, PackagePlan, PluginPlan, SessionPlan, UnreadablePlugin, write_package,
 };
@@ -71,7 +72,13 @@ pub async fn export_logs(
     let _slot = ExportSlot::acquire()?;
     let directories = Directories::resolve(&app)?;
     let plan = base_plan(&app, &state, PackageKind::Logs, &directories, None).await?;
-    publish(plan, directories, request.destination).await
+    publish(
+        plan,
+        directories,
+        request.destination,
+        state.export_write_locks.clone(),
+    )
+    .await
 }
 
 /// Exports the logs plus one session's raw history as one ZIP.
@@ -97,7 +104,13 @@ pub async fn export_session_diagnostics(
         Some(session_plan(&context)),
     )
     .await?;
-    publish(plan, directories, request.destination).await
+    publish(
+        plan,
+        directories,
+        request.destination,
+        state.export_write_locks.clone(),
+    )
+    .await
 }
 
 /// The two roots an export reads from, and the places it must never write into.
@@ -136,17 +149,42 @@ async fn publish(
     plan: PackagePlan,
     directories: Directories,
     destination: PathBuf,
+    write_locks: PathWriteLocks,
+) -> Result<(), String> {
+    publish_with(
+        plan,
+        directories,
+        destination,
+        write_locks,
+        |plan, path, protected| {
+            // The directory may be re-pointed during ZIP assembly, so check again before replacing anything.
+            write_package(plan, path, || {
+                validate_destination(path, protected).map_err(|reason| {
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason)
+                })
+            })
+            .map_err(|error| format!("diagnostic export failed: {error}"))
+        },
+    )
+    .await
+}
+
+/// Holds the shared destination lock from the initial validation through ZIP publication.
+async fn publish_with(
+    plan: PackagePlan,
+    directories: Directories,
+    destination: PathBuf,
+    write_locks: PathWriteLocks,
+    write: impl FnOnce(&PackagePlan, &Path, &[PathBuf]) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let protected = directories.protected();
-        validate_destination(&destination, &protected)?;
-        // The package takes long enough to write for the save directory to be re-pointed, so the
-        // destination is checked again right before it replaces anything.
-        write_package(&plan, &destination, || {
-            validate_destination(&destination, &protected)
-                .map_err(|reason| std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason))
-        })
-        .map_err(|error| format!("diagnostic export failed: {error}"))
+        write_locks
+            .with_lock(&destination, || {
+                let protected = directories.protected();
+                validate_destination(&destination, &protected)?;
+                write(&plan, &destination, &protected)
+            })
+            .map_err(|error| format!("diagnostic export failed: {error}"))?
     })
     .await
     .map_err(|error| format!("diagnostic export task failed: {error}"))?
@@ -297,9 +335,87 @@ fn validate_destination(destination: &Path, protected: &[PathBuf]) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use super::{Directories, ExportSlot, validate_destination};
+    use super::{
+        Directories, ExportSlot, OraInfo, PackageKind, PackagePlan, publish, publish_with,
+        validate_destination, write_package,
+    };
+    use ora_utils::fs::{PathWriteLockError, PathWriteLocks};
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    /// A busy ZIP destination is preserved, and the lock stays held through publication on retry.
+    #[tokio::test]
+    async fn diagnostic_publish_holds_the_destination_lock() {
+        let temp = TempDir::new().unwrap();
+        let directories = || Directories {
+            data: temp.path().join("data"),
+            home: temp.path().join("home"),
+        };
+        let roots = directories();
+        let plan = PackagePlan {
+            kind: PackageKind::Logs,
+            exported_at: "2026-12-15T12:00:00+08:00".to_owned(),
+            ora: OraInfo {
+                version: "0.1.0".to_owned(),
+                build: "test",
+                os: std::env::consts::OS,
+                arch: std::env::consts::ARCH,
+                runtime_log_level: "info".to_owned(),
+            },
+            ora_log_directory: roots.data.join("logs"),
+            data_directory: roots.data,
+            plugin_home: roots.home,
+            plugins: Vec::new(),
+            unreadable_plugins: Vec::new(),
+            session: None,
+        };
+        let destination = temp.path().join("diagnostics.zip");
+        std::fs::write(&destination, b"existing content").unwrap();
+        let locks = PathWriteLocks::new();
+        let guard = locks.try_acquire(&destination).unwrap();
+        let busy = PathWriteLockError::Busy {
+            path: destination.clone(),
+        };
+
+        assert_eq!(
+            publish(
+                plan.clone(),
+                directories(),
+                destination.clone(),
+                locks.clone()
+            )
+            .await,
+            Err(format!("diagnostic export failed: {busy}"))
+        );
+        assert_eq!(
+            std::fs::read(&destination).unwrap().as_slice(),
+            b"existing content"
+        );
+        drop(guard);
+
+        let competing_locks = locks.clone();
+        publish_with(
+            plan,
+            directories(),
+            destination.clone(),
+            locks.clone(),
+            move |plan, path, _| {
+                write_package(plan, path, || {
+                    assert!(matches!(
+                        competing_locks.try_acquire(path),
+                        Err(PathWriteLockError::Busy { .. })
+                    ));
+                    Ok(())
+                })
+                .map_err(|error| error.to_string())
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(std::fs::read(&destination).unwrap().starts_with(b"PK"));
+        assert!(locks.try_acquire(&destination).is_ok());
+    }
 
     /// The single slot refuses a second holder and frees itself when the first one ends.
     #[test]

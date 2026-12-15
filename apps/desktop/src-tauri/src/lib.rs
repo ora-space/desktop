@@ -300,6 +300,7 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
             workspace_files,
             binary_paths,
             streams: stream_registry::StreamRegistry::default(),
+            export_write_locks: ora_utils::fs::PathWriteLocks::default(),
             surfaces,
         },
         DesktopRuntimeGuard {
