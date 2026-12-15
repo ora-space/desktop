@@ -1,0 +1,446 @@
+//! Public `WorkflowRuns::debug_commit` regressions for script confirmation and cancel teardown.
+//!
+//! These tests exercise the real `Backend::open` composition so wiring regressions (skipping the
+//! gate, reintroducing an unlocked pre-check, dropping the workspace root, or reordering the
+//! cancel-teardown fence ahead of idempotent replay) all fail.
+
+use super::WorkflowRuns;
+use crate::Backend;
+use crate::test_backend::backend_paths;
+use crate::workflow::run::script::{
+    RawProcessOutput, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
+};
+use crate::workflow::run::test_fixture::seeded_workflow;
+use ora_contracts::{
+    CommitWorkflowDebugRequest, ConfirmWorkflowRunScriptsRequest, CreateWorkflowRunRequest,
+    GetWorkflowDebugHistoryRequest, GetWorkflowRunRequest,
+    PreviewWorkflowRunScriptConfirmationRequest, StartWorkflowRunRequest, WorkflowDebugPhase,
+    WorkflowDebugPreview, WorkflowRunLocale, WorkflowRunStatus, WorkflowScriptNodeConfirmation,
+};
+use ora_domain::WorkflowOrigin;
+use pretty_assertions::assert_eq;
+use serde_json::json;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+
+/// Writes a valid output payload for `workspaceFile` script nodes without spawning Node.js.
+struct StubScriptBackend;
+
+impl ScriptExecutionBackend for StubScriptBackend {
+    fn execute<'a>(
+        &'a self,
+        request: ScriptBackendRequest,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<RawProcessOutput, ScriptBackendError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            std::fs::write(request.invocation.output_file, br#"{"val":"ok"}"#)
+                .expect("write stub script output");
+            Ok(RawProcessOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                exit_code: 0,
+                duration_ms: 0,
+            })
+        })
+    }
+}
+
+/// Real backend fixture with a non-local workflow containing a `condition` before a
+/// `workspaceFile` script node.
+struct ScriptDebugFixture {
+    _temp: TempDir,
+    backend: Backend,
+    runs: Arc<WorkflowRuns>,
+    run_id: String,
+    script_path: PathBuf,
+}
+
+impl ScriptDebugFixture {
+    /// Opens a real backend, seeds a non-local workflow with `scripts/task.js`, confirms v1, and
+    /// runs it to completion so debug previews can target the completed condition node.
+    async fn start_confirmed_run() -> Self {
+        let temp = TempDir::new().expect("debug script confirmation tempdir");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
+        let runs = backend.workflow_runs();
+        runs.script_attempts_for_test()
+            .set_backend_override(Some(Arc::new(StubScriptBackend)));
+
+        let graph = json!({
+            "nodes": [
+                {
+                    "id": "start",
+                    "data": { "kind": "start" }
+                },
+                {
+                    "id": "c",
+                    "data": {
+                        "kind": "condition",
+                        "cases": [{
+                            "id": "yes",
+                            "logic": "and",
+                            "conditions": [{
+                                "variableSelector": ["start", "input"],
+                                "operator": "is",
+                                "value": "go"
+                            }]
+                        }]
+                    }
+                },
+                {
+                    "id": "s1",
+                    "data": {
+                        "kind": "script",
+                        "title": "Workspace Script",
+                        "scriptConfig": {
+                            "runtime": "javascript",
+                            "source": {
+                                "kind": "workspaceFile",
+                                "path": "scripts/task.js",
+                                "args": ["--mode", "safe"]
+                            },
+                            "outputs": [{ "name": "val", "valueType": "string" }],
+                            "timeoutMs": 15000,
+                            "env": {},
+                            "retry": {
+                                "enabled": false,
+                                "maxRetries": 0,
+                                "initialDelaySeconds": 1
+                            }
+                        }
+                    }
+                },
+                {
+                    "id": "out",
+                    "data": {
+                        "kind": "output",
+                        "outputs": [{ "name": "val", "variableSelector": ["s1", "val"] }]
+                    }
+                }
+            ],
+            "edges": [
+                { "source": "start", "target": "c" },
+                { "source": "c", "sourceHandle": "yes", "target": "s1" },
+                { "source": "s1", "target": "out" }
+            ]
+        })
+        .to_string();
+
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+
+        let scripts_dir = temp.path().join("fixture-project").join("scripts");
+        std::fs::create_dir_all(&scripts_dir).expect("create workspace scripts dir");
+        let script_path = scripts_dir.join("task.js");
+        std::fs::write(&script_path, "// v1\n").expect("write v1 script");
+
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id,
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: Some("go".to_string()),
+                name: None,
+                inject_last_failure: None,
+            })
+            .expect("create workflow run")
+            .run
+            .id;
+
+        let fixture = Self {
+            _temp: temp,
+            backend,
+            runs,
+            run_id,
+            script_path,
+        };
+        fixture.confirm_current_script();
+        fixture
+            .runs
+            .start(StartWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("start confirmed run");
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        fixture
+    }
+
+    /// Overwrites the workspace script file on disk to invalidate prior confirmations.
+    fn write_script(&self, contents: &str) {
+        std::fs::write(&self.script_path, contents).expect("overwrite workspace script");
+    }
+
+    /// Previews and confirms the current `s1` script fingerprint through the public API.
+    fn confirm_current_script(&self) {
+        let preview = self
+            .runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: self.run_id.clone(),
+                snapshot_id: None,
+            })
+            .expect("preview script confirmation");
+        assert!(preview.requires_confirmation);
+        let fingerprint = preview.scripts[0]
+            .fingerprint
+            .clone()
+            .expect("present workspaceFile fingerprint");
+        let response = self
+            .runs
+            .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: self.run_id.clone(),
+                snapshot_id: None,
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".to_string(),
+                    fingerprint,
+                }],
+            })
+            .expect("confirm script fingerprint");
+        assert_eq!(response.confirmed_count, 1);
+    }
+
+    /// Creates a debug preview that changes the condition node's expected input value.
+    fn preview_condition_edit(
+        &self,
+        base_revision: u32,
+        expected_input: &str,
+    ) -> WorkflowDebugPreview {
+        let detail = self
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: self.run_id.clone(),
+            })
+            .expect("get workflow run detail");
+        let condition_node = detail
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "c")
+            .expect("condition attempt exists");
+        let request = serde_json::from_value(json!({
+            "runId": self.run_id,
+            "nodeRunId": condition_node.id,
+            "baseRevision": base_revision,
+            "patch": [{
+                "op": "replace",
+                "path": "/cases/0/conditions/0/value",
+                "value": expected_input,
+            }]
+        }))
+        .expect("build condition debug preview request");
+        self.runs
+            .debug_preview(request)
+            .expect("preview condition debug edit")
+    }
+
+    /// Builds a `CommitWorkflowDebugRequest` bound to `preview` and `request_id`.
+    fn commit_request(
+        &self,
+        preview: &WorkflowDebugPreview,
+        request_id: &str,
+    ) -> CommitWorkflowDebugRequest {
+        CommitWorkflowDebugRequest {
+            run_id: self.run_id.clone(),
+            preview_id: preview.preview_id.clone(),
+            request_id: request_id.to_string(),
+        }
+    }
+
+    /// Returns the number of persisted debug history entries for this run.
+    fn history_len(&self) -> usize {
+        self.runs
+            .debug_history(GetWorkflowDebugHistoryRequest {
+                run_id: self.run_id.clone(),
+            })
+            .expect("read debug history")
+            .entries
+            .len()
+    }
+
+    /// Polls until the run reaches a terminal status.
+    async fn wait_for_terminal(&self) -> WorkflowRunStatus {
+        let started = Instant::now();
+        let runs = self.backend.workflow_runs();
+        loop {
+            let status = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: self.run_id.clone(),
+                })
+                .expect("get run status")
+                .run
+                .status;
+            if matches!(
+                status,
+                WorkflowRunStatus::Succeeded
+                    | WorkflowRunStatus::Failed
+                    | WorkflowRunStatus::Cancelled
+            ) {
+                return status;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "timed out waiting for run {} to settle",
+                self.run_id
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Marks both workflow and snapshot origins as non-local in the fixture database.
+fn set_workflow_origin(temp: &TempDir, workflow_id: &str, origin: WorkflowOrigin) {
+    let conn = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).expect("open sqlite");
+    conn.execute(
+        "UPDATE workflows SET origin = ?1 WHERE id = ?2",
+        rusqlite::params![origin.as_str(), workflow_id],
+    )
+    .expect("update workflow origin");
+    conn.execute(
+        "UPDATE workflow_snapshots SET origin = ?1 WHERE workflow_id = ?2",
+        rusqlite::params![origin.as_str(), workflow_id],
+    )
+    .expect("update snapshot origin");
+}
+
+/// Public `WorkflowRuns::debug_commit` must verify script confirmation under the run gate:
+/// 1. Modifying a `workspaceFile` script while `debug_commit` waits on the run gate rejects the
+///    claim and leaves debug history empty.
+/// 2. Re-confirming the updated script lets the same `request_id` succeed (requiring the workspace
+///    root to be passed through).
+/// 3. Invalidating confirmation again still lets an idempotent replay of the accepted request
+///    return the original operation without re-checking scripts.
+/// 4. A fresh preview with a new `request_id` against the invalidated script is blocked.
+#[tokio::test]
+async fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_invalidation() {
+    let fixture = ScriptDebugFixture::start_confirmed_run().await;
+    let preview1 = fixture.preview_condition_edit(0, "stop");
+    let request1 = fixture.commit_request(&preview1, "req-1");
+
+    // Hold the exclusive run gate so `debug_commit` waits on it while the script file changes.
+    let gate = fixture
+        .runs
+        .run_locks_for_test()
+        .acquire_exclusive(fixture.run_id.clone());
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let runs_for_thread = fixture.runs.clone();
+    let request_for_thread = request1.clone();
+    let join = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build thread runtime");
+        entered_tx.send(()).expect("signal commit thread started");
+        runtime.block_on(runs_for_thread.debug_commit(request_for_thread))
+    });
+    entered_rx.recv().expect("wait for commit thread start");
+    std::thread::sleep(Duration::from_millis(50));
+    fixture.write_script("// v2 modified while waiting on run gate\n");
+    drop(gate);
+
+    let blocked = join
+        .join()
+        .expect("commit thread joined")
+        .expect_err("script modified while waiting on run gate must block debug_commit");
+    assert_eq!(
+        blocked.public_error().code(),
+        "workflow_script_origin_blocked"
+    );
+    assert_eq!(fixture.history_len(), 0);
+
+    // Re-confirm v2: the same request_id must now be admitted and applied.
+    fixture.confirm_current_script();
+    let accepted = fixture
+        .runs
+        .debug_commit(request1.clone())
+        .await
+        .expect("re-confirmed script must admit the retried request_id");
+    assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+    assert_eq!(fixture.history_len(), 1);
+    assert_eq!(
+        fixture.wait_for_terminal().await,
+        WorkflowRunStatus::Succeeded
+    );
+
+    // Tamper with the script again so confirmation is invalidated; replaying the accepted key
+    // must still return the original durable operation instead of running a pre-check.
+    fixture.write_script("// v3 modified after commit applied\n");
+    let replayed = fixture
+        .runs
+        .debug_commit(request1)
+        .await
+        .expect("idempotent replay must succeed even after script confirmation expires");
+    assert_eq!(replayed, accepted);
+    assert_eq!(fixture.history_len(), 1);
+
+    // A new preview and new request_id must still be blocked by the invalidated confirmation.
+    let preview2 = fixture.preview_condition_edit(1, "go");
+    let request2 = fixture.commit_request(&preview2, "req-2");
+    let blocked_new =
+        fixture.runs.debug_commit(request2).await.expect_err(
+            "new preview with new request_id must be blocked when script is unconfirmed",
+        );
+    assert_eq!(
+        blocked_new.public_error().code(),
+        "workflow_script_origin_blocked"
+    );
+    assert_eq!(fixture.history_len(), 1);
+}
+
+/// While a run cancel teardown fence is active, idempotent replay of an already-accepted debug
+/// operation must still return that operation, whereas a new debug claim must be rejected.
+#[tokio::test]
+async fn debug_commit_replays_accepted_operation_during_cancel_teardown_while_blocking_new_claims()
+{
+    let fixture = ScriptDebugFixture::start_confirmed_run().await;
+    let preview1 = fixture.preview_condition_edit(0, "stop");
+    let request1 = fixture.commit_request(&preview1, "req-accepted");
+
+    let accepted = fixture
+        .runs
+        .debug_commit(request1.clone())
+        .await
+        .expect("initial confirmed debug_commit succeeds");
+    assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+    assert_eq!(
+        fixture.wait_for_terminal().await,
+        WorkflowRunStatus::Succeeded
+    );
+
+    // Prepare a second valid preview before raising the cancel teardown fence.
+    let preview2 = fixture.preview_condition_edit(1, "go");
+    let request2 = fixture.commit_request(&preview2, "req-new-under-cancel");
+
+    fixture
+        .runs
+        .cancel_fences_for_test()
+        .mark_stopping(&fixture.run_id);
+
+    // Replay of the accepted operation runs ahead of the cancel fence and returns the receipt.
+    let replayed = fixture
+        .runs
+        .debug_commit(request1)
+        .await
+        .expect("idempotent replay must remain readable during cancel teardown");
+    assert_eq!(replayed, accepted);
+
+    // A brand-new claim must still be blocked by the active cancel teardown fence.
+    let blocked = fixture
+        .runs
+        .debug_commit(request2)
+        .await
+        .expect_err("new debug claim must be rejected while cancel teardown is pending");
+    assert_eq!(
+        blocked.public_error().code(),
+        "workflow_run_cancel_teardown_pending"
+    );
+    assert_eq!(fixture.history_len(), 1);
+}

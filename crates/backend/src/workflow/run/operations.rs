@@ -29,6 +29,8 @@ mod script_confirmation;
 #[cfg(test)]
 mod debug_fence_tests;
 #[cfg(test)]
+mod debug_script_confirmation_tests;
+#[cfg(test)]
 mod precheck_tests;
 #[cfg(test)]
 mod tests;
