@@ -494,6 +494,43 @@ describe("WorkspaceReviewLayout", () => {
     expect(projectDiff).toHaveAttribute("data-has-baseline", "false");
   });
 
+  it("remounts TaskDiffView when the same workspaceId upgrades from project to task context", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-1",
+            }}
+          >
+            <main>Run</main>
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /变更|Changes/ }));
+    const initialDiff = screen.getByRole("region", { name: "Task diff" });
+    expect(initialDiff).toHaveAttribute("data-has-baseline", "false");
+
+    rerender(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout context={taskContext}>
+            <main>Run</main>
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
+    );
+    const upgradedDiff = screen.getByRole("region", { name: "Task diff" });
+    expect(upgradedDiff).toHaveAttribute("data-workspace-id", "workspace-1");
+    expect(upgradedDiff).toHaveAttribute("data-has-baseline", "true");
+    // Remounting resets TaskDiffView's initial scope state from "unstaged" to "branch".
+    expect(upgradedDiff).not.toBe(initialDiff);
+  });
+
   it("notifies when the review panel opens or closes", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();

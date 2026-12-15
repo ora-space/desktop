@@ -625,7 +625,7 @@ export function WorkspaceReviewLayout({
       )
     ) : context.kind === "none" ? null : panel === "changes" ? (
       <TaskDiffView
-        key={context.workspaceId}
+        key={`${context.kind}:${context.workspaceId}`}
         workspaceId={context.workspaceId}
         hasBaseline={context.kind === "task"}
         viewType={viewType}
