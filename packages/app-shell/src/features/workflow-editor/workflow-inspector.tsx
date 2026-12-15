@@ -58,6 +58,7 @@ import {
   WorkflowStructuredOutputDialog,
   WorkflowStructuredOutputSummary,
 } from "./workflow-structured-output-dialog";
+import type { ScriptDryRunWorkspaceOption } from "./script-dry-run-panel";
 
 interface WorkflowInspectorProps {
   node: Node<WorkflowNodeData, "workflow"> | null;
@@ -83,6 +84,9 @@ interface WorkflowInspectorProps {
   /** Workflow-wide declarations used by graph-aware detail panels. */
   globalVariables?: WorkflowGlobalVariable[];
   workflowOrigin?: string;
+  /** Active local workspaces available for single-node script dry-run. */
+  workflowId?: string;
+  workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }
 
 /** Right-rail editor for the selected workflow node (definition only). */
@@ -112,6 +116,8 @@ export function WorkflowInspector(props: WorkflowInspectorProps) {
       executionNodes={props.executionNodes}
       globalVariables={props.globalVariables}
       workflowOrigin={props.workflowOrigin}
+      workflowId={props.workflowId}
+      workspaces={props.workspaces}
     />
   );
 }
@@ -166,6 +172,8 @@ function WorkflowNodeInspector({
   executionNodes,
   globalVariables,
   workflowOrigin,
+  workflowId,
+  workspaces,
 }: {
   node: Node<WorkflowNodeData, "workflow">;
   capabilities: WorkflowCapabilities;
@@ -189,6 +197,8 @@ function WorkflowNodeInspector({
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   globalVariables?: WorkflowGlobalVariable[];
   workflowOrigin?: string;
+  workflowId?: string;
+  workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }) {
   const { t } = useTranslation();
   const nodeType = capabilities.nodeTypes.find(
@@ -414,6 +424,8 @@ function WorkflowNodeInspector({
           graphNodes={graphNodes}
           globalVariables={globalVariables}
           workflowOrigin={workflowOrigin}
+          workflowId={workflowId}
+          workspaces={workspaces}
         />
       )}
       <div className="border-t border-border p-3">

@@ -22,6 +22,10 @@ import {
 import type { Node } from "@xyflow/react";
 import { selectorToText, textToSelector } from "./workflow-selector-text";
 import { WorkflowVariableSelectGroups } from "./workflow-variable-list";
+import {
+  ScriptDryRunPanel,
+  type ScriptDryRunWorkspaceOption,
+} from "./script-dry-run-panel";
 
 const SCRIPT_RUNTIMES: { value: WorkflowScriptRuntime; label: string }[] = [
   { value: "python", label: "Python" },
@@ -69,6 +73,8 @@ interface ScriptNodeDetailsProps {
   workflowOrigin?: string;
   onUpdate: (node: Node<WorkflowNodeData, "workflow">) => void;
   variableCatalog: WorkflowVariableCatalogEntry[];
+  workflowId?: string;
+  workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }
 
 /** Dify-style configuration inspector for a `script` workflow node. */
@@ -78,6 +84,8 @@ export function ScriptNodeDetails({
   workflowOrigin,
   onUpdate,
   variableCatalog,
+  workflowId,
+  workspaces,
 }: ScriptNodeDetailsProps) {
   const { t } = useTranslation();
   const config = node.data.scriptConfig ?? defaultScriptConfig();
@@ -648,6 +656,15 @@ export function ScriptNodeDetails({
           </div>
         ) : null}
       </div>
+
+      {/* Single-node mock dry-run & output Schema sync */}
+      <ScriptDryRunPanel
+        key={JSON.stringify([workflowId, node.id])}
+        workflowId={workflowId}
+        config={config}
+        workspaces={workspaces}
+        onSyncOutputs={(outputs) => patchConfig({ ...config, outputs })}
+      />
     </div>
   );
 }
