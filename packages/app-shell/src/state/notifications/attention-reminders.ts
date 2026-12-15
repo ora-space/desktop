@@ -215,6 +215,7 @@ async function sessionReminder(
     open: async (isLatestClick) => {
       const current = await sessionPlacement(deps, sessionId);
       if (current === null) return false;
+      if (!isLatestClick()) return false;
       if (!(await leaveWorkflowEditor())) return false;
       if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, current.taskId);
@@ -297,6 +298,7 @@ async function nodeReminder(
       const taskId = tasks.find(
         (task) => task.workspaceId === current.workspaceId,
       )?.id;
+      if (!isLatestClick()) return false;
       if (!(await leaveWorkflowEditor())) return false;
       if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, taskId ?? null);

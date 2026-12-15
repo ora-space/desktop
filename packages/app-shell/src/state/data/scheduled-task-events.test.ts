@@ -454,11 +454,78 @@ describe("scheduled task event surfacing", () => {
 
       const earlier = view[clicks[0]]?.onClick(viewClick);
       await view[clicks[1]]?.onClick(viewClick);
+      const afterLastClick = {
+        scheduledTasksOpen: useUiStore.getState().scheduledTasksOpen,
+        sessionId: useWorkspaceSelectionStore.getState().selection.sessionId,
+      };
+      // The user opens the editor before the earlier click's read finishes.
+      useUiStore.getState().setWorkflowEditorOpen(true);
+      const leave = vi.fn(async () => {
+        useUiStore.getState().setWorkflowEditorOpen(false);
+      });
+      registerWorkflowEditorLeave(leave);
       finishRead();
       await earlier;
 
+      expect([
+        afterLastClick,
+        useWorkspaceSelectionStore.getState().selection.sessionId,
+        useUiStore.getState().workflowEditorOpen,
+        leave.mock.calls.length,
+      ]).toEqual([shown, shown.sessionId, true, 0]);
+    },
+  );
+
+  it.each([
+    {
+      clicks: ["started", "failed"] as const,
+      shown: { history: { taskId: "scheduled-1" }, sessionId: null },
+    },
+    {
+      clicks: ["failed", "started"] as const,
+      shown: { history: null, sessionId: "session-1" },
+    },
+  ])(
+    "opens only the $clicks.1 reminder when both were clicked while the editor was saving",
+    async ({ clicks, shown }) => {
+      useUiStore.setState({ workflowEditorOpen: true });
+      let finishSave: () => void = () => undefined;
+      const saving = new Promise<void>((resolve) => {
+        finishSave = resolve;
+      });
+      const leave = vi.fn(async () => {
+        await saving;
+        useUiStore.getState().setWorkflowEditorOpen(false);
+      });
+      registerWorkflowEditorLeave(leave);
+      const { reminders } = createPlatform();
+      await surface(reminders, {
+        kind: "run_started",
+        taskId: "scheduled-1",
+        sessionId: "session-1",
+        worktreeTaskId: "worktree-task-1",
+        projectId: "project-1",
+      });
+      await surface(reminders, {
+        kind: "run_finished",
+        taskId: "scheduled-1",
+        runId: "run-1",
+        status: "failed",
+        failureReason: "timeout",
+      });
+      const view = {
+        started: successToast.mock.calls[0]?.[1]?.action,
+        failed: errorToast.mock.calls[0]?.[1]?.action,
+      };
+
+      const earlier = view[clicks[0]]?.onClick(viewClick);
+      await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+      const later = view[clicks[1]]?.onClick(viewClick);
+      finishSave();
+      await Promise.all([earlier, later]);
+
       expect({
-        scheduledTasksOpen: useUiStore.getState().scheduledTasksOpen,
+        history: useUiStore.getState().scheduledTaskHistoryRequest,
         sessionId: useWorkspaceSelectionStore.getState().selection.sessionId,
       }).toEqual(shown);
     },

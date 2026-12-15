@@ -94,7 +94,7 @@ async function openTaskHistory(
     () => client.scheduledTask.list({}).then((r) => r.tasks),
     taskId,
   );
-  if (!exists) return false;
+  if (!exists || !isLatestClick()) return false;
   if (!(await leaveWorkflowEditor())) return false;
   if (!isLatestClick()) return false;
   useUiStore.getState().openScheduledTaskHistory({ taskId });
@@ -126,7 +126,7 @@ async function openRunSession(
       worktreeTaskId,
     ),
   ]);
-  if (!sessionExists || !worktreeExists) return false;
+  if (!sessionExists || !worktreeExists || !isLatestClick()) return false;
   if (!(await leaveWorkflowEditor())) return false;
   if (!isLatestClick()) return false;
   const ui = useUiStore.getState();

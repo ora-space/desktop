@@ -37,8 +37,9 @@ export interface Reminder {
    * query failed, the workflow editor refused to be left, or a later click took over.
    *
    * Opening reads the target and leaves the editor first, so two clicks can finish in either
-   * order. An implementation checks `isLatestClick` after its last wait and before it changes
-   * the view; otherwise a slow earlier click would undo the one the user made last.
+   * order. An implementation checks `isLatestClick` after its reads, because leaving the editor
+   * already closes it, and again before it changes the view; otherwise a slow earlier click would
+   * undo what the user did last.
    */
   open(isLatestClick: () => boolean): Promise<boolean>;
 }

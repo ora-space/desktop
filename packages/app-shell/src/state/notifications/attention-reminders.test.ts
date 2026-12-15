@@ -531,10 +531,37 @@ describe("attention reminders", () => {
     const chat = (await remind(chatFact("turn_completed")))!;
     const node = (await remind(nodeFact("node_awaiting_input")))!;
     const before = useWorkspaceSelectionStore.getState().selection;
+    // The editor the user opened meanwhile must stay open as well.
+    useUiStore.setState({ workflowEditorOpen: true });
+    const leave = vi.fn(async () => undefined);
+    registerWorkflowEditorLeave(leave);
 
     expect([
       await chat.open(() => false),
       await node.open(() => false),
+      useWorkspaceSelectionStore.getState().selection,
+      useRunNodeFocusStore.getState().request,
+      leave.mock.calls.length,
+    ]).toEqual([false, false, before, null, 0]);
+  });
+
+  it("does not navigate when a later click came while the editor was saving", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    const node = (await remind(nodeFact("node_awaiting_input")))!;
+    const before = useWorkspaceSelectionStore.getState().selection;
+    const openWhileSaving = async (reminder: typeof chat) => {
+      let latest = true;
+      useUiStore.setState({ workflowEditorOpen: true });
+      registerWorkflowEditorLeave(async () => {
+        latest = false;
+        useUiStore.setState({ workflowEditorOpen: false });
+      });
+      return reminder.open(() => latest);
+    };
+
+    expect([
+      await openWhileSaving(chat),
+      await openWhileSaving(node),
       useWorkspaceSelectionStore.getState().selection,
       useRunNodeFocusStore.getState().request,
     ]).toEqual([false, false, before, null]);
