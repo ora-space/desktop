@@ -8,14 +8,17 @@ use super::WorkflowRuns;
 use crate::Backend;
 use crate::test_backend::backend_paths;
 use crate::workflow::run::script::{
-    RawProcessOutput, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
+    AdapterError, RawProcessOutput, ResolvedInterpreter, ScriptBackendError, ScriptBackendRequest,
+    ScriptExecutionBackend,
 };
-use crate::workflow::run::test_fixture::seeded_workflow;
+use crate::workflow::run::test_fixture::{run_test, seeded_workflow};
+use ora_application::ScriptRuntime;
 use ora_contracts::{
     CommitWorkflowDebugRequest, ConfirmWorkflowRunScriptsRequest, CreateWorkflowRunRequest,
-    GetWorkflowDebugHistoryRequest, GetWorkflowRunRequest,
-    PreviewWorkflowRunScriptConfirmationRequest, StartWorkflowRunRequest, WorkflowDebugPhase,
-    WorkflowDebugPreview, WorkflowRunLocale, WorkflowRunStatus, WorkflowScriptNodeConfirmation,
+    GetWorkflowDebugHistoryRequest, GetWorkflowRunRequest, PreviewWorkflowDebugRequest,
+    PreviewWorkflowRunScriptConfirmationRequest, StartWorkflowRunRequest, WorkflowDebugPatch,
+    WorkflowDebugPhase, WorkflowDebugPreview, WorkflowDebugSelection, WorkflowRunLocale,
+    WorkflowRunStatus, WorkflowScriptNodeConfirmation,
 };
 use ora_domain::WorkflowOrigin;
 use pretty_assertions::assert_eq;
@@ -53,6 +56,17 @@ impl ScriptExecutionBackend for StubScriptBackend {
     }
 }
 
+/// Stub interpreter probe so `start()` does not depend on Node.js being present on `PATH`.
+fn always_available_interpreter(
+    runtime: ScriptRuntime,
+) -> Result<ResolvedInterpreter, AdapterError> {
+    Ok(ResolvedInterpreter {
+        program: PathBuf::from(runtime.as_str()),
+        prefix_args: Vec::new(),
+        display_name: runtime.as_str().to_string(),
+    })
+}
+
 /// Real backend fixture with a non-local workflow containing a `condition` before a
 /// `workspaceFile` script node.
 struct ScriptDebugFixture {
@@ -70,6 +84,7 @@ impl ScriptDebugFixture {
         let temp = TempDir::new().expect("debug script confirmation tempdir");
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
         let runs = backend.workflow_runs();
+        runs.set_interpreter_probe_for_test(always_available_interpreter);
         runs.script_attempts_for_test()
             .set_backend_override(Some(Arc::new(StubScriptBackend)));
 
@@ -226,17 +241,15 @@ impl ScriptDebugFixture {
             .into_iter()
             .find(|node| node.node_id == "c")
             .expect("condition attempt exists");
-        let request = serde_json::from_value(json!({
-            "runId": self.run_id,
-            "nodeRunId": condition_node.id,
-            "baseRevision": base_revision,
-            "patch": [{
-                "op": "replace",
-                "path": "/cases/0/conditions/0/value",
-                "value": expected_input,
-            }]
-        }))
-        .expect("build condition debug preview request");
+        let request = PreviewWorkflowDebugRequest {
+            run_id: self.run_id.clone(),
+            selection: WorkflowDebugSelection::NodeRunId(condition_node.id),
+            base_revision,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: "/cases/0/conditions/0/value".to_string(),
+                value: json!(expected_input),
+            }],
+        };
         self.runs
             .debug_preview(request)
             .expect("preview condition debug edit")
@@ -319,128 +332,136 @@ fn set_workflow_origin(temp: &TempDir, workflow_id: &str, origin: WorkflowOrigin
 /// 3. Invalidating confirmation again still lets an idempotent replay of the accepted request
 ///    return the original operation without re-checking scripts.
 /// 4. A fresh preview with a new `request_id` against the invalidated script is blocked.
-#[tokio::test]
-async fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_invalidation() {
-    let fixture = ScriptDebugFixture::start_confirmed_run().await;
-    let preview1 = fixture.preview_condition_edit(0, "stop");
-    let request1 = fixture.commit_request(&preview1, "req-1");
+#[test]
+fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_invalidation() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run().await;
+        let preview1 = fixture.preview_condition_edit(0, "stop");
+        let request1 = fixture.commit_request(&preview1, "req-1");
 
-    // Hold the exclusive run gate so `debug_commit` waits on it while the script file changes.
-    let gate = fixture
-        .runs
-        .run_locks_for_test()
-        .acquire_exclusive(fixture.run_id.clone());
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let runs_for_thread = fixture.runs.clone();
-    let request_for_thread = request1.clone();
-    let join = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("build thread runtime");
-        entered_tx.send(()).expect("signal commit thread started");
-        runtime.block_on(runs_for_thread.debug_commit(request_for_thread))
-    });
-    entered_rx.recv().expect("wait for commit thread start");
-    std::thread::sleep(Duration::from_millis(50));
-    fixture.write_script("// v2 modified while waiting on run gate\n");
-    drop(gate);
+        // Hold a shared run gate so `debug_commit` queues as a writer; a second reader is refused
+        // only once the commit is waiting at the run gate.
+        let locks = fixture.runs.run_locks_for_test();
+        let gate = locks.acquire_shared(fixture.run_id.clone());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let runs_for_thread = fixture.runs.clone();
+        let request_for_thread = request1.clone();
+        let join = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build thread runtime");
+            entered_tx.send(()).expect("signal commit thread started");
+            runtime.block_on(runs_for_thread.debug_commit(request_for_thread))
+        });
+        entered_rx.recv().expect("wait for commit thread start");
+        let started = Instant::now();
+        while locks.try_acquire_shared(fixture.run_id.as_str()).is_some() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "debug_commit did not queue at the run gate"
+            );
+            std::thread::yield_now();
+        }
+        fixture.write_script("// v2 modified while waiting on run gate\n");
+        drop(gate);
 
-    let blocked = join
-        .join()
-        .expect("commit thread joined")
-        .expect_err("script modified while waiting on run gate must block debug_commit");
-    assert_eq!(
-        blocked.public_error().code(),
-        "workflow_script_origin_blocked"
-    );
-    assert_eq!(fixture.history_len(), 0);
+        let blocked = join
+            .join()
+            .expect("commit thread joined")
+            .expect_err("script modified while waiting on run gate must block debug_commit");
+        assert_eq!(
+            blocked.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        assert_eq!(fixture.history_len(), 0);
 
-    // Re-confirm v2: the same request_id must now be admitted and applied.
-    fixture.confirm_current_script();
-    let accepted = fixture
-        .runs
-        .debug_commit(request1.clone())
-        .await
-        .expect("re-confirmed script must admit the retried request_id");
-    assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
-    assert_eq!(fixture.history_len(), 1);
-    assert_eq!(
-        fixture.wait_for_terminal().await,
-        WorkflowRunStatus::Succeeded
-    );
+        // Re-confirm v2: the same request_id must now be admitted and applied.
+        fixture.confirm_current_script();
+        let accepted = fixture
+            .runs
+            .debug_commit(request1.clone())
+            .await
+            .expect("re-confirmed script must admit the retried request_id");
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(fixture.history_len(), 1);
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
 
-    // Tamper with the script again so confirmation is invalidated; replaying the accepted key
-    // must still return the original durable operation instead of running a pre-check.
-    fixture.write_script("// v3 modified after commit applied\n");
-    let replayed = fixture
-        .runs
-        .debug_commit(request1)
-        .await
-        .expect("idempotent replay must succeed even after script confirmation expires");
-    assert_eq!(replayed, accepted);
-    assert_eq!(fixture.history_len(), 1);
+        // Tamper with the script again so confirmation is invalidated; replaying the accepted key
+        // must still return the original durable operation instead of running a pre-check.
+        fixture.write_script("// v3 modified after commit applied\n");
+        let replayed = fixture
+            .runs
+            .debug_commit(request1)
+            .await
+            .expect("idempotent replay must succeed even after script confirmation expires");
+        assert_eq!(replayed, accepted);
+        assert_eq!(fixture.history_len(), 1);
 
-    // A new preview and new request_id must still be blocked by the invalidated confirmation.
-    let preview2 = fixture.preview_condition_edit(1, "go");
-    let request2 = fixture.commit_request(&preview2, "req-2");
-    let blocked_new =
-        fixture.runs.debug_commit(request2).await.expect_err(
+        // A new preview and new request_id must still be blocked by the invalidated confirmation.
+        let preview2 = fixture.preview_condition_edit(1, "go");
+        let request2 = fixture.commit_request(&preview2, "req-2");
+        let blocked_new = fixture.runs.debug_commit(request2).await.expect_err(
             "new preview with new request_id must be blocked when script is unconfirmed",
         );
-    assert_eq!(
-        blocked_new.public_error().code(),
-        "workflow_script_origin_blocked"
-    );
-    assert_eq!(fixture.history_len(), 1);
+        assert_eq!(
+            blocked_new.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        assert_eq!(fixture.history_len(), 1);
+    });
 }
 
 /// While a run cancel teardown fence is active, idempotent replay of an already-accepted debug
 /// operation must still return that operation, whereas a new debug claim must be rejected.
-#[tokio::test]
-async fn debug_commit_replays_accepted_operation_during_cancel_teardown_while_blocking_new_claims()
-{
-    let fixture = ScriptDebugFixture::start_confirmed_run().await;
-    let preview1 = fixture.preview_condition_edit(0, "stop");
-    let request1 = fixture.commit_request(&preview1, "req-accepted");
+#[test]
+fn debug_commit_replays_accepted_operation_during_cancel_teardown_while_blocking_new_claims() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run().await;
+        let preview1 = fixture.preview_condition_edit(0, "stop");
+        let request1 = fixture.commit_request(&preview1, "req-accepted");
 
-    let accepted = fixture
-        .runs
-        .debug_commit(request1.clone())
-        .await
-        .expect("initial confirmed debug_commit succeeds");
-    assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
-    assert_eq!(
-        fixture.wait_for_terminal().await,
-        WorkflowRunStatus::Succeeded
-    );
+        let accepted = fixture
+            .runs
+            .debug_commit(request1.clone())
+            .await
+            .expect("initial confirmed debug_commit succeeds");
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
 
-    // Prepare a second valid preview before raising the cancel teardown fence.
-    let preview2 = fixture.preview_condition_edit(1, "go");
-    let request2 = fixture.commit_request(&preview2, "req-new-under-cancel");
+        // Prepare a second valid preview before raising the cancel teardown fence.
+        let preview2 = fixture.preview_condition_edit(1, "go");
+        let request2 = fixture.commit_request(&preview2, "req-new-under-cancel");
 
-    fixture
-        .runs
-        .cancel_fences_for_test()
-        .mark_stopping(&fixture.run_id);
+        fixture
+            .runs
+            .cancel_fences_for_test()
+            .mark_stopping(&fixture.run_id);
 
-    // Replay of the accepted operation runs ahead of the cancel fence and returns the receipt.
-    let replayed = fixture
-        .runs
-        .debug_commit(request1)
-        .await
-        .expect("idempotent replay must remain readable during cancel teardown");
-    assert_eq!(replayed, accepted);
+        // Replay of the accepted operation runs ahead of the cancel fence and returns the receipt.
+        let replayed = fixture
+            .runs
+            .debug_commit(request1)
+            .await
+            .expect("idempotent replay must remain readable during cancel teardown");
+        assert_eq!(replayed, accepted);
 
-    // A brand-new claim must still be blocked by the active cancel teardown fence.
-    let blocked = fixture
-        .runs
-        .debug_commit(request2)
-        .await
-        .expect_err("new debug claim must be rejected while cancel teardown is pending");
-    assert_eq!(
-        blocked.public_error().code(),
-        "workflow_run_cancel_teardown_pending"
-    );
-    assert_eq!(fixture.history_len(), 1);
+        // A brand-new claim must still be blocked by the active cancel teardown fence.
+        let blocked = fixture
+            .runs
+            .debug_commit(request2)
+            .await
+            .expect_err("new debug claim must be rejected while cancel teardown is pending");
+        assert_eq!(
+            blocked.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+        assert_eq!(fixture.history_len(), 1);
+    });
 }
