@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { toast } from "@ora/ui";
 import type {
   ScheduledTask,
@@ -23,6 +24,8 @@ import { useUiStore } from "../stores/ui-store";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import { surfaceScheduledTaskEvent } from "./scheduled-task-events";
+import { sessionKeys } from "./sessions";
+import { workspaceKeys } from "./workspace";
 import { markScheduledTaskHistorySeen } from "./scheduled-task-startup-surface";
 
 /** The click Sonner hands a toast action; the shell prevents its default close. */
@@ -361,6 +364,55 @@ describe("scheduled task event surfacing", () => {
     );
   });
 
+  // The runtime discards unmodified worktrees by itself, so the app's lists can still name a
+  // target that is gone, and the app serves them from cache for a while.
+  it("reads targets from the backend even while the cached lists look fresh", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const client = createTestClient({
+      listScheduledTasks: async () => ({ tasks: [] }),
+      listSessions: async () => ({ sessions: [RUN_SESSION] }),
+      listTasks: async () => ({ tasks: [] }),
+    });
+    const { reminders } = createPlatform();
+    queryClient.setQueryData(scheduledTaskKeys.all, [TASK]);
+    await surfaceScheduledTaskEvent(
+      reminders,
+      {
+        kind: "run_started",
+        taskId: "scheduled-1",
+        sessionId: "session-1",
+        worktreeTaskId: "worktree-task-1",
+        projectId: "project-1",
+      },
+      queryClient,
+      client,
+    );
+    await surfaceScheduledTaskEvent(
+      reminders,
+      {
+        kind: "run_finished",
+        taskId: "scheduled-1",
+        runId: "run-1",
+        status: "failed",
+        failureReason: "timeout",
+      },
+      queryClient,
+      client,
+    );
+    queryClient.setQueryData(sessionKeys.sessions, [RUN_SESSION]);
+    queryClient.setQueryData(workspaceKeys.tasks, [RUN_WORKTREE]);
+
+    await successToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
+    await errorToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
+
+    expect([
+      useWorkspaceSelectionStore.getState().selection.sessionId,
+      useUiStore.getState().scheduledTaskHistoryRequest,
+    ]).toEqual([null, null]);
+  });
+
   it.each([
     ["the task was deleted", async () => ({ tasks: [] })],
     [
@@ -559,6 +611,7 @@ describe("scheduled task event surfacing", () => {
   it("keeps the workflow editor and skips session navigation when its draft cannot be saved", async () => {
     useUiStore.setState({ workflowEditorOpen: true, nativeSessionsOpen: true });
     const selectionBefore = useWorkspaceSelectionStore.getState().selection;
+    const dismiss = vi.spyOn(toast, "dismiss");
     const leave = vi.fn().mockResolvedValue(undefined);
     registerWorkflowEditorLeave(leave);
     const { reminders } = createPlatform();
@@ -571,8 +624,7 @@ describe("scheduled task event surfacing", () => {
       projectId: "project-1",
     });
 
-    const action = successToast.mock.calls[0]?.[1]?.action;
-    await action?.onClick(viewClick);
+    await successToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
 
     expect(leave).toHaveBeenCalledTimes(1);
     expect(useUiStore.getState()).toMatchObject({
@@ -583,6 +635,20 @@ describe("scheduled task event surfacing", () => {
     expect(useWorkspaceSelectionStore.getState().selection).toEqual(
       selectionBefore,
     );
+    // The refusal shows the reminder again instead of closing it as delivered.
+    expect([successToast.mock.calls.length, dismiss.mock.calls.length]).toEqual(
+      [2, 0],
+    );
+
+    registerWorkflowEditorLeave(async () => {
+      useUiStore.getState().setWorkflowEditorOpen(false);
+    });
+    await successToast.mock.calls[1]?.[1]?.action?.onClick(viewClick);
+    expect([
+      useWorkspaceSelectionStore.getState().selection.sessionId,
+      successToast.mock.calls.length,
+      dismiss.mock.calls.length,
+    ]).toEqual(["session-1", 2, 1]);
   });
 
   it("navigates to the new session after the editor's own leave flow closed it", async () => {
@@ -613,6 +679,7 @@ describe("scheduled task event surfacing", () => {
 
   it("keeps the workflow editor and skips opening history when its draft cannot be saved", async () => {
     useUiStore.setState({ workflowEditorOpen: true });
+    const dismiss = vi.spyOn(toast, "dismiss");
     const leave = vi.fn().mockResolvedValue(undefined);
     registerWorkflowEditorLeave(leave);
     const { reminders } = createPlatform();
@@ -633,6 +700,19 @@ describe("scheduled task event surfacing", () => {
       workflowEditorOpen: true,
     });
     expect(useUiStore.getState().scheduledTaskHistoryRequest).toBeNull();
+    expect([errorToast.mock.calls.length, dismiss.mock.calls.length]).toEqual([
+      2, 0,
+    ]);
+
+    registerWorkflowEditorLeave(async () => {
+      useUiStore.getState().setWorkflowEditorOpen(false);
+    });
+    await errorToast.mock.calls[1]?.[1]?.action?.onClick(viewClick);
+    expect([
+      useUiStore.getState().scheduledTaskHistoryRequest,
+      errorToast.mock.calls.length,
+      dismiss.mock.calls.length,
+    ]).toEqual([{ taskId: "scheduled-1" }, 2, 1]);
   });
 
   it("opens task history after the editor's own leave flow closed it", async () => {
