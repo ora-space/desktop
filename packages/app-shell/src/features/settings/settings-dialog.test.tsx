@@ -1,11 +1,13 @@
 import { createChatStore } from "@ora/chat";
-import type { ContractsClient } from "@ora/contracts";
+import { RemoteContractError, type ContractsClient } from "@ora/contracts";
+import { toast } from "@ora/ui";
 import { PlatformProvider, type PlatformAdapter } from "../../platform";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
+import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUiStore } from "../../state/stores/ui-store";
 import {
   createHookWrapper,
@@ -160,7 +162,7 @@ describe("SettingsDialog developer options", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers the log export under data & privacy without developer mode", async () => {
+  it("offers the log export at the top of Developer options without developer mode", async () => {
     const exportLogs = vi.fn(async () => true);
     renderDialog(
       createTestClient(createFixtureHandlers(createFixtureState())),
@@ -177,22 +179,158 @@ describe("SettingsDialog developer options", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Data & privacy" }),
     );
+    expect(
+      await screen.findByText("Worktree storage location"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Export logs" }),
+    ).not.toBeInTheDocument();
+
     await userEvent.click(
-      await screen.findByRole("button", { name: "Export logs" }),
+      await screen.findByRole("button", { name: "Developer options" }),
     );
+    const developerModeSwitch = await screen.findByRole("switch", {
+      name: "Developer mode",
+    });
+    expect(developerModeSwitch).not.toBeChecked();
+    expect(screen.getByText(/may contain local paths/)).toBeInTheDocument();
+    const exportButton = screen.getByRole("button", { name: "Export logs" });
+    expect(
+      exportButton.compareDocumentPosition(developerModeSwitch) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+
+    await userEvent.click(exportButton);
 
     await waitFor(() => expect(exportLogs).toHaveBeenCalledOnce());
+  });
+
+  it("keeps the log export above developer mode and log level when developer mode is enabled", async () => {
+    const state = createFixtureState();
+    state.developerMode = { enabled: true };
+    renderDialog(createTestClient(createFixtureHandlers(state)), {
+      ...createStubPlatform(),
+      diagnosticLogs: {
+        exportLogs: vi.fn(async () => true),
+        exportSessionDiagnostics: async () => false,
+        downloadPluginLog: async () => false,
+      },
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Developer options" }),
+    );
+
+    const developerModeSwitch = await screen.findByRole("switch", {
+      name: "Developer mode",
+    });
+    expect(developerModeSwitch).toBeChecked();
+    const logLevelSelector = await screen.findByRole("combobox", {
+      name: "Log level",
+    });
+    expect(screen.getByText(/may contain local paths/)).toBeInTheDocument();
+    const exportButton = screen.getByRole("button", { name: "Export logs" });
+
+    expect(
+      exportButton.compareDocumentPosition(developerModeSwitch) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      exportButton.compareDocumentPosition(logLevelSelector) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      developerModeSwitch.compareDocumentPosition(logLevelSelector) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it("opens Developer options with the log export visible from the error toast action", async () => {
+    useUiStore.setState({
+      settingsOpen: false,
+      settingsCategory: "appearance",
+    });
+    const exportLogs = vi.fn(async () => true);
+    const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
+    const error = new RemoteContractError(
+      {
+        code: "internal_error",
+        requestId: "00000000-0000-4000-8000-000000000001",
+        params: {},
+      },
+      {},
+    );
+
+    function ErrorTrigger() {
+      const showContractError = useContractErrorToast();
+      return <button onClick={() => showContractError(error)}>Trigger</button>;
+    }
+
+    try {
+      renderDialog(
+        createTestClient(createFixtureHandlers(createFixtureState())),
+        {
+          ...createStubPlatform(),
+          diagnosticLogs: {
+            exportLogs,
+            exportSessionDiagnostics: async () => false,
+            downloadPluginLog: async () => false,
+          },
+        },
+        <ErrorTrigger />,
+      );
+
+      expect(
+        screen.queryByRole("heading", { name: "Developer options" }),
+      ).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Trigger" }));
+
+      expect(errorToast).toHaveBeenCalledWith(
+        expect.stringContaining("00000000-0000-4000-8000-000000000001"),
+        expect.objectContaining({
+          action: expect.objectContaining({ label: "Go to log export" }),
+        }),
+      );
+      const action = errorToast.mock.calls[0]?.[1]?.action;
+      if (
+        action === null ||
+        typeof action !== "object" ||
+        !("onClick" in action)
+      ) {
+        throw new Error("diagnostic toast action is missing");
+      }
+
+      await act(async () => {
+        action.onClick({} as Parameters<typeof action.onClick>[0]);
+      });
+
+      expect(
+        await screen.findByRole("heading", { name: "Developer options" }),
+      ).toBeInTheDocument();
+      const developerModeSwitch = await screen.findByRole("switch", {
+        name: "Developer mode",
+      });
+      expect(developerModeSwitch).not.toBeChecked();
+      expect(
+        screen.getByRole("button", { name: "Export logs" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/may contain local paths/)).toBeInTheDocument();
+      expect(exportLogs).not.toHaveBeenCalled();
+    } finally {
+      errorToast.mockRestore();
+    }
   });
 
   it("hides the log export when the host cannot export logs", async () => {
     renderDialog(createTestClient(createFixtureHandlers(createFixtureState())));
 
     await userEvent.click(
-      await screen.findByRole("button", { name: "Data & privacy" }),
+      await screen.findByRole("button", { name: "Developer options" }),
     );
 
     expect(
-      await screen.findByText("Worktree storage location"),
+      await screen.findByRole("switch", { name: "Developer mode" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Export logs" }),
@@ -343,6 +481,7 @@ describe("SettingsDialog developer options", () => {
 function renderDialog(
   client: ContractsClient,
   platform: PlatformAdapter = createStubPlatform(),
+  extraContent?: ReactNode,
 ) {
   const queryClient = createTestQueryClient();
   const AppProviders = createHookWrapper(
@@ -359,5 +498,14 @@ function renderDialog(
     );
   }
 
-  return { ...render(<SettingsDialog />, { wrapper: Wrapper }), queryClient };
+  return {
+    ...render(
+      <>
+        {extraContent}
+        <SettingsDialog />
+      </>,
+      { wrapper: Wrapper },
+    ),
+    queryClient,
+  };
 }

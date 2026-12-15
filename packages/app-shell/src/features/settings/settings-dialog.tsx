@@ -511,7 +511,6 @@ function PrivacySettings() {
           )}
         </div>
       </SettingsRow>
-      <DiagnosticLogsSettings />
     </div>
   );
 }
@@ -531,6 +530,7 @@ function DeveloperSettings({
         title={t("settings.developer.title")}
         description={t("settings.developer.description")}
       />
+      <DiagnosticLogsSettings />
       <DeveloperModeSettings controller={developerMode} />
       {developerModeEnabled && (
         <>

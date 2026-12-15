@@ -29,11 +29,12 @@ With developer mode on, the page reveals the runtime log-level selector; turning
 unmounts it without navigating away. Plugin log levels and plugin log downloads appear in the plugin
 management menu under the same condition, see [Plugin logging](../plugins/plugin-logging.md).
 
-**Export all logs** is not a developer option: it lives in Settings → Data & privacy and is always
-available on hosts that expose the capability. It writes every retained Ora and plugin log into one
-ZIP through the native save dialog, and the notice beside it says the logs can contain local paths,
-proxy addresses, internal IPs, visited URLs and plugin content, and that logs written before the
-redaction fixes may still contain credentials, tokens or signatures.
+**Export all logs** does not require developer mode: it sits at the top of Settings → Developer
+options (above the developer-mode switch and log-level selector) and is always available on hosts
+that expose the capability. It writes every retained Ora and plugin log into one ZIP through the
+native save dialog, and the notice beside it says the logs can contain local paths, proxy addresses,
+internal IPs, visited URLs and plugin content, and that logs written before the redaction fixes may
+still contain credentials, tokens or signatures.
 
 Developer mode controls discoverability only. It grants no permission and changes no transport
 authorization.
