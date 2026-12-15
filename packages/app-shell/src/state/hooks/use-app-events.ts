@@ -102,9 +102,9 @@ export function useAppEvents(client: ContractsClient, chatStore?: ChatStore) {
             );
           } else if (event.type === "scheduled_task") {
             // The event announces a persisted fact; its reminder goes through the same
-            // presenter as chat and workflow reminders, with the history invalidation. Persist the dedupe baseline
-            // before showing durable failure or missed facts, so a stream reconnect cannot
-            // replay the same fact through the startup recovery surface.
+            // presenter as chat and workflow reminders. Persist the dedupe baseline before
+            // showing durable failure or missed facts, so a stream reconnect cannot replay
+            // the same fact through the startup recovery surface.
             void (async () => {
               if (
                 event.kind === "occurrence_missed" ||

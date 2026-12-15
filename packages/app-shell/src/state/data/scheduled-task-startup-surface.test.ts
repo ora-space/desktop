@@ -807,6 +807,48 @@ describe("startup surface of persisted scheduled task facts", () => {
       expect(errorToast).toHaveBeenCalledTimes(2);
     });
 
+    it("leaves the newest fact of a task as its reminder", async () => {
+      const storage = harness([missedAt(6_000n), failedRun(5_000n, "run-old")]);
+      const { reminders, focus } = createPlatform(false);
+      await surfaceStartupScheduledFacts(
+        storage.client,
+        storage.queryClient,
+        reminders,
+      );
+
+      focus.change(true);
+      expect(toastCalls(errorToast).map((call) => call.description)).toEqual([
+        "Daily review · 已错过：Desktop 未运行",
+      ]);
+    });
+
+    it("does not repeat a live fact that was announced without being claimed", async () => {
+      let reads = 0;
+      const client = createTestClient({
+        listScheduledTasks: async () => ({ tasks: [TASK] }),
+        listScheduledTaskHistory: async () => {
+          if (++reads === 1) throw new Error("unavailable");
+          return { entries: [failedRun(5_000n)] };
+        },
+      });
+      const queryClient = createTestQueryClient();
+      const { reminders } = createPlatform();
+      const event = {
+        kind: "run_finished",
+        taskId: "scheduled-1",
+        runId: "run-1",
+        status: "failed",
+        failureReason: "timeout",
+      } as const;
+      expect(
+        await markScheduledTaskHistorySeen(client, queryClient, event),
+      ).toBe(true);
+      await surfaceScheduledTaskEvent(reminders, event, queryClient, client);
+      await surfaceStartupScheduledFacts(client, queryClient, reminders);
+
+      expect(errorToast).toHaveBeenCalledTimes(1);
+    });
+
     it("surfaces a same-task late commit older than its observed maximum", async () => {
       let reads = 0;
       const client = createTestClient({

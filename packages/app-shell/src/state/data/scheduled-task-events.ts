@@ -3,7 +3,7 @@ import type {
   ScheduledTask,
   ScheduledTaskEvent,
 } from "@ora/contracts";
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
 import { useUiStore } from "../stores/ui-store";
@@ -13,7 +13,27 @@ import type {
   Reminder,
   ReminderSink,
 } from "../notifications/reminder-presenter";
-import { invalidateSessions } from "./sessions";
+import { invalidateSessions, sessionKeys } from "./sessions";
+import { workspaceKeys } from "./workspace";
+
+/** What navigation reads to confirm that a reminder's target still exists. */
+export interface ScheduledReminderDeps {
+  client: ContractsClient;
+  queryClient: QueryClient;
+}
+
+/** Identity of one failed run, shared by its live event and its persisted history entry. */
+export function failedRunKey(taskId: string, runId: string): string {
+  return `run:${taskId}:${runId}`;
+}
+
+/** Identity of one missed occurrence, shared by its live event and its history entry. */
+export function missedOccurrenceKey(
+  taskId: string,
+  scheduledAt: bigint,
+): string {
+  return `missed:${taskId}:${scheduledAt}`;
+}
 
 /** Reads the scheduled task name from the definition cache without re-querying. */
 async function taskName(
@@ -33,24 +53,77 @@ async function taskName(
 }
 
 /**
+ * Whether the backend still lists an item. Always read fresh: the runtime discards unmodified
+ * run worktrees by itself, so a cached list can still hold a target that is gone. A failed read
+ * counts as missing, which keeps the reminder as the way to retry (ADR D4).
+ */
+async function stillListed<T extends { id: string }>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  queryFn: () => Promise<T[]>,
+  id: string,
+): Promise<boolean> {
+  try {
+    const items = await queryClient.fetchQuery({
+      queryKey,
+      queryFn,
+      staleTime: 0,
+    });
+    return items.some((item) => item.id === id);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Opens the Scheduled Task pane at one task's run history.
  *
  * Opening the pane unmounts the workflow editor, so the editor leaves through its own
  * save flow first: a draft that cannot be written keeps the editor and blocks navigation
- * instead of being dropped by the unmount's best-effort save. Resolves whether it opened.
+ * instead of being dropped by the unmount's best-effort save. Resolves whether it opened;
+ * a deleted task has no history to open.
  */
-export async function openTaskHistory(taskId: string): Promise<boolean> {
+async function openTaskHistory(
+  { client, queryClient }: ScheduledReminderDeps,
+  taskId: string,
+): Promise<boolean> {
+  const exists = await stillListed(
+    queryClient,
+    scheduledTaskKeys.all,
+    () => client.scheduledTask.list({}).then((r) => r.tasks),
+    taskId,
+  );
+  if (!exists) return false;
   if (!(await leaveWorkflowEditor())) return false;
   useUiStore.getState().openScheduledTaskHistory({ taskId });
   return true;
 }
 
-/** Leaves any session-only overlay pane and opens the run's session in its worktree. */
+/**
+ * Leaves any session-only overlay pane and opens the run's session in its worktree. Resolves
+ * whether it opened; discarding the worktree deletes both the task and the session.
+ */
 async function openRunSession(
+  { client, queryClient }: ScheduledReminderDeps,
   sessionId: string,
   worktreeTaskId: string,
   projectId: string,
 ): Promise<boolean> {
+  const [sessionExists, worktreeExists] = await Promise.all([
+    stillListed(
+      queryClient,
+      sessionKeys.sessions,
+      () => client.session.list({}).then((r) => r.sessions),
+      sessionId,
+    ),
+    stillListed(
+      queryClient,
+      workspaceKeys.tasks,
+      () => client.task.list({}).then((r) => r.tasks),
+      worktreeTaskId,
+    ),
+  ]);
+  if (!sessionExists || !worktreeExists) return false;
   if (!(await leaveWorkflowEditor())) return false;
   const ui = useUiStore.getState();
   ui.setScheduledTasksOpen(false);
@@ -89,6 +162,7 @@ function scheduledReminder(fields: {
  * reminder opens the task's run history and replaces an older one for the same task.
  */
 export function presentFailedScheduledFact(
+  deps: ScheduledReminderDeps,
   reminders: ReminderSink,
   fact: { key: string; taskId: string; title: string; body: string },
 ): void {
@@ -99,7 +173,7 @@ export function presentFailedScheduledFact(
       tone: "error",
       title: fact.title,
       body: fact.body,
-      open: () => openTaskHistory(fact.taskId),
+      open: () => openTaskHistory(deps, fact.taskId),
     }),
   );
 }
@@ -121,6 +195,7 @@ export async function surfaceScheduledTaskEvent(
     queryKey: scheduledTaskKeys.history(event.taskId),
   });
   const t = appI18n.t.bind(appI18n);
+  const deps = { client, queryClient };
   const name = await taskName(queryClient, client, event.taskId);
 
   if (event.kind === "run_started") {
@@ -134,6 +209,7 @@ export async function surfaceScheduledTaskEvent(
         body: t("scheduledTask.notificationStartedBody", { name }),
         open: () =>
           openRunSession(
+            deps,
             event.sessionId,
             event.worktreeTaskId,
             event.projectId,
@@ -151,8 +227,8 @@ export async function surfaceScheduledTaskEvent(
     const reason = event.failureReason
       ? t(`scheduledTask.failureReason.${event.failureReason}`)
       : t("scheduledTask.failureReason.execution_error");
-    presentFailedScheduledFact(reminders, {
-      key: `scheduled:run:${event.runId}`,
+    presentFailedScheduledFact(deps, reminders, {
+      key: `scheduled:${failedRunKey(event.taskId, event.runId)}`,
       taskId: event.taskId,
       title: t("scheduledTask.notificationFailedTitle"),
       body: `${name} · ${reason}`,
@@ -161,8 +237,8 @@ export async function surfaceScheduledTaskEvent(
   }
 
   const reason = t(`scheduledTask.historyReason.${event.reason}`);
-  presentFailedScheduledFact(reminders, {
-    key: `scheduled:missed:${event.taskId}:${event.scheduledAt}`,
+  presentFailedScheduledFact(deps, reminders, {
+    key: `scheduled:${missedOccurrenceKey(event.taskId, event.scheduledAt)}`,
     taskId: event.taskId,
     title: t("scheduledTask.notificationMissedTitle"),
     body: `${name} · ${reason}`,

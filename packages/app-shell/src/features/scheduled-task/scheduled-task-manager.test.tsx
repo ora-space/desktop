@@ -22,6 +22,7 @@ import {
 import { createStubPlatform } from "../../test/stub-platform";
 import { AGENT_REF, SEEDED_AGENT_REFS } from "../../test/agent-identity";
 import { seededAgentPackages } from "../../test/memory/agent-packages";
+import { useUiStore } from "../../state/stores/ui-store";
 import { ScheduledTaskManager } from "./scheduled-task-manager";
 
 void appI18n;
@@ -355,5 +356,36 @@ describe("ScheduledTaskManager consent handling", () => {
       ),
     ).toBeInTheDocument();
     expect(updates).toEqual([]);
+  });
+});
+
+describe("ScheduledTaskManager history requests", () => {
+  it("shows the task a notification asked for over a history opened by hand", async () => {
+    const user = userEvent.setup();
+    renderManager(
+      scheduledTaskHandlers([CONSENTED_TASK, UNCONSENTED_TASK], []),
+    );
+    const card = (await screen.findByText("Daily review")).closest("article")!;
+    await user.click(within(card).getByRole("button", { name: "运行历史" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Daily review")).toBeInTheDocument();
+
+    act(() =>
+      useUiStore.getState().openScheduledTaskHistory({
+        taskId: UNCONSENTED_TASK.id,
+      }),
+    );
+
+    expect(
+      await within(await screen.findByRole("dialog")).findByText(
+        "Weekly digest",
+      ),
+    ).toBeInTheDocument();
+
+    // Closing leaves both requests behind instead of revealing the older history.
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
   });
 });

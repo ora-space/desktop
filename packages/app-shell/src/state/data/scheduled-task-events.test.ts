@@ -4,8 +4,13 @@ import type {
   ScheduledTask,
   ScheduledTaskEvent,
   ScheduledTaskHistoryEntry,
+  Session,
+  Task,
 } from "@ora/contracts";
-import { createTestClient } from "../../test/contracts-transport";
+import {
+  createTestClient,
+  type TestHandlers,
+} from "../../test/contracts-transport";
 import { createTestQueryClient } from "../../test/hook-harness";
 import type { PlatformAdapter } from "../../platform";
 import { createAppReminderPresenter } from "../notifications/app-reminders";
@@ -59,6 +64,23 @@ const TASK: ScheduledTask = {
   updatedAt: 10n,
 };
 
+const RUN_SESSION: Session = {
+  id: "session-1",
+  workspaceId: "workspace-1",
+  agentRef: "ora-space/codex",
+  status: "running",
+  title: "Daily review",
+  historyState: { type: "writable" },
+  mcpSelection: { mode: "automatic" },
+};
+
+const RUN_WORKTREE: Task = {
+  id: "worktree-task-1",
+  projectId: "project-1",
+  workspaceId: "workspace-1",
+  title: "Daily review",
+};
+
 /** A focus source the test drives; it starts in the state the presenter was built with. */
 function focusDouble(focused: boolean) {
   let listener: (next: boolean) => void = () => undefined;
@@ -93,15 +115,21 @@ function createPlatform(focused = true): {
   };
 }
 
+/** The backend lists navigation confirms its target against, all holding the target. */
+const TARGETS: TestHandlers = {
+  listScheduledTasks: async () => ({ tasks: [TASK] }),
+  listSessions: async () => ({ sessions: [RUN_SESSION] }),
+  listTasks: async () => ({ tasks: [RUN_WORKTREE] }),
+};
+
 async function surface(
   reminders: ReminderSink,
   event: ScheduledTaskEvent,
+  targets: TestHandlers = TARGETS,
 ): Promise<void> {
   const queryClient = createTestQueryClient();
   queryClient.setQueryData(scheduledTaskKeys.all, [TASK]);
-  const client = createTestClient({
-    listScheduledTasks: async () => ({ tasks: [TASK] }),
-  });
+  const client = createTestClient(targets);
   await surfaceScheduledTaskEvent(reminders, event, queryClient, client);
 }
 
@@ -302,6 +330,68 @@ describe("scheduled task event surfacing", () => {
     expect(errorToast).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the reminder when the run's worktree was discarded before the click", async () => {
+    const { reminders } = createPlatform();
+    const selectionBefore = useWorkspaceSelectionStore.getState().selection;
+    const dismiss = vi.spyOn(toast, "dismiss");
+
+    await surface(
+      reminders,
+      {
+        kind: "run_started",
+        taskId: "scheduled-1",
+        sessionId: "session-1",
+        worktreeTaskId: "worktree-task-1",
+        projectId: "project-1",
+      },
+      {
+        ...TARGETS,
+        listSessions: async () => ({ sessions: [] }),
+        listTasks: async () => ({ tasks: [] }),
+      },
+    );
+    await successToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
+
+    expect(useWorkspaceSelectionStore.getState().selection).toEqual(
+      selectionBefore,
+    );
+    // Shown again as the way to retry instead of being closed as delivered.
+    expect([successToast.mock.calls.length, dismiss.mock.calls.length]).toEqual(
+      [2, 0],
+    );
+  });
+
+  it.each([
+    ["the task was deleted", async () => ({ tasks: [] })],
+    [
+      "the task list cannot be read",
+      async () => {
+        throw new Error("unavailable");
+      },
+    ],
+  ])("keeps the reminder when %s before the click", async (_case, list) => {
+    const { reminders } = createPlatform();
+    const dismiss = vi.spyOn(toast, "dismiss");
+
+    await surface(
+      reminders,
+      {
+        kind: "run_finished",
+        taskId: "scheduled-1",
+        runId: "run-1",
+        status: "failed",
+        failureReason: "timeout",
+      },
+      { ...TARGETS, listScheduledTasks: list },
+    );
+    await errorToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
+
+    expect(useUiStore.getState().scheduledTaskHistoryRequest).toBeNull();
+    expect([errorToast.mock.calls.length, dismiss.mock.calls.length]).toEqual([
+      2, 0,
+    ]);
+  });
+
   it("announces a missed occurrence and deep-links to task history while closing native sessions", async () => {
     useUiStore.setState({ nativeSessionsOpen: true });
     const { reminders, show } = createPlatform();
@@ -489,6 +579,7 @@ describe("scheduled task event surfacing", () => {
     });
 
     const pending = errorToast.mock.calls[0]?.[1]?.action?.onClick?.(viewClick);
+    await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
     // The user reopens the editor while the first save is still writing.
     const reopened = vi.fn().mockResolvedValue(undefined);
     registerWorkflowEditorLeave(reopened);
