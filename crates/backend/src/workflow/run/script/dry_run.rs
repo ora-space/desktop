@@ -743,6 +743,52 @@ mod tests {
         assert_eq!(response.status, ScriptDryRunStatus::Succeeded);
     }
 
+    /// Local workflows pass their declared custom `env` through to the script backend.
+    #[tokio::test]
+    async fn dry_run_passes_custom_env_for_local_workflow() {
+        let registry = Arc::new(ScriptDryRunRegistry::default());
+        let backend = FakeBackend {
+            handler: Box::new(|req, _| {
+                Box::pin(async move {
+                    assert_eq!(
+                        req.explicit_env.get("APP_MODE").map(String::as_str),
+                        Some("demo")
+                    );
+                    std::fs::write(&req.invocation.output_file, r#"{"ok": true}"#)
+                        .expect("write output");
+                    Ok(RawProcessOutput {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                        exit_code: 0,
+                        duration_ms: 1,
+                    })
+                })
+            }),
+        };
+        let response = execute_script_dry_run(
+            DryRunWorkflowScriptRequest {
+                dry_run_id: "local-custom-env".to_owned(),
+                workflow_id: Some("local-workflow".to_owned()),
+                workspace_id: None,
+                script_config: json!({
+                    "runtime": "javascript",
+                    "source": { "kind": "inline", "code": "function main() { return { ok: true }; }" },
+                    "env": { "APP_MODE": "demo" }
+                })
+                .to_string(),
+                mock_inputs: "{}".to_owned(),
+            },
+            WorkflowOrigin::Local,
+            /*workspace_cwd*/ None,
+            &backend,
+            &registry,
+        )
+        .await;
+        assert_eq!(response.status, ScriptDryRunStatus::Succeeded);
+    }
+
     /// Uses the same interpreter isolation as formal runs for restricted origins only.
     #[tokio::test]
     async fn dry_run_isolates_python_for_restricted_origins() {

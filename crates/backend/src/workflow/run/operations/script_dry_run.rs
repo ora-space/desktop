@@ -120,4 +120,77 @@ mod tests {
             assert!(result.failure_message.unwrap().contains(expected_message));
         }
     }
+
+    /// Verifies that dry-running a failing local script with retry enabled executes only once and
+    /// writes nothing to `workflow_runs`, `workflow_node_runs`, or `sessions`.
+    #[tokio::test]
+    async fn dry_run_script_writes_no_tables_and_ignores_retry() {
+        if crate::workflow::run::script::probe_interpreter(
+            ora_application::ScriptRuntime::JavaScript,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let local = seeded_workflow(
+            &temp,
+            &runs.pool,
+            r#"{"nodes":[{"id":"start","data":{"kind":"start"}}],"edges":[]}"#,
+        );
+        let db_path = temp.path().join("ora.sqlite3");
+        let table_counts = || -> (i64, i64, i64) {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let workflow_runs: i64 = conn
+                .query_row("SELECT COUNT(*) FROM workflow_runs", [], |row| row.get(0))
+                .unwrap();
+            let workflow_node_runs: i64 = conn
+                .query_row("SELECT COUNT(*) FROM workflow_node_runs", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let sessions: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+                .unwrap();
+            (workflow_runs, workflow_node_runs, sessions)
+        };
+        let before = table_counts();
+        let attempts_file = temp.path().join("dry-run-attempts.txt");
+        let script_config = json!({
+            "runtime": "javascript",
+            "source": {
+                "kind": "inline",
+                "code": "const fs = require('fs');\nfunction main(inputs) {\n  fs.appendFileSync(inputs.attemptsPath, 'attempt\\n');\n  process.exit(7);\n}\n"
+            },
+            "retry": {
+                "enabled": true,
+                "maxRetries": 3,
+                "initialDelaySeconds": 1
+            }
+        })
+        .to_string();
+
+        let result = runs
+            .dry_run_script(DryRunWorkflowScriptRequest {
+                dry_run_id: "no-persist-no-retry".to_owned(),
+                workflow_id: Some(local.workflow_id),
+                workspace_id: None,
+                script_config,
+                mock_inputs: json!({
+                    "attemptsPath": attempts_file.to_string_lossy()
+                })
+                .to_string(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.status, ScriptDryRunStatus::Failed);
+        assert_eq!(result.failure_kind.as_deref(), Some("script_non_zero_exit"));
+        assert_eq!(result.exit_code, Some(7));
+        let recorded = std::fs::read_to_string(&attempts_file).unwrap();
+        assert_eq!(recorded.lines().count(), 1);
+        assert_eq!(table_counts(), before);
+    }
 }
