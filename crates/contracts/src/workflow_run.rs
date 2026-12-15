@@ -1,3 +1,11 @@
+mod script_dry_run;
+
+pub use script_dry_run::{
+    CancelWorkflowScriptDryRunRequest, CancelWorkflowScriptDryRunResponse,
+    DryRunWorkflowScriptRequest, DryRunWorkflowScriptResponse, ScriptDryRunFieldStatus,
+    ScriptDryRunOutputFieldCheck, ScriptDryRunSchemaStatus, ScriptDryRunSchemaValidation,
+    ScriptDryRunStatus,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use ts_rs::TS;
@@ -774,7 +782,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     DiagnoseWorkflowNodeFailureRequest::export(config)?;
     WorkflowNodeAiDiagnosis::export(config)?;
     DiagnoseWorkflowNodeFailureResponse::export(config)?;
-    Ok(())
+    script_dry_run::export(config)
 }
 
 #[cfg(test)]

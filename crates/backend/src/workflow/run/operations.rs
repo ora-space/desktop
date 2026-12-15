@@ -3,7 +3,7 @@
 use super::api::WorkflowRunApi;
 use super::attention::AutoAcceptOutcome;
 use super::debug::WorkflowDebugCoordinator;
-use super::engine::{ConcreteWorkflowRunControl, ConcreteWorkflowRunEngine};
+use super::engine::ConcreteWorkflowRunControl;
 use super::interactive::{
     AgentSignalStore, CompletingNodeRuns, CompletionApproval, WorkflowSessionTurns,
     merge_completion_patch, signal_fingerprint,
@@ -30,31 +30,12 @@ mod script_confirmation;
 mod debug_fence_tests;
 #[cfg(test)]
 mod precheck_tests;
+mod script_dry_run;
+mod setup;
 #[cfg(test)]
 mod tests;
 
-/// Injects the existing engine, runtime, and coordination state without creating another owner.
-pub(crate) struct WorkflowRunSetup {
-    pub pool: RepositoryPool,
-    pub skills_root: PathBuf,
-    pub sessions_root: PathBuf,
-    pub baselines_root: PathBuf,
-    pub agent_runtime: Arc<AgentRuntimeManager>,
-    pub engine: Arc<ConcreteWorkflowRunControl>,
-    /// The raw engine, used by the debug coordinator to re-dispatch after a revision applies.
-    pub raw_engine: Arc<ConcreteWorkflowRunEngine>,
-    pub run_locks: Arc<KeyedResourceLocks>,
-    pub transitions: Arc<WorkflowRunTransitions>,
-    pub plugin_api: Arc<crate::plugin::PluginApi>,
-    pub clock: SystemClock,
-    /// E2E-only owner-stream drop control shared with the node executor.
-    #[cfg(feature = "test-support")]
-    pub owner_stream_drop: Arc<OwnerStreamDropControl>,
-    /// Per-attempt tokens and accepted agent completion signals shared with the MCP server.
-    pub agent_signals: Arc<AgentSignalStore>,
-    /// Active script attempts shared with the node executor for run cancel and debug stop.
-    pub script_attempts: Arc<super::script::ScriptAttemptRegistry>,
-}
+pub(crate) use setup::WorkflowRunSetup;
 
 /// Per-run teardown fence held while `cancel` stops pinned script attempts outside the run lock.
 #[derive(Debug, Clone)]
@@ -148,6 +129,7 @@ pub struct WorkflowRuns {
     #[allow(dead_code)]
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    script_dry_runs: Arc<super::script::ScriptDryRunRegistry>,
     cancel_fences: RunCancelFences,
     #[cfg(test)]
     interpreter_probe: std::sync::RwLock<super::precheck::InterpreterProbe>,
@@ -247,6 +229,7 @@ impl WorkflowRuns {
             owner_stream_drop: setup.owner_stream_drop,
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
+            script_dry_runs: Arc::new(super::script::ScriptDryRunRegistry::default()),
             cancel_fences,
             #[cfg(test)]
             interpreter_probe: std::sync::RwLock::new(super::script::probe_interpreter),

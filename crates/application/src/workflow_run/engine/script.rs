@@ -229,17 +229,55 @@ struct WireScriptOutputField {
     value_type: Option<String>,
 }
 
+/// Checks whether `name` is a valid, non-reserved business output variable name.
+///
+/// Shared by graph parsing and editor dry-run schema sync so both enforce the exact same
+/// identifier and reserved-name boundary.
+pub fn validate_script_output_name(name: &str) -> Result<(), &'static str> {
+    if !is_valid_identifier(name) {
+        return Err("output name must match [A-Za-z_][A-Za-z0-9_]*");
+    }
+    if RESERVED_SCRIPT_OUTPUT_NAMES.contains(&name) {
+        return Err("output name is reserved by script system outputs");
+    }
+    Ok(())
+}
+
+/// Parses and validates an unsaved editor `scriptConfig` JSON payload for single-node dry-run.
+///
+/// Shares runtime, source, output, timeout, working-directory, and environment validation with
+/// formal graph parsing while relaxing `inputs[].variableSelector` because dry-run supplies
+/// inputs directly from `mockInputs`.
+pub fn parse_script_config_for_dry_run(raw_json: &str) -> Result<ScriptConfig, GraphError> {
+    let wire: WireScriptConfig = serde_json::from_str(raw_json).map_err(|err| {
+        invalid_script("dry-run", format!("scriptConfig is not valid JSON: {err}"))
+    })?;
+    parse_script_config_inner(
+        "dry-run",
+        Some(wire),
+        /*require_input_selectors*/ false,
+    )
+}
+
 /// Parses and validates `data.scriptConfig` for one `NodeType::Script` node.
 pub(super) fn parse_script_config(
     node_id: &str,
     wire: Option<WireScriptConfig>,
+) -> Result<ScriptConfig, GraphError> {
+    parse_script_config_inner(node_id, wire, /*require_input_selectors*/ true)
+}
+
+fn parse_script_config_inner(
+    node_id: &str,
+    wire: Option<WireScriptConfig>,
+    require_input_selectors: bool,
 ) -> Result<ScriptConfig, GraphError> {
     let Some(wire) = wire else {
         return Err(invalid_script(node_id, "missing scriptConfig"));
     };
     let runtime = parse_runtime(node_id, wire.runtime.as_deref())?;
     let source = parse_source(node_id, wire.source)?;
-    let inputs = parse_inputs(node_id, wire.inputs)?;
+    let inputs = parse_inputs(node_id, wire.inputs, require_input_selectors)?;
     let outputs = parse_outputs(node_id, wire.outputs)?;
     let timeout_ms = wire.timeout_ms.unwrap_or(DEFAULT_SCRIPT_TIMEOUT_MS);
     if !(MIN_SCRIPT_TIMEOUT_MS..=MAX_SCRIPT_TIMEOUT_MS).contains(&timeout_ms) {
@@ -374,6 +412,7 @@ fn parse_source(node_id: &str, wire: Option<WireScriptSource>) -> Result<ScriptS
 fn parse_inputs(
     node_id: &str,
     wire: Vec<WireScriptInputBinding>,
+    require_input_selectors: bool,
 ) -> Result<Vec<ScriptInputBinding>, GraphError> {
     let mut seen = HashSet::new();
     let mut inputs = Vec::with_capacity(wire.len());
@@ -391,6 +430,10 @@ fn parse_inputs(
                 node_id,
                 format!("duplicate script input name `{trimmed}`"),
             ));
+        }
+        // Dry-runs use Mock inputs in place of upstream bindings, but still validate names.
+        if !require_input_selectors {
+            continue;
         }
         let selector =
             VariableSelector::try_from_parts(&entry.variable_selector).ok_or_else(|| {
@@ -416,16 +459,10 @@ fn parse_outputs(
     for entry in wire {
         let name = entry.name.unwrap_or_default();
         let trimmed = name.trim();
-        if !is_valid_identifier(trimmed) {
+        if let Err(reason) = validate_script_output_name(trimmed) {
             return Err(invalid_script(
                 node_id,
-                format!("invalid script output name `{trimmed}`"),
-            ));
-        }
-        if RESERVED_SCRIPT_OUTPUT_NAMES.contains(&trimmed) {
-            return Err(invalid_script(
-                node_id,
-                format!("script output name `{trimmed}` is reserved"),
+                format!("script output `{trimmed}` is invalid: {reason}"),
             ));
         }
         if !seen.insert(trimmed.to_string()) {
