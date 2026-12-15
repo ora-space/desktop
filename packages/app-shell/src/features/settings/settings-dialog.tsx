@@ -54,6 +54,7 @@ import { NotificationSettings } from "./notification-settings";
 import { DiagnosticLogsSettings } from "./diagnostic-logs-settings";
 import { useDeveloperMode } from "../../state/hooks/use-developer-mode";
 import { useUiStore, type SettingsCategory } from "../../state/stores/ui-store";
+import { registerSettingsLeave } from "../../state/stores/settings-leave";
 import {
   useSettingsStore,
   type SettingsPreferences,
@@ -95,10 +96,19 @@ export function SettingsDialog() {
     [],
   );
 
+  // A notification waiting for Settings to close; it learns whether the user let it close.
+  const pendingLeave = useRef<((closed: boolean) => void) | null>(null);
+  const settleLeave = useCallback((closed: boolean) => {
+    const resolve = pendingLeave.current;
+    pendingLeave.current = null;
+    resolve?.(closed);
+  }, []);
+
   /** Applies a navigation request after its unsaved-change decision has completed. */
   const applyNavigation = (navigation: PendingSettingsNavigation) => {
     setPendingNavigation(null);
     setUpdateReview(navigation.kind === "update" ? navigation : undefined);
+    settleLeave(navigation.kind === "close");
     if (navigation.kind === "close") {
       setOpen(false);
       return;
@@ -117,6 +127,31 @@ export function SettingsDialog() {
     }
     applyNavigation(navigation);
   };
+
+  // Navigation from outside (a notification click) closes Settings through the same prompt as
+  // closing it by hand, so unsaved plugin configuration is never dropped silently.
+  useEffect(() => {
+    registerSettingsLeave(
+      () =>
+        new Promise<boolean>((resolve) => {
+          if (pluginConfigurationGuard.current?.isDirty() !== true) {
+            setPendingNavigation(null);
+            setUpdateReview(undefined);
+            setOpen(false);
+            resolve(true);
+            return;
+          }
+          // A second click while the prompt is up replaces the first; only one may navigate.
+          settleLeave(false);
+          pendingLeave.current = resolve;
+          setPendingNavigation({ kind: "close" });
+        }),
+    );
+    return () => {
+      registerSettingsLeave(null);
+      settleLeave(false);
+    };
+  }, [setOpen, settleLeave]);
 
   const categories: Array<{
     id: SettingsCategory;
@@ -277,7 +312,9 @@ export function SettingsDialog() {
       <AlertDialog
         open={pendingNavigation !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setPendingNavigation(null);
+          if (nextOpen) return;
+          setPendingNavigation(null);
+          settleLeave(false);
         }}
       >
         <AlertDialogContent>

@@ -21,6 +21,7 @@ import {
 } from "../data/workflow-runs";
 import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
+import { leaveSettings } from "../stores/settings-leave";
 import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import type { Reminder } from "./reminder-presenter";
@@ -221,6 +222,7 @@ async function sessionReminder(
       const current = await sessionPlacement(deps, sessionId);
       if (current === null) return false;
       if (!isLatestClick()) return false;
+      if (!(await leaveSettings())) return false;
       if (!(await leaveWorkflowEditor())) return false;
       if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, current.taskId);
@@ -304,6 +306,7 @@ async function nodeReminder(
         (task) => task.workspaceId === current.workspaceId,
       )?.id;
       if (!isLatestClick()) return false;
+      if (!(await leaveSettings())) return false;
       if (!(await leaveWorkflowEditor())) return false;
       if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, taskId ?? null);

@@ -7,6 +7,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
 import { useUiStore } from "../stores/ui-store";
+import { leaveSettings } from "../stores/settings-leave";
 import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import type {
@@ -78,6 +79,7 @@ async function stillListed<T extends { id: string }>(
 /**
  * Opens the Scheduled Task pane at one task's run history.
  *
+ * Settings closes through its unsaved-change prompt first, since it would cover the pane.
  * Opening the pane unmounts the workflow editor, so the editor leaves through its own
  * save flow first: a draft that cannot be written keeps the editor and blocks navigation
  * instead of being dropped by the unmount's best-effort save. Resolves whether it opened;
@@ -95,6 +97,7 @@ async function openTaskHistory(
     taskId,
   );
   if (!exists || !isLatestClick()) return false;
+  if (!(await leaveSettings())) return false;
   if (!(await leaveWorkflowEditor())) return false;
   if (!isLatestClick()) return false;
   useUiStore.getState().openScheduledTaskHistory({ taskId });
@@ -127,6 +130,7 @@ async function openRunSession(
     ),
   ]);
   if (!sessionExists || !worktreeExists || !isLatestClick()) return false;
+  if (!(await leaveSettings())) return false;
   if (!(await leaveWorkflowEditor())) return false;
   if (!isLatestClick()) return false;
   const ui = useUiStore.getState();

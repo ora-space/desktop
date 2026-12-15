@@ -20,6 +20,7 @@ import type {
   ReminderSink,
 } from "../notifications/reminder-presenter";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
+import { registerSettingsLeave } from "../stores/settings-leave";
 import { useUiStore } from "../stores/ui-store";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
@@ -145,7 +146,9 @@ describe("scheduled task event surfacing", () => {
     successToast = vi.spyOn(toast, "success").mockImplementation(() => "id");
     errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     registerWorkflowEditorLeave(null);
+    registerSettingsLeave(null);
     useUiStore.setState({
+      settingsOpen: false,
       scheduledTasksOpen: false,
       nativeSessionsOpen: false,
       workflowEditorOpen: false,
@@ -713,6 +716,71 @@ describe("scheduled task event surfacing", () => {
       errorToast.mock.calls.length,
       dismiss.mock.calls.length,
     ]).toEqual([{ taskId: "scheduled-1" }, 2, 1]);
+  });
+
+  // Settings would cover the session or the history, and may hold unsaved plugin configuration.
+  it("keeps both reminders while the user keeps Settings open, and opens their targets once it closes", async () => {
+    useUiStore.setState({ settingsOpen: true });
+    const dismiss = vi.spyOn(toast, "dismiss");
+    registerSettingsLeave(async () => false);
+    const { reminders } = createPlatform();
+    await surface(reminders, {
+      kind: "run_started",
+      taskId: "scheduled-1",
+      sessionId: "session-1",
+      worktreeTaskId: "worktree-task-1",
+      projectId: "project-1",
+    });
+    await surface(reminders, {
+      kind: "occurrence_missed",
+      taskId: "scheduled-1",
+      scheduledAt: 1_000n,
+      reason: "app_not_running",
+    });
+    const state = () => ({
+      settingsOpen: useUiStore.getState().settingsOpen,
+      sessionId: useWorkspaceSelectionStore.getState().selection.sessionId,
+      history: useUiStore.getState().scheduledTaskHistoryRequest,
+      shown: [successToast.mock.calls.length, errorToast.mock.calls.length],
+      dismissed: dismiss.mock.calls.length,
+    });
+
+    await successToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
+    await errorToast.mock.calls[0]?.[1]?.action?.onClick(viewClick);
+    const kept = state();
+
+    registerSettingsLeave(async () => {
+      useUiStore.getState().setSettingsOpen(false);
+      return true;
+    });
+    await successToast.mock.calls[1]?.[1]?.action?.onClick(viewClick);
+    const sessionOpened = state();
+    useUiStore.setState({ settingsOpen: true });
+    await errorToast.mock.calls[1]?.[1]?.action?.onClick(viewClick);
+
+    expect([kept, sessionOpened, state()]).toEqual([
+      {
+        settingsOpen: true,
+        sessionId: null,
+        history: null,
+        shown: [2, 2],
+        dismissed: 0,
+      },
+      {
+        settingsOpen: false,
+        sessionId: "session-1",
+        history: null,
+        shown: [2, 2],
+        dismissed: 1,
+      },
+      {
+        settingsOpen: false,
+        sessionId: "session-1",
+        history: { taskId: "scheduled-1" },
+        shown: [2, 2],
+        dismissed: 2,
+      },
+    ]);
   });
 
   it("opens task history after the editor's own leave flow closed it", async () => {

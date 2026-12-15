@@ -16,6 +16,7 @@ import {
 import { createTestQueryClient } from "../../test/hook-harness";
 import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
+import { registerSettingsLeave } from "../stores/settings-leave";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import { attentionReminder } from "./attention-reminders";
@@ -266,6 +267,7 @@ describe("attention reminders", () => {
     previousLanguage = appI18n.language;
     await appI18n.changeLanguage("en-US");
     registerWorkflowEditorLeave(null);
+    registerSettingsLeave(null);
     useUiStore.setState({
       settingsOpen: false,
       scheduledTasksOpen: false,
@@ -583,6 +585,44 @@ describe("attention reminders", () => {
       useWorkspaceSelectionStore.getState().selection,
       useRunNodeFocusStore.getState().request,
     ]).toEqual([false, false, before, null]);
+  });
+
+  // Settings covers whatever a click opens; closing it must go through its unsaved-change prompt,
+  // and keeping it open must keep the reminder as the way to retry (ora-space/desktop#938 review).
+  it("closes Settings through its own prompt first, and does not navigate when the user keeps it", async () => {
+    const chat = (await remind(chatFact("turn_completed")))!;
+    const node = (await remind(nodeFact("node_awaiting_input")))!;
+    useUiStore.setState({ settingsOpen: true });
+    let asked = 0;
+    registerSettingsLeave(async () => {
+      asked += 1;
+      return false;
+    });
+    const keptForChat = await chat.open(onlyClick);
+    const keptForNode = await node.open(onlyClick);
+    const afterKeeping = {
+      selection: useWorkspaceSelectionStore.getState().selection,
+      focus: useRunNodeFocusStore.getState().request,
+    };
+
+    registerSettingsLeave(async () => {
+      asked += 1;
+      useUiStore.setState({ settingsOpen: false });
+      return true;
+    });
+    const opened = await chat.open(onlyClick);
+
+    expect([
+      keptForChat,
+      keptForNode,
+      afterKeeping.selection.sessionId,
+      afterKeeping.selection.workflowRunId,
+      afterKeeping.focus,
+      opened,
+      useWorkspaceSelectionStore.getState().selection.sessionId,
+      useUiStore.getState().settingsOpen,
+      asked,
+    ]).toEqual([false, false, null, null, null, true, "session-1", false, 3]);
   });
 
   it("opens a node only through the editor's leave flow, reading the run fresh", async () => {
