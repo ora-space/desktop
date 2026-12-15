@@ -141,10 +141,15 @@ Keep these stacks separate — shared chrome only where noted.
   Workspace before opening the workflow picker, then creates and selects the run.
 - Selection: `useWorkspaceSelectionStore.selectWorkflowRun`.
 - **Changes / Diff**: the run workspace wraps Theater and Overview in the same
-  `WorkspaceReviewLayout` used by chat. The run owns no implicit Task or
-  worktree, so the current generic Workspace review surface does not infer a
-  task diff. Stage-scoped Diff is deferred until a session-level Git Diff API
-  (or turn-level filter) exists; `nodeStates.sessionId` is projected for that
+  `WorkspaceReviewLayout` used by chat, passing the run's own `workspaceId` so
+  both Changes (Diff) and Files are available and clicking a changed file in a
+  node conversation or act inspector jumps straight to its diff preview. Live
+  diff sync tracks the run's node sessions against that `workspaceId`, and
+  persisted node progress/file-change transitions also invalidate workspace
+  review caches for unopened or script nodes. The Result act aggregates
+  deduplicated changed-file counts from recorded node `fileChanges`.
+  Stage-scoped Diff is deferred until a session-level Git Diff API (or
+  turn-level filter) exists; `nodeStates.sessionId` is projected for that
   follow-up.
 - **Iteration rounds**: persisted runs project region-node states grouped by
   `(nodeId, iteration)` into `run.roundStates` — one state per executed round —

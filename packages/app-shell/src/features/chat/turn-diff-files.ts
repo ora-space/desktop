@@ -114,8 +114,12 @@ function stringField(
 
 /** Removes the private managed-worktree prefix from absolute provider paths. */
 export function displayPath(path: string): string {
+  const isAbsolute = /^(?:\/|[a-zA-Z]:[\\/]|\\\\)/.test(path);
+  if (!isAbsolute) {
+    return path.replaceAll("\\", "/");
+  }
   const managedWorktreePath = path.match(
-    /(?:^|[\\/])worktrees[\\/][^\\/]+[\\/](.+)$/,
+    /[\\/]worktrees[\\/][^\\/]+[\\/](.+)$/,
   )?.[1];
   return managedWorktreePath?.replaceAll("\\", "/") ?? path;
 }

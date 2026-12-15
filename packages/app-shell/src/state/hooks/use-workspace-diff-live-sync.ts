@@ -11,6 +11,9 @@ interface ConversationDiffSnapshot {
   isResponding: boolean;
 }
 
+/** Minimal session identity needed to invalidate a workspace's diff when its chat changes files. */
+export type WorkspaceDiffLiveSyncSession = Pick<Session, "id" | "workspaceId">;
+
 /**
  * Invalidates workspace diff snapshots and staging status after each completed file-change item and
  * once more when its turn ends. Applies to any session's workspace checkout — an
@@ -18,7 +21,7 @@ interface ConversationDiffSnapshot {
  */
 export function useWorkspaceDiffLiveSync(
   chatStore: ChatStore,
-  sessions: Session[],
+  sessions: readonly WorkspaceDiffLiveSyncSession[],
 ): void {
   const queryClient = useQueryClient();
 

@@ -2,11 +2,14 @@ import {
   PREVIEW_WITH_SCRIPTS,
   scriptConfirmationRequired,
 } from "./fixtures/script-confirmation";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
+import { diffKeys } from "../../state/data/diff";
+import { workspaceStatusKeys } from "../../state/data/workspace-status";
+import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { PlatformProvider } from "../../platform";
 import { createMemoryWorkflowRuntime } from "@ora/workflow-runtime/memory";
 import {
@@ -52,8 +55,20 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
 }
 
 vi.mock("../diff/task-diff-view", () => ({
-  TaskDiffView: ({ toolbar }: { toolbar?: ReactNode }) => (
-    <section aria-label="Task diff">
+  TaskDiffView: ({
+    workspaceId,
+    fileRequest,
+    toolbar,
+  }: {
+    workspaceId: string;
+    fileRequest?: { path: string };
+    toolbar?: ReactNode;
+  }) => (
+    <section
+      aria-label="Task diff"
+      data-workspace-id={workspaceId}
+      data-requested-path={fileRequest?.path ?? ""}
+    >
       <header data-diff-toolbar>{toolbar}</header>
     </section>
   ),
@@ -212,8 +227,9 @@ describe("WorkflowRunWorkspace", () => {
       runtime,
     );
     const user = userEvent.setup();
+    const platform = createStubPlatform();
     const view = render(
-      <PlatformProvider adapter={createStubPlatform()}>
+      <PlatformProvider adapter={platform}>
         <Wrapper>
           <WorkflowRunWorkspace runId="run-1" />
         </Wrapper>
@@ -245,8 +261,9 @@ describe("WorkflowRunWorkspace", () => {
       createChatStore(client.session),
       runtime,
     );
+    const platform = createStubPlatform();
     const view = render(
-      <PlatformProvider adapter={createStubPlatform()}>
+      <PlatformProvider adapter={platform}>
         <Wrapper>
           <WorkflowRunWorkspace runId="run-1" />
         </Wrapper>
@@ -267,7 +284,7 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("exposes the run Files panel for the Workspace-owned review surface", async () => {
+  it("exposes both Changes (Diff) and Files panels for the Workspace-owned review surface", async () => {
     const state = seedRun();
     const clientHandlers: TestHandlers = createFixtureHandlers(state);
     const client = createTestClient(clientHandlers);
@@ -294,19 +311,1102 @@ describe("WorkflowRunWorkspace", () => {
     const reviewControls = screen.getByRole("group", {
       name: /工作区审查面板|Workspace review panel/,
     });
+    const changesButton = within(reviewControls).getByRole("button", {
+      name: /^变更$|^Changes$/,
+    });
     const filesButton = within(reviewControls).getByRole("button", {
       name: /^文件$|^Files$/,
     });
+    expect(changesButton).toBeInTheDocument();
     expect(filesButton).toBeInTheDocument();
     expect(
       screen.queryByText(/本次运行的调试历史|Debug history for this run/),
     ).toBeNull();
 
-    await user.click(filesButton);
+    await user.click(changesButton);
+    const diffPanel = screen.getByRole("region", { name: "Task diff" });
+    expect(diffPanel).toBeInTheDocument();
+    expect(diffPanel).toHaveAttribute("data-workspace-id", "workspace-run-1");
+
+    await user.click(
+      within(diffPanel).getByRole("button", { name: /^文件$|^Files$/ }),
+    );
     expect(
       screen.getByRole("region", { name: "Files panel" }),
     ).toBeInTheDocument();
 
+    runtime.dispose();
+  });
+
+  it("refreshes the run workspace diff when a workflow node session finishes a turn", async () => {
+    const state = seedRun();
+    state.workflowRuns[0].status = "running";
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        return {
+          ...base,
+          nodes: [
+            {
+              id: "node-run-1",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "agent-1",
+              nodeType: "agent",
+              status: "running",
+              iteration: null,
+              sessionId: "node-session-1",
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 1n,
+              finishedAt: null,
+              createdAt: 1n,
+              updatedAt: 1n,
+            },
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const makeNodeConversation = (isResponding: boolean) => ({
+      configOptions: [],
+      providerLost: false,
+      modelChanges: [],
+      historyNotices: [],
+      turns: [],
+      availableCommands: [],
+      isLoaded: true,
+      isLoading: false,
+      isResponding,
+      sessionTitle: null,
+      sessionUpdatedAt: null,
+      pendingPermissions: [],
+      usage: {
+        context: { status: "hidden" as const },
+        lastTurnTokens: { status: "none" as const },
+      },
+      error: null,
+    });
+    const chatStore = createChatStore(client.session);
+    chatStore.setState({
+      conversations: {
+        "node-session-1": makeNodeConversation(true),
+      },
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(client, queryClient, chatStore, runtime);
+
+    const platform = createStubPlatform();
+    const view = render(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+    });
+
+    act(() => {
+      chatStore.setState({
+        conversations: {
+          "node-session-1": makeNodeConversation(false),
+        },
+      });
+    });
+
+    await waitFor(
+      () => {
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+        });
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: workspaceStatusKeys.workspaceStatus("workspace-run-1"),
+        });
+      },
+      { timeout: 1500 },
+    );
+
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens TaskDiffView with the edited path when clicking a file in node conversation TurnDiffSummary", async () => {
+    const graphWithAgent = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "开始", description: "" },
+        },
+        {
+          id: "agent-1",
+          type: "workflow",
+          position: { x: 240, y: 0 },
+          data: {
+            kind: "agent",
+            title: "编码节点",
+            description: "",
+            agentId: "claude-code",
+            prompt: "edit file",
+          },
+        },
+      ],
+      edges: [{ id: "e1", source: "start", target: "agent-1" }],
+      viewport: { x: 32, y: 32, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graphWithAgent);
+    state.workflowRuns[0].status = "running";
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      listAgents: async () => ({ agents: [] }),
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        return {
+          ...base,
+          nodes: [
+            {
+              id: "node-run-1",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "agent-1",
+              nodeType: "agent",
+              status: "running",
+              iteration: null,
+              sessionId: "node-session-diff",
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 1n,
+              finishedAt: null,
+              createdAt: 1n,
+              updatedAt: 1n,
+            },
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const chatStore = createChatStore(client.session);
+    chatStore.setState({
+      conversations: {
+        "node-session-diff": {
+          configOptions: [],
+          providerLost: false,
+          modelChanges: [],
+          historyNotices: [],
+          turns: [
+            {
+              id: "turn-1",
+              userMessage: {
+                kind: "message",
+                id: "m-1",
+                role: "user",
+                content: "update the file",
+                createdAt: 1,
+              },
+              items: [
+                {
+                  kind: "toolCall",
+                  id: "tc-1",
+                  title: "Edit",
+                  toolKind: "edit",
+                  status: "completed",
+                  content: [
+                    {
+                      type: "diff",
+                      path: "src/edited.ts",
+                      oldText: "old\n",
+                      newText: "new\n",
+                    },
+                  ],
+                  locations: [],
+                  createdAt: 2,
+                  updatedAt: 3,
+                },
+              ],
+              status: "completed",
+              stopReason: "end_turn",
+              error: null,
+              createdAt: 1,
+            },
+          ],
+          availableCommands: [],
+          isLoaded: true,
+          isLoading: false,
+          isResponding: false,
+          sessionTitle: null,
+          sessionUpdatedAt: null,
+          pendingPermissions: [],
+          usage: {
+            context: { status: "hidden" as const },
+            lastTurnTokens: { status: "none" as const },
+          },
+          error: null,
+        },
+      },
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      chatStore,
+      runtime,
+    );
+    const user = userEvent.setup();
+
+    const platform = createStubPlatform();
+    const view = render(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+    });
+    const openConversationButton = await screen.findByRole("button", {
+      name: /查看节点会话|View node conversation/,
+    });
+    await user.click(openConversationButton);
+    const editedFileButton = await screen.findByRole("button", {
+      name: /src\/edited\.ts/,
+    });
+    await user.click(editedFileButton);
+
+    const diffPanel = await screen.findByRole("region", { name: "Task diff" });
+    expect(diffPanel).toHaveAttribute("data-workspace-id", "workspace-run-1");
+    expect(diffPanel).toHaveAttribute("data-requested-path", "src/edited.ts");
+
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("refreshes workspace diff when a background node completes and reports deduplicated file count on the result act", async () => {
+    const graphWithAgent = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "开始", description: "" },
+        },
+        {
+          id: "agent-1",
+          type: "workflow",
+          position: { x: 240, y: 0 },
+          data: {
+            kind: "agent",
+            title: "编码节点",
+            description: "",
+            agentId: "claude-code",
+            prompt: "edit file",
+          },
+        },
+        {
+          id: "agent-2",
+          type: "workflow",
+          position: { x: 480, y: 0 },
+          data: {
+            kind: "agent",
+            title: "复核节点",
+            description: "",
+            agentId: "claude-code",
+            prompt: "review file",
+          },
+        },
+      ],
+      edges: [
+        { id: "e1", source: "start", target: "agent-1" },
+        { id: "e2", source: "agent-1", target: "agent-2" },
+      ],
+      viewport: { x: 32, y: 32, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graphWithAgent);
+    state.workflowRuns[0].status = "running";
+    let nodeFinished = false;
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        return {
+          ...base,
+          run: {
+            ...base.run,
+            status: nodeFinished ? "succeeded" : "running",
+          },
+          nodes: [
+            {
+              id: "node-run-1",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "agent-1",
+              nodeType: "agent",
+              status: nodeFinished ? "succeeded" : "running",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: nodeFinished
+                ? JSON.stringify({
+                    file_changes: [
+                      {
+                        path: "src/a.ts",
+                        additions: 3,
+                        deletions: 1,
+                      },
+                      {
+                        path: "worktrees/a/src/x.ts",
+                        additions: 2,
+                        deletions: 0,
+                      },
+                    ],
+                  })
+                : null,
+              startedAt: 1n,
+              finishedAt: nodeFinished ? 2n : null,
+              createdAt: 1n,
+              updatedAt: 1n,
+            },
+            {
+              id: "node-run-2",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "agent-2",
+              nodeType: "agent",
+              status: nodeFinished ? "succeeded" : "pending",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: nodeFinished
+                ? JSON.stringify({
+                    file_changes: [
+                      {
+                        path: "src/a.ts",
+                        additions: 1,
+                        deletions: 0,
+                      },
+                      {
+                        path: "worktrees/b/src/x.ts",
+                        additions: 1,
+                        deletions: 0,
+                      },
+                    ],
+                  })
+                : null,
+              startedAt: nodeFinished ? 2n : null,
+              finishedAt: nodeFinished ? 3n : null,
+              createdAt: 1n,
+              updatedAt: 1n,
+            },
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      queryClient,
+      createChatStore(client.session),
+      runtime,
+    );
+
+    const platform = createStubPlatform();
+    const view = render(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(invalidate).not.toHaveBeenCalledWith({
+      queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+    });
+
+    nodeFinished = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+
+    await waitFor(() => {
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+      });
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: workspaceStatusKeys.workspaceStatus("workspace-run-1"),
+      });
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^舞台$|^Theater$/ }));
+    const fileChangesLabel = await screen.findByText(/文件改动|File changes/);
+    expect(fileChangesLabel.parentElement).toHaveTextContent("3");
+
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("refreshes workspace diff on loop-body progress while the loop container stays running and counts deduplicated loop-round file changes", async () => {
+    const loopGraph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "开始", description: "" },
+        },
+        {
+          id: "loop-1",
+          type: "workflow",
+          position: { x: 240, y: 0 },
+          data: { kind: "loop", title: "循环", description: "" },
+        },
+        {
+          id: "child-agent",
+          type: "workflow",
+          parentId: "loop-1",
+          position: { x: 40, y: 80 },
+          data: {
+            kind: "agent",
+            title: "循环内节点",
+            description: "",
+            containerId: "loop-1",
+          },
+        },
+      ],
+      edges: [{ id: "e1", source: "start", target: "loop-1" }],
+      viewport: { x: 32, y: 32, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(loopGraph);
+    state.workflowRuns[0].status = "running";
+    let phase: "round0-running" | "round0-done" | "all-done" = "round0-running";
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        const scopes = [
+          {
+            id: "scope-1",
+            runId: "run-1",
+            parentLoopNodeRunId: "node-run-loop",
+            roundIndex: 0,
+            status:
+              phase === "round0-running"
+                ? ("running" as const)
+                : ("succeeded" as const),
+            createdAt: 10n,
+            updatedAt: 20n,
+          },
+          ...(phase === "all-done"
+            ? [
+                {
+                  id: "scope-2",
+                  runId: "run-1",
+                  parentLoopNodeRunId: "node-run-loop",
+                  roundIndex: 1,
+                  status: "succeeded" as const,
+                  createdAt: 30n,
+                  updatedAt: 40n,
+                },
+              ]
+            : []),
+        ];
+        return {
+          ...base,
+          run: {
+            ...base.run,
+            status: phase === "all-done" ? "succeeded" : "running",
+          },
+          scopes,
+          nodes: [
+            {
+              id: "node-run-start",
+              runId: "run-1",
+              scopeId: "root:run-1",
+              nodeId: "start",
+              nodeType: "start",
+              status: "succeeded",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 1n,
+              finishedAt: 2n,
+              createdAt: 1n,
+              updatedAt: 2n,
+            },
+            {
+              id: "node-run-loop",
+              runId: "run-1",
+              scopeId: "root:run-1",
+              nodeId: "loop-1",
+              nodeType: "loop",
+              status: phase === "all-done" ? "succeeded" : "running",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 2n,
+              finishedAt: phase === "all-done" ? 40n : null,
+              createdAt: 2n,
+              updatedAt: 20n,
+            },
+            {
+              id: "node-run-child-0",
+              runId: "run-1",
+              scopeId: "scope-1",
+              nodeId: "child-agent",
+              nodeType: "agent",
+              status: phase === "round0-running" ? "running" : "succeeded",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload:
+                phase === "round0-running"
+                  ? null
+                  : JSON.stringify({
+                      file_changes: [
+                        { path: "src/shared.ts", additions: 2, deletions: 0 },
+                        {
+                          path: "worktrees/r0/src/only.ts",
+                          additions: 1,
+                          deletions: 0,
+                        },
+                      ],
+                    }),
+              startedAt: 10n,
+              finishedAt: phase === "round0-running" ? null : 18n,
+              createdAt: 10n,
+              updatedAt: 18n,
+            },
+            ...(phase === "all-done"
+              ? [
+                  {
+                    id: "node-run-child-1",
+                    runId: "run-1",
+                    scopeId: "scope-2",
+                    nodeId: "child-agent",
+                    nodeType: "agent",
+                    status: "succeeded" as const,
+                    iteration: null,
+                    sessionId: null,
+                    input: null,
+                    output: null,
+                    error: null,
+                    payload: JSON.stringify({
+                      file_changes: [
+                        { path: "src/shared.ts", additions: 4, deletions: 1 },
+                        {
+                          path: "worktrees/r1/src/only.ts",
+                          additions: 3,
+                          deletions: 0,
+                        },
+                      ],
+                    }),
+                    startedAt: 30n,
+                    finishedAt: 38n,
+                    createdAt: 30n,
+                    updatedAt: 38n,
+                  },
+                ]
+              : []),
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      queryClient,
+      createChatStore(client.session),
+      runtime,
+    );
+
+    const platform = createStubPlatform();
+    const view = render(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(invalidate).not.toHaveBeenCalledWith({
+      queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+    });
+
+    // Loop body node finishes while loop container and run stay `running`.
+    phase = "round0-done";
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+
+    await waitFor(() => {
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+      });
+    });
+
+    // Second round completes and run succeeds.
+    phase = "all-done";
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^舞台$|^Theater$/ }));
+    const fileChangesLabel = await screen.findByText(/文件改动|File changes/);
+    expect(fileChangesLabel.parentElement).toHaveTextContent("3");
+
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("refreshes workspace diff and counts files from iteration roundStates across rounds", async () => {
+    const iterationGraph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: {
+            kind: "start",
+            title: "开始",
+            description: "",
+            inputVariables: [{ name: "items", valueType: "array[object]" }],
+          },
+        },
+        {
+          id: "iter",
+          type: "workflow",
+          position: { x: 200, y: 0 },
+          data: {
+            kind: "iteration",
+            title: "迭代",
+            description: "",
+            iterationConfig: {
+              iteratorSelector: ["start", "items"],
+              collectSelector: ["fix", "output"],
+              errorStrategy: "continue",
+              maxIterations: 10,
+            },
+          },
+        },
+        {
+          id: "fix",
+          type: "workflow",
+          parentId: "iter",
+          position: { x: 40, y: 160 },
+          data: { kind: "agent", title: "修复", description: "" },
+        },
+      ],
+      edges: [
+        { id: "e1", source: "start", target: "iter" },
+        { id: "e2", source: "iter", target: "fix" },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(iterationGraph);
+    state.workflowRuns[0].status = "running";
+    let round1Finished = false;
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        return {
+          ...base,
+          run: {
+            ...base.run,
+            status: round1Finished ? "succeeded" : "running",
+          },
+          nodes: [
+            {
+              id: "node-run-start",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "start",
+              nodeType: "start",
+              status: "succeeded",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 1n,
+              finishedAt: 2n,
+              createdAt: 1n,
+              updatedAt: 2n,
+            },
+            {
+              id: "node-run-iter",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "iter",
+              nodeType: "iteration",
+              status: round1Finished ? "succeeded" : "running",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: null,
+              startedAt: 2n,
+              finishedAt: round1Finished ? 10n : null,
+              createdAt: 2n,
+              updatedAt: 10n,
+            },
+            {
+              id: "fix-round-0",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "fix",
+              nodeType: "agent",
+              status: "succeeded",
+              iteration: 0,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: JSON.stringify({
+                file_changes: [
+                  { path: "src/r0.ts", additions: 2, deletions: 0 },
+                  { path: "src/shared.ts", additions: 1, deletions: 0 },
+                ],
+              }),
+              startedAt: 3n,
+              finishedAt: 4n,
+              createdAt: 3n,
+              updatedAt: 4n,
+            },
+            {
+              id: "fix-round-1",
+              runId: "run-1",
+              scopeId: "root",
+              nodeId: "fix",
+              nodeType: "agent",
+              status: round1Finished ? "succeeded" : "running",
+              iteration: 1,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload: round1Finished
+                ? JSON.stringify({
+                    file_changes: [
+                      { path: "src/shared.ts", additions: 3, deletions: 1 },
+                      { path: "src/r1.ts", additions: 5, deletions: 0 },
+                    ],
+                  })
+                : null,
+              startedAt: 5n,
+              finishedAt: round1Finished ? 9n : null,
+              createdAt: 5n,
+              updatedAt: 9n,
+            },
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      queryClient,
+      createChatStore(client.session),
+      runtime,
+    );
+
+    const platform = createStubPlatform();
+    const view = render(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(invalidate).not.toHaveBeenCalledWith({
+      queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+    });
+
+    round1Finished = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+
+    await waitFor(() => {
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: diffKeys.workspaceDiffs("workspace-run-1"),
+      });
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^舞台$|^Theater$/ }));
+    const fileChangesLabel = await screen.findByText(/文件改动|File changes/);
+    expect(fileChangesLabel.parentElement).toHaveTextContent("3");
+
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("skips diff refresh on delayed analysis, unchanged polls, and run switches, while refreshing on status-only and line-count-only changes", async () => {
+    const graphWithUnused = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "开始", description: "" },
+        },
+        {
+          id: "agent-1",
+          type: "workflow",
+          position: { x: 240, y: 0 },
+          data: { kind: "agent", title: "编码节点", description: "" },
+        },
+        {
+          id: "unused-1",
+          type: "workflow",
+          position: { x: 480, y: 0 },
+          data: { kind: "agent", title: "孤立节点", description: "" },
+        },
+      ],
+      edges: [{ id: "e1", source: "start", target: "agent-1" }],
+      viewport: { x: 32, y: 32, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graphWithUnused);
+    state.workflowRuns[0].status = "running";
+    state.workflowRuns.push({
+      id: "run-2",
+      projectId: "p1",
+      workflowId: "workflow-a",
+      snapshotId: "snap-1",
+      version: "v1",
+      name: "审查流程 2",
+      status: "running",
+      workspaceId: "workspace-run-2",
+      createdAt: 2n,
+      updatedAt: 2n,
+    });
+    let resolveAnalysis!: (value: {
+      unusedNodeIds: string[];
+      unrecognizedNodes: [];
+    }) => void;
+    const analysisPromise = new Promise<{
+      unusedNodeIds: string[];
+      unrecognizedNodes: [];
+    }>((resolve) => {
+      resolveAnalysis = resolve;
+    });
+    let nodeStatus: "running" | "failed" = "running";
+    let additions = 1;
+    let pollCount = 0;
+    const baseHandlers = createFixtureHandlers(state);
+    const clientHandlers: TestHandlers = {
+      ...baseHandlers,
+      analyzeWorkflow: async () => analysisPromise,
+      getWorkflowRun: async (req) => {
+        const base = await baseHandlers.getWorkflowRun!(req);
+        if (req.runId === "run-1") {
+          pollCount += 1;
+        }
+        return {
+          ...base,
+          nodes: [
+            {
+              id: `node-run-${req.runId}`,
+              runId: req.runId,
+              scopeId: "root",
+              nodeId: "agent-1",
+              nodeType: "agent",
+              status: req.runId === "run-1" ? nodeStatus : "running",
+              iteration: null,
+              sessionId: null,
+              input: null,
+              output: null,
+              error: null,
+              payload:
+                req.runId === "run-1"
+                  ? JSON.stringify({
+                      file_changes: [
+                        { path: "src/a.ts", additions, deletions: 0 },
+                      ],
+                    })
+                  : null,
+              startedAt: 1n,
+              finishedAt: null,
+              createdAt: 1n,
+              updatedAt: 1n,
+            },
+          ],
+        };
+      },
+    };
+    const client = createTestClient(clientHandlers);
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      queryClient,
+      createChatStore(client.session),
+      runtime,
+    );
+
+    const diffInvalidationCount = (wsId: string) =>
+      invalidate.mock.calls.filter(([arg]) => {
+        const key = (arg as { queryKey?: unknown } | undefined)?.queryKey;
+        return (
+          JSON.stringify(key) === JSON.stringify(diffKeys.workspaceDiffs(wsId))
+        );
+      }).length;
+
+    const platform = createStubPlatform();
+    const view = render(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+      expect(pollCount).toBe(1);
+    });
+
+    // Delayed workflow analysis removes an unused node from executableRun;
+    // signature uses fullRun so this must not trigger an extra diff refresh.
+    await act(async () => {
+      resolveAnalysis({ unusedNodeIds: ["unused-1"], unrecognizedNodes: [] });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(diffInvalidationCount("workspace-run-1")).toBe(0);
+
+    // Repeated unchanged poll must not trigger a diff refresh.
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+    await waitFor(() => {
+      expect(pollCount).toBe(2);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(diffInvalidationCount("workspace-run-1")).toBe(0);
+
+    // Status-only change (file_changes identical) triggers one refresh.
+    nodeStatus = "failed";
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+    await waitFor(() => {
+      expect(diffInvalidationCount("workspace-run-1")).toBe(1);
+    });
+
+    // Line-count-only change (status and paths identical, additions 1 -> 4) triggers another refresh.
+    additions = 4;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.detail("run-1"),
+      });
+    });
+    await waitFor(() => {
+      expect(diffInvalidationCount("workspace-run-1")).toBe(2);
+    });
+
+    // Switching to another run must not fire a refresh on the new run's first load.
+    view.rerender(
+      <PlatformProvider adapter={platform}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-2" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 2")).toBeInTheDocument();
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(diffInvalidationCount("workspace-run-2")).toBe(0);
+
+    view.unmount();
     runtime.dispose();
   });
 
