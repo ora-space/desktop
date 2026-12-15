@@ -508,7 +508,6 @@ describe("SettingsDialog developer options", () => {
   });
 });
 
-/** Renders the real settings dialog with shared client, query, chat, i18n, and platform providers. */
 /** A plugin whose required endpoint is unset, so typing into it leaves unsaved configuration. */
 function addIncompleteWeatherPlugin(state: FixtureState): void {
   state.installedPlugins.push({
@@ -572,6 +571,7 @@ async function editWeatherConfiguration(
   await user.type(await screen.findByLabelText("Endpoint"), "https://api");
 }
 
+/** Renders the real settings dialog with shared client, query, chat, i18n, and platform providers. */
 function renderDialog(
   client: ContractsClient,
   platform: PlatformAdapter = createStubPlatform(),
