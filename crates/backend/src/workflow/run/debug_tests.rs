@@ -32,6 +32,7 @@ mod lifecycle;
 mod loop_exit_cleanup;
 mod recovery_races;
 mod refusals;
+mod run_end;
 mod while_revisions;
 
 mod foreach;
@@ -83,7 +84,8 @@ impl WorkflowRunInvalidationPublisher for Invalidations {
         self.0.lock().unwrap().push(run_id.to_string());
     }
 
-    /// The coordinator's sink never ends runs.
+    /// The coordinator's sink never ends runs; the engine's run ends are recorded by
+    /// `Fixture::run_events` instead.
     fn publish_run_ended(&self, _ended: &ora_application::WorkflowRunEnded) {}
 }
 
@@ -142,6 +144,8 @@ struct Fixture {
     run_locks: Arc<KeyedResourceLocks>,
     store: WorkflowDebugStore,
     invalidations: Arc<Invalidations>,
+    /// The engine's own run events, including every run end it announced.
+    run_events: Arc<super::test_fixture::RecordingInvalidations>,
 }
 
 impl Fixture {
@@ -175,11 +179,13 @@ impl Fixture {
             invalidations.clone(),
             run_locks.clone(),
         ));
-        let engine = Arc::new(WorkflowRunEngine::new(
+        let run_events = Arc::new(super::test_fixture::RecordingInvalidations::default());
+        let engine = Arc::new(WorkflowRunEngine::with_run_events(
             SqliteWorkflowRunEngineRepository::new(pool.clone()),
             executor.clone(),
             UuidWorkflowNodeRunIdGenerator::new(),
             SystemClock,
+            run_events.clone(),
         ));
         engine.start(&run_id).unwrap();
         let store = WorkflowDebugStore::new(pool.clone());
@@ -217,6 +223,7 @@ impl Fixture {
             run_locks,
             store,
             invalidations,
+            run_events,
         }
     }
 
