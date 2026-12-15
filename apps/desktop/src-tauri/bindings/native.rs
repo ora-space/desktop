@@ -36,6 +36,10 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Native {
+        handler: "desktop_toast::show_desktop_toast",
+        permission: Permission::MainWebview,
+    },
+    Binding::Native {
         handler: "commands::workflow::write_workflow_export",
         permission: Permission::MainWebview,
     },

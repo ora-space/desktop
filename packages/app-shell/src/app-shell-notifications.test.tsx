@@ -1,7 +1,7 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
-import type { AppEvent } from "@ora/contracts";
+import type { AppEvent, Session, Workspace } from "@ora/contracts";
 import { AppShell } from "./app-shell";
 import { appI18n } from "./i18n/i18n-instance";
 import {
@@ -26,7 +26,12 @@ import {
   workflowHandlers,
 } from "./test/memory/workflows";
 import { createStubPlatform } from "./test/stub-platform";
-import type { DesktopNotificationOptions } from "./platform";
+import type {
+  DesktopNotificationOptions,
+  NavigableNotification,
+  NotificationActivation,
+} from "./platform";
+import { useWorkspaceSelectionStore } from "./state/stores/workspace-selection-store";
 
 /** State for the shell surfaces this test mounts; no unrelated fixtures are initialized. */
 function createFixtureState() {
@@ -123,5 +128,110 @@ describe("AppShell reminders", () => {
     await waitFor(() => expect(show).toHaveBeenCalledTimes(1));
     expect(focusListeners.length).toBeGreaterThan(0);
     unmount();
+  });
+
+  // A host with navigable notifications must get the fact on that path and its clicks must open
+  // the target; otherwise a plugin fallback or a missing click subscription would pass unseen
+  // (owner review of ora-space/desktop#938).
+  it("shows a fact as a navigable notification and opens its target when it is clicked", async () => {
+    const state = createFixtureState();
+    state.projects = [{ id: "project-1", name: "Payments" }];
+    const workspace: Workspace = {
+      id: "workspace-1",
+      projectId: "project-1",
+      kind: "isolated",
+      lifecycle: "active",
+      directory: { kind: "remote" },
+    };
+    state.workspaces = [workspace];
+    state.tasks = [
+      {
+        id: "task-1",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        title: "Task",
+      },
+    ];
+    const session: Session = {
+      id: "session-1",
+      workspaceId: "workspace-1",
+      title: "Session",
+      agentRef: "ora-space/codex",
+      status: "stopped",
+      historyState: { type: "writable" },
+      mcpSelection: { mode: "automatic" },
+    };
+    state.sessions = [session];
+    const client = createTestClient({
+      ...workspaceHandlers(state),
+      ...sessionHandlers(state),
+      ...agentRuntimeHandlers(state),
+      ...pluginHandlers(state),
+      ...agentHandlers(state),
+      ...skillHandlers(state),
+      ...settingsHandlers(state),
+      ...workflowHandlers(state),
+      watchAppEvents: streamWithOneFact,
+    });
+    const navigableShow = vi.fn<
+      (notification: NavigableNotification) => Promise<boolean>
+    >(async () => true);
+    const pluginShow = vi.fn<
+      (options: DesktopNotificationOptions) => Promise<boolean>
+    >(async () => true);
+    const clickListeners: Array<(activation: NotificationActivation) => void> =
+      [];
+    const platform = {
+      ...createStubPlatform(),
+      desktopNotifications: { show: pluginShow },
+      navigableNotifications: {
+        show: navigableShow,
+        onActivated: (
+          listener: (activation: NotificationActivation) => void,
+        ) => {
+          clickListeners.push(listener);
+          return () => undefined;
+        },
+      },
+      windowFocus: {
+        isFocused: async () => false,
+        onFocusChanged: () => () => undefined,
+      },
+    };
+    useWorkspaceSelectionStore.getState().clearSelection();
+
+    const { unmount } = render(
+      <AppShell
+        client={client}
+        chatStore={createChatStore(client.session)}
+        platform={platform}
+        user={{ name: "Eric", email: "eric@example.com" }}
+      />,
+    );
+    await waitFor(() => expect(navigableShow).toHaveBeenCalledTimes(1));
+    const shown = navigableShow.mock.calls[0][0];
+    act(() => {
+      for (const listener of clickListeners) {
+        listener({ key: shown.key, target: shown.target });
+      }
+    });
+    await waitFor(() =>
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        "session-1",
+      ),
+    );
+    const pluginCalls = pluginShow.mock.calls.length;
+    unmount();
+
+    expect([shown, pluginCalls]).toEqual([
+      {
+        key: "session:session-1:7",
+        target: "session:session-1",
+        group: "chat",
+        title: "Payments",
+        body: "Replied, waiting for you",
+      },
+      0,
+    ]);
   });
 });

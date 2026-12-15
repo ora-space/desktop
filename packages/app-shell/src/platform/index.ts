@@ -34,6 +34,9 @@ export {
   type SurfaceTarget,
   type WindowControlsCapability,
   type WindowFocusCapability,
+  type NavigableNotification,
+  type NavigableNotificationsCapability,
+  type NotificationActivation,
   type WindowManagerOs,
   type WorktreeStorageCapability,
 } from "./types";

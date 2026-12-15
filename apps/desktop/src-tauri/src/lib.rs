@@ -1,6 +1,7 @@
 mod cli;
 mod cloud_connection;
 mod commands;
+mod desktop_toast;
 mod diagnostic_export;
 mod diagnostic_logs;
 mod error;
@@ -100,6 +101,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .manage(desktop_toast::DesktopToasts::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // Defer the heavy bootstrap (Backend open, SQLite, migrations) to a

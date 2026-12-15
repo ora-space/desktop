@@ -21,6 +21,7 @@ function reminder(
   return {
     key: `session:${session}:7`,
     target: `session:${session}`,
+    group: "chat",
     title,
     body: "The agent finished and is waiting for you.",
     tone: "success",

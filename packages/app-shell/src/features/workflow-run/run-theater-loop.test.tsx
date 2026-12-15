@@ -15,10 +15,12 @@ import {
 import { createPluginMemory, pluginHandlers } from "../../test/memory/plugins";
 import { createAgentMemory, agentHandlers } from "../../test/memory/agents";
 import { appI18n } from "../../i18n/i18n-instance";
+import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
 import { RunTheater } from "./run-theater";
 
 beforeEach(async () => {
   await appI18n.changeLanguage("en-US");
+  useRunNodeFocusStore.setState({ request: null, staged: null });
   // Exercise history selection without coupling assertions to animation frame timing.
   const matchMedia = window.matchMedia.bind(window);
   vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -201,7 +203,14 @@ function mount(
   {
     initialFocus = "out",
     handlers = {},
-  }: { initialFocus?: string | null; handlers?: TestHandlers } = {},
+    requestedRound = null,
+    onRequestedRoundApplied,
+  }: {
+    initialFocus?: string | null;
+    handlers?: TestHandlers;
+    requestedRound?: { runId: string; roundId: string } | null;
+    onRequestedRoundApplied?: () => void;
+  } = {},
 ) {
   const state = { ...createPluginMemory(), ...createAgentMemory() };
   const client = createTestClient({
@@ -234,6 +243,8 @@ function mount(
         onShowOverview={() => {}}
         sessionConversationNodeId={session}
         onSessionConversationNodeIdChange={setSession}
+        requestedRound={requestedRound}
+        onRequestedRoundApplied={onRequestedRoundApplied}
       />
     );
   }
@@ -460,4 +471,62 @@ it("shows only the selected round's committed output in the inspector", async ()
   expect(
     within(inspector).queryByText("partial stream must stay hidden"),
   ).not.toBeInTheDocument();
+});
+
+// A reminder for the act on stage stays silent (ora-space/desktop#938 review): the stage
+// publishes what it shows, auto-followed or pinned, with the loop round on screen.
+it("publishes the act on stage with its loop round, and none on the run's result", () => {
+  const staged = () => useRunNodeFocusStore.getState().staged;
+  const autoFollowed = mount(fixture(), { initialFocus: null });
+  const followed = staged();
+  autoFollowed.unmount();
+  const afterUnmount = staged();
+  const member = mount(fixture(), { initialFocus: "writer" });
+  const pinnedMember = staged();
+  member.unmount();
+  const finished = fixture();
+  finished.status = "succeeded";
+  mount(finished, { initialFocus: null });
+
+  expect([followed, afterUnmount, pinnedMember, staged()]).toEqual([
+    { runId: "run", nodeId: "loop", roundId: null },
+    null,
+    { runId: "run", nodeId: "writer", roundId: "scope-1" },
+    null,
+  ]);
+});
+
+it("opens the loop round a reminder asked for, once that round is in the run", () => {
+  const applied = vi.fn();
+  const requestedRound = { runId: "run", roundId: "scope-3" };
+  const run = fixture();
+  const view = mount(run, {
+    initialFocus: "writer",
+    requestedRound,
+    onRequestedRoundApplied: applied,
+  });
+  const beforeRoundArrives = [
+    useRunNodeFocusStore.getState().staged,
+    applied.mock.calls.length,
+  ];
+  const later = fixture();
+  later.rounds = [
+    ...(later.rounds ?? []),
+    {
+      ...later.rounds![1],
+      id: "scope-3",
+      roundIndex: 3,
+    },
+  ];
+  view.update(later);
+
+  expect([
+    beforeRoundArrives,
+    useRunNodeFocusStore.getState().staged,
+    applied.mock.calls.length > 0,
+  ]).toEqual([
+    [{ runId: "run", nodeId: "writer", roundId: "scope-1" }, 0],
+    { runId: "run", nodeId: "writer", roundId: "scope-3" },
+    true,
+  ]);
 });

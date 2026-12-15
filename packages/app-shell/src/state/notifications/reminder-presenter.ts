@@ -2,8 +2,8 @@
  * Chooses how one "needs the user" reminder reaches them (desktop notification ADR D4).
  *
  * - Main window not in the foreground: a system notification, plus a pending in-app entry
- *   that is shown when the window regains focus, because a system notification may not be
- *   able to navigate.
+ *   that is shown when the window regains focus, because a click from the notification centre
+ *   may not reach Ora. A click the host does deliver opens the target directly (ADR D5).
  * - Foreground but looking elsewhere: an in-app toast with a "View" action.
  * - Foreground and already looking at the target: nothing, for reminders that allow it.
  *
@@ -24,6 +24,8 @@ export interface Reminder {
   key: string;
   /** Target identity; a newer reminder for the same target replaces the older one. */
   target: string;
+  /** The fact's category; the host groups and replaces system notifications by it. */
+  group: "chat" | "workflow";
   title: string;
   body: string;
   tone: "success" | "error";
@@ -53,14 +55,28 @@ export interface InAppReminder {
   onView(): void;
 }
 
+/** What a system notification carries; the host echoes `key` and `target` back on click. */
+export interface SystemReminder {
+  key: string;
+  target: string;
+  group: Reminder["group"];
+  title: string;
+  body: string;
+}
+
 /** Where reminders are shown; injected so tests observe the decision without a host. */
 export interface ReminderChannels {
   /** Shows one system notification; a rejection only means it was not shown. */
-  system(notification: { title: string; body: string }): Promise<unknown>;
+  system(notification: SystemReminder): Promise<unknown>;
   /** Shows the toast and keeps it open when "View" is clicked; only `dismiss` closes it. */
   inApp(reminder: InAppReminder): void;
-  /** Closes the toast shown for `id`, once its "View" reached the target. */
+  /** Closes the toast shown for `id`, once navigation reached the target. */
   dismiss(id: string): void;
+  /**
+   * Calls `listener` with the target of each clicked system notification the host could
+   * deliver; returns the unsubscribe function.
+   */
+  onSystemActivated(listener: (target: string) => void): () => void;
 }
 
 /** Reports the main window's foreground state; see `WindowFocusCapability`. */
@@ -71,6 +87,9 @@ export interface FocusSource {
 
 /** Matches the scheduled-task queue this replaces (ADR D4). */
 const MAX_PENDING_REMINDERS = 20;
+
+/** Matches the host's bound on toasts that keep a click callback (ADR D5). */
+export const MAX_CLICKABLE_REMINDERS = 32;
 
 /**
  * Keys remembered for dedupe. A repeated delivery arrives right after the original, so a
@@ -83,10 +102,13 @@ export class ReminderPresenter {
   private readonly seen = new Set<string>();
   /** Insertion order is age: the first entry is the oldest. */
   private readonly pending = new Map<string, Reminder>();
+  /** System notifications whose click the host may still deliver, by target, oldest first. */
+  private readonly clickable = new Map<string, Reminder>();
   private focused: boolean;
   /** Set once a real focus reading or event arrived, so a late startup read cannot undo it. */
   private focusKnown = false;
   private readonly unsubscribe: () => void;
+  private readonly unsubscribeActivations: () => void;
 
   constructor(
     private readonly channels: ReminderChannels,
@@ -94,6 +116,9 @@ export class ReminderPresenter {
     initiallyFocused: boolean,
   ) {
     this.focused = initiallyFocused;
+    this.unsubscribeActivations = channels.onSystemActivated((target) =>
+      this.activate(target),
+    );
     this.unsubscribe = focus.onFocusChanged((focused) => {
       this.focusKnown = true;
       this.applyFocus(focused);
@@ -109,7 +134,9 @@ export class ReminderPresenter {
   /** Stops following focus; pending entries are dropped with the presenter. */
   dispose(): void {
     this.unsubscribe();
+    this.unsubscribeActivations();
     this.pending.clear();
+    this.clickable.clear();
   }
 
   /** Presents one reminder unless its key was already presented. */
@@ -125,9 +152,28 @@ export class ReminderPresenter {
     // The entry is queued before the host call so a slow or failing notification never
     // leaves the fact without its way back in.
     this.queue(reminder);
+    this.rememberClickable(reminder);
     void this.channels
-      .system({ title: reminder.title, body: reminder.body })
+      .system({
+        key: reminder.key,
+        target: reminder.target,
+        group: reminder.group,
+        title: reminder.title,
+        body: reminder.body,
+      })
       .catch(() => undefined);
+  }
+
+  /**
+   * Opens the target of a clicked system notification. The host sends the click before it
+   * focuses the window, so the pending entry is withdrawn here first: the focus that follows
+   * must not turn it into a redundant in-app toast while the navigation runs (ADR D4, D5).
+   */
+  private activate(target: string): void {
+    const reminder = this.clickable.get(target) ?? this.pending.get(target);
+    this.clickable.delete(target);
+    this.pending.delete(target);
+    if (reminder !== undefined) this.openOrShowAgain(reminder);
   }
 
   /** Records a focus change; regaining focus turns the pending entries into in-app toasts. */
@@ -163,6 +209,17 @@ export class ReminderPresenter {
     }
   }
 
+  /** Same replacement and eviction as the pending queue, under the host's bound. */
+  private rememberClickable(reminder: Reminder): void {
+    this.clickable.delete(reminder.target);
+    this.clickable.set(reminder.target, reminder);
+    while (this.clickable.size > MAX_CLICKABLE_REMINDERS) {
+      const oldest = this.clickable.keys().next().value;
+      if (oldest === undefined) break;
+      this.clickable.delete(oldest);
+    }
+  }
+
   private remember(key: string): void {
     this.seen.add(key);
     if (this.seen.size > REMEMBERED_KEYS) {
@@ -186,15 +243,21 @@ export class ReminderPresenter {
       body: reminder.body,
       tone: reminder.tone,
       lasting,
-      onView: () => {
-        void reminder
-          .open()
-          .catch(() => false)
-          .then((opened) => {
-            if (opened) this.channels.dismiss(reminder.target);
-            else this.showInApp(reminder, "until_closed");
-          });
-      },
+      onView: () => this.openOrShowAgain(reminder),
     });
+  }
+
+  /**
+   * Opens the target. A successful navigation closes the target's toast; a failed one keeps the
+   * way back by showing it again until the user closes it.
+   */
+  private openOrShowAgain(reminder: Reminder): void {
+    void reminder
+      .open()
+      .catch(() => false)
+      .then((opened) => {
+        if (opened) this.channels.dismiss(reminder.target);
+        else this.showInApp(reminder, "until_closed");
+      });
   }
 }

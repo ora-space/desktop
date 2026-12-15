@@ -2,6 +2,10 @@ import { RemoteContractError } from "@ora/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { RunSessionIndex } from "./run-session-index";
 import {
+  useRunNodeFocusStore,
+  type RunNodeFocusRequest,
+} from "../../state/stores/run-node-focus-store";
+import {
   excludedWorkflowNodeIds,
   unrecognizedWorkflowKinds,
   useWorkflowAnalysis,
@@ -14,7 +18,7 @@ import {
   type GraphWorkflowNodeState,
   type GraphWorkflowRun,
 } from "@ora/workflow-runtime";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import {
@@ -445,6 +449,39 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     }
   }
 
+  // A reminder opened one node of this run. Applied after priming so the primed mode cannot
+  // override it, and consumed so a later visit to the run starts fresh.
+  const nodeFocusRequest = useRunNodeFocusStore((state) => state.request);
+  const [appliedNodeFocus, setAppliedNodeFocus] =
+    useState<RunNodeFocusRequest | null>(null);
+  const [requestedRound, setRequestedRound] = useState<{
+    runId: string;
+    roundId: string;
+  } | null>(null);
+  const clearRequestedRound = useCallback(() => setRequestedRound(null), []);
+  if (
+    nodeFocusRequest !== null &&
+    nodeFocusRequest !== appliedNodeFocus &&
+    nodeFocusRequest.runId === runId &&
+    primedRunId === runId
+  ) {
+    setAppliedNodeFocus(nodeFocusRequest);
+    setRequestedRound(
+      nodeFocusRequest.roundId === null
+        ? null
+        : { runId, roundId: nodeFocusRequest.roundId },
+    );
+    setConversationNodeId(null);
+    setFocusNodeId(nodeFocusRequest.nodeId);
+    setOpenInspectorOnTheaterEnter(false);
+    setViewMode("theater");
+  }
+  useEffect(() => {
+    if (appliedNodeFocus !== null) {
+      useRunNodeFocusStore.getState().consume(appliedNodeFocus);
+    }
+  }, [appliedNodeFocus]);
+
   // Esc from Theater returns to Overview.
   useEffect(() => {
     if (viewMode !== "theater") {
@@ -848,6 +885,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               <RunTheater
                 run={run}
                 focusNodeId={stageFocusNodeId}
+                requestedRound={requestedRound}
+                onRequestedRoundApplied={clearRequestedRound}
                 onFocusNode={focusNode}
                 onClearFocus={clearPathFocus}
                 changedFileCount={changedFileCount}

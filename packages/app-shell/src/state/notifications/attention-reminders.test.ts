@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttentionFact,
   NotificationPreferences,
   Session,
+  WorkflowExecutionScope,
+  WorkflowNodeRun,
   Workspace,
 } from "@ora/contracts";
 import "../../i18n/i18n-instance";
@@ -12,6 +14,7 @@ import {
   type TestHandlers,
 } from "../../test/contracts-transport";
 import { createTestQueryClient } from "../../test/hook-harness";
+import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
 import { registerWorkflowEditorLeave } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
@@ -119,6 +122,97 @@ function handlers(
   };
 }
 
+/** A loop whose member `fixer` reached its second round after the first read of the run. */
+function loopHandlers(): TestHandlers {
+  const base = handlers();
+  const graph = JSON.stringify({
+    nodes: [
+      ...JSON.parse(GRAPH).nodes,
+      {
+        id: "loop",
+        type: "workflow",
+        position: { x: 400, y: 0 },
+        data: { kind: "loop", title: "Fix loop", description: "" },
+      },
+      {
+        id: "fixer",
+        type: "workflow",
+        parentId: "loop",
+        position: { x: 80, y: 100 },
+        data: {
+          kind: "agent",
+          title: "Fixer",
+          description: "",
+          containerId: "loop",
+        },
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+  const row = (
+    id: string,
+    scopeId: string,
+    nodeId: string,
+    nodeType: string,
+  ): WorkflowNodeRun => ({
+    id,
+    runId: "run-1",
+    scopeId,
+    nodeId,
+    nodeType,
+    sessionId: null,
+    status: "running",
+    input: null,
+    output: null,
+    error: null,
+    payload: null,
+    iteration: null,
+    startedAt: 1n,
+    finishedAt: null,
+    createdAt: 1n,
+    updatedAt: 1n,
+  });
+  const round = (index: number): WorkflowExecutionScope => ({
+    id: `round-${index}`,
+    runId: "run-1",
+    parentLoopNodeRunId: "node-run-loop",
+    roundIndex: index,
+    status: "running",
+    createdAt: 1n,
+    updatedAt: 1n,
+  });
+  let reads = 0;
+  return {
+    ...base,
+    getWorkflowRun: async (request) => {
+      reads += 1;
+      const rounds = reads === 1 ? [1] : [1, 2];
+      const detail = await base.getWorkflowRun!(request);
+      return {
+        ...detail,
+        scopes: rounds.map(round),
+        nodes: [
+          row("node-run-loop", "root:run-1", "loop", "loop"),
+          ...rounds.map((index) =>
+            row(`node-run-fixer-${index}`, `round-${index}`, "fixer", "agent"),
+          ),
+        ],
+      };
+    },
+    getWorkflowSnapshot: async () => ({
+      snapshot: {
+        id: "snapshot-1",
+        workflowId: "workflow-1",
+        version: "1",
+        graph,
+        createdAt: 1n,
+        updatedAt: null,
+      },
+    }),
+  };
+}
+
 function chatFact(kind: AttentionFact["kind"]): AttentionFact {
   return {
     key: `session:session-1:${kind}`,
@@ -176,6 +270,7 @@ describe("attention reminders", () => {
       workflowEditorOpen: false,
     });
     useWorkspaceSelectionStore.getState().clearSelection();
+    useRunNodeFocusStore.setState({ request: null, staged: null });
   });
 
   afterEach(async () => {
@@ -290,6 +385,8 @@ describe("attention reminders", () => {
     ]);
   });
 
+  // A node counts as viewed only on the run view's Theater stage (owner decision in the review
+  // of ora-space/desktop#935): Overview shows the run, not the node's waiting conversation.
   it("reports viewing only while the target is selected and no pane covers it", async () => {
     const chat = (await remind(chatFact("turn_completed")))!;
     const node = (await remind(nodeFact("node_awaiting_input")))!;
@@ -301,16 +398,23 @@ describe("attention reminders", () => {
     const chatCovered = chat.isViewing();
     useUiStore.setState({ scheduledTasksOpen: false });
     selection.selectWorkflowRun("run-1", "project-1");
-    const runSelected = [chat.isViewing(), node.isViewing()];
+    const runOverview = [chat.isViewing(), node.isViewing()];
+    const focus = useRunNodeFocusStore.getState();
+    focus.stage({ runId: "run-1", nodeId: "start", roundId: null });
+    const otherNodeStaged = node.isViewing();
+    focus.stage({ runId: "run-1", nodeId: "review", roundId: null });
+    const nodeStaged = node.isViewing();
     useUiStore.setState({ settingsOpen: true });
-    const runCovered = node.isViewing();
+    const nodeCovered = node.isViewing();
 
-    expect([chatSelected, chatCovered, runSelected, runCovered]).toEqual([
-      [true, false],
-      false,
-      [false, true],
-      false,
-    ]);
+    expect([
+      chatSelected,
+      chatCovered,
+      runOverview,
+      otherNodeStaged,
+      nodeStaged,
+      nodeCovered,
+    ]).toEqual([[true, false], false, [false, false], false, true, false]);
   });
 
   it("opens the session in its task and the run in its project, closing covering panes", async () => {
@@ -330,6 +434,7 @@ describe("attention reminders", () => {
       afterChat,
       openedNode,
       useWorkspaceSelectionStore.getState().selection,
+      useRunNodeFocusStore.getState().request,
     ]).toEqual([
       true,
       {
@@ -350,6 +455,39 @@ describe("attention reminders", () => {
         workflowRunId: "run-1",
         draftId: null,
       },
+      { runId: "run-1", nodeId: "review", roundId: null },
+    ]);
+  });
+
+  // The stage shows one loop round at a time (ora-space/desktop#938 review): a member waiting in
+  // a later round is not the one on screen while an earlier round is, and a click opens its round.
+  it("ties a loop member's reminder to the round it waits in, read fresh", async () => {
+    const node = (await remind(
+      nodeFact("node_awaiting_input", "fixer"),
+      loopHandlers(),
+    ))!;
+    useWorkspaceSelectionStore
+      .getState()
+      .selectWorkflowRun("run-1", "project-1");
+    const focus = useRunNodeFocusStore.getState();
+    focus.stage({ runId: "run-1", nodeId: "fixer", roundId: "round-1" });
+    const earlierRoundStaged = node.isViewing();
+    focus.stage({ runId: "run-1", nodeId: "fixer", roundId: "round-2" });
+    const waitingRoundStaged = node.isViewing();
+    useWorkspaceSelectionStore.getState().clearSelection();
+
+    const opened = await node.open();
+
+    expect([
+      earlierRoundStaged,
+      waitingRoundStaged,
+      opened,
+      useRunNodeFocusStore.getState().request,
+    ]).toEqual([
+      false,
+      true,
+      true,
+      { runId: "run-1", nodeId: "fixer", roundId: "round-2" },
     ]);
   });
 
@@ -361,6 +499,7 @@ describe("attention reminders", () => {
     });
     const refused = await chat.open();
     const afterRefusal = useWorkspaceSelectionStore.getState().selection;
+    const editorOpenAfterRefusal = useUiStore.getState().workflowEditorOpen;
 
     registerWorkflowEditorLeave(null);
     useUiStore.setState({ workflowEditorOpen: false });
@@ -377,10 +516,51 @@ describe("attention reminders", () => {
     expect([
       refused,
       afterRefusal.sessionId,
-      useUiStore.getState().workflowEditorOpen,
+      editorOpenAfterRefusal,
       await goneChat.open(),
       await goneNode.open(),
       useWorkspaceSelectionStore.getState().selection.workflowRunId,
-    ]).toEqual([false, null, false, false, false, null]);
+      useRunNodeFocusStore.getState().request,
+    ]).toEqual([false, null, true, false, false, null, null]);
+  });
+
+  it("opens a node only through the editor's leave flow, reading the run fresh", async () => {
+    const testHandlers = handlers();
+    // The reminder's text reads the run once, which caches it.
+    const node = (await remind(nodeFact("node_awaiting_input"), testHandlers))!;
+    useUiStore.setState({ workflowEditorOpen: true });
+    const leave = vi.fn(async () => {
+      throw new Error("draft could not be saved");
+    });
+    registerWorkflowEditorLeave(leave);
+    const refused = await node.open();
+    const afterRefusal = {
+      editorOpen: useUiStore.getState().workflowEditorOpen,
+      workflowRunId:
+        useWorkspaceSelectionStore.getState().selection.workflowRunId,
+      request: useRunNodeFocusStore.getState().request,
+    };
+
+    registerWorkflowEditorLeave(null);
+    useUiStore.setState({ workflowEditorOpen: false });
+    // The run is deleted after the reminder was built: the cached detail must not open it.
+    testHandlers.getWorkflowRun = async () => {
+      throw new Error("workflow run not found");
+    };
+    const openedDeleted = await node.open();
+
+    expect([
+      refused,
+      leave.mock.calls.length,
+      afterRefusal,
+      openedDeleted,
+      useWorkspaceSelectionStore.getState().selection.workflowRunId,
+    ]).toEqual([
+      false,
+      1,
+      { editorOpen: true, workflowRunId: null, request: null },
+      false,
+      null,
+    ]);
   });
 });

@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { Badge, cn } from "@ora/ui";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUpdateWorkflowRunInput } from "../../state/data/workflow-runs";
+import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
 import { filterArtifacts, latestArtifact } from "./artifact-filter";
 import {
   projectLoopRoundNodeStates,
@@ -81,6 +82,12 @@ interface RunTheaterProps {
   onSessionConversationNodeIdChange?: (nodeId: string | null) => void;
   /** Reports a completed interactive node so the workspace can follow its successor. */
   onNodeCompleted?: (nodeId: string) => void;
+  /**
+   * A loop round a reminder asked to open in place of the loop's first round. Applied once the
+   * round is in `run`, then reported through `onRequestedRoundApplied`.
+   */
+  requestedRound?: { runId: string; roundId: string } | null;
+  onRequestedRoundApplied?: () => void;
 }
 
 /**
@@ -104,6 +111,8 @@ export function RunTheater({
   sessionConversationNodeId = null,
   onSessionConversationNodeIdChange,
   onNodeCompleted,
+  requestedRound = null,
+  onRequestedRoundApplied,
 }: RunTheaterProps) {
   const { t } = useTranslation();
   const updateInput = useUpdateWorkflowRunInput();
@@ -140,6 +149,25 @@ export function RunTheater({
     setLoopRoundSelection({});
     setLoopResultId(null);
   }
+  // The round can trail the request: the run view may still hold a read from before it began.
+  const requestedLoopRound =
+    requestedRound?.runId === run.id
+      ? run.rounds?.find((round) => round.id === requestedRound.roundId)
+      : undefined;
+  if (
+    requestedLoopRound !== undefined &&
+    loopRoundSelection[requestedLoopRound.parentLoopNodeId] !==
+      requestedLoopRound.id
+  ) {
+    setLoopRoundSelection((current) => ({
+      ...current,
+      [requestedLoopRound.parentLoopNodeId]: requestedLoopRound.id,
+    }));
+    setLoopResultId(null);
+  }
+  useEffect(() => {
+    if (requestedLoopRound !== undefined) onRequestedRoundApplied?.();
+  }, [requestedLoopRound, onRequestedRoundApplied]);
 
   const visibleNodeStates = useMemo(
     () => projectLoopRoundNodeStates(run, loopRoundSelection),
@@ -230,6 +258,25 @@ export function RunTheater({
     primaryNode?.parentId === undefined;
   const showParallelCarousel = parallelCarouselFocus;
   const showResultAct = isTerminalRunStatus(run.status) && focusNodeId === null;
+
+  // Publishes what the stage shows, so a reminder for it stays silent while the user looks at
+  // it: an auto-followed node as much as a pinned one, and for a loop member only the round on
+  // screen. The result act shows no node.
+  const stagedNodeId = showResultAct ? null : primaryId;
+  const stagedRoundId =
+    primaryLoopId !== null && primaryLoopId !== primaryId
+      ? (primaryLoopRound?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (stagedNodeId === null) return;
+    const staged = {
+      runId: run.id,
+      nodeId: stagedNodeId,
+      roundId: stagedRoundId,
+    };
+    useRunNodeFocusStore.getState().stage(staged);
+    return () => useRunNodeFocusStore.getState().unstage(staged);
+  }, [run.id, stagedNodeId, stagedRoundId]);
 
   const {
     openHitls,

@@ -9,6 +9,7 @@ import type {
   Workspace,
 } from "@ora/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { latestMemberRoundId, memberLoopId } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { sessionKeys } from "../data/sessions";
 import { settingsKeys } from "../data/settings";
@@ -18,6 +19,7 @@ import {
   workflowRunKeys,
   type RealWorkflowRunDetail,
 } from "../data/workflow-runs";
+import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
 import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
@@ -204,6 +206,7 @@ async function sessionReminder(
     target: `session:${sessionId}`,
     title: projectName ?? t("notification.chatFallbackTitle"),
     body: t(TURN_BODY[kind]),
+    group: "chat",
     tone: kind === "turn_failed" ? "error" : "success",
     viewing: "silence_while_viewing",
     isViewing: () =>
@@ -234,7 +237,13 @@ async function nodeReminder(
   kind: "node_awaiting_input" | "node_parked_abnormally",
 ): Promise<Reminder> {
   const t = appI18n.t.bind(appI18n);
-  const detail = await runDetail(deps, runId, "cached");
+  const cached = await runDetail(deps, runId, "cached");
+  // A loop member waits in one round of its loop, and the stage shows one round at a time. The
+  // round is read fresh: the cached run may predate it.
+  const inLoop = cached !== null && memberLoopId(cached.run, nodeId) !== null;
+  const detail = inLoop ? await runDetail(deps, runId, "fresh") : cached;
+  const roundId =
+    detail === null ? null : latestMemberRoundId(detail.run, nodeId);
   const nodeTitle = detail?.run.definitionSnapshot.nodes
     .find((node) => node.id === nodeId)
     ?.data.title.trim();
@@ -255,14 +264,24 @@ async function nodeReminder(
   return {
     key: fact.key,
     target: `node:${runId}:${nodeId}`,
+    group: "workflow",
     title: detail?.run.name || t("notification.workflowFallbackTitle"),
     body,
     tone: awaiting ? "success" : "error",
     viewing: "silence_while_viewing",
-    // The run view shows every node's state, so looking at the run is looking at the node.
-    isViewing: () =>
-      workspaceInView() &&
-      useWorkspaceSelectionStore.getState().selection.workflowRunId === runId,
+    // Only the node on the run view's Theater stage counts: Overview shows every node's state,
+    // but not the conversation or input the node is waiting on.
+    isViewing: () => {
+      const staged = useRunNodeFocusStore.getState().staged;
+      return (
+        workspaceInView() &&
+        useWorkspaceSelectionStore.getState().selection.workflowRunId ===
+          runId &&
+        staged?.runId === runId &&
+        staged.nodeId === nodeId &&
+        staged.roundId === roundId
+      );
+    },
     open: async () => {
       const current = await runDetail(deps, runId, "fresh");
       if (current === null) return false;
@@ -279,6 +298,10 @@ async function nodeReminder(
       )?.id;
       if (!(await leaveWorkflowEditor())) return false;
       revealWorkspace(current.projectId, taskId ?? null);
+      // Requested before the run is selected so the run view finds it on its first render.
+      useRunNodeFocusStore
+        .getState()
+        .requestFocus(runId, nodeId, latestMemberRoundId(current.run, nodeId));
       useWorkspaceSelectionStore
         .getState()
         .selectWorkflowRun(runId, current.projectId, taskId);

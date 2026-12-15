@@ -35,6 +35,7 @@ import {
 import "../../i18n/i18n-instance";
 import { createStubPlatform } from "../../test/stub-platform";
 import { useLocationActionsStore } from "../../state/stores/location-actions-store";
+import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { WorkflowRunWorkspace } from "./workflow-run-workspace";
 
@@ -263,6 +264,199 @@ describe("WorkflowRunWorkspace", () => {
     await waitFor(() => expect(analyzedGraphs).toContain(graph));
     expect(state.workflows[0].published[0].graph).toBe(graph);
     expect(state.workflows[0].draft.graph).toBe(graph);
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("opens the node a reminder asked for on the stage, once, and stages it only in Theater", async () => {
+    const graph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "Start here", description: "" },
+        },
+        {
+          id: "review",
+          type: "workflow",
+          position: { x: 200, y: 0 },
+          data: {
+            kind: "agent",
+            title: "Code review",
+            description: "",
+            agentConfig: {
+              schemaVersion: 3,
+              prompt: "Review prompt",
+              skills: [],
+              mcps: {},
+            },
+          },
+        },
+      ],
+      edges: [{ id: "edge", source: "start", target: "review" }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graph);
+    // A finished run primes the overview; the request must still open the stage.
+    state.workflowRuns[0].status = "succeeded";
+    const client = createTestClient(createFixtureHandlers(state));
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    useRunNodeFocusStore.getState().requestFocus("run-1", "review", null);
+
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Code review" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(useRunNodeFocusStore.getState().request).toBeNull(),
+    );
+    // The staged node is what a reminder for that node treats as "already looking".
+    const stagedInTheater = useRunNodeFocusStore.getState().staged;
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() =>
+      expect(useRunNodeFocusStore.getState().staged).toBeNull(),
+    );
+    view.unmount();
+    runtime.dispose();
+
+    expect(stagedInTheater).toEqual({
+      runId: "run-1",
+      nodeId: "review",
+      roundId: null,
+    });
+  });
+
+  it("opens the loop round a reminder asked for", async () => {
+    const graph = JSON.stringify({
+      nodes: [
+        {
+          id: "start",
+          type: "workflow",
+          position: { x: 0, y: 0 },
+          data: { kind: "start", title: "Start here", description: "" },
+        },
+        {
+          id: "loop",
+          type: "workflow",
+          position: { x: 240, y: 0 },
+          data: { kind: "loop", title: "Review loop", description: "" },
+        },
+        {
+          id: "writer",
+          type: "workflow",
+          parentId: "loop",
+          position: { x: 40, y: 80 },
+          data: {
+            kind: "agent",
+            title: "Writer",
+            description: "",
+            containerId: "loop",
+          },
+        },
+      ],
+      edges: [{ id: "edge", source: "start", target: "loop" }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "",
+    });
+    const state = seedRun(graph);
+    state.workflowRuns[0].status = "running";
+    const handlers = createFixtureHandlers(state);
+    const nodeRun = (
+      id: string,
+      scopeId: string,
+      nodeId: string,
+      nodeType: string,
+      status: "running" | "succeeded",
+    ) => ({
+      id,
+      runId: "run-1",
+      scopeId,
+      nodeId,
+      nodeType,
+      status,
+      iteration: null,
+      sessionId: null,
+      input: null,
+      output: null,
+      error: null,
+      payload: null,
+      startedAt: 1n,
+      finishedAt: status === "succeeded" ? 2n : null,
+      createdAt: 1n,
+      updatedAt: 2n,
+    });
+    const round = (
+      id: string,
+      roundIndex: number,
+      status: "running" | "succeeded",
+    ) => ({
+      id,
+      runId: "run-1",
+      parentLoopNodeRunId: "loop-run",
+      roundIndex,
+      status,
+      createdAt: 1n,
+      updatedAt: 2n,
+    });
+    const client = createTestClient({
+      ...handlers,
+      getWorkflowRun: async (request) => ({
+        ...(await handlers.getWorkflowRun!(request)),
+        scopes: [
+          round("scope-1", 1, "succeeded"),
+          round("scope-2", 2, "running"),
+        ],
+        nodes: [
+          nodeRun("start-run", "root:run-1", "start", "start", "succeeded"),
+          nodeRun("loop-run", "root:run-1", "loop", "loop", "running"),
+          nodeRun("writer-1", "scope-1", "writer", "agent", "succeeded"),
+          nodeRun("writer-2", "scope-2", "writer", "agent", "running"),
+        ],
+      }),
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    // Without the requested round the stage would open the loop's first one.
+    useRunNodeFocusStore.getState().requestFocus("run-1", "writer", "scope-2");
+
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() =>
+      expect(useRunNodeFocusStore.getState().staged).toEqual({
+        runId: "run-1",
+        nodeId: "writer",
+        roundId: "scope-2",
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: /^(?:第 2 轮|Round 2) ·/ }),
+    ).toHaveAttribute("aria-pressed", "true");
     view.unmount();
     runtime.dispose();
   });

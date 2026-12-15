@@ -39,6 +39,8 @@ import {
   type SurfaceRecord,
   type SurfaceTarget,
   type WindowFocusCapability,
+  type NavigableNotificationsCapability,
+  type NotificationActivation,
   type WindowControlsCapability,
   type WindowManagerOs,
 } from "@ora/app-shell/platform";
@@ -197,6 +199,38 @@ function createTauriDesktopNotifications(): DesktopNotificationsCapability {
   };
 }
 
+/** Event the host emits for a toast click, before it focuses the main window. */
+const TOAST_ACTIVATED_EVENT = "ora-desktop-toast-activated";
+
+/** Host-built toasts whose clicks open their target; see `desktop_toast` in the host. */
+function createTauriNavigableNotifications():
+  NavigableNotificationsCapability | undefined {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return undefined;
+  }
+  return {
+    show: async (notification) => {
+      const response = await invoke<{ shown: boolean }>("show_desktop_toast", {
+        request: notification,
+      });
+      return response.shown;
+    },
+    onActivated: (listener) => {
+      let active = true;
+      const unlisten = listen<NotificationActivation>(
+        TOAST_ACTIVATED_EVENT,
+        ({ payload }) => {
+          if (active) listener(payload);
+        },
+      );
+      return () => {
+        active = false;
+        void unlisten.then((stop) => stop());
+      };
+    },
+  };
+}
+
 /** Reports the main window's foreground state from the native window, not page visibility. */
 function createTauriWindowFocus(): WindowFocusCapability | undefined {
   // jsdom tests instantiate the adapter without the IPC bridge; reminders then fall back to
@@ -247,6 +281,10 @@ export class TauriPlatformAdapter implements PlatformAdapter {
 
   readonly desktopNotifications: DesktopNotificationsCapability =
     createTauriDesktopNotifications();
+
+  readonly navigableNotifications:
+    NavigableNotificationsCapability | undefined =
+    createTauriNavigableNotifications();
 
   readonly windowFocus: WindowFocusCapability | undefined =
     createTauriWindowFocus();
