@@ -772,7 +772,9 @@ describe("WorkflowRunWorkspace", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /^舞台$|^Theater$/ }));
     const fileChangesLabel = await screen.findByText(/文件改动|File changes/);
-    expect(fileChangesLabel.parentElement).toHaveTextContent("3");
+    expect(fileChangesLabel.parentElement).toHaveTextContent(
+      /^(?:文件改动|File changes)\s*3$/,
+    );
 
     view.unmount();
     runtime.dispose();
@@ -1010,7 +1012,9 @@ describe("WorkflowRunWorkspace", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /^舞台$|^Theater$/ }));
     const fileChangesLabel = await screen.findByText(/文件改动|File changes/);
-    expect(fileChangesLabel.parentElement).toHaveTextContent("3");
+    expect(fileChangesLabel.parentElement).toHaveTextContent(
+      /^(?:文件改动|File changes)\s*3$/,
+    );
 
     view.unmount();
     runtime.dispose();
@@ -1211,7 +1215,9 @@ describe("WorkflowRunWorkspace", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /^舞台$|^Theater$/ }));
     const fileChangesLabel = await screen.findByText(/文件改动|File changes/);
-    expect(fileChangesLabel.parentElement).toHaveTextContent("3");
+    expect(fileChangesLabel.parentElement).toHaveTextContent(
+      /^(?:文件改动|File changes)\s*3$/,
+    );
 
     view.unmount();
     runtime.dispose();

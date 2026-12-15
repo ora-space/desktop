@@ -35,14 +35,14 @@ export function useWorkspaceDiffLiveSync(
 
     for (const session of sessions) {
       nextWorkspaceIdBySession.set(session.id, session.workspaceId);
-      if (!snapshotsRef.current.has(session.id)) {
-        const conversation = conversations[session.id];
-        if (conversation !== undefined) {
-          snapshotsRef.current.set(
-            session.id,
-            conversationDiffSnapshot(conversation),
-          );
-        }
+      const conversation = conversations[session.id];
+      if (conversation !== undefined) {
+        snapshotsRef.current.set(
+          session.id,
+          conversationDiffSnapshot(conversation),
+        );
+      } else {
+        snapshotsRef.current.delete(session.id);
       }
     }
 
