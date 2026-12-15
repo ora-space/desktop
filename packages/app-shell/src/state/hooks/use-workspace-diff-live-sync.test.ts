@@ -396,10 +396,11 @@ describe("useWorkspaceDiffLiveSync", () => {
     queryClient.clear();
   });
 
-  it("cancels scheduled refreshes on unmount", () => {
+  it("cancels scheduled refreshes on unmount", async () => {
     const chatStore = makeChatStore();
     chatStore.setState({ conversations: { [SESSION.id]: conversation(true) } });
     const queryClient = new QueryClient();
+    const cancel = vi.spyOn(queryClient, "cancelQueries");
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const mounted = renderHook(
       ({ sessions }: { sessions: Session[] }) =>
@@ -416,7 +417,10 @@ describe("useWorkspaceDiffLiveSync", () => {
     );
     mounted.rerender({ sessions: [SESSION, SECOND_SESSION] });
     mounted.unmount();
-    act(() => vi.advanceTimersByTime(400));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(cancel).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
     queryClient.clear();
   });
