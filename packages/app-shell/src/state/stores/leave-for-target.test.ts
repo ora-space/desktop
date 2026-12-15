@@ -69,4 +69,23 @@ describe("leaveForTarget", () => {
       ),
     ).toEqual({ target: null, settingsOpen: false, workflowEditorOpen: true });
   });
+
+  it("leaves the editor open when the target was deleted while Settings was asking", async () => {
+    coverTarget();
+    let stored: string | null = "target";
+    registerSettingsLeave(async () => {
+      stored = null;
+      useUiStore.getState().setSettingsOpen(false);
+      return true;
+    });
+
+    expect(
+      await outcome(
+        leaveForTarget(
+          async () => stored,
+          () => true,
+        ),
+      ),
+    ).toEqual({ target: null, settingsOpen: false, workflowEditorOpen: true });
+  });
 });

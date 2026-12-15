@@ -1,4 +1,5 @@
 import { leaveSettings } from "./settings-leave";
+import { useUiStore } from "./ui-store";
 import { leaveWorkflowEditor } from "./workflow-editor-leave";
 
 /**
@@ -13,9 +14,14 @@ export async function leaveForTarget<T>(
   readTarget: () => Promise<T | null>,
   isLatestClick: () => boolean,
 ): Promise<T | null> {
-  const target = await readTarget();
+  let target = await readTarget();
   if (target === null || !isLatestClick()) return null;
-  if (!(await leaveSettings()) || !isLatestClick()) return null;
+  if (useUiStore.getState().settingsOpen) {
+    if (!(await leaveSettings())) return null;
+    // The prompt can stay up for minutes, long enough for the target to be deleted.
+    target = await readTarget();
+    if (target === null || !isLatestClick()) return null;
+  }
   if (!(await leaveWorkflowEditor()) || !isLatestClick()) return null;
   return target;
 }
