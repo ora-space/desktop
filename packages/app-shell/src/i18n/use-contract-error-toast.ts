@@ -10,7 +10,7 @@ import {
 
 /**
  * Shows contract failures consistently and, when the message asks for a request ID, points to the
- * log export in Settings → Data & privacy. The export itself is not started from the toast: it
+ * log export in Settings → Developer options. The export itself is not started from the toast: it
  * writes multi-day and plugin logs, and the notice next to the button must be seen first.
  */
 export function useContractErrorToast(): (
@@ -27,7 +27,7 @@ export function useContractErrorToast(): (
         diagnosticExport !== undefined && hasDiagnosticRequestId(error)
           ? {
               label: t("errors.exportLogs"),
-              onClick: () => useUiStore.getState().openSettingsAt("privacy"),
+              onClick: () => useUiStore.getState().openSettingsAt("developer"),
             }
           : undefined;
 

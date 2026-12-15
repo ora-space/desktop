@@ -160,7 +160,7 @@ describe("SettingsDialog developer options", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers the log export under data & privacy without developer mode", async () => {
+  it("offers the log export at the top of Developer options without developer mode", async () => {
     const exportLogs = vi.fn(async () => true);
     renderDialog(
       createTestClient(createFixtureHandlers(createFixtureState())),
@@ -177,9 +177,28 @@ describe("SettingsDialog developer options", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Data & privacy" }),
     );
+    expect(
+      await screen.findByText("Worktree storage location"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Export logs" }),
+    ).not.toBeInTheDocument();
+
     await userEvent.click(
-      await screen.findByRole("button", { name: "Export logs" }),
+      await screen.findByRole("button", { name: "Developer options" }),
     );
+    const developerModeSwitch = await screen.findByRole("switch", {
+      name: "Developer mode",
+    });
+    expect(developerModeSwitch).not.toBeChecked();
+    expect(screen.getByText(/may contain local paths/)).toBeInTheDocument();
+    const exportButton = screen.getByRole("button", { name: "Export logs" });
+    expect(
+      exportButton.compareDocumentPosition(developerModeSwitch) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+
+    await userEvent.click(exportButton);
 
     await waitFor(() => expect(exportLogs).toHaveBeenCalledOnce());
   });
@@ -188,11 +207,11 @@ describe("SettingsDialog developer options", () => {
     renderDialog(createTestClient(createFixtureHandlers(createFixtureState())));
 
     await userEvent.click(
-      await screen.findByRole("button", { name: "Data & privacy" }),
+      await screen.findByRole("button", { name: "Developer options" }),
     );
 
     expect(
-      await screen.findByText("Worktree storage location"),
+      await screen.findByRole("switch", { name: "Developer mode" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Export logs" }),

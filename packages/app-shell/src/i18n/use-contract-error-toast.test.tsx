@@ -69,5 +69,5 @@ it("points an internal-error toast action at the log export settings", async () 
   expect(exportLogs).not.toHaveBeenCalled();
   expect(successToast).not.toHaveBeenCalled();
   expect(useUiStore.getState().settingsOpen).toBe(true);
-  expect(useUiStore.getState().settingsCategory).toBe("privacy");
+  expect(useUiStore.getState().settingsCategory).toBe("developer");
 });
