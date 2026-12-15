@@ -7,10 +7,7 @@
 use super::WorkflowRuns;
 use crate::Backend;
 use crate::test_backend::backend_paths;
-use crate::workflow::run::script::{
-    AdapterError, RawProcessOutput, ResolvedInterpreter, ScriptBackendError, ScriptBackendRequest,
-    ScriptExecutionBackend,
-};
+use crate::workflow::run::script::{AdapterError, ResolvedInterpreter};
 use crate::workflow::run::test_fixture::{run_test, seeded_workflow};
 use ora_application::ScriptRuntime;
 use ora_contracts::{
@@ -23,38 +20,10 @@ use ora_contracts::{
 use ora_domain::WorkflowOrigin;
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
-use tokio_util::sync::CancellationToken;
-
-/// Writes a valid output payload for `workspaceFile` script nodes without spawning Node.js.
-struct StubScriptBackend;
-
-impl ScriptExecutionBackend for StubScriptBackend {
-    fn execute<'a>(
-        &'a self,
-        request: ScriptBackendRequest,
-        _cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<RawProcessOutput, ScriptBackendError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            std::fs::write(request.invocation.output_file, br#"{"val":"ok"}"#)
-                .expect("write stub script output");
-            Ok(RawProcessOutput {
-                stdout: String::new(),
-                stderr: String::new(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-                exit_code: 0,
-                duration_ms: 0,
-            })
-        })
-    }
-}
 
 /// Stub interpreter probe so `start()` does not depend on Node.js being present on `PATH`.
 fn always_available_interpreter(
@@ -85,8 +54,6 @@ impl ScriptDebugFixture {
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
         let runs = backend.workflow_runs();
         runs.set_interpreter_probe_for_test(always_available_interpreter);
-        runs.script_attempts_for_test()
-            .set_backend_override(Some(Arc::new(StubScriptBackend)));
 
         let graph = json!({
             "nodes": [
@@ -162,7 +129,8 @@ impl ScriptDebugFixture {
                 workflow_id: seeded.workflow_id,
                 locale: WorkflowRunLocale::EnUs,
                 snapshot_id: None,
-                kickoff_input: Some("go".to_string()),
+                // Complete the condition without dispatching the script or resolving Node.js.
+                kickoff_input: Some("skip".to_string()),
                 name: None,
                 inject_last_failure: None,
             })
