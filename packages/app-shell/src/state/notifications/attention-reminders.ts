@@ -21,8 +21,7 @@ import {
 } from "../data/workflow-runs";
 import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
-import { leaveSettings } from "../stores/settings-leave";
-import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
+import { leaveForTarget } from "../stores/leave-for-target";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import type { Reminder } from "./reminder-presenter";
 
@@ -219,12 +218,11 @@ async function sessionReminder(
       workspaceInView() &&
       useWorkspaceSelectionStore.getState().selection.sessionId === sessionId,
     open: async (isLatestClick) => {
-      const current = await sessionPlacement(deps, sessionId);
+      const current = await leaveForTarget(
+        () => sessionPlacement(deps, sessionId),
+        isLatestClick,
+      );
       if (current === null) return false;
-      if (!isLatestClick()) return false;
-      if (!(await leaveSettings())) return false;
-      if (!(await leaveWorkflowEditor())) return false;
-      if (!isLatestClick()) return false;
       revealWorkspace(current.projectId, current.taskId);
       const selection = useWorkspaceSelectionStore.getState();
       if (current.taskId === null) {
@@ -292,23 +290,24 @@ async function nodeReminder(
       );
     },
     open: async (isLatestClick) => {
-      const current = await runDetail(deps, runId, "fresh");
-      if (current === null) return false;
-      // A run started from a task's own Workspace belongs to that task, the way the sidebar
-      // selects it: the branch expands, the row highlights, and a new chat lands there.
-      const tasks = await list<Task>(
-        deps.queryClient,
-        workspaceKeys.tasks,
-        () => deps.client.task.list({}).then((response) => response.tasks),
-        (task) => task.workspaceId === current.workspaceId,
-      );
-      const taskId = tasks.find(
-        (task) => task.workspaceId === current.workspaceId,
-      )?.id;
-      if (!isLatestClick()) return false;
-      if (!(await leaveSettings())) return false;
-      if (!(await leaveWorkflowEditor())) return false;
-      if (!isLatestClick()) return false;
+      const target = await leaveForTarget(async () => {
+        const current = await runDetail(deps, runId, "fresh");
+        if (current === null) return null;
+        // A run started from a task's own Workspace belongs to that task, the way the sidebar
+        // selects it: the branch expands, the row highlights, and a new chat lands there.
+        const tasks = await list<Task>(
+          deps.queryClient,
+          workspaceKeys.tasks,
+          () => deps.client.task.list({}).then((response) => response.tasks),
+          (task) => task.workspaceId === current.workspaceId,
+        );
+        const taskId = tasks.find(
+          (task) => task.workspaceId === current.workspaceId,
+        )?.id;
+        return { current, taskId };
+      }, isLatestClick);
+      if (target === null) return false;
+      const { current, taskId } = target;
       revealWorkspace(current.projectId, taskId ?? null);
       // Requested before the run is selected so the run view finds it on its first render.
       useRunNodeFocusStore.getState().requestFocus(
