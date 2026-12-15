@@ -49,6 +49,10 @@ into one ZIP at a destination chosen in the native save dialog, without exposing
 application-data path. The session information panel can add that session's raw history as a
 diagnostic package; its `manifest.json` lists what was included, truncated or skipped.
 
+If Desktop cannot finish starting, its native error dialog shows the cause, recovery instructions,
+and the data and log directory locations when known. The log directory may be absent if startup
+failed before logging was initialized.
+
 ## JSON event contract
 
 Every sink writes one JSON object per line with `timestamp`, `level`, `target` and `message`.

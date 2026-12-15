@@ -9,6 +9,7 @@ mod marketplace_sync;
 mod network_proxy;
 mod open_external;
 mod open_location;
+mod startup_failure;
 mod state;
 mod stream_forwarding;
 mod stream_registry;
@@ -132,14 +133,7 @@ pub fn run() {
                     // backend if the event loop is not ready yet.
                     handle.exit(0);
                 }
-                Err(error) => {
-                    ora_error!(
-                        message = "desktop bootstrap failed",
-                        error = %error,
-                    );
-                    // Let the shell stop waiting even when startup failed.
-                    let _ = handle.emit_to("main", "ora-app-ready", ());
-                }
+                Err(error) => startup_failure::show(&handle, &error),
             });
             Ok(())
         })
@@ -210,6 +204,8 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
     let resolved_timezone = read_system_timezone();
     let logging = initialize_desktop_logging(&app_data_directory, resolved_timezone.timezone)?;
     let (logging_guard, level_control) = logging.into_parts();
+    // Keep the writer alive even if later startup stages fail and must report the error.
+    app.manage(logging_guard);
     match &resolved_timezone.warning {
         Some(DesktopTimezoneWarning::SystemRead { error }) => {
             ora_warn!(
@@ -304,7 +300,6 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
             surfaces,
         },
         DesktopRuntimeGuard {
-            _logging: logging_guard,
             _marketplace_sync: marketplace_sync,
             _instance_lock: instance_lock,
         },

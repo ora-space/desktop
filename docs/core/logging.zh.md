@@ -27,6 +27,8 @@ Desktop 在打开存储之前先以 `debug` 初始化临时日志，然后恢复
 
 带有 request id 的错误提示提供"前往导出日志"，它会打开 设置 → 开发者选项（导出区位于该页最上方），让用户先看到导出按钮旁的说明再保存。Desktop 把 Ora 已保留的全部日志和每个已安装插件的日志打包成一个 ZIP，写到原生保存对话框中选定的位置，不暴露应用数据路径。会话信息面板还能把该会话的原始历史加进诊断包；包内的 `manifest.json` 列出包含、截断和跳过的内容。
 
+Desktop 启动失败时，原生错误对话框会显示原因、恢复指引，以及能够确定的数据目录和日志目录。如果启动在日志初始化前失败，日志目录可能尚未创建。
+
 ## JSON 事件契约
 
 每个 sink 每行写一个 JSON 对象，包含 `timestamp`、`level`、`target` 和 `message`。`method`、`span`、`trace_id` 和 `request_id` 只在附加时出现。业务元数据放在 `context` 下，失败细节放在 `error` 下。按字段前缀路由：`error.kind` 进入 `error`，`context.operation` 进入 `context`，其他无法识别的字段都进入 `context`。空的 `context` 和 `error` 对象会省略。
