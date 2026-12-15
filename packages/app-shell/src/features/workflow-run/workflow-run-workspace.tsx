@@ -48,7 +48,6 @@ import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
-import { displayPath } from "../chat/turn-diff-files";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -146,8 +145,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   // `chatStore`, so invalidate workspace review caches whenever persisted node progress or
   // recorded file changes advance on subsequent polls.
   const runDiffSignature = useMemo(
-    () => (run === null ? null : runDiffProgressSignature(run)),
-    [run],
+    () => (fullRun === null ? null : runDiffProgressSignature(fullRun)),
+    [fullRun],
   );
   const lastRunDiffSignatureRef = useRef<{
     runId: string;
@@ -937,6 +936,9 @@ function allRunNodeStates(run: GraphWorkflowRun): GraphWorkflowNodeState[] {
       states.push(...rounds);
     }
   }
+  for (const round of run.rounds ?? []) {
+    states.push(...Object.values(round.nodeStates));
+  }
   return states;
 }
 
@@ -946,7 +948,7 @@ function countRunChangedFiles(run: GraphWorkflowRun | null): number {
   const paths = new Set<string>();
   for (const state of allRunNodeStates(run)) {
     for (const file of state.fileChanges ?? []) {
-      paths.add(displayPath(file.path));
+      paths.add(file.path);
     }
   }
   return paths.size;
@@ -964,7 +966,14 @@ function runDiffProgressSignature(run: GraphWorkflowRun): string {
         nodeStateDiffSignature(`${nodeId}#${state.iteration ?? index}`, state),
       ),
     );
-  return `${run.status}|${nodeParts.join(";")}|${roundParts.join(";")}`;
+  const loopParts = (run.rounds ?? [])
+    .flatMap((round) =>
+      Object.entries(round.nodeStates).map(([nodeId, state]) =>
+        nodeStateDiffSignature(`${round.id}#${nodeId}`, state),
+      ),
+    )
+    .sort();
+  return `${run.status}|${nodeParts.join(";")}|${roundParts.join(";")}|${loopParts.join(";")}`;
 }
 
 function nodeStateDiffSignature(
@@ -972,10 +981,7 @@ function nodeStateDiffSignature(
   state: GraphWorkflowNodeState,
 ): string {
   const files = (state.fileChanges ?? [])
-    .map(
-      (file) =>
-        `${displayPath(file.path)}:+${file.additions}-${file.deletions}`,
-    )
+    .map((file) => `${file.path}:+${file.additions}-${file.deletions}`)
     .sort()
     .join(",");
   return `${key}:${state.nodeRunId ?? ""}:${state.status}:${files}`;
