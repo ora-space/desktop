@@ -4,15 +4,15 @@
 
 设置是保存在 SQLite `user_config` 键值表中的用户偏好。`ora-db` 只读写原始值；类型化的解释、默认值和校验属于应用层（`crates/application/src/user_config.rs`），worktree 根目录则属于 Backend。Backend 的 `Settings` 接口把持久化安排在阻塞执行器上执行，格式错误的存储值会显式失败，而不是被强行转换。前端不保存任何偏好的副本。
 
-| Key                        | 含义                            | 操作                                                                               |
-| -------------------------- | ------------------------------- | ---------------------------------------------------------------------------------- |
-| `developer_mode`           | 显示仅供开发者使用的控件        | `getDeveloperMode`、`setDeveloperMode`                                             |
-| `log_level`                | 进程级运行时日志级别            | `getRuntimeLogLevel`、`setRuntimeLogLevel`                                         |
-| `network_proxy_mode`       | 跟随系统、手动或直连            | `getProxySettings`、`setProxySettings`、`clearProxySettings`                       |
-| `network_proxy_settings`   | 可选的宿主级 HTTP 代理          | `getProxySettings`、`setProxySettings`、`clearProxySettings`、`checkProxySettings` |
-| `network_proxy_check_url`  | 用户明确确认的 HTTP(S) 探测网址 | `getProxyCheckUrl`、`setProxyCheckUrl`                                             |
-| `notification_preferences` | 显示哪些聊天与工作流提醒        | `getNotificationPreferences`、`setNotificationPreferences`                         |
-| `worktree_root`            | 新任务 worktree 的创建根目录    | 原生命令 `get_worktree_root`、`set_worktree_root`                                  |
+| Key | 含义 | 操作 |
+|---|---|---|
+| `developer_mode` | 显示仅供开发者使用的控件 | `getDeveloperMode`、`setDeveloperMode` |
+| `log_level` | 进程级运行时日志级别 | `getRuntimeLogLevel`、`setRuntimeLogLevel` |
+| `network_proxy_mode` | 跟随系统、手动或直连 | `getProxySettings`、`setProxySettings`、`clearProxySettings` |
+| `network_proxy_settings` | 可选的宿主级 HTTP 代理 | `getProxySettings`、`setProxySettings`、`clearProxySettings`、`checkProxySettings` |
+| `network_proxy_check_url` | 用户明确确认的 HTTP(S) 探测网址 | `getProxyCheckUrl`、`setProxyCheckUrl` |
+| `notification_preferences` | 显示哪些聊天与工作流提醒 | `getNotificationPreferences`、`setNotificationPreferences` |
+| `worktree_root` | 新任务 worktree 的创建根目录 | 原生命令 `get_worktree_root`、`set_worktree_root` |
 
 ## 开发者模式与开发者选项
 
@@ -64,11 +64,11 @@ TLS。地址末尾可以带斜杠，其他路径、查询字符串、片段和�
 
 提醒的形式取决于 Ora 主窗口是不是前台窗口，而不是是否可见。被其他应用窗口挡住也算不在前台。
 
-| 主窗口   | 你正在看的内容           | 提醒                                       |
-| -------- | ------------------------ | ------------------------------------------ |
-| 不在前台 | 任意                     | 系统通知，并保留一条回来后显示的应用内提示 |
-| 在前台   | 其他内容                 | 带 **查看** 的应用内提示                   |
-| 在前台   | 正是该会话或该工作流运行 | 不提醒                                     |
+| 主窗口 | 你正在看的内容 | 提醒 |
+|---|---|---|
+| 不在前台 | 任意 | 系统通知，并保留一条回来后显示的应用内提示 |
+| 在前台 | 其他内容 | 带 **查看** 的应用内提示 |
+| 在前台 | 正是该会话或该工作流运行 | 不提醒 |
 
 Ora 回到前台时，保留的提示逐条显示在应用内，正在看的会话或运行除外。最多保留 20 条：同一会话或节点的新提示替换旧的，超过 20 条时丢弃最旧的。系统通知暂时不能直接打开会话或节点，请使用应用内提示。点击 **查看** 后若无法打开目标（已删除、读取失败，或工作流编辑器无法保存草稿），提示会重新出现。
 

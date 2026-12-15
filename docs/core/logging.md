@@ -36,11 +36,11 @@ The `ora-runtime-settings` manager serializes live level changes: it reloads the
 before persisting, rolls the filter back if persistence fails, and finishes a started commit or
 compensation even if the requesting Tauri future is cancelled. See [Settings](../desktop/settings.md).
 
-| Item     | Value                                                                                                   |
-| -------- | ------------------------------------------------------------------------------------------------------- |
-| File     | `app_data_dir/logs/ora.log`                                                                             |
-| Rotation | Daily, three files retained (files rotate at UTC boundaries)                                            |
-| Stdout   | Debug builds only                                                                                       |
+| Item | Value |
+|---|---|
+| File | `app_data_dir/logs/ora.log` |
+| Rotation | Daily, three files retained (files rotate at UTC boundaries) |
+| Stdout | Debug builds only |
 | Timezone | The OS IANA timezone read at startup and fixed for the process; UTC with a warning if it cannot be read |
 
 Error toasts that show a request id offer **Go to log export**, which opens Settings → Developer
@@ -65,11 +65,7 @@ Empty `context` and `error` objects are omitted.
   "message": "request completed",
   "method": "complete_success",
   "request_id": "550e8400-e29b-41d4-a716-446655440000",
-  "context": {
-    "operation": "create_project",
-    "outcome": "success",
-    "duration_ms": 12
-  }
+  "context": { "operation": "create_project", "outcome": "success", "duration_ms": 12 }
 }
 ```
 
@@ -86,12 +82,12 @@ Each request records exactly one completion event with `operation`, `request_id`
 `duration_ms`. Failures add the public `error.code` plus `error.message`, `error.chain` and
 `error.chain_depth` from `ErrorReport::from_error`.
 
-| Classification                                                   | Level   |
-| ---------------------------------------------------------------- | ------- |
-| `Internal`                                                       | `ERROR` |
-| `Conflict`, `Forbidden`, `HostUnavailable`                       | `WARN`  |
-| `InvalidRequest`, `NotFound`, `PayloadTooLarge`, `Unprocessable` | `INFO`  |
-| Cancellation, successful health and readiness checks             | `DEBUG` |
+| Classification | Level |
+|---|---|
+| `Internal` | `ERROR` |
+| `Conflict`, `Forbidden`, `HostUnavailable` | `WARN` |
+| `InvalidRequest`, `NotFound`, `PayloadTooLarge`, `Unprocessable` | `INFO` |
+| Cancellation, successful health and readiness checks | `DEBUG` |
 
 `Forbidden` (the host refused access, such as an unreadable file) sits above `INFO` so it is not
 buried in successful traffic, and outside `Conflict` so that bucket keeps meaning contended state.
