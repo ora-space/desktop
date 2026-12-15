@@ -35,4 +35,29 @@ describe("RunActFileChanges", () => {
     await user.click(screen.getByRole("button", { name: /src\/foo\.ts/ }));
     expect(openDiff).toHaveBeenCalledWith("src/foo.ts");
   });
+
+  it("preserves relative paths containing worktrees/<name>/ so same-named files open their exact path", async () => {
+    const openDiff = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AppI18nProvider>
+        <TaskChangesNavigationProvider
+          onOpenDiff={openDiff}
+          onOpenWorkspaceFile={vi.fn()}
+        >
+          <RunActFileChanges
+            files={[
+              { path: "worktrees/a/src/x.ts", additions: 2, deletions: 0 },
+              { path: "worktrees/b/src/x.ts", additions: 1, deletions: 0 },
+            ]}
+          />
+        </TaskChangesNavigationProvider>
+      </AppI18nProvider>,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: /worktrees\/b\/src\/x\.ts/ }),
+    );
+    expect(openDiff).toHaveBeenCalledWith("worktrees/b/src/x.ts");
+  });
 });
