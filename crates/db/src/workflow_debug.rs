@@ -118,9 +118,9 @@ pub struct WorkflowDebugStore {
 }
 
 impl WorkflowDebugStore {
-    /// Resolves the confirmed foreach position under the apply transaction, before its old
-    /// rows are retired. The patch and selection come from the server-issued receipt.
-    pub fn confirmed_foreach_input(
+    /// Resolves the effective configuration before the old rows are retired. The patch and
+    /// selection come from the server-issued preview.
+    pub fn confirmed_debug_input(
         tx: &Transaction<'_>,
         preview: &WorkflowDebugPreview,
     ) -> Result<(String, DebugPlanningInput), DatabaseError> {

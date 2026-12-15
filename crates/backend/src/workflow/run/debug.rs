@@ -10,7 +10,9 @@ use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
-use ora_application::{ApplicationError, Clock, NodeType, WorkflowRunEngineRepository};
+use ora_application::{
+    ApplicationError, Clock, NodeType, WorkflowGraph, WorkflowRunEngineRepository,
+};
 use ora_contracts::{
     CommitWorkflowDebugRequest, PreviewWorkflowDebugRequest, StopSessionRequest,
     WorkflowDebugOperation, WorkflowDebugPreview,
@@ -120,21 +122,36 @@ impl WorkflowDebugCoordinator {
             .map_err(store_error)
     }
 
+    /// Exercises coordination in tests whose workflows do not use the script confirmation gate.
+    #[cfg(test)]
+    pub(crate) async fn commit(
+        &self,
+        request: CommitWorkflowDebugRequest,
+    ) -> Result<WorkflowDebugOperation, BackendError> {
+        self.commit_checked(request, |_| Ok(())).await
+    }
+
     /// Confirms a preview and carries it to the new dispatch, or returns the durable operation.
     ///
     /// Only the client whose claim is `Claimed` drives stopping; a reconnect or duplicate reads the
     /// same operation back. The affected scope is fenced by the durable `stopping` operation, its
     /// in-flight attempts are cancelled and stopped outside the run gate, and the revision applies
     /// in one commit under the gate before the invalidation notice and the scheduling wave.
-    pub(crate) async fn commit(
+    pub(crate) async fn commit_checked(
         &self,
         request: CommitWorkflowDebugRequest,
+        check_scripts: impl FnOnce(&WorkflowGraph) -> Result<(), BackendError>,
     ) -> Result<WorkflowDebugOperation, BackendError> {
         let store = WorkflowDebugStore::new(self.pool.clone());
         let run_id = WorkflowRunId::new(&request.run_id);
         let stop_ids = {
             let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+            if let Some(operation) = store.existing_operation(&request).map_err(store_error)? {
+                return Ok(operation);
+            }
             self.cancel_fences.ensure_open(&request.run_id)?;
+            let graph = store.effective_claim_graph(&request).map_err(store_error)?;
+            check_scripts(&graph)?;
             let entry = match store.claim(&request).map_err(store_error)? {
                 DebugClaim::Claimed(entry) => entry,
                 DebugClaim::Existing(entry) => return Ok(entry.operation),

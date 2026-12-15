@@ -527,6 +527,41 @@ struct LoadedTargetGraph {
     graph: WorkflowGraph,
 }
 
+/// Reads provenance and the workspace from the currently selected execution context.
+fn load_run_context(pool: &RepositoryPool, run_id: &str) -> Result<ExecutionContext, BackendError> {
+    let run_id_domain = WorkflowRunId::new(run_id);
+    let engine_repo = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    engine_repo
+        .find_execution_context(&run_id_domain)
+        .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
+        .ok_or_else(|| {
+            ApplicationError::WorkflowRunNotFound {
+                run_id: run_id.to_string(),
+            }
+            .into()
+        })
+}
+
+/// Verifies the candidate graph from the debug receipt while the caller holds the run gate.
+pub(crate) fn ensure_debug_scripts_confirmed(
+    pool: &RepositoryPool,
+    agent_runtime: &AgentRuntimeManager,
+    run_id: &str,
+    graph: &WorkflowGraph,
+) -> Result<(), BackendError> {
+    let context = load_run_context(pool, run_id)?;
+    ensure_scripts_confirmed(
+        pool,
+        &context.run.workflow_id,
+        context.workflow_origin,
+        graph,
+        agent_runtime
+            .workspace_cwd(&context.workspace.id)
+            .ok()
+            .as_deref(),
+    )
+}
+
 /// Loads the execution graph and provenance for `run_id`, optionally substituting a target
 /// `snapshot_id` when previewing or confirming a resume-with-snapshot-switch.
 fn load_target_graph(
@@ -534,14 +569,7 @@ fn load_target_graph(
     run_id: &str,
     snapshot_id: Option<&str>,
 ) -> Result<LoadedTargetGraph, BackendError> {
-    let run_id_domain = WorkflowRunId::new(run_id);
-    let engine_repo = SqliteWorkflowRunEngineRepository::new(pool.clone());
-    let context = engine_repo
-        .find_execution_context(&run_id_domain)
-        .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
-        .ok_or_else(|| ApplicationError::WorkflowRunNotFound {
-            run_id: run_id.to_string(),
-        })?;
+    let context = load_run_context(pool, run_id)?;
     let (graph_json, workflow_origin) = match snapshot_id {
         Some(target_snapshot_id) => {
             let wf_repo = SqliteWorkflowRepository::new(pool.clone());
