@@ -284,60 +284,53 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     },
   };
 
-  /** Opens one native single-selection dialog configured for a file or directory. */
-  async selectPath(options: SelectPathOptions): Promise<string | null> {
+  /** Serializes native OS file dialogs without holding the lock across follow-up host I/O. */
+  private async runNativeDialog<T>(dialog: () => Promise<T>): Promise<T> {
     if (this.selectionInProgress) {
       throw new PathSelectionInProgressError();
     }
 
     this.selectionInProgress = true;
     try {
-      return await open({
-        directory: options.kind === "directory",
-        multiple: false,
-        defaultPath: options.initialPath,
-      });
+      return await dialog();
     } finally {
       this.selectionInProgress = false;
     }
+  }
+
+  /** Opens one native single-selection dialog configured for a file or directory. */
+  async selectPath(options: SelectPathOptions): Promise<string | null> {
+    return this.runNativeDialog(() =>
+      open({
+        directory: options.kind === "directory",
+        multiple: false,
+        defaultPath: options.initialPath,
+      }),
+    );
   }
 
   /** Opens the native save dialog and hands the chosen path back to the caller. */
   async selectSavePath(options: SelectSavePathOptions): Promise<string | null> {
-    if (this.selectionInProgress) {
-      throw new PathSelectionInProgressError();
-    }
-
-    this.selectionInProgress = true;
-    try {
-      return await save({ defaultPath: options.defaultFileName });
-    } finally {
-      this.selectionInProgress = false;
-    }
+    return this.runNativeDialog(() =>
+      save({ defaultPath: options.defaultFileName }),
+    );
   }
 
   /** Opens the native save dialog, then writes the user-selected workflow export. */
   async saveTextFile(options: SaveTextFileOptions): Promise<boolean> {
-    if (this.selectionInProgress) {
-      throw new PathSelectionInProgressError();
-    }
-
-    this.selectionInProgress = true;
-    try {
-      const path = await save({
+    const path = await this.runNativeDialog(() =>
+      save({
         defaultPath: options.defaultFileName,
         filters: [{ name: "JSON", extensions: ["json"] }],
-      });
-      if (path === null) {
-        return false;
-      }
-      await invoke("write_workflow_export", {
-        request: { path, content: options.content },
-      });
-      return true;
-    } finally {
-      this.selectionInProgress = false;
+      }),
+    );
+    if (path === null) {
+      return false;
     }
+    await invoke("write_workflow_export", {
+      request: { path, content: options.content },
+    });
+    return true;
   }
 
   /** Exports every retained Ora and plugin log as one ZIP through the native save dialog. */
@@ -381,22 +374,15 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     filter: { name: string; extensions: string[] },
     copy: (destination: string) => Promise<unknown>,
   ): Promise<boolean> {
-    if (this.selectionInProgress) {
-      throw new PathSelectionInProgressError();
-    }
-
-    this.selectionInProgress = true;
-    try {
-      const destination = await save({
+    const destination = await this.runNativeDialog(() =>
+      save({
         defaultPath,
         filters: [filter],
-      });
-      if (destination === null) return false;
-      await copy(destination);
-      return true;
-    } finally {
-      this.selectionInProgress = false;
-    }
+      }),
+    );
+    if (destination === null) return false;
+    await copy(destination);
+    return true;
   }
 
   /** Hands an http(s)/mailto URL to the host browser instead of a new webview. */
