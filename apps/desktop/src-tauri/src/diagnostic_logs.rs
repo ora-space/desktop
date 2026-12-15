@@ -1,7 +1,7 @@
 use ora_utils::fs::PathWriteLocks;
 use serde::Deserialize;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 use crate::state::DesktopState;
@@ -37,10 +37,23 @@ pub(crate) async fn copy_plugin_log(
     source: PathBuf,
     destination: PathBuf,
 ) -> Result<(), String> {
+    copy_plugin_log_with(write_locks, source, destination, |source, destination| {
+        fs::copy(source, destination).map(|_| ())
+    })
+    .await
+}
+
+/// Runs the log copy under the destination lock on the blocking pool.
+async fn copy_plugin_log_with(
+    write_locks: &PathWriteLocks,
+    source: PathBuf,
+    destination: PathBuf,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<()> + Send + 'static,
+) -> Result<(), String> {
     let write_locks = write_locks.clone();
     tauri::async_runtime::spawn_blocking(move || {
         write_locks
-            .with_lock(&destination, || fs::copy(&source, &destination).map(|_| ()))
+            .with_lock(&destination, || copy(&source, &destination))
             .map_err(|error| format!("plugin log download failed: {error}"))?
             .map_err(|error| format!("plugin log download failed: {error}"))
     })
@@ -50,10 +63,37 @@ pub(crate) async fn copy_plugin_log(
 
 #[cfg(test)]
 mod tests {
-    use super::copy_plugin_log;
-    use ora_utils::fs::PathWriteLocks;
+    use super::{copy_plugin_log, copy_plugin_log_with};
+    use ora_utils::fs::{PathWriteLockError, PathWriteLocks};
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    /// Competing writers are refused from inside the copy itself.
+    #[tokio::test]
+    async fn holds_destination_lock_during_plugin_log_copy() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source.log");
+        let destination = temp.path().join("download.log");
+        std::fs::write(&source, b"plugin log").unwrap();
+        let locks = PathWriteLocks::new();
+        let competing_locks = locks.clone();
+
+        copy_plugin_log_with(&locks, source, destination.clone(), move |source, path| {
+            assert!(matches!(
+                competing_locks.try_acquire(path),
+                Err(PathWriteLockError::Busy { .. })
+            ));
+            std::fs::copy(source, path).map(|_| ())
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(&destination).unwrap().as_slice(),
+            b"plugin log"
+        );
+        assert!(locks.try_acquire(&destination).is_ok());
+    }
 
     /// Refuses a plugin log download while another writer holds the same destination, allows a
     /// concurrent download to a different path, and succeeds once the lock is released.

@@ -4,7 +4,7 @@ use crate::state::DesktopState;
 use ora_contracts::*;
 use ora_utils::fs::PathWriteLocks;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 backend_command!(
@@ -38,10 +38,23 @@ async fn write_workflow_export_to(
     path: PathBuf,
     content: String,
 ) -> Result<(), String> {
+    write_workflow_export_with(write_locks, path, content, |path, content| {
+        std::fs::write(path, content)
+    })
+    .await
+}
+
+/// Runs the workflow write under the destination lock on the blocking pool.
+async fn write_workflow_export_with(
+    write_locks: &PathWriteLocks,
+    path: PathBuf,
+    content: String,
+    write: impl FnOnce(&Path, &str) -> std::io::Result<()> + Send + 'static,
+) -> Result<(), String> {
     let write_locks = write_locks.clone();
     tauri::async_runtime::spawn_blocking(move || {
         write_locks
-            .with_lock(&path, || std::fs::write(&path, &content))
+            .with_lock(&path, || write(&path, &content))
             .map_err(|error| format!("workflow export write failed: {error}"))?
             .map_err(|error| format!("workflow export write failed: {error}"))
     })
@@ -205,11 +218,38 @@ backend_command!(
 
 #[cfg(test)]
 mod tests {
-    use super::write_workflow_export_to;
+    use super::{write_workflow_export_to, write_workflow_export_with};
     use crate::diagnostic_logs::copy_plugin_log;
-    use ora_utils::fs::PathWriteLocks;
+    use ora_utils::fs::{PathWriteLockError, PathWriteLocks};
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    /// Competing writers are refused from inside the workflow write itself.
+    #[tokio::test]
+    async fn holds_destination_lock_during_workflow_write() {
+        let temp = TempDir::new().unwrap();
+        let destination = temp.path().join("workflow.json");
+        let locks = PathWriteLocks::new();
+        let competing_locks = locks.clone();
+
+        write_workflow_export_with(
+            &locks,
+            destination.clone(),
+            "{}".to_owned(),
+            move |path, content| {
+                assert!(matches!(
+                    competing_locks.try_acquire(path),
+                    Err(PathWriteLockError::Busy { .. })
+                ));
+                std::fs::write(path, content)
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "{}");
+        assert!(locks.try_acquire(&destination).is_ok());
+    }
 
     /// Refuses an overlapping workflow export to a locked destination while allowing concurrent
     /// exports to distinct paths, and succeeds once the lock is released.
