@@ -9,15 +9,15 @@ Backend `Settings` interface schedules persistence on the blocking executor, and
 value fails explicitly instead of being coerced. The frontend keeps no second copy of any
 preference.
 
-| Key | Meaning | Operations |
-|---|---|---|
-| `developer_mode` | Reveals developer-only controls | `getDeveloperMode`, `setDeveloperMode` |
-| `log_level` | Process-wide runtime log level | `getRuntimeLogLevel`, `setRuntimeLogLevel` |
-| `network_proxy_mode` | System, Manual or Direct | `getProxySettings`, `setProxySettings`, `clearProxySettings` |
-| `network_proxy_settings` | Optional host-level HTTP proxy | `getProxySettings`, `setProxySettings`, `clearProxySettings`, `checkProxySettings` |
-| `network_proxy_check_url` | Last explicitly confirmed HTTP(S) probe URL | `getProxyCheckUrl`, `setProxyCheckUrl` |
-| `notification_preferences` | Which chat and workflow reminders are shown | `getNotificationPreferences`, `setNotificationPreferences` |
-| `worktree_root` | Creation root for new task worktrees | Native `get_worktree_root`, `set_worktree_root` |
+| Key                        | Meaning                                     | Operations                                                                         |
+| -------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `developer_mode`           | Reveals developer-only controls             | `getDeveloperMode`, `setDeveloperMode`                                             |
+| `log_level`                | Process-wide runtime log level              | `getRuntimeLogLevel`, `setRuntimeLogLevel`                                         |
+| `network_proxy_mode`       | System, Manual or Direct                    | `getProxySettings`, `setProxySettings`, `clearProxySettings`                       |
+| `network_proxy_settings`   | Optional host-level HTTP proxy              | `getProxySettings`, `setProxySettings`, `clearProxySettings`, `checkProxySettings` |
+| `network_proxy_check_url`  | Last explicitly confirmed HTTP(S) probe URL | `getProxyCheckUrl`, `setProxyCheckUrl`                                             |
+| `notification_preferences` | Which chat and workflow reminders are shown | `getNotificationPreferences`, `setNotificationPreferences`                         |
+| `worktree_root`            | Creation root for new task worktrees        | Native `get_worktree_root`, `set_worktree_root`                                    |
 
 ## Developer mode and developer options
 
@@ -29,11 +29,12 @@ With developer mode on, the page reveals the runtime log-level selector; turning
 unmounts it without navigating away. Plugin log levels and plugin log downloads appear in the plugin
 management menu under the same condition, see [Plugin logging](../plugins/plugin-logging.md).
 
-**Export all logs** is not a developer option: it lives in Settings → Data & privacy and is always
-available on hosts that expose the capability. It writes every retained Ora and plugin log into one
-ZIP through the native save dialog, and the notice beside it says the logs can contain local paths,
-proxy addresses, internal IPs, visited URLs and plugin content, and that logs written before the
-redaction fixes may still contain credentials, tokens or signatures.
+**Export all logs** does not require developer mode: it sits at the top of Settings → Developer
+options (above the developer-mode switch and log-level selector) and is always available on hosts
+that expose the capability. It writes every retained Ora and plugin log into one ZIP through the
+native save dialog, and the notice beside it says the logs can contain local paths, proxy addresses,
+internal IPs, visited URLs and plugin content, and that logs written before the redaction fixes may
+still contain credentials, tokens or signatures.
 
 Developer mode controls discoverability only. It grants no permission and changes no transport
 authorization.
@@ -97,11 +98,11 @@ scheduled run do not remind you as chats either; the node or the scheduled task 
 How the reminder appears depends on whether Ora's main window is the foreground window, not on
 whether it is visible. A window covered by another application counts as not in the foreground.
 
-| Main window | What you are looking at | Reminder |
-|---|---|---|
-| Not in the foreground | Anything | A system notification, and a notice kept for when you return |
-| In the foreground | Something else | An in-app notice with **View** |
-| In the foreground | That session, or that workflow run | None |
+| Main window           | What you are looking at            | Reminder                                                     |
+| --------------------- | ---------------------------------- | ------------------------------------------------------------ |
+| Not in the foreground | Anything                           | A system notification, and a notice kept for when you return |
+| In the foreground     | Something else                     | An in-app notice with **View**                               |
+| In the foreground     | That session, or that workflow run | None                                                         |
 
 When Ora comes back to the foreground, each kept notice appears in the app unless you are already
 looking at its session or run. Ora keeps at most 20 such notices: a newer one for the same session
