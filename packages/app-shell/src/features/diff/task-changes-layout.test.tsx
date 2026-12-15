@@ -622,7 +622,7 @@ describe("WorkspaceReviewLayout", () => {
 
   it("ignores openDiff when the review context is none", async () => {
     const user = userEvent.setup();
-    render(
+    const { rerender } = render(
       <PlatformProvider adapter={createStubPlatform()}>
         <AppI18nProvider>
           <WorkspaceReviewLayout context={{ kind: "none" }}>
@@ -637,6 +637,26 @@ describe("WorkspaceReviewLayout", () => {
       screen.queryByRole("region", { name: "Task diff" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByTestId("files-panel")).not.toBeInTheDocument();
+
+    // Switching to a real context must not pop open Changes from the ignored click.
+    rerender(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <AppI18nProvider>
+          <WorkspaceReviewLayout
+            context={{
+              kind: "project",
+              projectId: "project-1",
+              workspaceId: "workspace-project-1",
+            }}
+          >
+            <OpenChangedFileButton />
+          </WorkspaceReviewLayout>
+        </AppI18nProvider>
+      </PlatformProvider>,
+    );
+    expect(
+      screen.queryByRole("region", { name: "Task diff" }),
+    ).not.toBeInTheDocument();
   });
 
   it("drops a previous task's file request when switching tasks", async () => {

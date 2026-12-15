@@ -425,6 +425,124 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
+  it("defers mounting review controls on a non-main workspace until tasks resolve, and falls back to project if tasks fail", async () => {
+    const state = seedRun();
+    state.workspaces.push({
+      id: "workspace-task-1",
+      projectId: "p1",
+      kind: "isolated",
+      lifecycle: "active",
+      directory: { kind: "present", git: "repository" },
+    });
+    state.tasks.push({
+      id: "task-1",
+      projectId: "p1",
+      workspaceId: "workspace-task-1",
+      title: "Fix branch diff",
+    });
+    state.workflowRuns[0].workspaceId = "workspace-task-1";
+
+    let resolveTasks!: (value: { tasks: typeof state.tasks }) => void;
+    const tasksPromise = new Promise<{ tasks: typeof state.tasks }>(
+      (resolve) => {
+        resolveTasks = resolve;
+      },
+    );
+    const baseHandlers = createFixtureHandlers(state);
+    const client = createTestClient({
+      ...baseHandlers,
+      listTasks: async () => tasksPromise,
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const user = userEvent.setup();
+
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("审查流程 1")).toBeInTheDocument();
+    });
+    // While tasks are still pending for an isolated workspace, review controls stay hidden
+    // so a cold start cannot apply the project review snapshot to a Task worktree.
+    expect(
+      screen.queryByRole("button", { name: /^变更$|^Changes$/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^文件$|^Files$/ }),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveTasks({ tasks: [...state.tasks] });
+      await Promise.resolve();
+    });
+
+    const changesButton = await screen.findByRole("button", {
+      name: /^变更$|^Changes$/,
+    });
+    await user.click(changesButton);
+    await waitFor(() => {
+      const diffPanel = screen.getByRole("region", { name: "Task diff" });
+      expect(diffPanel).toHaveAttribute(
+        "data-workspace-id",
+        "workspace-task-1",
+      );
+      expect(diffPanel).toHaveAttribute("data-has-baseline", "true");
+    });
+
+    view.unmount();
+    runtime.dispose();
+
+    // If listTasks fails, degrade cleanly to a project review context.
+    const errorClient = createTestClient({
+      ...baseHandlers,
+      listTasks: async () => {
+        throw new Error("tasks unavailable");
+      },
+    });
+    const errorRuntime = createMemoryWorkflowRuntime();
+    const ErrorWrapper = createHookWrapper(
+      errorClient,
+      createTestQueryClient(),
+      createChatStore(errorClient.session),
+      errorRuntime,
+    );
+
+    const errorView = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <ErrorWrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </ErrorWrapper>
+      </PlatformProvider>,
+    );
+
+    const fallbackChangesButton = await screen.findByRole("button", {
+      name: /^变更$|^Changes$/,
+    });
+    await user.click(fallbackChangesButton);
+    await waitFor(() => {
+      const diffPanel = screen.getByRole("region", { name: "Task diff" });
+      expect(diffPanel).toHaveAttribute(
+        "data-workspace-id",
+        "workspace-task-1",
+      );
+      expect(diffPanel).toHaveAttribute("data-has-baseline", "false");
+    });
+
+    errorView.unmount();
+    errorRuntime.dispose();
+  });
+
   it("refreshes the run workspace diff when a workflow node session finishes a turn", async () => {
     const state = seedRun();
     state.workflowRuns[0].status = "running";
