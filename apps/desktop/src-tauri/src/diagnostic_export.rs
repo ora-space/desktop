@@ -368,6 +368,8 @@ mod tests {
     use ora_utils::fs::{PathWriteLockError, PathWriteLocks};
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
+    use std::error::Error;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
     use tracing::field::{Field, Visit};
@@ -398,16 +400,9 @@ mod tests {
         }
     }
 
-    /// A busy ZIP destination is preserved, and the lock stays held through publication on retry.
-    #[tokio::test]
-    async fn diagnostic_publish_holds_the_destination_lock() {
-        let temp = TempDir::new().unwrap();
-        let directories = || Directories {
-            data: temp.path().join("data"),
-            home: temp.path().join("home"),
-        };
-        let roots = directories();
-        let plan = PackagePlan {
+    /// Builds a logs-only package plan for destination publication tests.
+    fn empty_log_plan(roots: &Directories) -> PackagePlan {
+        PackagePlan {
             kind: PackageKind::Logs,
             exported_at: "2026-12-15T12:00:00+08:00".to_owned(),
             ora: OraInfo {
@@ -418,12 +413,23 @@ mod tests {
                 runtime_log_level: "info".to_owned(),
             },
             ora_log_directory: roots.data.join("logs"),
-            data_directory: roots.data,
-            plugin_home: roots.home,
+            data_directory: roots.data.clone(),
+            plugin_home: roots.home.clone(),
             plugins: Vec::new(),
             unreadable_plugins: Vec::new(),
             session: None,
+        }
+    }
+
+    /// A busy ZIP destination is preserved, and the lock stays held through publication on retry.
+    #[tokio::test]
+    async fn diagnostic_publish_holds_the_destination_lock() {
+        let temp = TempDir::new().unwrap();
+        let directories = || Directories {
+            data: temp.path().join("data"),
+            home: temp.path().join("home"),
         };
+        let plan = empty_log_plan(&directories());
         let destination = temp.path().join("diagnostics.zip");
         std::fs::write(&destination, b"existing content").unwrap();
         let locks = PathWriteLocks::new();
@@ -613,21 +619,95 @@ mod tests {
         assert!(!destination.exists());
     }
 
-    /// Command-level `RequestLifecycle` wiring commits one failure event whose `request_id`
-    /// matches the returned `ContractError` and omits absolute paths from host logs.
+    /// A missing parent fails through publication and the command lifecycle without disclosing paths.
     #[test]
-    fn export_command_lifecycle_commits_failure_event_with_matching_request_id() {
+    fn diagnostic_publish_redacts_a_missing_parent() {
+        let temp = TempDir::new().unwrap();
+        let destination = temp
+            .path()
+            .join("private-parent")
+            .join("private-export.zip");
+        assert_unavailable_publish(
+            temp.path(),
+            destination,
+            &["private-parent", "private-export.zip"],
+            ErrorClassification::HostUnavailable,
+        );
+    }
+
+    /// A dangling link fails without creating its target or disclosing either path.
+    #[cfg(unix)]
+    #[test]
+    fn diagnostic_publish_redacts_a_dangling_symlink() {
+        let temp = TempDir::new().unwrap();
+        let destination = temp.path().join("private-link.zip");
+        let target = temp.path().join("private-target.zip");
+        std::os::unix::fs::symlink(&target, &destination).unwrap();
+
+        assert_unavailable_publish(
+            temp.path(),
+            destination.clone(),
+            &["private-link.zip", "private-target.zip"],
+            ErrorClassification::HostUnavailable,
+        );
+        assert_eq!(std::fs::read_link(destination).unwrap(), target);
+        assert!(!target.exists());
+    }
+
+    /// Publication preserves invalid-request classification when a path has no filename.
+    #[test]
+    fn diagnostic_publish_redacts_a_path_without_a_filename() {
+        let temp = TempDir::new().unwrap();
+        let destination = temp.path().join("private-directory").join("..");
+        assert_unavailable_publish(
+            temp.path(),
+            destination,
+            &["private-directory"],
+            ErrorClassification::InvalidRequest,
+        );
+    }
+
+    /// Verifies the typed publish failure, its error chain, and the matching host completion event.
+    fn assert_unavailable_publish(
+        root: &Path,
+        destination: PathBuf,
+        private_names: &[&str],
+        classification: ErrorClassification,
+    ) {
         let recorder = EventRecorder::default();
+        let assert_no_paths = |text: &str| {
+            for name in private_names {
+                assert!(!text.contains(name), "destination path leaked: {text}");
+            }
+        };
         let command_error = with_recorded_trace_logging(recorder.clone(), || {
             tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap()
                 .block_on(async {
-                    run_export_command("export_logs", |_span| async {
-                        let temp = TempDir::new().unwrap();
-                        let missing = temp.path().join("secret-export-dir/out.zip");
-                        validate_destination(&missing, &[])
-                            .map_err(super::error::DestinationError::into_backend_error)
+                    run_export_command("export_logs", |span| async {
+                        let directories = Directories {
+                            data: root.join("data"),
+                            home: root.join("home"),
+                        };
+                        let error = publish(
+                            empty_log_plan(&directories),
+                            directories,
+                            destination,
+                            PathWriteLocks::new(),
+                            span,
+                        )
+                        .await
+                        .unwrap_err();
+                        assert_eq!(error.classification(), classification);
+                        assert_no_paths(&error.to_string());
+                        let mut source = error.source();
+                        assert!(source.is_some(), "expected a sanitized error source");
+                        while let Some(cause) = source {
+                            assert_no_paths(&cause.to_string());
+                            source = cause.source();
+                        }
+                        Err(error)
                     })
                     .await
                     .unwrap_err()
@@ -660,10 +740,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![["export_logs", "failure", request_id.as_str()]]
         );
-        let serialized_events = format!("{events:?}");
-        assert!(
-            !serialized_events.contains("secret-export-dir"),
-            "host log events leaked destination path: {serialized_events}"
-        );
+        assert_no_paths(&format!("{events:?}"));
     }
 }

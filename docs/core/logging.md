@@ -64,9 +64,9 @@ and the data and log directory locations when known. The log directory may be ab
 failed before logging was initialized.
 
 The Desktop host shares one destination lock across diagnostic exports, plugin-log downloads,
-and workflow exports. A resolvable symbolic link shares the lock with its target. If an
-existing link has no reachable target, choose another destination. Distinct hard links have
-separate locks.
+and workflow exports. A resolvable symbolic link shares the lock with its target. Desktop
+rejects an export to an existing symbolic link if its target cannot be resolved. Choose
+another destination in that case. Distinct hard links have separate locks.
 
 ## JSON event contract
 
