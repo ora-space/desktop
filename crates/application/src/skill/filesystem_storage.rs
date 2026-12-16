@@ -54,10 +54,27 @@ impl FilesystemSkillStorage {
         self.skills_root.join(kind)
     }
 
-    /// Writes a journal marker with the current phase, ensuring the journal root exists.
+    /// Writes a journal marker with the current phase, ensuring the journal root is a real directory.
+    ///
+    /// Writing through a symlinked or junction journal root would hide the marker from startup
+    /// recovery while letting cleanup delete the only backup copy of a package.
     fn write_journal(&self, journal: &TransactionJournal) -> Result<(), SkillStorageError> {
-        if let Some(parent) = Path::new(&journal.file).parent() {
-            fs::create_dir_all(parent).map_err(map_storage_error)?;
+        let parent = Path::new(&journal.file).parent().ok_or_else(|| {
+            SkillStorageError::OperationFailed {
+                message: "skill transaction journal has no parent directory".to_string(),
+            }
+        })?;
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if is_real_directory_metadata(&metadata) => {}
+            Ok(_) => return Err(journal_root_not_real_directory(parent)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(parent).map_err(map_storage_error)?;
+                let metadata = fs::symlink_metadata(parent).map_err(map_storage_error)?;
+                if !is_real_directory_metadata(&metadata) {
+                    return Err(journal_root_not_real_directory(parent));
+                }
+            }
+            Err(error) => return Err(map_storage_error(error)),
         }
         let payload =
             serde_json::to_string(journal).map_err(|error| SkillStorageError::OperationFailed {
@@ -424,11 +441,17 @@ impl SkillStorage for FilesystemSkillStorage {
 
     fn list_journals(&self) -> Result<Vec<TransactionJournal>, SkillStorageError> {
         let root = self.reserved_root(JOURNAL_DIR_NAME);
-        let mut journals = Vec::new();
-        // Never follow a symlinked journal root into an unrelated directory.
-        if !is_real_directory(&root) {
-            return Ok(journals);
+        let metadata = match fs::symlink_metadata(&root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(map_storage_error(error)),
+        };
+        // A linked journal root must fail startup instead of looking like an empty journal set:
+        // cleanup would otherwise delete the backups those unread journals still own.
+        if !is_real_directory_metadata(&metadata) {
+            return Err(journal_root_not_real_directory(&root));
         }
+        let mut journals = Vec::new();
         for entry in fs::read_dir(&root).map_err(map_storage_error)? {
             let entry = entry.map_err(map_storage_error)?;
             if entry
@@ -484,20 +507,27 @@ fn best_effort_cleanup(journal: &Path, leftover: &Path) {
     }
 }
 
-/// Returns whether `path` is a real directory itself, without following a trailing link.
+/// Returns whether `metadata` describes a real directory, rejecting links and Windows junctions.
 ///
 /// Windows directory symlinks and junctions report `is_dir() == false` from `symlink_metadata`,
 /// while `is_symlink_dir` also rejects reparse-point metadata that would otherwise look ambiguous.
-fn is_real_directory(path: &Path) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
+fn is_real_directory_metadata(metadata: &fs::Metadata) -> bool {
     let file_type = metadata.file_type();
     #[cfg(windows)]
     if std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type) {
         return false;
     }
     metadata.is_dir() && !file_type.is_symlink()
+}
+
+/// Builds the error reported when a transaction journal root is not a real directory.
+fn journal_root_not_real_directory(path: &Path) -> SkillStorageError {
+    SkillStorageError::OperationFailed {
+        message: format!(
+            "skill transaction journal root must be a real directory: {}",
+            path.display()
+        ),
+    }
 }
 
 /// Removes one reserved transaction entry, choosing the primitive by entry type.
@@ -514,7 +544,7 @@ fn is_real_directory(path: &Path) -> bool {
 fn remove_transaction_leftover(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         match fs::symlink_metadata(parent) {
-            Ok(_) if !is_real_directory(parent) => {
+            Ok(metadata) if !is_real_directory_metadata(&metadata) => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!(
@@ -979,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn list_journals_ignores_a_symlinked_journal_root() {
+    fn list_journals_refuses_a_linked_journal_root() {
         let temp = TempDir::new().unwrap();
         let storage = storage(&temp);
         let outside = temp.path().join("outside");
@@ -1000,9 +1030,33 @@ mod tests {
         let root = temp.path().join("skills").join(JOURNAL_DIR_NAME);
         link_directory(&outside, &root);
 
-        assert_eq!(storage.list_journals().unwrap(), Vec::new());
+        let error = storage.list_journals().unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
         assert!(outside.join("txn.json").is_file());
         assert!(fs::symlink_metadata(&root).is_ok());
+    }
+
+    #[test]
+    fn commit_delete_refuses_a_linked_journal_root() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let formal = temp.path().join("skills").join("grilling");
+        fs::create_dir(&formal).unwrap();
+        fs::write(formal.join("SKILL.md"), b"old").unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let journal_root = temp.path().join("skills").join(JOURNAL_DIR_NAME);
+        link_directory(&outside, &journal_root);
+
+        let error = storage
+            .commit_delete("grilling", &SkillId::new("skill-1"))
+            .unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+        assert_eq!(fs::read_to_string(formal.join("SKILL.md")).unwrap(), "old");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(fs::symlink_metadata(&journal_root).is_ok());
     }
 
     #[test]
