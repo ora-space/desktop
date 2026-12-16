@@ -248,7 +248,11 @@ pub trait SkillStorage {
     /// Lists formal directory names excluding reserved transaction directories.
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError>;
 
-    /// Removes one temporary staging or backup directory.
+    /// Removes one temporary staging or backup entry.
+    ///
+    /// A package directory's position can be occupied by a plain file; delete still journals
+    /// that placeholder into the backup root, so cleanup removes directories recursively and
+    /// unlinks non-directory entries instead of assuming every leftover is a directory.
     fn remove_temp(&self, path: &Path) -> Result<(), SkillStorageError>;
 
     /// Restores a compensation backup directory to the formal `<name>` location.
