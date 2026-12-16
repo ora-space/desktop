@@ -12,7 +12,7 @@ mod package;
 use crate::error::CommandError;
 use crate::state::DesktopState;
 use error::{
-    classify_package_error, classify_session_error, destination_busy_error,
+    classify_package_error, classify_session_error, destination_lock_error,
     export_in_progress_error, validate_destination,
 };
 use ora_backend::{
@@ -221,7 +221,7 @@ async fn publish_with(
                     let protected = directories.protected();
                     write(&plan, &destination, &protected)
                 })
-                .map_err(destination_busy_error)?
+                .map_err(destination_lock_error)?
         })
     })
     .await

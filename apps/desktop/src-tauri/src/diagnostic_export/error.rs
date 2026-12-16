@@ -246,17 +246,28 @@ pub(super) fn export_in_progress_error() -> BackendError {
     )
 }
 
-/// Reports that another export or download already holds the write lock for this destination.
+/// Classifies a refusal to lock the destination, using the existing destination error contract.
 ///
 /// Does not attach `PathWriteLockError` as a source because its `Display` includes the absolute
 /// destination path, which `docs/core/logging.md` forbids in host logs.
-pub(super) fn destination_busy_error(error: PathWriteLockError) -> BackendError {
+pub(super) fn destination_lock_error(error: PathWriteLockError) -> BackendError {
     match error {
         PathWriteLockError::Busy { .. } => BackendError::new(
             ErrorClassification::Conflict,
             PublicError::DiagnosticExportDestinationBusy(EmptyErrorParams {}),
             "another export is already writing to the diagnostic export destination",
         ),
+        PathWriteLockError::MissingFileName { .. } => {
+            DestinationError::MissingFileName.into_backend_error()
+        }
+        PathWriteLockError::Unavailable {
+            kind, raw_os_error, ..
+        } => {
+            let source = raw_os_error
+                .map(io::Error::from_raw_os_error)
+                .unwrap_or_else(|| io::Error::from(kind));
+            DestinationError::Unavailable(source).into_backend_error()
+        }
     }
 }
 

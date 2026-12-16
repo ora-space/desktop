@@ -63,6 +63,11 @@ If Desktop cannot finish starting, its native error dialog shows the cause, reco
 and the data and log directory locations when known. The log directory may be absent if startup
 failed before logging was initialized.
 
+The Desktop host shares one destination lock across diagnostic exports, plugin-log downloads,
+and workflow exports. A resolvable symbolic link shares the lock with its target. If an
+existing link has no reachable target, choose another destination. Distinct hard links have
+separate locks.
+
 ## JSON event contract
 
 Every sink writes one JSON object per line with `timestamp`, `level`, `target` and `message`.
