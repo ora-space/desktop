@@ -6115,6 +6115,103 @@ fn local_import_logs_document_outcomes_without_the_document_body() {
     assert!(!rendered.contains("正文不应入日志"), "{rendered}");
 }
 
+/// Failed document reasons keep only their safe category so document content never reaches logs.
+#[test]
+fn failed_document_logs_never_echo_document_content() {
+    const PRIVATE_TITLE: &str = "PRIVATE_TITLE_MARKER";
+    const PRIVATE_BODY: &str = "PRIVATE_BODY_MARKER";
+    const PRIVATE_JSON_PROMPT: &str = "PRIVATE_MARKER_JSON_PROMPT";
+    const PRIVATE_GRAPH_KIND: &str = "PRIVATE_MARKER_GRAPH_KIND";
+    const SENSITIVE_WORKFLOW: &str = r#"{"name":"PRIVATE_TITLE_MARKER","version":"1.0.0","viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"PRIVATE_MARKER_JSON_PROMPT","instruction":"PRIVATE_BODY_MARKER"}}],"edges":[]}"#;
+    const INVALID_GRAPH: &str = r#"{"name":"坏图","nodes":[{"id":"start","type":"workflow","data":{"kind":"start"}},{"id":"n1","type":"workflow","data":{"kind":"PRIVATE_MARKER_GRAPH_KIND"}}],"edges":[{"source":"start","target":"n1"}]}"#;
+    let double_encoded =
+        serde_json::to_string(SENSITIVE_WORKFLOW).expect("double encode the document");
+    let recorder = LogRecorder::default();
+    with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let data_dir = TempDir::new().expect("data dir");
+                let pool = test_pool(data_dir.path());
+                let api = test_plugin_api(data_dir.path(), &pool);
+                let archive = data_dir.path().join("workflows.orax");
+                write_workflow_orax(
+                    &archive,
+                    "ora.workflows",
+                    &[
+                        ("1.0.0.json", SENSITIVE_WORKFLOW),
+                        ("2.0.0.json", double_encoded.as_str()),
+                        ("3.0.0.json", INVALID_GRAPH),
+                        ("4.0.0.json", SENSITIVE_WORKFLOW),
+                    ],
+                );
+                let response = api
+                    .import(ImportPluginRequest {
+                        path: archive.to_string_lossy().into_owned(),
+                        hook_execution_acknowledged: false,
+                    })
+                    .await
+                    .expect("import workflow package");
+                assert_eq!(response.workflows.len(), 4, "{:?}", response.workflows);
+                let raw_reason = |index: usize| match &response.workflows[index] {
+                    ImportedWorkflowOutcome::Failed { reason, .. } => reason.as_str(),
+                    other => panic!("expected failure at {index}, got {other:?}"),
+                };
+                // Each failure really carries document-derived content before logging filters it.
+                assert!(
+                    raw_reason(1).contains(PRIVATE_JSON_PROMPT),
+                    "{}",
+                    raw_reason(1)
+                );
+                assert!(
+                    raw_reason(2).contains(PRIVATE_GRAPH_KIND),
+                    "{}",
+                    raw_reason(2)
+                );
+                assert!(raw_reason(3).contains(PRIVATE_TITLE), "{}", raw_reason(3));
+            })
+    });
+
+    let events = recorder.workflow_import_events();
+    let (results, summaries) = partition_workflow_events(&events);
+    assert_eq!(results.len(), 4, "{events:?}");
+    assert_eq!(results[0].level, tracing::Level::INFO, "{events:?}");
+    assert_eq!(results[0].field("outcome"), Some("imported"));
+    let expected_reasons = [
+        "document is not valid JSON",
+        "document is not an executable workflow graph",
+        "workflow name already exists",
+    ];
+    for (index, expected) in expected_reasons.into_iter().enumerate() {
+        let failed = results[index + 1];
+        assert_eq!(failed.level, tracing::Level::WARN, "{events:?}");
+        assert_eq!(failed.field("outcome"), Some("failed"));
+        assert_eq!(failed.field("reason"), Some(expected), "{events:?}");
+    }
+    assert_eq!(summaries.len(), 1, "{events:?}");
+    assert_eq!(summaries[0].level, tracing::Level::WARN, "{events:?}");
+    assert_eq!(summaries[0].field("documents"), Some("4"));
+    assert_eq!(summaries[0].field("failed"), Some("3"));
+
+    let rendered = events
+        .iter()
+        .map(CapturedEvent::rendered)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for marker in [
+        PRIVATE_TITLE,
+        PRIVATE_BODY,
+        PRIVATE_JSON_PROMPT,
+        PRIVATE_GRAPH_KIND,
+        "viewport",
+        "\"nodes\"",
+    ] {
+        assert!(!rendered.contains(marker), "{marker} leaked: {rendered}");
+    }
+}
+
 /// Marketplace install, card retry, and upgrade each log every document outcome plus one summary.
 #[test]
 fn marketplace_install_retry_and_update_log_document_outcomes_and_summaries() {

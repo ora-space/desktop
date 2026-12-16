@@ -1,9 +1,10 @@
 //! Host-owned structured logs for workflow document import results.
 //!
 //! Host logs report lifecycle facts only (plugin logging decision D1): one line per document's
-//! outcome plus one operation-level summary, carrying metadata and never the document body. A
-//! failure reason may name the workflow that blocked a local import; that is metadata, not the
-//! document body.
+//! outcome plus one operation-level summary, carrying metadata and never the document body.
+//! Failure reasons that quote document values (JSON/graph diagnostics and workflow name/version
+//! conflicts) are reduced to their fixed category before logging; other system errors keep their
+//! diagnostic text.
 
 use ora_contracts::{ImportedWorkflowOutcome, MarketplaceWorkflowOutcome};
 use ora_logging::{ora_info, ora_warn};
@@ -273,7 +274,27 @@ fn log_summary(operation: WorkflowImportOperation, plugin_id: &str, counts: &Imp
 }
 
 /// Caps a failure reason to its leading [`FAILURE_REASON_PREFIX_MAX_CHARS`] characters.
+///
+/// Parser, graph-validation and workflow name/version conflict diagnostics can echo arbitrary
+/// values from the document, such as node prompts or the workflow title. Host logs keep only their
+/// fixed category and drop everything after the first `: `; failures from the data directory or
+/// the store keep their diagnostic text.
 fn bounded_reason(reason: &str) -> String {
+    let reason = match reason.split_once(": ") {
+        Some((category, _))
+            if matches!(
+                category,
+                "document is not valid JSON"
+                    | "document is not an executable workflow graph"
+                    | "document is not valid UTF-8"
+                    | "workflow name already exists"
+                    | "workflow version already exists"
+            ) =>
+        {
+            category
+        }
+        _ => reason,
+    };
     match reason.char_indices().nth(FAILURE_REASON_PREFIX_MAX_CHARS) {
         Some((cut, _)) => format!("{}…", &reason[..cut]),
         None => reason.to_owned(),
@@ -326,6 +347,53 @@ mod tests {
     fn a_failure_reason_at_the_prefix_limit_is_not_truncated() {
         let reason = "x".repeat(FAILURE_REASON_PREFIX_MAX_CHARS);
         assert_eq!(bounded_reason(&reason), reason);
+    }
+
+    /// Document-quoting diagnostics keep only their fixed category.
+    #[test]
+    fn document_quoting_failure_reasons_keep_only_their_category() {
+        let cases = [
+            (
+                "document is not valid JSON: invalid type: string \"PRIVATE_MARKER\", expected struct DeclaredDocument",
+                "document is not valid JSON",
+            ),
+            (
+                "document is not an executable workflow graph: node start has unknown node type PRIVATE_MARKER",
+                "document is not an executable workflow graph",
+            ),
+            (
+                "document is not valid UTF-8: stream did not contain valid UTF-8",
+                "document is not valid UTF-8",
+            ),
+            (
+                "workflow name already exists: local/PRIVATE_MARKER",
+                "workflow name already exists",
+            ),
+            (
+                "workflow version already exists: id/PRIVATE_MARKER",
+                "workflow version already exists",
+            ),
+        ];
+        for (reason, expected) in cases {
+            assert_eq!(bounded_reason(reason), expected, "{reason}");
+        }
+    }
+
+    /// Non-document failure reasons keep their diagnostics, including a colon.
+    #[test]
+    fn other_failure_reasons_keep_their_diagnostics() {
+        assert_eq!(
+            bounded_reason("database is locked: retry later"),
+            "database is locked: retry later"
+        );
+        assert_eq!(
+            bounded_reason("the workflow document source kept changing while it was imported"),
+            "the workflow document source kept changing while it was imported"
+        );
+        assert_eq!(
+            bounded_reason("document is not valid UTF-8"),
+            "document is not valid UTF-8"
+        );
     }
 
     /// A longer reason is cut on a character boundary and marked as truncated.
