@@ -10,6 +10,7 @@ mod marketplace_sync;
 mod network_proxy;
 mod open_external;
 mod open_location;
+mod startup_failure;
 mod state;
 mod stream_forwarding;
 mod stream_registry;
@@ -26,8 +27,10 @@ use ora_logging::{
     ora_info, ora_warn, register_gitlancer_logger,
 };
 use ora_runtime_settings::RuntimeLogLevelManager;
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
@@ -74,7 +77,12 @@ pub fn run() {
         // centered from the moment the interface opens instead of showing a blank
         // window while the shell (and backend) initialize.
         .on_page_load(|webview, _payload| {
-            if webview.label() == "main" {
+            if webview.label() == "main"
+                && webview
+                    .app_handle()
+                    .try_state::<startup_failure::StartupFailed>()
+                    .is_none()
+            {
                 let _ = webview.window().show();
             }
         });
@@ -83,7 +91,9 @@ pub fn run() {
         // process reaches backend bootstrap. The callback runs in the process
         // that already owns the window.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if app.try_state::<startup_failure::StartupFailed>().is_none()
+                && let Some(window) = app.get_webview_window("main")
+            {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -134,27 +144,30 @@ pub fn run() {
                     // backend if the event loop is not ready yet.
                     handle.exit(0);
                 }
-                Err(error) => {
-                    ora_error!(
-                        message = "desktop bootstrap failed",
-                        error = %error,
-                    );
-                    // Let the shell stop waiting even when startup failed.
-                    let _ = handle.emit_to("main", "ora-app-ready", ());
-                }
+                Err(error) => startup_failure::show(&handle, &error),
             });
             Ok(())
         })
         .invoke_handler(include!("app_commands.rs"))
         .build(tauri::generate_context!())
         .map(|app| {
-            app.run(|handle, event| {
-                if matches!(event, tauri::RunEvent::Exit)
-                    && let Some(state) = handle.try_state::<DesktopState>()
-                {
-                    state.streams.shutdown();
+            let requested_exit_code = Rc::new(Cell::new(None));
+            let event_exit_code = Rc::clone(&requested_exit_code);
+            let runtime_exit_code = app.run_return(move |handle, event| match event {
+                tauri::RunEvent::ExitRequested {
+                    code: Some(code), ..
+                } => {
+                    event_exit_code.set(Some(code));
                 }
-            })
+                tauri::RunEvent::Exit => {
+                    if let Some(state) = handle.try_state::<DesktopState>() {
+                        state.streams.shutdown();
+                    }
+                }
+                _ => {}
+            });
+            // Wry emits the requested code but returns its event loop's own status.
+            requested_exit_code.get().unwrap_or(runtime_exit_code)
         });
     // Tauri has released managed backend state at this point, so process owners already had an
     // opportunity to shut down gracefully. The reaper now forcefully clears any survivors.
@@ -164,7 +177,7 @@ pub fn run() {
             error = %error,
         );
     }
-    run_result.expect("error while running tauri application");
+    std::process::exit(run_result.expect("error while running tauri application"));
 }
 
 /// Runs blocking startup off the UI thread. Recovery may dispatch async agent work.
@@ -212,6 +225,8 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
     let resolved_timezone = read_system_timezone();
     let logging = initialize_desktop_logging(&app_data_directory, resolved_timezone.timezone)?;
     let (logging_guard, level_control) = logging.into_parts();
+    // Keep the writer alive even if later startup stages fail and must report the error.
+    app.manage(logging_guard);
     match &resolved_timezone.warning {
         Some(DesktopTimezoneWarning::SystemRead { error }) => {
             ora_warn!(
@@ -306,7 +321,6 @@ fn bootstrap_desktop(app: &tauri::AppHandle) -> Result<DesktopBootstrap, Desktop
             surfaces,
         },
         DesktopRuntimeGuard {
-            _logging: logging_guard,
             _marketplace_sync: marketplace_sync,
             _instance_lock: instance_lock,
         },

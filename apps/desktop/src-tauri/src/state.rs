@@ -230,10 +230,8 @@ impl DesktopState {
     }
 }
 
-/// Retains process-scoped writer guards and background registrations for the full Tauri
-/// application lifetime.
+/// Retains the instance lock and background registrations for the full Tauri application lifetime.
 pub struct DesktopRuntimeGuard {
-    pub _logging: ora_logging::LoggingGuard,
     /// Dropping this cancels the scheduled marketplace index refreshes.
     pub _marketplace_sync: crate::marketplace_sync::MarketplaceSyncService,
     /// Exclusive ownership of this data directory. Dropping it, or crashing the

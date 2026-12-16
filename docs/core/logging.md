@@ -59,6 +59,10 @@ raw OS code only, never absolute destination paths) and return actionable contra
 `diagnostic_export_storage_full`, `diagnostic_export_session_unavailable`) or `internal_error` with
 the request id.
 
+If Desktop cannot finish starting, its native error dialog shows the cause, recovery instructions,
+and the data and log directory locations when known. The log directory may be absent if startup
+failed before logging was initialized.
+
 ## JSON event contract
 
 Every sink writes one JSON object per line with `timestamp`, `level`, `target` and `message`.
