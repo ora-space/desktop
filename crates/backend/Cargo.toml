@@ -61,6 +61,7 @@ url = { workspace = true }
 
 [dev-dependencies]
 ora-agent-runtime = { workspace = true, features = ["test-support"] }
+ora-application = { workspace = true, features = ["test-support"] }
 ora-db = { workspace = true, features = ["test-support"] }
 rusqlite = { workspace = true }
 pretty_assertions = { workspace = true }

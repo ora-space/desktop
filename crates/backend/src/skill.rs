@@ -2,6 +2,7 @@ use crate::BackendError;
 use crate::clock::SystemClock;
 use crate::plugin_origins::SourceNamespaceOrigins;
 use crate::skill_catalog::skill_package_dir;
+use crate::skill_reconciliation::SkillStorageRecovery;
 use crate::skill_revision::{CountedSkillRepository, CountedSkillStorage, SkillRevision};
 use ora_application::{
     CreateSkillHandler, DeleteSkillHandler, FilesystemSkillStorage, GetSkillHandler,
@@ -31,6 +32,10 @@ mod package_tests;
 /// The package storage the settings change Skills through.
 type Storage = CountedSkillStorage<FilesystemSkillStorage>;
 
+/// Context attached when a local Skill write is refused until deferred recovery completes.
+pub(crate) const SKILL_STORAGE_RECOVERY_PENDING: &str =
+    "skill storage root is unreachable; write refused until startup recovery completes";
+
 /// Groups the concrete skill handlers and import service shared by runtime adapters.
 pub struct SkillApi {
     create: CreateSkillHandler<CountedSkillRepository, Storage, UuidSkillIdGenerator, SystemClock>,
@@ -49,6 +54,8 @@ pub struct SkillApi {
     revision: SkillRevision,
     /// The local packages' root, as the sessions' catalog spells it.
     skills_root: PathBuf,
+    /// Keeps local writes behind a startup reconciliation an unreachable root deferred.
+    recovery: SkillStorageRecovery,
 }
 
 impl SkillApi {
@@ -58,6 +65,7 @@ impl SkillApi {
         skills_root: PathBuf,
         revision: SkillRevision,
         clock: SystemClock,
+        recovery: SkillStorageRecovery,
     ) -> Self {
         let origins =
             SourceNamespaceOrigins::new(SqlitePluginSourceNamespaceRepository::new(pool.clone()));
@@ -90,11 +98,20 @@ impl SkillApi {
             repository: SqliteSkillRepository::new(pool),
             revision,
             skills_root: strip_verbatim_prefix(&skills_root),
+            recovery,
         }
+    }
+
+    /// Refuses local writes until a startup reconciliation deferred by an unreachable root finishes.
+    fn ensure_storage_recovered(&self) -> Result<(), BackendError> {
+        self.recovery
+            .ensure_recovered()
+            .map_err(|error| BackendError::internal(SKILL_STORAGE_RECOVERY_PENDING, error))
     }
 
     /// Executes skill creation through the application handler.
     pub fn create(&self, request: CreateSkillRequest) -> Result<CreateSkillResponse, BackendError> {
+        self.ensure_storage_recovered()?;
         self.create.handle(request).map_err(BackendError::from)
     }
 
@@ -178,11 +195,13 @@ impl SkillApi {
 
     /// Executes skill replacement through the application handler.
     pub fn update(&self, request: UpdateSkillRequest) -> Result<UpdateSkillResponse, BackendError> {
+        self.ensure_storage_recovered()?;
         self.update.handle(request).map_err(BackendError::from)
     }
 
     /// Executes skill deletion through the application handler.
     pub fn delete(&self, request: DeleteSkillRequest) -> Result<DeleteSkillResponse, BackendError> {
+        self.ensure_storage_recovered()?;
         self.delete.handle(request).map_err(BackendError::from)
     }
 
@@ -191,6 +210,7 @@ impl SkillApi {
         &self,
         request: PrepareSkillImportRequest,
     ) -> Result<PrepareSkillImportResponse, BackendError> {
+        self.ensure_storage_recovered()?;
         self.import.prepare(request).map_err(BackendError::from)
     }
 
@@ -207,6 +227,7 @@ impl SkillApi {
         &self,
         request: CommitSkillImportRequest,
     ) -> Result<CommitSkillImportResponse, BackendError> {
+        self.ensure_storage_recovered()?;
         self.import.commit(request).map_err(BackendError::from)
     }
 
