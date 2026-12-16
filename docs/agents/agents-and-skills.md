@@ -48,8 +48,12 @@ restart behavior and security boundaries.
   (for example a disconnected network drive) is diagnosed in the startup log, reported as
   `storageRootReachable: false` in the Skills list, and shown as a storage-folder warning in
   Settings instead of being treated as an empty directory or counted as individual package
-  failures. Known boundary: a disconnected Windows network drive still reports `NotFound`, so
-  its packages read as `unavailable` rather than `unknown`.
+  failures. Windows drive and network errors that surface as `NotFound` (15, 53, 67) count as
+  unreachable roots. While a skipped startup reconciliation is still pending, local Skill
+  writes (create, update, delete and import) are refused; the first write after the root
+  becomes reachable runs reconciliation first, so an old journal cannot delete a package
+  created in the meantime. Known boundary: a disconnected Windows network drive that still
+  reports `NotFound` per package reads as `unavailable` rather than `unknown`.
 - Session catalogs treat an unreadable package as unknown rather than deleted: while its package
   cannot be read, a Skill already announced to a session is not announced as removed, and an
   unannounced one is not added.
@@ -73,7 +77,8 @@ committed", which startup reconciliation repairs by removing unowned packages. P
 cannot be read are kept in place with a per-item warning: a read failure neither aborts
 reconciliation nor deletes a directory that may still hold a package. When the storage root
 itself cannot be inspected, startup diagnoses the root once and leaves catalog rows and
-directories untouched until it becomes reachable again. Mutation-time
+directories untouched until it becomes reachable again; local writes retry that reconciliation
+behind a gate and are refused while the root stays unreachable. Mutation-time
 directory fsync is a hard error on Unix and best effort on Windows. Startup blocks on this reconciliation before serving requests.
 
 Details are in [`crates/application/src/skill/README.md`](../../crates/application/src/skill/README.md).
