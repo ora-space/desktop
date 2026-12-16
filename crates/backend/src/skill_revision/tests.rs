@@ -63,6 +63,7 @@ impl Skills {
             self.root(),
             self.revision.clone(),
             crate::clock::SystemClock,
+            crate::skill_reconciliation::SkillStorageRecovery::reconciled(),
         )
     }
 

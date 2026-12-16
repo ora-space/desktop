@@ -17,8 +17,14 @@ on-disk packages.
   reading the manifest bytes surface as errors, so an unreadable package is never reported
   as a deleted skill. `NotFound` and `NotADirectory` (a plain file where the package
   directory is expected, which Windows already reports as `NotFound`) both mean absent.
-  Known boundary: a disconnected Windows network drive still maps to `NotFound`, so its
-  packages read as unavailable rather than unknown.
+  The storage root itself has its own reachability check: a missing root is an empty formal
+  tree, while other metadata errors (for example a disconnected network drive or revoked
+  permissions) are reported as a root-level failure (`ListSkillsResponse.storage_root_reachable`
+  is `false`), logged once, and reported as `unknown` for local rows instead of masquerading as
+  an empty directory. Windows drive and network failures whose kind is `NotFound`
+  (`ERROR_INVALID_DRIVE` 15, `ERROR_BAD_NETPATH` 53, `ERROR_BAD_NET_NAME` 67) are unreachable
+  roots too, never absent trees. Known boundary: a disconnected Windows network drive that
+  still maps to `NotFound` per package reads as unavailable rather than unknown.
 - Creating or importing the same name as an unavailable skill restores that row's package
   while keeping its identifier. The same write against an `unknown` row is refused until that
   package can be read again, so a read failure is never repaired by overwriting a package
@@ -78,7 +84,12 @@ recoverable inconsistency on disk rather than an impossible one, which is why ev
 write its journal marker before touching the formal tree and why startup blocks on
 reconciliation before serving requests. Reconciliation tolerates per-item read failures: a
 package that cannot be read is kept in place with a warning, while unrelated leftovers are
-still reclaimed.
+still reclaimed. An unreachable storage root is diagnosed once at startup and left untouched:
+no catalog rows or directories are removed until the root can be inspected again. While that
+reconciliation is deferred, local writes (create, update, delete and import) are refused; the
+first write after the root becomes reachable runs reconciliation under a gate before touching
+packages, so a journal from an interrupted transaction is resolved before a new package can
+take a name it still claims.
 
 ## Invariants
 
