@@ -162,6 +162,7 @@ impl Fixture {
 
     /// Installs the Skill plugin the graph binds through the real local-archive import.
     async fn install_skill_plugin(&self, plugin: &str, skill: &str) {
+        let _trace = crate::test_backend::trace_logging_guard();
         let archive = skill_plugin_archive(self.temporary.path(), plugin, skill);
         self.backend
             .plugins()
@@ -217,6 +218,7 @@ fn skill_plugin_archive(directory: &Path, plugin: &str, skill: &str) -> PathBuf 
 /// Installs a valid MCP with an unset required setting through the live plugin host.
 /// Settings and command readiness belong to session setup, while scheduling requires the package.
 async fn install_mcp_package(fixture: &Fixture) {
+    let _trace = crate::test_backend::trace_logging_guard();
     let archive = fixture.temporary.path().join("github.orax");
     let mut writer = ZipWriter::new(File::create(&archive).unwrap());
     let options = SimpleFileOptions::default();
