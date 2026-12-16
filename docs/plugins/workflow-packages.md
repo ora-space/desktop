@@ -144,9 +144,11 @@ A document records the MCP plugins and Skills its Agent nodes bind, so importing
 workflows that reference plugins missing from this machine. The import therefore reports plugin
 readiness next to the per-document outcomes: for a package that carried workflow documents, the
 plugin manager opens an import result that reads each created workflow's graph back and lists every
-MCP and Skill it references with its state (`installed`, `unavailable`, `missing`), the Agent nodes
-that use it, and the same install, configure, or review entry the editor's own import preview
-offers. A document the import refused is listed with its package path and the backend's reason.
+MCP and Skill it references with its state (`installed`, `unavailable`, `unknown`, `missing`), the
+Agent nodes that use it, and the same install, configure, or review entry the editor's own import
+preview offers. A Skill whose package cannot be read is reported as `unknown` (read failed) rather
+than `unavailable`, so its recovery points to retrying the read instead of rebuilding or re-uploading
+the package. A document the import refused is listed with its package path and the backend's reason.
 
 The check is presentation only: it never blocks the import or installs anything on its own, and a
 missing reference simply fails the run at the node that uses it. Both import entries resolve
