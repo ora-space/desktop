@@ -222,12 +222,11 @@ fn pack_test_host(root: &Path, pool: &RepositoryPool) -> Arc<PluginApi> {
     )
 }
 
+use crate::test_backend::trace_logging_guard;
+
 /// Installs a tracing dispatcher for the duration of one async pack test.
 fn trace_guard() -> tracing::dispatcher::DefaultGuard {
-    use tracing_subscriber::layer::SubscriberExt;
-    let subscriber =
-        tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::TRACE);
-    tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber))
+    trace_logging_guard()
 }
 
 /// Writes one skill-member release archive and returns its lowercase hex SHA-256.
@@ -6323,101 +6322,160 @@ fn marketplace_install_retry_and_update_log_document_outcomes_and_summaries() {
     assert!(!rendered.contains("\"nodes\""), "{rendered}");
 }
 
-/// A first conflict is warned about, while a conflict the record already carried is neutral info.
+/// A first conflict is warned about, an update's already-known conflict is neutral info, and an
+/// explicit install or retry warns about any conflict even when the record already carried it.
 #[test]
-fn marketplace_conflict_logs_first_conflict_as_warning_and_known_conflict_as_info() {
+fn marketplace_conflict_logs_update_known_conflict_as_info_and_explicit_conflicts_as_warnings() {
     const IDENTIFIER: &str = "ora-space.cdase-workflow";
     const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
     let recorder = LogRecorder::default();
-    let (install_events, update_events) = with_recorded_trace_logging(recorder.layer(), || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime")
-            .block_on(async {
-                let data_dir = TempDir::new().expect("data dir");
-                let pool = test_pool(data_dir.path());
-                let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    let (install_events, update_events, retry_events, reinstall_events) =
+        with_recorded_trace_logging(recorder.layer(), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime")
+                .block_on(async {
+                    let data_dir = TempDir::new().expect("data dir");
+                    let pool = test_pool(data_dir.path());
+                    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
 
-                // The user already has a workflow of that name; the package must report a conflict.
-                crate::workflow::WorkflowApi::new(pool.clone(), SystemClock)
-                    .create(ora_contracts::CreateWorkflowRequest {
-                        name: "导入流程".to_owned(),
-                        graph: None,
-                        source_workflow_id: None,
-                    })
-                    .expect("create the user's workflow");
+                    // The user already has a workflow of that name; the package must report a
+                    // conflict.
+                    crate::workflow::WorkflowApi::new(pool.clone(), SystemClock)
+                        .create(ora_contracts::CreateWorkflowRequest {
+                            name: "导入流程".to_owned(),
+                            graph: None,
+                            source_workflow_id: None,
+                        })
+                        .expect("create the user's workflow");
 
-                let (v1, sha_v1) = build_workflow_artifact(
-                    data_dir.path(),
-                    IDENTIFIER,
-                    "0.1.0",
-                    &[("1.0.0.json", WORKFLOW_DOCUMENT)],
-                );
-                stage_marketplace_checkout(
-                    data_dir.path(),
-                    &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha_v1))],
-                );
-                host.use_local_marketplace_release(PLUGIN_ID, v1);
-                let installed = plugins
-                    .install(InstallPluginRequest {
-                        hook_execution_acknowledged: false,
-                        plugin_id: PLUGIN_ID.to_owned(),
-                    })
-                    .await
-                    .expect("install the workflow package");
-                assert!(
-                    matches!(
-                        installed.workflows.as_slice(),
-                        [MarketplaceWorkflowOutcome::SkippedConflict {
-                            known_conflict: false,
-                            ..
-                        }]
-                    ),
-                    "the first conflict is reported as new: {:?}",
-                    installed.workflows
-                );
-                let install_events = recorder.workflow_import_events();
-                recorder.clear();
+                    let (v1, sha_v1) = build_workflow_artifact(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        "0.1.0",
+                        &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+                    );
+                    stage_marketplace_checkout(
+                        data_dir.path(),
+                        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha_v1))],
+                    );
+                    host.use_local_marketplace_release(PLUGIN_ID, v1);
+                    let installed = plugins
+                        .install(InstallPluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .await
+                        .expect("install the workflow package");
+                    assert!(
+                        matches!(
+                            installed.workflows.as_slice(),
+                            [MarketplaceWorkflowOutcome::SkippedConflict {
+                                known_conflict: false,
+                                ..
+                            }]
+                        ),
+                        "the first conflict is reported as new: {:?}",
+                        installed.workflows
+                    );
+                    let install_events = recorder.workflow_import_events();
+                    recorder.clear();
 
-                let (v2, sha_v2) = build_workflow_artifact(
-                    data_dir.path(),
-                    IDENTIFIER,
-                    "0.2.0",
-                    &[("1.0.0.json", WORKFLOW_DOCUMENT)],
-                );
-                publish_listing(
-                    data_dir.path(),
-                    IDENTIFIER,
-                    &workflow_listing(IDENTIFIER, "0.2.0", &sha_v2),
-                    "publish workflow package 0.2.0",
-                );
-                plugins
-                    .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
-                    .expect("sync marketplace");
-                host.use_local_marketplace_release(PLUGIN_ID, v2);
-                let updated = plugins
-                    .update(UpdatePluginRequest {
-                        hook_execution_acknowledged: false,
-                        plugin_id: PLUGIN_ID.to_owned(),
-                    })
-                    .await
-                    .expect("update the workflow package");
-                assert!(
-                    matches!(
-                        updated.workflows.as_slice(),
-                        [MarketplaceWorkflowOutcome::SkippedConflict {
-                            known_conflict: true,
-                            ..
-                        }]
-                    ),
-                    "the upgrade reports the conflict as known: {:?}",
-                    updated.workflows
-                );
-                let update_events = recorder.workflow_import_events();
-                (install_events, update_events)
-            })
-    });
+                    let (v2, sha_v2) = build_workflow_artifact(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        "0.2.0",
+                        &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+                    );
+                    publish_listing(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        &workflow_listing(IDENTIFIER, "0.2.0", &sha_v2),
+                        "publish workflow package 0.2.0",
+                    );
+                    plugins
+                        .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
+                        .expect("sync marketplace");
+                    host.use_local_marketplace_release(PLUGIN_ID, v2);
+                    let updated = plugins
+                        .update(UpdatePluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .await
+                        .expect("update the workflow package");
+                    assert!(
+                        matches!(
+                            updated.workflows.as_slice(),
+                            [MarketplaceWorkflowOutcome::SkippedConflict {
+                                known_conflict: true,
+                                ..
+                            }]
+                        ),
+                        "the upgrade reports the conflict as known: {:?}",
+                        updated.workflows
+                    );
+                    let update_events = recorder.workflow_import_events();
+                    recorder.clear();
+
+                    // The explicit card retry still reports the name conflict as a known conflict,
+                    // and it must stay a warning because the retry did not import the document.
+                    let retried = plugins
+                        .retry_workflow_import(RetryWorkflowImportRequest {
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .expect("retry the document import");
+                    assert!(
+                        matches!(
+                            retried.workflows.as_slice(),
+                            [MarketplaceWorkflowOutcome::SkippedConflict {
+                                known_conflict: true,
+                                ..
+                            }]
+                        ),
+                        "the retry reports the conflict as known: {:?}",
+                        retried.workflows
+                    );
+                    let retry_events = recorder.workflow_import_events();
+                    recorder.clear();
+
+                    // A reinstall is another explicit install of the same conflict record.
+                    plugins
+                        .uninstall(UninstallPluginRequest {
+                            plugin_id: PLUGIN_ID.to_owned(),
+                            data_disposition: PluginDataDisposition::Retain,
+                            hook_execution_acknowledged: false,
+                        })
+                        .await
+                        .expect("uninstall the workflow package");
+                    let reinstalled = plugins
+                        .install(InstallPluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .await
+                        .expect("reinstall the workflow package");
+                    assert!(
+                        matches!(
+                            reinstalled.workflows.as_slice(),
+                            [MarketplaceWorkflowOutcome::SkippedConflict {
+                                known_conflict: true,
+                                ..
+                            }]
+                        ),
+                        "the reinstall still reports the conflict as known: {:?}",
+                        reinstalled.workflows
+                    );
+                    let reinstall_events = recorder.workflow_import_events();
+                    (
+                        install_events,
+                        update_events,
+                        retry_events,
+                        reinstall_events,
+                    )
+                })
+        });
 
     let (install_results, install_summaries) = partition_workflow_events(&install_events);
     assert_eq!(install_results.len(), 1, "{install_events:?}");
@@ -6453,6 +6511,130 @@ fn marketplace_conflict_logs_first_conflict_as_warning_and_known_conflict_as_inf
     assert_eq!(update_summaries[0].field("skipped_conflict"), Some("1"));
     assert_eq!(update_summaries[0].field("new_conflicts"), Some("0"));
     assert_eq!(update_summaries[0].field("failed"), Some("0"));
+
+    let (retry_results, retry_summaries) = partition_workflow_events(&retry_events);
+    assert_eq!(retry_results.len(), 1, "{retry_events:?}");
+    assert_eq!(retry_results[0].level, tracing::Level::WARN);
+    assert_eq!(retry_results[0].field("operation"), Some("retry"));
+    assert_eq!(retry_results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(retry_results[0].field("outcome"), Some("skipped_conflict"));
+    assert_eq!(retry_results[0].field("known_conflict"), Some("true"));
+    assert_eq!(retry_summaries.len(), 1, "{retry_events:?}");
+    assert_eq!(retry_summaries[0].level, tracing::Level::WARN);
+    assert_eq!(retry_summaries[0].field("operation"), Some("retry"));
+    assert_eq!(retry_summaries[0].field("skipped_conflict"), Some("1"));
+    assert_eq!(retry_summaries[0].field("new_conflicts"), Some("0"));
+    assert_eq!(retry_summaries[0].field("failed"), Some("0"));
+
+    let (reinstall_results, reinstall_summaries) = partition_workflow_events(&reinstall_events);
+    assert_eq!(reinstall_results.len(), 1, "{reinstall_events:?}");
+    assert_eq!(reinstall_results[0].level, tracing::Level::WARN);
+    assert_eq!(reinstall_results[0].field("operation"), Some("install"));
+    assert_eq!(reinstall_results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(
+        reinstall_results[0].field("outcome"),
+        Some("skipped_conflict")
+    );
+    assert_eq!(reinstall_results[0].field("known_conflict"), Some("true"));
+    assert_eq!(reinstall_summaries.len(), 1, "{reinstall_events:?}");
+    assert_eq!(reinstall_summaries[0].level, tracing::Level::WARN);
+    assert_eq!(reinstall_summaries[0].field("operation"), Some("install"));
+    assert_eq!(reinstall_summaries[0].field("skipped_conflict"), Some("1"));
+    assert_eq!(reinstall_summaries[0].field("new_conflicts"), Some("0"));
+    assert_eq!(reinstall_summaries[0].field("failed"), Some("0"));
+}
+
+/// A copy the user deleted is logged as a neutral skipped outcome with its summary count.
+#[test]
+fn marketplace_skipped_deleted_copy_logs_neutral_outcome_and_summary() {
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+    let recorder = LogRecorder::default();
+    let retry_events = with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let data_dir = TempDir::new().expect("data dir");
+                let pool = test_pool(data_dir.path());
+                let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+
+                let (artifact, sha) = build_workflow_artifact(
+                    data_dir.path(),
+                    IDENTIFIER,
+                    "0.1.0",
+                    &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+                );
+                stage_marketplace_checkout(
+                    data_dir.path(),
+                    &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+                );
+                host.use_local_marketplace_release(PLUGIN_ID, artifact);
+                plugins
+                    .install(InstallPluginRequest {
+                        hook_execution_acknowledged: false,
+                        plugin_id: PLUGIN_ID.to_owned(),
+                    })
+                    .await
+                    .expect("install the workflow package");
+
+                let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+                let listed = workflows
+                    .list(ora_contracts::ListWorkflowsRequest {})
+                    .expect("list workflows");
+                workflows
+                    .delete(ora_contracts::DeleteWorkflowRequest {
+                        workflow_id: listed.workflows[0].id.clone(),
+                    })
+                    .expect("the user deletes the imported workflow");
+                recorder.clear();
+
+                let retried = plugins
+                    .retry_workflow_import(RetryWorkflowImportRequest {
+                        plugin_id: PLUGIN_ID.to_owned(),
+                    })
+                    .expect("retry the document import");
+                assert_eq!(
+                    retried.workflows,
+                    vec![MarketplaceWorkflowOutcome::SkippedDeletedCopy {
+                        plugin_id: PLUGIN_ID.to_owned(),
+                        source_file: "assets/workflows/1.0.0.json".to_owned(),
+                    }],
+                    "the retry keeps the deletion and reports it as such"
+                );
+                recorder.workflow_import_events()
+            })
+    });
+
+    let (results, summaries) = partition_workflow_events(&retry_events);
+    assert_eq!(results.len(), 1, "{retry_events:?}");
+    assert_eq!(results[0].level, tracing::Level::INFO);
+    assert_eq!(results[0].field("operation"), Some("retry"));
+    assert_eq!(results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(
+        results[0].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(results[0].field("outcome"), Some("skipped_deleted_copy"));
+    assert_eq!(results[0].field("workflow_id"), None);
+    assert_eq!(summaries.len(), 1, "{retry_events:?}");
+    assert_eq!(summaries[0].level, tracing::Level::INFO);
+    assert_eq!(summaries[0].field("operation"), Some("retry"));
+    assert_eq!(summaries[0].field("documents"), Some("1"));
+    assert_eq!(summaries[0].field("imported"), Some("0"));
+    assert_eq!(summaries[0].field("skipped_processed"), Some("0"));
+    assert_eq!(summaries[0].field("skipped_deleted_copy"), Some("1"));
+    assert_eq!(summaries[0].field("skipped_conflict"), Some("0"));
+    assert_eq!(summaries[0].field("failed"), Some("0"));
+
+    let rendered = retry_events
+        .iter()
+        .map(CapturedEvent::rendered)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!rendered.contains("viewport"), "{rendered}");
+    assert!(!rendered.contains("\"nodes\""), "{rendered}");
 }
 
 /// A pack install logs each member document under the member id and the summary under the pack.

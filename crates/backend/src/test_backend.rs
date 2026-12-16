@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 /// Installs a test-thread TRACE subscriber for the lifetime of an awaited async test body.
 ///
 /// `tracing` caches callsite interest, so every test that can emit a shared structured-log
-/// callsite must keep it observable. The `set_default` guard spans awaited code on the
+/// callsite must keep it observable. The `set_default` dispatcher guard spans awaited code on the
 /// current-thread runtime the backend tests use.
-pub(crate) fn trace_logging_guard() -> tracing::subscriber::DefaultGuard {
+pub(crate) fn trace_logging_guard() -> tracing::dispatcher::DefaultGuard {
     use tracing_subscriber::layer::SubscriberExt;
     let subscriber =
         tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::TRACE);
-    tracing::subscriber::set_default(subscriber)
+    tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber))
 }
 
 /// Builds Backend paths with independently selectable application-data and Ora-home roots.

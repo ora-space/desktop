@@ -1,16 +1,19 @@
 //! Host-owned structured logs for workflow document import results.
 //!
 //! Host logs report lifecycle facts only (plugin logging decision D1): one line per document's
-//! outcome plus one operation-level summary, carrying metadata and never the document body.
+//! outcome plus one operation-level summary, carrying metadata and never the document body. A
+//! failure reason may name the workflow that blocked a local import; that is metadata, not the
+//! document body.
 
 use ora_contracts::{ImportedWorkflowOutcome, MarketplaceWorkflowOutcome};
 use ora_logging::{ora_info, ora_warn};
 
-/// Longest failure reason kept in a host log line, counted in characters.
+/// How many leading characters of a failure reason a host log line keeps.
 ///
 /// A parse or store error is diagnostic metadata, not a place to dump an unbounded message into
-/// `ora.log`; truncating keeps each line bounded while retaining the leading cause.
-const FAILURE_REASON_MAX_CHARS: usize = 512;
+/// `ora.log`; when a reason is longer, the line keeps these 512 characters followed by `…` (513
+/// characters at most), retaining the leading cause while keeping the line bounded.
+const FAILURE_REASON_PREFIX_MAX_CHARS: usize = 512;
 
 /// Identifies the host path whose workflow document import is being logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +37,15 @@ impl WorkflowImportOperation {
             Self::Retry => "retry",
             Self::LocalImport => "import",
         }
+    }
+
+    /// Returns whether a conflict the record already carried is a neutral fact for this operation.
+    ///
+    /// Only an upgrade stays inside the running install cycle and treats a known conflict as
+    /// neutral. An install (including a pack install) and the explicit card retry still need
+    /// attention for any conflict, because that action did not import the document.
+    fn treats_known_conflict_as_neutral(self) -> bool {
+        matches!(self, Self::Update)
     }
 }
 
@@ -98,7 +110,7 @@ fn log_marketplace_outcome(
     operation: WorkflowImportOperation,
     outcome: &MarketplaceWorkflowOutcome,
 ) {
-    let operation = operation.as_str();
+    let operation_field = operation.as_str();
     match outcome {
         MarketplaceWorkflowOutcome::Imported {
             plugin_id,
@@ -106,7 +118,7 @@ fn log_marketplace_outcome(
             workflow_id,
             ..
         } => ora_info!(
-            operation,
+            operation = operation_field,
             plugin_id = %plugin_id,
             source_file = %source_file,
             outcome = "imported",
@@ -117,7 +129,7 @@ fn log_marketplace_outcome(
             plugin_id,
             source_file,
         } => ora_info!(
-            operation,
+            operation = operation_field,
             plugin_id = %plugin_id,
             source_file = %source_file,
             outcome = "skipped_processed",
@@ -127,21 +139,20 @@ fn log_marketplace_outcome(
             plugin_id,
             source_file,
         } => ora_info!(
-            operation,
+            operation = operation_field,
             plugin_id = %plugin_id,
             source_file = %source_file,
             outcome = "skipped_deleted_copy",
             "workflow document import result"
         ),
-        // A conflict the record already carried is a neutral fact on a later operation; a newly
-        // hit or first conflict is what needs to stand out as a warning.
+        // Only an upgrade treats a conflict the record already carried as a neutral fact.
         MarketplaceWorkflowOutcome::SkippedConflict {
             plugin_id,
             source_file,
             known_conflict,
             ..
-        } if *known_conflict => ora_info!(
-            operation,
+        } if operation.treats_known_conflict_as_neutral() && *known_conflict => ora_info!(
+            operation = operation_field,
             plugin_id = %plugin_id,
             source_file = %source_file,
             outcome = "skipped_conflict",
@@ -154,7 +165,7 @@ fn log_marketplace_outcome(
             known_conflict,
             ..
         } => ora_warn!(
-            operation,
+            operation = operation_field,
             plugin_id = %plugin_id,
             source_file = %source_file,
             outcome = "skipped_conflict",
@@ -166,7 +177,7 @@ fn log_marketplace_outcome(
             source_file,
             reason,
         } => ora_warn!(
-            operation,
+            operation = operation_field,
             plugin_id = %plugin_id,
             source_file = %source_file,
             outcome = "failed",
@@ -222,10 +233,17 @@ fn log_local_outcome(
 }
 
 /// Emits one summary line per operation so a single grep finds every document outcome of it.
+///
+/// The summary is also emitted when `documents` is zero: a zero-document operation is itself a
+/// fact worth finding in host logs, and every operation reports its outcome the same way.
 fn log_summary(operation: WorkflowImportOperation, plugin_id: &str, counts: &ImportCounts) {
+    // A failure, a first conflict, or any conflict reported by an explicit install or retry needs
+    // attention; only an upgrade treats a conflict the record already carried as neutral.
+    let needs_attention = counts.failed > 0
+        || counts.new_conflicts > 0
+        || (!operation.treats_known_conflict_as_neutral() && counts.skipped_conflict > 0);
     let operation = operation.as_str();
-    // A failure or a newly hit conflict needs attention; a known conflict stays a neutral fact.
-    if counts.failed > 0 || counts.new_conflicts > 0 {
+    if needs_attention {
         ora_warn!(
             operation,
             plugin_id = %plugin_id,
@@ -254,9 +272,9 @@ fn log_summary(operation: WorkflowImportOperation, plugin_id: &str, counts: &Imp
     }
 }
 
-/// Caps a failure reason at [`FAILURE_REASON_MAX_CHARS`] on a character boundary.
+/// Caps a failure reason to its leading [`FAILURE_REASON_PREFIX_MAX_CHARS`] characters.
 fn bounded_reason(reason: &str) -> String {
-    match reason.char_indices().nth(FAILURE_REASON_MAX_CHARS) {
+    match reason.char_indices().nth(FAILURE_REASON_PREFIX_MAX_CHARS) {
         Some((cut, _)) => format!("{}…", &reason[..cut]),
         None => reason.to_owned(),
     }
@@ -266,7 +284,33 @@ fn bounded_reason(reason: &str) -> String {
 mod tests {
     use pretty_assertions::assert_eq;
 
-    use super::{FAILURE_REASON_MAX_CHARS, bounded_reason};
+    use super::{FAILURE_REASON_PREFIX_MAX_CHARS, WorkflowImportOperation, bounded_reason};
+
+    /// Only an upgrade treats a known conflict as neutral; install and retry stay warnings.
+    #[test]
+    fn only_an_upgrade_treats_a_known_conflict_as_neutral() {
+        assert!(WorkflowImportOperation::Update.treats_known_conflict_as_neutral());
+        assert!(!WorkflowImportOperation::Install.treats_known_conflict_as_neutral());
+        assert!(!WorkflowImportOperation::Retry.treats_known_conflict_as_neutral());
+        assert!(!WorkflowImportOperation::LocalImport.treats_known_conflict_as_neutral());
+    }
+
+    /// An operation with no documents still emits one zero-count summary line.
+    #[test]
+    fn an_empty_operation_still_logs_one_zero_document_summary() {
+        let ((), logged) = ora_logging::capture_trace_logging(|| {
+            super::log_marketplace_import(WorkflowImportOperation::Install, "official/demo", &[]);
+        });
+        assert!(
+            logged.contains("workflow document import summary"),
+            "{logged}"
+        );
+        assert!(logged.contains("documents=0"), "{logged}");
+        assert!(
+            !logged.contains("workflow document import result"),
+            "{logged}"
+        );
+    }
 
     /// Short reasons are preserved so the whole diagnostic survives.
     #[test]
@@ -277,21 +321,21 @@ mod tests {
         );
     }
 
-    /// A reason exactly at the limit is not marked as truncated.
+    /// A reason exactly at the kept prefix is not marked as truncated.
     #[test]
-    fn a_failure_reason_at_the_limit_is_not_truncated() {
-        let reason = "x".repeat(FAILURE_REASON_MAX_CHARS);
+    fn a_failure_reason_at_the_prefix_limit_is_not_truncated() {
+        let reason = "x".repeat(FAILURE_REASON_PREFIX_MAX_CHARS);
         assert_eq!(bounded_reason(&reason), reason);
     }
 
     /// A longer reason is cut on a character boundary and marked as truncated.
     #[test]
     fn a_long_failure_reason_is_truncated_by_characters() {
-        let reason = "错".repeat(FAILURE_REASON_MAX_CHARS + 10);
+        let reason = "错".repeat(FAILURE_REASON_PREFIX_MAX_CHARS + 10);
         let bounded = bounded_reason(&reason);
         assert_eq!(
             bounded,
-            format!("{}…", "错".repeat(FAILURE_REASON_MAX_CHARS))
+            format!("{}…", "错".repeat(FAILURE_REASON_PREFIX_MAX_CHARS))
         );
     }
 }
