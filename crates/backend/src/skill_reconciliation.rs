@@ -315,13 +315,13 @@ fn operation_failed(error: impl std::fmt::Display) -> SkillStorageReconciliation
 mod tests {
     use super::reconcile_skill_storage;
     use ora_application::{
-        BACKUP_DIR_NAME, FilesystemSkillStorage, NoopSkillImportProgressPublisher,
-        ProjectRepository, SkillImportConfig, SkillImportService, SkillRepository,
-        TransactionJournal, UuidSkillImportIdGenerator,
+        BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
+        NoopSkillImportProgressPublisher, ProjectRepository, SkillImportConfig, SkillImportService,
+        SkillRepository, SkillStorage, TransactionJournal, UuidSkillImportIdGenerator,
     };
     use ora_contracts::{
-        CommitSkillImportRequest, GetSkillImportSessionRequest, PrepareSkillImportRequest,
-        SkillImportSource,
+        CommitSkillImportRequest, DeleteSkillRequest, GetSkillImportSessionRequest,
+        PrepareSkillImportRequest, SkillImportSource,
     };
     use ora_db::{
         DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteProjectRepository,
@@ -1074,6 +1074,108 @@ mod tests {
                 .is_some()
         );
         assert!(leftover.exists());
+    }
+
+    #[test]
+    fn deleting_a_file_placeholder_skill_restarts_with_a_clean_backup() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "placeholder",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        fs::create_dir_all(&skills_root).unwrap();
+        let formal = skills_root.join("placeholder");
+        fs::write(&formal, b"not a package").unwrap();
+
+        DeleteSkillHandler::new(
+            repository,
+            FilesystemSkillStorage::new(skills_root.clone()),
+            crate::clock::SystemClock,
+        )
+        .handle(DeleteSkillRequest {
+            skill_id: "skill-1".to_string(),
+        })
+        .unwrap();
+
+        assert!(!formal.exists());
+        assert!(
+            fs::read_dir(skills_root.join(BACKUP_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none(),
+            "finish_delete must remove a plain file parked in the backup root"
+        );
+        assert!(
+            fs::read_dir(skills_root.join(JOURNAL_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+
+        reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+        assert!(!formal.exists());
+        assert!(
+            fs::read_dir(skills_root.join(BACKUP_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn startup_cleans_a_plain_file_backup_left_after_delete() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "placeholder",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        fs::create_dir_all(&skills_root).unwrap();
+        let formal = skills_root.join("placeholder");
+        fs::write(&formal, b"not a package").unwrap();
+
+        let storage = FilesystemSkillStorage::new(skills_root.clone());
+        let handle = storage
+            .commit_delete("placeholder", &SkillId::new("skill-1"))
+            .unwrap();
+        repository
+            .soft_delete_skill(&SkillId::new("skill-1"), 200)
+            .unwrap();
+        // Simulate post-commit cleanup that removed the journal but could not unlink the file.
+        fs::remove_file(&handle.journal).unwrap();
+
+        reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+        assert!(!formal.exists());
+        assert!(!handle.backup.exists());
+        assert!(
+            fs::read_dir(skills_root.join(BACKUP_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

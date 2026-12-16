@@ -402,7 +402,7 @@ impl SkillStorage for FilesystemSkillStorage {
     }
 
     fn remove_temp(&self, path: &Path) -> Result<(), SkillStorageError> {
-        fs::remove_dir_all(path).map_err(map_storage_error)
+        remove_transaction_leftover(path).map_err(map_storage_error)
     }
 
     fn restore_backup(&self, backup: &Path, name: &str) -> Result<(), SkillStorageError> {
@@ -460,7 +460,7 @@ fn new_transaction_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Removes one journal marker and one leftover transaction directory after a committed mutation.
+/// Removes one journal marker and one leftover transaction entry after a committed mutation.
 ///
 /// Post-commit cleanup must never turn a successful database-and-filesystem mutation into a
 /// user-visible failure; leftovers are reclaimed by startup reconciliation instead.
@@ -473,13 +473,28 @@ fn best_effort_cleanup(journal: &Path, leftover: &Path) {
         );
     }
     if leftover.exists()
-        && let Err(error) = fs::remove_dir_all(leftover)
+        && let Err(error) = remove_transaction_leftover(leftover)
     {
         ora_logging::ora_warn!(
             message = "failed to remove a skill transaction leftover after commit",
             leftover_path = %leftover.display(),
             error = %error,
         );
+    }
+}
+
+/// Removes one reserved transaction entry, choosing the primitive by entry type.
+///
+/// A plain file can occupy a package path when the package directory is unavailable; delete
+/// renames that placeholder into the backup root just like a directory. `remove_dir_all` rejects
+/// files, so stale transaction cleanup would fail startup unless non-directory entries are
+/// unlinked individually. Real directories keep recursive removal, and every failure is left to
+/// the caller's error policy rather than swallowed here.
+fn remove_transaction_leftover(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     }
 }
 
@@ -573,7 +588,7 @@ fn map_promote_error(error: io::Error, name: &str) -> SkillStorageError {
 #[cfg(test)]
 mod tests {
     use super::{FilesystemSkillStorage, map_promote_error};
-    use crate::skill::{JOURNAL_DIR_NAME, SkillStorage, SkillStorageError};
+    use crate::skill::{BACKUP_DIR_NAME, JOURNAL_DIR_NAME, SkillStorage, SkillStorageError};
     use ora_domain::SkillId;
     use pretty_assertions::assert_eq;
     use std::fs;
@@ -797,6 +812,61 @@ mod tests {
                 .unwrap()
                 .any(|entry| entry.is_ok())
         );
+    }
+
+    #[test]
+    fn finish_delete_removes_a_plain_file_placeholder_backup() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let formal = temp.path().join("skills").join("grilling");
+        fs::write(&formal, b"not a package").unwrap();
+
+        let handle = storage
+            .commit_delete("grilling", &SkillId::new("skill-1"))
+            .unwrap();
+        assert!(handle.backup.is_file());
+
+        storage.finish_delete(&handle).unwrap();
+
+        assert!(!formal.exists());
+        assert!(!handle.backup.exists());
+        assert!(!handle.journal.exists());
+        assert_eq!(
+            fs::read_dir(temp.path().join("skills").join(BACKUP_DIR_NAME))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn remove_temp_removes_a_plain_file_leftover_without_touching_siblings() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let backup_root = temp.path().join("skills").join(BACKUP_DIR_NAME);
+        let leftover = backup_root.join("txn");
+        let sibling = backup_root.join("other");
+        fs::create_dir_all(&backup_root).unwrap();
+        fs::write(&leftover, b"not a package").unwrap();
+        fs::write(&sibling, b"still here").unwrap();
+
+        storage.remove_temp(&leftover).unwrap();
+
+        assert!(!leftover.exists());
+        assert!(sibling.is_file());
+    }
+
+    #[test]
+    fn remove_temp_still_removes_a_directory_leftover_recursively() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let leftover = temp.path().join("skills").join(BACKUP_DIR_NAME).join("txn");
+        fs::create_dir_all(&leftover).unwrap();
+        fs::write(leftover.join("SKILL.md"), b"body").unwrap();
+
+        storage.remove_temp(&leftover).unwrap();
+
+        assert!(!leftover.exists());
     }
 
     #[test]
