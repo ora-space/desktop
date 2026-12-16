@@ -25,6 +25,9 @@ pub struct FilesystemSkillStorage {
     skills_root: PathBuf,
     #[cfg(test)]
     fail_next_journal_phase_update: Arc<AtomicBool>,
+    /// Raw OS error the formal root's metadata reports instead of touching the filesystem.
+    #[cfg(any(test, feature = "test-support"))]
+    injected_root_metadata_error: Option<i32>,
 }
 
 impl FilesystemSkillStorage {
@@ -34,7 +37,30 @@ impl FilesystemSkillStorage {
             skills_root,
             #[cfg(test)]
             fail_next_journal_phase_update: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(test, feature = "test-support"))]
+            injected_root_metadata_error: None,
         }
+    }
+
+    /// Builds storage whose formal root metadata fails with one raw OS error code.
+    ///
+    /// Lets tests exercise root classification for platform error codes such as the Windows
+    /// drive and network failures without disconnecting a real drive.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_root_metadata_error(skills_root: PathBuf, raw_os_error: i32) -> Self {
+        Self {
+            injected_root_metadata_error: Some(raw_os_error),
+            ..Self::new(skills_root)
+        }
+    }
+
+    /// Reads the formal root's metadata, including a test-injected platform failure.
+    fn root_metadata(&self) -> io::Result<fs::Metadata> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(raw_os_error) = self.injected_root_metadata_error {
+            return Err(io::Error::from_raw_os_error(raw_os_error));
+        }
+        fs::metadata(&self.skills_root)
     }
 
     /// Injects one journal phase-write failure for rollback tests.
@@ -372,7 +398,7 @@ impl SkillStorage for FilesystemSkillStorage {
     }
 
     fn check_formal_root(&self) -> Result<(), SkillStorageError> {
-        formal_root_present(fs::metadata(&self.skills_root))
+        formal_root_present(self.root_metadata())
             .map(|_| ())
             .map_err(|error| SkillStorageError::OperationFailed {
                 message: format!(
@@ -392,7 +418,7 @@ impl SkillStorage for FilesystemSkillStorage {
 
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {
         let mut names = Vec::new();
-        if !formal_root_present(fs::metadata(&self.skills_root)).map_err(map_storage_error)? {
+        if !formal_root_present(self.root_metadata()).map_err(map_storage_error)? {
             return Ok(names);
         }
         for entry in fs::read_dir(&self.skills_root).map_err(map_storage_error)? {
@@ -1002,6 +1028,26 @@ mod tests {
         let storage = storage(&temp);
 
         storage.check_formal_root().unwrap();
+    }
+
+    #[test]
+    fn root_check_and_listing_fail_for_windows_drive_and_network_error_codes() {
+        // Codes 15, 53 and 67 read as NotFound through io::ErrorKind on Windows; the real root
+        // classification must still report the drive or share as unreachable.
+        for code in [15, 53, 67] {
+            let temp = TempDir::new().unwrap();
+            let storage =
+                FilesystemSkillStorage::with_root_metadata_error(temp.path().join("skills"), code);
+
+            assert!(matches!(
+                storage.check_formal_root().unwrap_err(),
+                SkillStorageError::OperationFailed { .. }
+            ));
+            assert!(matches!(
+                storage.list_formal_names().unwrap_err(),
+                SkillStorageError::OperationFailed { .. }
+            ));
+        }
     }
 
     #[cfg(unix)]
