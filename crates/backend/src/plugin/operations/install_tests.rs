@@ -24,13 +24,13 @@ use ora_db::{
     DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqlitePackInstallationRepository,
     default_migration_catalog,
 };
-use ora_logging::with_trace_logging;
+use ora_logging::{with_recorded_trace_logging, with_trace_logging};
 use ora_plugin_manager::{Installer, ResolvedReleaseSource};
 use ora_plugin_manifest::{PluginKind, PluginManifest};
 use ora_plugin_registry::RegistrySource;
 use ora_scheduler::Scheduler;
 use pretty_assertions::assert_eq;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::fs::File;
 use std::io::Write as _;
@@ -5887,4 +5887,637 @@ async fn ascii_case_variant_name_reports_the_blocking_workflow_name_and_recovers
         listed_workflow_names(&pool),
         vec!["Other Flow".to_string(), "release flow".to_string()]
     );
+}
+
+/// One tracing event captured with its level and rendered field map.
+#[derive(Clone, Debug)]
+struct CapturedEvent {
+    level: tracing::Level,
+    fields: BTreeMap<String, String>,
+}
+
+impl CapturedEvent {
+    /// Returns one field's rendered value.
+    fn field(&self, name: &str) -> Option<&str> {
+        self.fields.get(name).map(String::as_str)
+    }
+
+    /// Returns the event's message field.
+    fn message(&self) -> &str {
+        self.field("message").unwrap_or_default()
+    }
+
+    /// Renders every field as one searchable line, for asserting forbidden values never appear.
+    fn rendered(&self) -> String {
+        self.fields
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Captures the level and fields of every event emitted into the scoped TRACE subscriber.
+#[derive(Clone, Debug, Default)]
+struct LogRecorder {
+    events: Arc<Mutex<Vec<CapturedEvent>>>,
+}
+
+impl LogRecorder {
+    /// Builds a layer writing into this recorder's shared event list.
+    fn layer(&self) -> LogRecorderLayer {
+        LogRecorderLayer {
+            events: self.events.clone(),
+        }
+    }
+
+    /// Drops everything captured so far, so one operation's events can be asserted alone.
+    fn clear(&self) {
+        self.events.lock().expect("recorded event lock").clear();
+    }
+
+    /// Returns the workflow document import result and summary events captured so far.
+    fn workflow_import_events(&self) -> Vec<CapturedEvent> {
+        self.events
+            .lock()
+            .expect("recorded event lock")
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.message(),
+                    "workflow document import result" | "workflow document import summary"
+                )
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LogRecorderLayer {
+    events: Arc<Mutex<Vec<CapturedEvent>>>,
+}
+
+impl<S> tracing_subscriber::layer::Layer<S> for LogRecorderLayer
+where
+    S: tracing::Subscriber,
+{
+    /// Records one event's level and complete rendered field map.
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut visitor = FieldVisitor {
+            fields: BTreeMap::new(),
+        };
+        event.record(&mut visitor);
+        self.events
+            .lock()
+            .expect("recorded event lock")
+            .push(CapturedEvent {
+                level: *event.metadata().level(),
+                fields: visitor.fields,
+            });
+    }
+}
+
+/// Renders every field of one event as text keyed by field name.
+struct FieldVisitor {
+    fields: BTreeMap<String, String>,
+}
+
+impl FieldVisitor {
+    /// Stores one field's rendered value.
+    fn record(&mut self, field: &tracing::field::Field, value: String) {
+        self.fields.insert(field.name().to_string(), value);
+    }
+}
+
+impl tracing::field::Visit for FieldVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.record(field, value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.record(field, format!("{value:?}"));
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.record(field, value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.record(field, value.to_string());
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.record(field, value.to_string());
+    }
+}
+
+/// Splits captured events into per-document result lines and operation summary lines.
+fn partition_workflow_events(
+    events: &[CapturedEvent],
+) -> (Vec<&CapturedEvent>, Vec<&CapturedEvent>) {
+    events
+        .iter()
+        .partition(|event| event.message() == "workflow document import result")
+}
+
+/// Local `.orax` imports log each document's structured outcome and one summary, while the
+/// workflow document body never enters host logs.
+#[test]
+fn local_import_logs_document_outcomes_without_the_document_body() {
+    const SENSITIVE_DOCUMENT: &str = r#"{"name":"正文不应入日志","version":"1.0.0","viewport":{"x":0,"y":0,"zoom":1},"nodes":[{"id":"start","type":"workflow","position":{"x":0,"y":0},"data":{"kind":"start","title":"机密正文"}}],"edges":[]}"#;
+    let recorder = LogRecorder::default();
+    let workflow_id = with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let data_dir = TempDir::new().expect("data dir");
+                let pool = test_pool(data_dir.path());
+                let api = test_plugin_api(data_dir.path(), &pool);
+                let archive = data_dir.path().join("workflows.orax");
+                write_workflow_orax(
+                    &archive,
+                    "ora.workflows",
+                    &[
+                        ("1.0.0.json", SENSITIVE_DOCUMENT),
+                        ("2.0.0.json", "{ not json"),
+                    ],
+                );
+                let response = api
+                    .import(ImportPluginRequest {
+                        path: archive.to_string_lossy().into_owned(),
+                        hook_execution_acknowledged: false,
+                    })
+                    .await
+                    .expect("import workflow package");
+                let ImportedWorkflowOutcome::Imported { workflow_id, .. } = &response.workflows[0]
+                else {
+                    panic!(
+                        "expected the valid document to import, got {:?}",
+                        response.workflows
+                    );
+                };
+                workflow_id.clone()
+            })
+    });
+
+    let events = recorder.workflow_import_events();
+    let (results, summaries) = partition_workflow_events(&events);
+    assert_eq!(results.len(), 2, "{events:?}");
+    assert_eq!(results[0].level, tracing::Level::INFO, "{events:?}");
+    assert_eq!(results[0].field("operation"), Some("import"));
+    assert_eq!(results[0].field("plugin_id"), Some("local/ora.workflows"));
+    assert_eq!(
+        results[0].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(results[0].field("outcome"), Some("imported"));
+    assert_eq!(results[0].field("workflow_id"), Some(workflow_id.as_str()));
+    assert_eq!(results[1].level, tracing::Level::WARN, "{events:?}");
+    assert_eq!(results[1].field("operation"), Some("import"));
+    assert_eq!(results[1].field("plugin_id"), Some("local/ora.workflows"));
+    assert_eq!(
+        results[1].field("source_file"),
+        Some("assets/workflows/2.0.0.json")
+    );
+    assert_eq!(results[1].field("outcome"), Some("failed"));
+    assert!(
+        results[1]
+            .field("reason")
+            .expect("failure reason")
+            .contains("not valid JSON"),
+        "{events:?}"
+    );
+
+    assert_eq!(summaries.len(), 1, "{events:?}");
+    let summary = summaries[0];
+    assert_eq!(summary.level, tracing::Level::WARN, "{events:?}");
+    assert_eq!(summary.field("operation"), Some("import"));
+    assert_eq!(summary.field("plugin_id"), Some("local/ora.workflows"));
+    assert_eq!(summary.field("documents"), Some("2"));
+    assert_eq!(summary.field("imported"), Some("1"));
+    assert_eq!(summary.field("skipped_processed"), Some("0"));
+    assert_eq!(summary.field("failed"), Some("1"));
+
+    let rendered = events
+        .iter()
+        .map(CapturedEvent::rendered)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!rendered.contains("viewport"), "{rendered}");
+    assert!(!rendered.contains("\"nodes\""), "{rendered}");
+    assert!(!rendered.contains("机密正文"), "{rendered}");
+    assert!(!rendered.contains("正文不应入日志"), "{rendered}");
+}
+
+/// Marketplace install, card retry, and upgrade each log every document outcome plus one summary.
+#[test]
+fn marketplace_install_retry_and_update_log_document_outcomes_and_summaries() {
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+    let recorder = LogRecorder::default();
+    let (workflow_id, install_events, retry_events, update_events) =
+        with_recorded_trace_logging(recorder.layer(), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime")
+                .block_on(async {
+                    let data_dir = TempDir::new().expect("data dir");
+                    let pool = test_pool(data_dir.path());
+                    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+
+                    let (artifact, sha) = build_workflow_artifact(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        "0.1.0",
+                        &[
+                            ("1.0.0.json", WORKFLOW_DOCUMENT),
+                            ("2.0.0.json", "{ not json"),
+                        ],
+                    );
+                    stage_marketplace_checkout(
+                        data_dir.path(),
+                        &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha))],
+                    );
+                    host.use_local_marketplace_release(PLUGIN_ID, artifact);
+                    let installed = plugins
+                        .install(InstallPluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .await
+                        .expect("install the workflow package");
+                    let workflow_id = match &installed.workflows[0] {
+                        MarketplaceWorkflowOutcome::Imported { workflow_id, .. } => {
+                            workflow_id.clone()
+                        }
+                        other => {
+                            panic!("expected the valid document to import, got {other:?}")
+                        }
+                    };
+                    let install_events = recorder.workflow_import_events();
+                    recorder.clear();
+
+                    let broken = installed_workflow_document(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        "0.1.0",
+                        "2.0.0.json",
+                    );
+                    fs::write(&broken, SECOND_WORKFLOW_DOCUMENT).expect("repair the document");
+                    let retried = plugins
+                        .retry_workflow_import(RetryWorkflowImportRequest {
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .expect("retry the document import");
+                    assert!(
+                        matches!(
+                            retried.workflows.as_slice(),
+                            [
+                                MarketplaceWorkflowOutcome::SkippedProcessed { .. },
+                                MarketplaceWorkflowOutcome::Imported { .. }
+                            ]
+                        ),
+                        "the retry skips the imported path and imports the repaired one: {:?}",
+                        retried.workflows
+                    );
+                    let retry_events = recorder.workflow_import_events();
+                    recorder.clear();
+
+                    let changed_first_document =
+                        WORKFLOW_DOCUMENT.replace("\"zoom\":1", "\"zoom\":2");
+                    let (v2, sha_v2) = build_workflow_artifact(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        "0.2.0",
+                        &[
+                            ("1.0.0.json", changed_first_document.as_str()),
+                            ("2.0.0.json", SECOND_WORKFLOW_DOCUMENT),
+                        ],
+                    );
+                    publish_listing(
+                        data_dir.path(),
+                        IDENTIFIER,
+                        &workflow_listing(IDENTIFIER, "0.2.0", &sha_v2),
+                        "publish workflow package 0.2.0",
+                    );
+                    plugins
+                        .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
+                        .expect("sync marketplace");
+                    host.use_local_marketplace_release(PLUGIN_ID, v2);
+                    let updated = plugins
+                        .update(UpdatePluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: PLUGIN_ID.to_owned(),
+                        })
+                        .await
+                        .expect("update the workflow package");
+                    assert!(
+                        updated.workflows.iter().all(|outcome| matches!(
+                            outcome,
+                            MarketplaceWorkflowOutcome::SkippedProcessed { .. }
+                        )),
+                        "the upgrade keeps both already imported paths: {:?}",
+                        updated.workflows
+                    );
+                    let update_events = recorder.workflow_import_events();
+                    (workflow_id, install_events, retry_events, update_events)
+                })
+        });
+
+    let (install_results, install_summaries) = partition_workflow_events(&install_events);
+    assert_eq!(install_results.len(), 2, "{install_events:?}");
+    assert_eq!(install_results[0].level, tracing::Level::INFO);
+    assert_eq!(install_results[0].field("operation"), Some("install"));
+    assert_eq!(install_results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(
+        install_results[0].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(install_results[0].field("outcome"), Some("imported"));
+    assert_eq!(
+        install_results[0].field("workflow_id"),
+        Some(workflow_id.as_str())
+    );
+    assert_eq!(install_results[1].level, tracing::Level::WARN);
+    assert_eq!(install_results[1].field("operation"), Some("install"));
+    assert_eq!(install_results[1].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(
+        install_results[1].field("source_file"),
+        Some("assets/workflows/2.0.0.json")
+    );
+    assert_eq!(install_results[1].field("outcome"), Some("failed"));
+    assert!(
+        install_results[1]
+            .field("reason")
+            .expect("failure reason")
+            .contains("not valid JSON"),
+        "{install_events:?}"
+    );
+    assert_eq!(install_summaries.len(), 1, "{install_events:?}");
+    assert_eq!(install_summaries[0].level, tracing::Level::WARN);
+    assert_eq!(install_summaries[0].field("operation"), Some("install"));
+    assert_eq!(install_summaries[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(install_summaries[0].field("documents"), Some("2"));
+    assert_eq!(install_summaries[0].field("imported"), Some("1"));
+    assert_eq!(install_summaries[0].field("failed"), Some("1"));
+
+    let (retry_results, retry_summaries) = partition_workflow_events(&retry_events);
+    assert_eq!(retry_results.len(), 2, "{retry_events:?}");
+    assert_eq!(retry_results[0].level, tracing::Level::INFO);
+    assert_eq!(retry_results[0].field("operation"), Some("retry"));
+    assert_eq!(retry_results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(
+        retry_results[0].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(retry_results[0].field("outcome"), Some("skipped_processed"));
+    assert_eq!(retry_results[1].level, tracing::Level::INFO);
+    assert_eq!(retry_results[1].field("operation"), Some("retry"));
+    assert_eq!(
+        retry_results[1].field("source_file"),
+        Some("assets/workflows/2.0.0.json")
+    );
+    assert_eq!(retry_results[1].field("outcome"), Some("imported"));
+    assert!(retry_results[1].field("workflow_id").is_some());
+    assert_eq!(retry_summaries.len(), 1, "{retry_events:?}");
+    assert_eq!(retry_summaries[0].level, tracing::Level::INFO);
+    assert_eq!(retry_summaries[0].field("operation"), Some("retry"));
+    assert_eq!(retry_summaries[0].field("documents"), Some("2"));
+    assert_eq!(retry_summaries[0].field("imported"), Some("1"));
+    assert_eq!(retry_summaries[0].field("skipped_processed"), Some("1"));
+    assert_eq!(retry_summaries[0].field("failed"), Some("0"));
+
+    let (update_results, update_summaries) = partition_workflow_events(&update_events);
+    assert_eq!(update_results.len(), 2, "{update_events:?}");
+    for result in &update_results {
+        assert_eq!(result.level, tracing::Level::INFO);
+        assert_eq!(result.field("operation"), Some("update"));
+        assert_eq!(result.field("plugin_id"), Some(PLUGIN_ID));
+        assert_eq!(result.field("outcome"), Some("skipped_processed"));
+    }
+    assert_eq!(update_summaries.len(), 1, "{update_events:?}");
+    assert_eq!(update_summaries[0].level, tracing::Level::INFO);
+    assert_eq!(update_summaries[0].field("operation"), Some("update"));
+    assert_eq!(update_summaries[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(update_summaries[0].field("documents"), Some("2"));
+    assert_eq!(update_summaries[0].field("imported"), Some("0"));
+    assert_eq!(update_summaries[0].field("skipped_processed"), Some("2"));
+    assert_eq!(update_summaries[0].field("failed"), Some("0"));
+
+    let rendered = install_events
+        .iter()
+        .chain(&retry_events)
+        .chain(&update_events)
+        .map(CapturedEvent::rendered)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!rendered.contains("viewport"), "{rendered}");
+    assert!(!rendered.contains("\"nodes\""), "{rendered}");
+}
+
+/// A first conflict is warned about, while a conflict the record already carried is neutral info.
+#[test]
+fn marketplace_conflict_logs_first_conflict_as_warning_and_known_conflict_as_info() {
+    const IDENTIFIER: &str = "ora-space.cdase-workflow";
+    const PLUGIN_ID: &str = "official/ora-space.cdase-workflow";
+    let recorder = LogRecorder::default();
+    let (install_events, update_events) = with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let data_dir = TempDir::new().expect("data dir");
+                let pool = test_pool(data_dir.path());
+                let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+
+                // The user already has a workflow of that name; the package must report a conflict.
+                crate::workflow::WorkflowApi::new(pool.clone(), SystemClock)
+                    .create(ora_contracts::CreateWorkflowRequest {
+                        name: "导入流程".to_owned(),
+                        graph: None,
+                        source_workflow_id: None,
+                    })
+                    .expect("create the user's workflow");
+
+                let (v1, sha_v1) = build_workflow_artifact(
+                    data_dir.path(),
+                    IDENTIFIER,
+                    "0.1.0",
+                    &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+                );
+                stage_marketplace_checkout(
+                    data_dir.path(),
+                    &[(IDENTIFIER, workflow_listing(IDENTIFIER, "0.1.0", &sha_v1))],
+                );
+                host.use_local_marketplace_release(PLUGIN_ID, v1);
+                let installed = plugins
+                    .install(InstallPluginRequest {
+                        hook_execution_acknowledged: false,
+                        plugin_id: PLUGIN_ID.to_owned(),
+                    })
+                    .await
+                    .expect("install the workflow package");
+                assert!(
+                    matches!(
+                        installed.workflows.as_slice(),
+                        [MarketplaceWorkflowOutcome::SkippedConflict {
+                            known_conflict: false,
+                            ..
+                        }]
+                    ),
+                    "the first conflict is reported as new: {:?}",
+                    installed.workflows
+                );
+                let install_events = recorder.workflow_import_events();
+                recorder.clear();
+
+                let (v2, sha_v2) = build_workflow_artifact(
+                    data_dir.path(),
+                    IDENTIFIER,
+                    "0.2.0",
+                    &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+                );
+                publish_listing(
+                    data_dir.path(),
+                    IDENTIFIER,
+                    &workflow_listing(IDENTIFIER, "0.2.0", &sha_v2),
+                    "publish workflow package 0.2.0",
+                );
+                plugins
+                    .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
+                    .expect("sync marketplace");
+                host.use_local_marketplace_release(PLUGIN_ID, v2);
+                let updated = plugins
+                    .update(UpdatePluginRequest {
+                        hook_execution_acknowledged: false,
+                        plugin_id: PLUGIN_ID.to_owned(),
+                    })
+                    .await
+                    .expect("update the workflow package");
+                assert!(
+                    matches!(
+                        updated.workflows.as_slice(),
+                        [MarketplaceWorkflowOutcome::SkippedConflict {
+                            known_conflict: true,
+                            ..
+                        }]
+                    ),
+                    "the upgrade reports the conflict as known: {:?}",
+                    updated.workflows
+                );
+                let update_events = recorder.workflow_import_events();
+                (install_events, update_events)
+            })
+    });
+
+    let (install_results, install_summaries) = partition_workflow_events(&install_events);
+    assert_eq!(install_results.len(), 1, "{install_events:?}");
+    assert_eq!(install_results[0].level, tracing::Level::WARN);
+    assert_eq!(install_results[0].field("operation"), Some("install"));
+    assert_eq!(install_results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(
+        install_results[0].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(
+        install_results[0].field("outcome"),
+        Some("skipped_conflict")
+    );
+    assert_eq!(install_results[0].field("known_conflict"), Some("false"));
+    assert_eq!(install_summaries.len(), 1, "{install_events:?}");
+    assert_eq!(install_summaries[0].level, tracing::Level::WARN);
+    assert_eq!(install_summaries[0].field("operation"), Some("install"));
+    assert_eq!(install_summaries[0].field("skipped_conflict"), Some("1"));
+    assert_eq!(install_summaries[0].field("new_conflicts"), Some("1"));
+    assert_eq!(install_summaries[0].field("failed"), Some("0"));
+
+    let (update_results, update_summaries) = partition_workflow_events(&update_events);
+    assert_eq!(update_results.len(), 1, "{update_events:?}");
+    assert_eq!(update_results[0].level, tracing::Level::INFO);
+    assert_eq!(update_results[0].field("operation"), Some("update"));
+    assert_eq!(update_results[0].field("plugin_id"), Some(PLUGIN_ID));
+    assert_eq!(update_results[0].field("outcome"), Some("skipped_conflict"));
+    assert_eq!(update_results[0].field("known_conflict"), Some("true"));
+    assert_eq!(update_summaries.len(), 1, "{update_events:?}");
+    assert_eq!(update_summaries[0].level, tracing::Level::INFO);
+    assert_eq!(update_summaries[0].field("operation"), Some("update"));
+    assert_eq!(update_summaries[0].field("skipped_conflict"), Some("1"));
+    assert_eq!(update_summaries[0].field("new_conflicts"), Some("0"));
+    assert_eq!(update_summaries[0].field("failed"), Some("0"));
+}
+
+/// A pack install logs each member document under the member id and the summary under the pack.
+#[test]
+fn pack_install_logs_workflow_documents_attributed_to_the_member_under_the_pack_summary() {
+    const MEMBER: &str = "ora-space.cdase-workflow";
+    const MEMBER_ID: &str = "official/ora-space.cdase-workflow";
+    const PACK: &str = "ora-space.cdase-pack";
+    const PACK_ID: &str = "official/ora-space.cdase-pack";
+    let recorder = LogRecorder::default();
+    let workflow_id = with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let data_dir = TempDir::new().expect("data dir");
+                let pool = test_pool(data_dir.path());
+                let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+
+                let (artifact, sha) = build_workflow_artifact(
+                    data_dir.path(),
+                    MEMBER,
+                    "0.1.0",
+                    &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+                );
+                stage_marketplace_checkout(
+                    data_dir.path(),
+                    &[
+                        (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+                        (PACK, pack_listing(PACK, &member_table(MEMBER))),
+                    ],
+                );
+                host.use_local_marketplace_release(MEMBER_ID, artifact);
+                let installed = plugins
+                    .install(InstallPluginRequest {
+                        hook_execution_acknowledged: false,
+                        plugin_id: PACK_ID.to_owned(),
+                    })
+                    .await
+                    .expect("install the pack");
+                match &installed.workflows[0] {
+                    MarketplaceWorkflowOutcome::Imported { workflow_id, .. } => workflow_id.clone(),
+                    other => panic!("expected the member document to import, got {other:?}"),
+                }
+            })
+    });
+
+    let events = recorder.workflow_import_events();
+    let (results, summaries) = partition_workflow_events(&events);
+    assert_eq!(results.len(), 1, "{events:?}");
+    assert_eq!(results[0].level, tracing::Level::INFO);
+    assert_eq!(results[0].field("operation"), Some("install"));
+    assert_eq!(results[0].field("plugin_id"), Some(MEMBER_ID));
+    assert_eq!(
+        results[0].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(results[0].field("outcome"), Some("imported"));
+    assert_eq!(results[0].field("workflow_id"), Some(workflow_id.as_str()));
+    assert_eq!(summaries.len(), 1, "{events:?}");
+    assert_eq!(summaries[0].level, tracing::Level::INFO);
+    assert_eq!(summaries[0].field("operation"), Some("install"));
+    assert_eq!(summaries[0].field("plugin_id"), Some(PACK_ID));
+    assert_eq!(summaries[0].field("documents"), Some("1"));
+    assert_eq!(summaries[0].field("imported"), Some("1"));
+    assert_eq!(summaries[0].field("failed"), Some("0"));
 }
