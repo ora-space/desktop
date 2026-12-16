@@ -1,5 +1,5 @@
 import { workflowSkillInstallQuery } from "../workflow-editor/workflow-skill-reference";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -330,9 +330,62 @@ export function PluginsSettings({
   const openInstalledPlugin = (pluginId: string) => {
     setImportReport(null);
     setConfigurationPlugin(null);
+    setManagingSources(false);
     setManagerFilter({ kind: "locate", pluginId });
     setManaging(true);
   };
+
+  // When an external jump targets a plugin absent from the marketplace catalog (hidden pack
+  // member, locally imported package, or removed-source plugin), derive the installed-manager
+  // view once both queries settle instead of copying props into state inside an effect.
+  const detailResolved =
+    detailPluginId !== null && !available.isPending && !installed.isPending;
+  const detailInstalledFallbackId =
+    detailResolved &&
+    !availableById.has(detailPluginId) &&
+    installedById.has(detailPluginId)
+      ? detailPluginId
+      : null;
+  const detailMissingId =
+    detailResolved &&
+    !availableById.has(detailPluginId) &&
+    !installedById.has(detailPluginId) &&
+    !installed.isError
+      ? detailPluginId
+      : null;
+
+  // Remembers which `detailPluginId` was already resolved (either opened or reported missing) so
+  // uninstalling a located plugin in-place does not falsely toast "not found", and missing
+  // `onDetailClose` callbacks cannot trigger duplicate toasts.
+  const resolvedDetailPluginIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (detailPluginId === null) {
+      resolvedDetailPluginIdRef.current = null;
+      return;
+    }
+    if (
+      availableById.has(detailPluginId) ||
+      installedById.has(detailPluginId)
+    ) {
+      resolvedDetailPluginIdRef.current = detailPluginId;
+      return;
+    }
+    if (detailMissingId === null) {
+      return;
+    }
+    if (resolvedDetailPluginIdRef.current !== detailMissingId) {
+      resolvedDetailPluginIdRef.current = detailMissingId;
+      toast.info(t("settings.plugins.sourcePluginNotFound"));
+    }
+    onDetailClose?.();
+  }, [
+    availableById,
+    detailMissingId,
+    detailPluginId,
+    installedById,
+    onDetailClose,
+    t,
+  ]);
 
   const handleImport = async () => {
     setSelecting(true);
@@ -413,8 +466,8 @@ export function PluginsSettings({
     );
   }
 
-  if (managing) {
-    if (configurationPlugin !== null) {
+  if (managing || detailInstalledFallbackId !== null) {
+    if (configurationPlugin !== null && detailInstalledFallbackId === null) {
       return (
         <PluginsScroll>
           <PluginConfigurationEditor
@@ -432,23 +485,42 @@ export function PluginsSettings({
         </PluginsScroll>
       );
     }
+    const activeManagerFilter: InstalledPluginFilter =
+      detailInstalledFallbackId !== null
+        ? { kind: "locate", pluginId: detailInstalledFallbackId }
+        : managerFilter;
     return (
       <PluginsScroll>
         <PluginManager
           plugins={installed.data ?? []}
-          filter={managerFilter}
-          onFilterChange={setManagerFilter}
-          onBack={() => setManaging(false)}
+          filter={activeManagerFilter}
+          onFilterChange={(nextFilter) => {
+            setManagerFilter(nextFilter);
+            if (detailInstalledFallbackId !== null) {
+              setManaging(true);
+              onDetailClose?.();
+            }
+          }}
+          onBack={() => {
+            setManaging(false);
+            if (detailInstalledFallbackId !== null) {
+              onDetailClose?.();
+            }
+          }}
           availableById={availableById}
           packs={packInstallations.data ?? EMPTY_PACKS}
           onImport={() => void handleImport()}
           importing={importPlugin.isPending || selecting}
-          onConfigure={(plugin) =>
+          onConfigure={(plugin) => {
             setConfigurationPlugin({
               id: plugin.id,
               displayName: plugin.displayName,
-            })
-          }
+            });
+            if (detailInstalledFallbackId !== null) {
+              setManaging(true);
+              onDetailClose?.();
+            }
+          }}
           onResolveDependency={resolveImportDependency}
         />
         {/* The report belongs to the manager step that started the import, so it is composed

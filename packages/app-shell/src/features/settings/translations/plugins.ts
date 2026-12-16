@@ -81,6 +81,8 @@ export const pluginTranslations = {
     "settings.plugins.installed": "已安装",
     "settings.plugins.noneInstalled": "尚未安装任何插件。",
     "settings.plugins.manageInstalled": "管理插件",
+    "settings.plugins.sourcePluginNotFound":
+      "未找到来源插件，可能已被卸载或移除。",
     "settings.plugins.manageActions": "插件管理操作",
     "settings.plugins.manageDescription": "配置或卸载已安装的插件。",
     "settings.plugins.configuration.configure": "配置",
@@ -550,6 +552,8 @@ export const pluginTranslations = {
     "settings.plugins.installed": "Installed",
     "settings.plugins.noneInstalled": "No plugins installed yet.",
     "settings.plugins.manageInstalled": "Manage plugins",
+    "settings.plugins.sourcePluginNotFound":
+      "Source plugin not found; it may have been uninstalled or removed.",
     "settings.plugins.manageActions": "Plugin management actions",
     "settings.plugins.manageDescription":
       "Configure or uninstall the plugins you have installed.",

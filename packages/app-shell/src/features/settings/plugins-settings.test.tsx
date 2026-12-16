@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -4934,3 +4935,148 @@ it.each(["closed", "saved", "failed"] as const)(
     });
   },
 );
+
+/** Renders PluginsSettings with a controlled `detailPluginId` mirroring SettingsDialog navigation. */
+function renderSettingsWithDetail(
+  client: ContractsClient,
+  initialDetailPluginId: string | null,
+  onDetailClose = vi.fn(),
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  function Harness() {
+    const [detailId, setDetailId] = useState<string | null>(
+      initialDetailPluginId,
+    );
+    return (
+      <PluginsSettings
+        detailPluginId={detailId}
+        onDetailClose={() => {
+          onDetailClose();
+          setDetailId(null);
+        }}
+      />
+    );
+  }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ContractsClientContext.Provider value={client}>
+        <PlatformProvider adapter={createStubPlatform()}>
+          <AppI18nProvider>
+            <PluginOperationEventBridge />
+            <Harness />
+          </AppI18nProvider>
+        </PlatformProvider>
+      </ContractsClientContext.Provider>
+    </QueryClientProvider>,
+  );
+  return { onDetailClose };
+}
+
+it("opens the marketplace README view when jumping to a marketplace-visible source plugin", async () => {
+  const { client } = clientWithWeather();
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/weather",
+  );
+
+  // README view displays the marketplace plugin details and stays open without falling back.
+  expect(
+    await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+});
+
+it.each<{ scenario: string; plugin: InstalledPlugin }>([
+  {
+    scenario: "hidden pack member",
+    plugin: {
+      ...weatherInstalled(),
+      id: "official/hidden-pack-skill",
+      name: "hidden-pack-skill",
+      displayName: "Hidden Pack Skill",
+      kind: "skill",
+      origin: { kind: "official" },
+    },
+  },
+  {
+    scenario: "locally imported plugin",
+    plugin: {
+      ...weatherInstalled(),
+      id: "local/custom-skill",
+      namespace: "local",
+      name: "custom-skill",
+      displayName: "Custom Local Skill",
+      kind: "skill",
+      origin: { kind: "local_archive" },
+    },
+  },
+  {
+    scenario: "removed-source plugin",
+    plugin: {
+      ...weatherInstalled(),
+      id: "removed-org/legacy-skill",
+      namespace: "removed-org",
+      name: "legacy-skill",
+      displayName: "Removed Source Skill",
+      kind: "skill",
+      origin: {
+        kind: "marketplace",
+        label: "removed-org/market",
+        sourceUrl: "https://example.com/removed-org/market",
+      },
+    },
+  },
+])(
+  "falls back to PluginManager located on the installed card for a $scenario",
+  async ({ plugin }) => {
+    const user = userEvent.setup();
+    const { state, client } = clientWithWeather();
+    state.installedPlugins = [weatherInstalled(), plugin];
+    const { onDetailClose } = renderSettingsWithDetail(client, plugin.id);
+
+    expect(
+      await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("textbox", { name: /搜索插件|Search plugins/ }),
+    ).toHaveValue(plugin.id);
+    expect(screen.getByText(plugin.displayName)).toBeVisible();
+    expect(screen.queryByText("Weather")).toBeNull();
+    expect(onDetailClose).not.toHaveBeenCalled();
+
+    // Navigating back clears the detail target and returns to the marketplace.
+    await user.click(screen.getByRole("button", { name: /^插件$|^Plugins$/ }));
+    expect(
+      await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    ).toBeNull();
+    expect(onDetailClose).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("notifies and stays on the marketplace when the source plugin is neither available nor installed", async () => {
+  const infoSpy = vi.spyOn(toast, "info");
+  const { client } = clientWithWeather();
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/missing-plugin",
+  );
+
+  await waitFor(() => expect(onDetailClose).toHaveBeenCalledTimes(1));
+  expect(infoSpy).toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+  expect(
+    await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+});
