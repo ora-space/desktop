@@ -1737,6 +1737,10 @@ async fn run_stale_load_rebuild_scenario() {
             retry_texts.ends_with(&sent.map(String::from)),
             "rebuilt retry prompt must end with the message exactly as accepted: {retry_texts:?}"
         );
+        assert!(
+            retry_texts[0].contains("[skill: alpha] turn 1") && !retry_texts[0].contains("$alpha"),
+            "the transcript must not mention a Skill in a form an agent expands: {retry_texts:?}"
+        );
     }
 
     scheduler.shutdown().await;
