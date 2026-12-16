@@ -32,6 +32,7 @@ export function useSkills(enabled = true) {
   return {
     ...query,
     data: query.data?.skills,
+    storageRootReachable: query.data?.storageRootReachable ?? true,
     retiredSkillIds: query.data?.retiredSkillIds ?? NO_RETIRED_SKILLS,
     localSkillNamesForExport,
   };

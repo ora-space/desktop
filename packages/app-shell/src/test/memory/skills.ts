@@ -15,7 +15,10 @@ export function createSkillMemory(): SkillMemoryState {
 /** Registers only the skills operations explicitly requested by a fixture. */
 export function skillHandlers(state: SkillMemoryState) {
   return {
-    listSkills: async () => ({ skills: [...state.skills] }),
+    listSkills: async () => ({
+      skills: [...state.skills],
+      storageRootReachable: true,
+    }),
     getSkill: async (req) => ({
       skill: {
         ...state.skills.find((s) => s.id === req.skillId)!,

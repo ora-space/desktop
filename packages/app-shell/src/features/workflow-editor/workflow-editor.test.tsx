@@ -4518,6 +4518,7 @@ describe("WorkflowEditor", () => {
         (handlers) => {
           handlers.listSkills = async () => ({
             skills: [...state.skills],
+            storageRootReachable: true,
             localSkillNamesForExport: {
               "uuid-archive-change": "openspec-archive-change",
               "deleted-local-uuid": "deleted-review",
