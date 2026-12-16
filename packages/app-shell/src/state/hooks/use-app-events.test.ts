@@ -347,6 +347,7 @@ describe("useAppEvents", () => {
           chatAndWorkflow: true,
           chatTurns: true,
           workflowAwaiting: true,
+          workflowRunEnded: true,
         },
       }),
       listSessions: async () => ({

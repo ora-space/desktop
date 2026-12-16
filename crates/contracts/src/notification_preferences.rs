@@ -6,12 +6,14 @@ use ts_rs::TS;
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "notification-preferences.ts")]
 pub struct NotificationPreferences {
-    /// Master switch; off silences both categories without clearing them.
+    /// Master switch; off silences every category without clearing them.
     pub chat_and_workflow: bool,
     /// Reminds when a chat turn settles and it is the user's turn.
     pub chat_turns: bool,
     /// Reminds when a workflow node parks waiting for the user.
     pub workflow_awaiting: bool,
+    /// Reminds when a workflow run succeeds or finally fails.
+    pub workflow_run_ended: bool,
 }
 
 /// Requests the reminder preferences without additional parameters.
@@ -62,8 +64,14 @@ mod tests {
             chat_and_workflow: true,
             chat_turns: false,
             workflow_awaiting: true,
+            workflow_run_ended: false,
         };
-        let wire = json!({ "chatAndWorkflow": true, "chatTurns": false, "workflowAwaiting": true });
+        let wire = json!({
+            "chatAndWorkflow": true,
+            "chatTurns": false,
+            "workflowAwaiting": true,
+            "workflowRunEnded": false,
+        });
         assert_eq!(
             (
                 serde_json::to_value(GetNotificationPreferencesRequest::default()).unwrap(),

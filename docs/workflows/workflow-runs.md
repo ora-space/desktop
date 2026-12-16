@@ -107,7 +107,8 @@ the run already ended announces nothing. Cancelling, a failure covered by automa
 a `continue` Iteration absorbs, a rejected debug edit of an already-ended run, and restoring a
 debugged run's previous outcome announce nothing either, and neither does any end committed during
 the boot sweep (including its reconciliation wave); work that wave dispatched announces its own later
-end normally. The desktop does not present run-end reminders yet.
+end normally. Desktop turns the fact into a reminder that opens the run; see
+[Settings](../desktop/settings.md#notifications).
 
 ### Reading and deleting
 

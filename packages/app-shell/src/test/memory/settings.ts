@@ -26,6 +26,7 @@ export function createSettingsMemory(): SettingsMemoryState {
       chatAndWorkflow: true,
       chatTurns: true,
       workflowAwaiting: true,
+      workflowRunEnded: true,
     },
     runtimeLogLevel: {
       configuredLevel: "info",
