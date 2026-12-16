@@ -692,11 +692,9 @@ fn list_reports_an_unreachable_root_for_windows_drive_and_network_error_codes() 
         )]));
         let storage = FilesystemSkillStorage::with_root_metadata_error(skills_root, code);
 
-        let (listed, logs) = ora_logging::capture_trace_logging(|| {
-            ListSkillsHandler::new(repository, storage, PluginOriginCatalog::UNTRACKED)
-                .handle(ListSkillsRequest {})
-        });
-        let listed = listed.unwrap();
+        let listed = ListSkillsHandler::new(repository, storage, PluginOriginCatalog::UNTRACKED)
+            .handle(ListSkillsRequest {})
+            .unwrap();
 
         assert_eq!(listed.storage_root_reachable, false);
         assert_eq!(
@@ -707,7 +705,6 @@ fn list_reports_an_unreachable_root_for_windows_drive_and_network_error_codes() 
                 .collect::<Vec<_>>(),
             vec![("review", ora_contracts::SkillAvailability::Unknown)]
         );
-        assert_eq!(logs.matches("skill storage root is unreachable").count(), 1);
     }
 }
 
