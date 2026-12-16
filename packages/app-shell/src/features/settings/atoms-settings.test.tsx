@@ -1321,6 +1321,48 @@ describe("atom settings content", () => {
     expect(screen.getByText("SKILL.md 缺少名称。")).toBeInTheDocument();
   });
 
+  it("shows a read failure when an existing same-name package is unreadable", () => {
+    renderSkillImportDialog({
+      sessionId: "import-1",
+      status: "prepared",
+      createdAt: 1n,
+      candidates: [
+        {
+          candidateId: "candidate-1",
+          name: "review",
+          description: "New review",
+          sourcePath: "review/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "unreadable",
+          errorCode: "existing_package_unreadable",
+          pluginMatches: [],
+          existingSkill: null,
+        },
+        {
+          candidateId: "candidate-2",
+          name: "alpha",
+          description: "Alpha skill",
+          sourcePath: "alpha/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "ready",
+          errorCode: null,
+          pluginMatches: [],
+          existingSkill: null,
+        },
+      ],
+      progress: { total: 0, processed: 0, results: [] },
+    });
+
+    expect(screen.getByText("读取失败")).toBeInTheDocument();
+    expect(
+      screen.getByText("同名技能包无法读取，恢复可读后再试。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("待导入")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeEnabled();
+  });
+
   it("shows a localized reason when a skill import result fails", () => {
     renderSkillImportDialog({
       sessionId: "import-1",
@@ -1731,6 +1773,37 @@ describe("atom settings content", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText("导入内容里没有名为“web-tools-guide”的技能。"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+  });
+
+  it("blocks confirm when a restore target package is unreadable", () => {
+    renderSkillImportDialog(
+      {
+        sessionId: "import-1",
+        status: "prepared",
+        createdAt: 1n,
+        candidates: [
+          {
+            candidateId: "candidate-1",
+            name: "web-tools-guide",
+            description: "Web tools",
+            sourcePath: "web-tools-guide/SKILL.md",
+            fileCount: 1,
+            totalSize: 12n,
+            status: "unreadable",
+            errorCode: "existing_package_unreadable",
+            pluginMatches: [],
+            existingSkill: null,
+          },
+        ],
+        progress: { total: 0, processed: 0, results: [] },
+      },
+      { restoreName: "web-tools-guide" },
+    );
+
+    expect(
+      screen.getByText("同名技能包无法读取，恢复可读后再试。"),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
   });
