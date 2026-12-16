@@ -1,5 +1,6 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { RemoteContractError } from "@ora/contracts";
+import type { SkillPicks } from "@ora/editor/composer";
 import {
   IconAlertTriangle,
   IconCheck,
@@ -40,6 +41,7 @@ import { useCompleteWorkflowNode } from "../../state/data/workflow-runs";
 import { useAgents } from "../../state/hooks/use-agents";
 import { ChatView } from "../chat/chat-view";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
+import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
 import {
   abnormalParkBadge,
   isAwaitingConfirmation,
@@ -269,7 +271,11 @@ export function RunNodeSessionChat({
     !complete.isPending &&
     completionActionable;
 
-  const handleSend = async (text: string, images?: acp.ImageContent[]) => {
+  const handleSend = async (
+    text: string,
+    images?: acp.ImageContent[],
+    skillPicks?: SkillPicks,
+  ) => {
     // The transcript keeps the `@role` chip while the agent reads the role's
     // title, description, and persona content from `agentText`. The user's own
     // message stays first so the recorded prompt retains the tokens and history
@@ -279,16 +285,25 @@ export function RunNodeSessionChat({
       agentsQuery.data ?? [],
       resolveAgentContent,
     );
+    const messageText = skillPicks?.agentText ?? text;
     const agentText =
-      roleExpansion === null ? undefined : `${text}\n\n${roleExpansion}`;
+      roleExpansion === null
+        ? skillPicks?.agentText
+        : `${messageText}\n\n${roleExpansion}`;
     try {
       await chatStore.getState().sendMessage({
         oraSessionId: sessionId,
         text,
         images,
         ...(agentText === undefined ? {} : { agentText }),
+        ...(skillPicks === undefined
+          ? {}
+          : { selectedSkills: skillPicks.skills }),
       });
-    } catch {
+    } catch (error) {
+      // Nothing reached the agent, so the composer must put the message back for the user to
+      // pick another Skill; it only does so when the send rejects.
+      if (isSelectedSkillRefusal(error)) throw error;
       // The send path already recovers the draft; a rejected promise is surfaced
       // by the chat store, so an unhandled rejection must not escape here.
     }

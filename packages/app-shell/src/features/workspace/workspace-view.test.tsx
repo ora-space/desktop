@@ -4,6 +4,7 @@ import { createChatStore } from "@ora/chat";
 import {
   RemoteContractError,
   type ContractsClient,
+  type PromptSessionRequest,
   type SwitchSessionAgentRequest,
   type DiscoverAgentResponse,
   type StartSessionRequest,
@@ -869,6 +870,157 @@ describe("WorkspaceView", () => {
       draftId: null,
     });
     expect(chatStore.getState().conversations.s1?.isLoaded).toBe(true);
+  });
+
+  describe("with a Skill picked from the menu", () => {
+    const selectedSkills = [{ skillId: "local-review", name: "review" }];
+
+    /** Opens project `p1` with one Skill and one role; `beforePrompt` runs ahead of each prompt. */
+    const renderProject = (
+      prompts: PromptSessionRequest[],
+      beforePrompt: () => Promise<void> = async () => {},
+    ) => {
+      const state = createFixtureState();
+      state.projects = [{ id: "p1", name: "Ora" }];
+      state.skills = [
+        {
+          id: "local-review",
+          namespace: "local",
+          name: "review",
+          description: "Reviews a change",
+          source: { kind: "local" },
+          availability: "available",
+        },
+      ];
+      state.agents = [
+        {
+          id: "a1",
+          namespace: "local",
+          name: "designer",
+          description: "Draws screens",
+        },
+      ];
+      const handlers: TestHandlers = createFixtureHandlers(state);
+      const baseClient = createTestClient(handlers);
+      const client: ContractsClient = createTestClient({
+        ...handlers,
+        promptSession: async function* (request, options) {
+          prompts.push(request);
+          await beforePrompt();
+          yield* baseClient.session.prompt(request, options);
+        },
+      });
+      const chatStore = createChatStore(client.session);
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        chatStore,
+      );
+      useWorkspaceSelectionStore.getState().selectProject("p1");
+      render(
+        <Wrapper>
+          <AppI18nProvider>
+            <PlatformProvider adapter={createStubPlatform()}>
+              <TooltipProvider>
+                <WorkspaceView userName="Eric" />
+              </TooltipProvider>
+            </PlatformProvider>
+          </AppI18nProvider>
+        </Wrapper>,
+      );
+      return chatStore;
+    };
+
+    const pickReview = async (user: ReturnType<typeof userEvent.setup>) => {
+      const composer = await screen.findByRole("textbox");
+      await waitFor(() => expect(composer).toBeEnabled());
+      await user.type(composer, "/");
+      await user.click(await screen.findByRole("option", { name: "review" }));
+      return composer;
+    };
+
+    it("sends the pick from a new chat and from an existing one", async () => {
+      const user = userEvent.setup();
+      const prompts: PromptSessionRequest[] = [];
+      const chatStore = renderProject(prompts);
+
+      const composer = await pickReview(user);
+      await user.type(composer, "this{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(prompts[0]).toEqual({
+        sessionId: "s1",
+        prompt: [{ type: "text", text: "[skill 1: review] this" }],
+        recordPrompt: [{ type: "text", text: "$review this" }],
+        selectedSkills,
+      });
+      await waitFor(() =>
+        expect(chatStore.getState().conversations.s1?.isResponding).toBe(false),
+      );
+
+      // A role's content follows the marked text, so the agent reads both.
+      const again = await pickReview(user);
+      await user.type(again, "as @designer {Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(2));
+      expect(prompts[1]).toEqual({
+        sessionId: "s1",
+        prompt: [
+          {
+            type: "text",
+            text: [
+              "[skill 1: review] as @designer",
+              "",
+              "以下是用户在本次对话中引用的角色完整信息：",
+              "",
+              "【角色：designer】",
+              "描述：Draws screens",
+            ].join("\n"),
+          },
+        ],
+        recordPrompt: [{ type: "text", text: "$review as @designer" }],
+        selectedSkills,
+      });
+    });
+
+    it("leaves the user where they went when the first message is refused", async () => {
+      const user = userEvent.setup();
+      const prompts: PromptSessionRequest[] = [];
+      let refuse = () => {};
+      const chatStore = renderProject(
+        prompts,
+        () =>
+          new Promise((_, reject) => {
+            refuse = () =>
+              reject(
+                new RemoteContractError(
+                  {
+                    code: "selected_skill_unavailable",
+                    params: { skillName: "review", position: 1 },
+                    requestId: "00000000-0000-4000-8000-000000000000",
+                  },
+                  null,
+                ),
+              );
+          }),
+      );
+      await user.type(await pickReview(user), "this{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      expect(useWorkspaceSelectionStore.getState().selection.sessionId).toBe(
+        "s1",
+      );
+
+      act(() => useWorkspaceSelectionStore.getState().selectProject("p1"));
+      refuse();
+
+      await waitFor(() =>
+        expect(useComposerInputStore.getState().byKey.s1?.text).toBe(
+          "$review this",
+        ),
+      );
+      expect(chatStore.getState().conversations.s1?.isResponding).toBe(false);
+      expect(
+        useWorkspaceSelectionStore.getState().selection.sessionId,
+      ).toBeNull();
+    });
   });
 
   it("explains a start refused for a vanished folder and reveals the missing-folder banner", async () => {

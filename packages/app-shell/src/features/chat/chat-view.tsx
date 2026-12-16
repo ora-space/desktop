@@ -11,6 +11,7 @@ import { Button, Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import type { ChatModelChange, ChatTurn } from "@ora/chat";
 import { SessionInformation } from "./session-information";
 import type { Agent, SessionPermissionRequest, Skill } from "@ora/contracts";
+import type { SkillPicks } from "@ora/editor/composer";
 import { useTranslation } from "react-i18next";
 import type { SessionSetupPresentation } from "./session-setup";
 
@@ -47,7 +48,11 @@ interface ChatViewProps {
   discoveryScope?: AgentDiscoveryScope;
   /** Hides message composition while retaining the ordinary transcript and trailing actions. */
   composerVisible?: boolean;
-  onSend: (text: string, images?: acp.ImageContent[]) => void;
+  onSend: (
+    text: string,
+    images?: acp.ImageContent[],
+    skillPicks?: SkillPicks,
+  ) => void;
   onStop?: () => void;
   onRespondToPermission?: (
     permissionRequestId: string,
