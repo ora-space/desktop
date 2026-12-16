@@ -813,7 +813,51 @@ it("refreshes Pack installations after a reinstall fills a missing member", asyn
   await waitFor(() =>
     expect(state.packInstallations[0]?.members).toHaveLength(2),
   );
-  expect(await screen.findByText(LINT_MEMBER_ID)).toBeInTheDocument();
+  const packs = (
+    await screen.findByRole("heading", {
+      name: /已安装集合包|Installed packs/,
+    })
+  ).closest("section")!;
+  expect(
+    await within(packs).findByText(/ora-space\.python-lint/),
+  ).toBeInTheDocument();
+});
+
+/** A plugin a Pack brought in names that Pack; one it merely found installed does not. */
+it("attributes installed plugins to the Pack that brought them in", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithPack();
+  state.installedPlugins = [
+    { ...packMember(CORE_MEMBER_ID), displayName: "Python Core" },
+    { ...packMember(LINT_MEMBER_ID), displayName: "Python Lint" },
+  ];
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "expected_and_present" },
+    },
+    {
+      memberId: LINT_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "pre_existing",
+      state: { state: "expected_and_present" },
+    },
+  ]);
+  renderSettings(client);
+
+  expect(
+    await screen.findByText("Python Core (ora-space.python-core)"),
+  ).toBeInTheDocument();
+  await openManagePlugins(user);
+  expect(await screen.findByText("Python Lint")).toBeInTheDocument();
+  expect(
+    screen.getAllByText(
+      /来自集合包「Python Extension Pack」|From pack “Python Extension Pack”/,
+    ),
+  ).toHaveLength(1);
+  expect(document.querySelectorAll("[data-slot=origin-tag]")).toHaveLength(2);
 });
 
 /** A failed Pack member is operation failure, even though the transport returned an outcome. */
