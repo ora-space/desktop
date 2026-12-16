@@ -1,7 +1,8 @@
 use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
-    CandidateDecision, CandidateResultStatus, ConflictSkillInfo, ImportCandidate, ImportResult,
-    ImportSessionState, SkillImportProgressEvent, SkillImportRepository, SkillImportWrite,
+    CandidateDecision, CandidateResultStatus, ConflictSkillInfo, EXISTING_PACKAGE_UNREADABLE_CODE,
+    ImportCandidate, ImportResult, ImportSessionState, SkillImportProgressEvent,
+    SkillImportRepository, SkillImportWrite,
 };
 use crate::skill::{
     SkillNameClaimedError, SkillStorage, commit_existing_package, commit_restored_package,
@@ -197,6 +198,9 @@ where
     match candidate.status {
         super::ports::CandidateStatus::Invalid => CandidateOutcome::Failed {
             error_code: "invalid_candidate".to_string(),
+        },
+        super::ports::CandidateStatus::Unreadable => CandidateOutcome::Failed {
+            error_code: EXISTING_PACKAGE_UNREADABLE_CODE.to_string(),
         },
         super::ports::CandidateStatus::Ready => import_new(
             repository,

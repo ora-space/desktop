@@ -98,6 +98,9 @@ impl SkillImportProgressPublisher for NoopSkillImportProgressPublisher {
     fn publish(&self, _event: SkillImportProgressEvent) {}
 }
 
+/// Stable candidate and commit-result reason code for an unreadable same-name package.
+pub(crate) const EXISTING_PACKAGE_UNREADABLE_CODE: &str = "existing_package_unreadable";
+
 /// The prepared status of one previewed candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateStatus {
@@ -105,6 +108,8 @@ pub enum CandidateStatus {
     Conflict,
     PluginConflict,
     Invalid,
+    /// The candidate manifest is valid, but an existing same-name package could not be read.
+    Unreadable,
 }
 
 /// The frozen user decision applied to one conflict candidate at commit.
@@ -137,7 +142,7 @@ pub struct ImportCandidate {
     /// The non-overlapping boundary this candidate owns.
     pub boundary: SkillBoundary,
     pub status: CandidateStatus,
-    /// Stable machine-readable reason for `Invalid` candidates.
+    /// Stable machine-readable reason for `Invalid` and `Unreadable` candidates.
     pub error_code: Option<String>,
     /// Present only for `Conflict` candidates.
     pub existing_skill: Option<ConflictSkillInfo>,
