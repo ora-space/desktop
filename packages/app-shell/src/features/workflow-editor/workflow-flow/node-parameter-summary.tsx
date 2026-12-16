@@ -14,7 +14,10 @@ import {
 } from "../../workflow-node-chrome";
 import { useAgents } from "../../../state/hooks/use-agents";
 import { useSkills } from "../../../state/hooks/use-skills";
-import { useInstalledPlugins } from "../../../state/hooks/use-installed-plugins";
+import {
+  useInstalledPlugins,
+  usePluginSourceName,
+} from "../../../state/hooks/use-installed-plugins";
 import { normalizeWorkflowAgentConfig } from "@ora/workflow-mock";
 
 interface NodeParameter {
@@ -32,6 +35,7 @@ export function WorkflowNodeParameterSummary({
   const agentsQuery = useAgents();
   const skillsQuery = useSkills();
   const pluginsQuery = useInstalledPlugins();
+  const pluginSourceName = usePluginSourceName();
   // Roles remain name-based; Skill references resolve through the shared catalog rules.
   const agentNameById = new Map(
     (agentsQuery.data ?? []).map((agent) => [agent.name, agent.name]),
@@ -47,8 +51,7 @@ export function WorkflowNodeParameterSummary({
         binding.skillId,
         resolved.status === "missing" || resolved.status === "ambiguous"
           ? `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`
-          : workflowSkillLabel(resolved.skill, pluginsQuery.data ?? [], t)
-              .label,
+          : workflowSkillLabel(resolved.skill, pluginSourceName, t).label,
       ];
     }),
   );

@@ -6,13 +6,18 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@ora/ui";
-import { itemOriginText, originCopy, type ItemOrigin } from "./origin-display";
+import { SourceParts } from "../../components/source-parts";
+import {
+  itemOriginParts,
+  itemOriginText,
+  originCopy,
+  type ItemOrigin,
+} from "./origin-display";
 
 /**
  * The visible origin text: the providing plugin, then the marketplace.
  *
- * Each part truncates on its own, so a long plugin name cannot push the marketplace out of sight
- * or the other way round. Use it alone where the surrounding row already explains the origin.
+ * Use it alone where the surrounding row already explains the origin.
  */
 export function OriginLabel({
   origin,
@@ -20,29 +25,14 @@ export function OriginLabel({
   className,
 }: ItemOrigin & { className?: string }) {
   const { t } = useTranslation();
-  const { text } = originCopy(origin, t);
-
+  const item: ItemOrigin =
+    pluginName === undefined ? { origin } : { origin, pluginName };
   return (
-    <span
+    <SourceParts
       data-slot="origin-label"
-      className={cn(
-        "grid min-w-0 max-w-full justify-start",
-        // Equal tracks that stop at their content: a short part stays whole and only the long one
-        // gives way, which flex shrinking would not guarantee.
-        pluginName === undefined
-          ? "grid-cols-[minmax(0,auto)]"
-          : "grid-cols-[minmax(0,auto)_auto_minmax(0,auto)]",
-        className,
-      )}
-    >
-      {pluginName !== undefined && (
-        <>
-          <span className="truncate">{pluginName}</span>
-          <span className="whitespace-pre"> · </span>
-        </>
-      )}
-      <span className="truncate">{text}</span>
-    </span>
+      parts={itemOriginParts(item, t)}
+      className={className}
+    />
   );
 }
 

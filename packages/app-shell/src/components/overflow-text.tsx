@@ -1,12 +1,18 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { cn, Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 
-/** Reports whether CSS currently hides part of the element's text, on one line or by clamping. */
+/**
+ * Reports whether CSS currently hides part of the text, on one line or by clamping.
+ *
+ * Descendants count too: a child that truncates itself hides text without its parent overflowing.
+ */
 function isClipped(element: HTMLElement | null): boolean {
   return (
     element !== null &&
-    (element.scrollWidth > element.clientWidth ||
-      element.scrollHeight > element.clientHeight)
+    [element, ...element.querySelectorAll("*")].some(
+      ({ scrollWidth, clientWidth, scrollHeight, clientHeight }) =>
+        scrollWidth > clientWidth || scrollHeight > clientHeight,
+    )
   );
 }
 
@@ -21,11 +27,15 @@ export function OverflowText({
   text,
   lines = 1,
   className,
+  children,
 }: {
+  /** The complete text, which the tooltip shows. */
   text: string;
   /** How many lines may show before the rest is cut off. */
   lines?: 1 | 2;
   className?: string;
+  /** Replaces the visible text when parts of it truncate separately. */
+  children?: ReactNode;
 }) {
   const element = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
@@ -47,7 +57,7 @@ export function OverflowText({
           />
         }
       >
-        {text}
+        {children ?? text}
       </TooltipTrigger>
       <TooltipContent className="max-w-80 whitespace-normal break-words text-left">
         {text}

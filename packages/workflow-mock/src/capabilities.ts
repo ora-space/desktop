@@ -8,9 +8,10 @@ export interface WorkflowChoice {
    * The label split into the item's own name and where it comes from, when it has a source.
    *
    * Narrow rows put the two on separate lines so a long source cannot hide the name; `label`
-   * stays the complete text for accessible names and search.
+   * stays the complete text for accessible names and search. The source lists its own parts, such
+   * as a plugin and its marketplace, so each can be shortened without hiding the others.
    */
-  parts?: { name: string; source: string };
+  parts?: { name: string; source: readonly string[] };
 }
 
 /** Availability is descriptive: authors can save bindings before configuring the plugin. */

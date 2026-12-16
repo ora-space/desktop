@@ -11,7 +11,7 @@ import {
 } from "@ora/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { usePlatform } from "../../platform";
-import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
+import { usePluginSourceName } from "../../state/hooks/use-installed-plugins";
 import { skillOriginDisplay } from "./origin-display";
 import { OriginTag } from "./origin-tag";
 import { OverflowText } from "../../components/overflow-text";
@@ -194,7 +194,7 @@ export function SkillsSettings({
 }) {
   const { t } = useTranslation();
   const skillsQuery = useSkills();
-  const pluginDisplayName = usePluginDisplayName();
+  const pluginSourceName = usePluginSourceName();
   const createSkill = useCreateSkill();
   const updateSkill = useUpdateSkill();
   const deleteSkill = useDeleteSkill();
@@ -301,7 +301,7 @@ export function SkillsSettings({
 
         getItemSource={(item) => {
           if (!("source" in item)) return undefined;
-          const origin = skillOriginDisplay(item.source, pluginDisplayName);
+          const origin = skillOriginDisplay(item.source, pluginSourceName);
           if (item.source.kind !== "plugin") return <OriginTag {...origin} />;
           const pluginId = item.source.pluginId;
           return (

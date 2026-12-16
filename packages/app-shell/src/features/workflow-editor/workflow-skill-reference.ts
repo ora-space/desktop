@@ -1,7 +1,9 @@
 import type { TFunction } from "i18next";
-import type { InstalledPlugin, Skill } from "@ora/contracts";
-import { pluginIdentifier } from "../../state/hooks/use-installed-plugins";
-import { itemOriginText, skillOriginDisplay } from "../settings/origin-display";
+import type { Skill } from "@ora/contracts";
+import {
+  itemOriginParts,
+  skillOriginDisplay,
+} from "../settings/origin-display";
 
 /** The runtime keeps unavailable entries as candidates, so they can still cause ambiguity. */
 export type WorkflowSkillResolution =
@@ -50,27 +52,20 @@ export function resolveWorkflowSkill(
  * Names a Skill and its source, separately and as one label.
  *
  * A plugin Skill names its plugin and that plugin's marketplace, because either alone can be
- * shared by two namesakes. The plugin is named even when its installed record is unavailable.
+ * shared by two namesakes. `pluginName` comes from `usePluginSourceName`, which also covers a
+ * plugin whose installed record is unavailable.
  */
 export function workflowSkillLabel(
   skill: Skill,
-  plugins: readonly InstalledPlugin[],
+  pluginName: (pluginId: string) => string,
   t: TFunction,
-): { label: string; parts: { name: string; source: string } } {
+): { label: string; parts: { name: string; source: readonly string[] } } {
   const source =
     skill.source.kind === "local"
-      ? t("settings.workflow.skillLocal")
-      : itemOriginText(
-          skillOriginDisplay(
-            skill.source,
-            (pluginId) =>
-              plugins.find((plugin) => plugin.id === pluginId)?.displayName ??
-              pluginIdentifier(pluginId),
-          ),
-          t,
-        );
+      ? [t("settings.workflow.skillLocal")]
+      : itemOriginParts(skillOriginDisplay(skill.source, pluginName), t);
   return {
-    label: `${skill.name} · ${source}`,
+    label: [skill.name, ...source].join(" · "),
     parts: { name: skill.name, source },
   };
 }

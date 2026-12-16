@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { TooltipProvider } from "@ora/ui";
 import { OverflowText } from "./overflow-text";
+import { SourceParts } from "./source-parts";
 
 /** jsdom lays nothing out, so a test states the widths the browser would have measured. */
 function setWidths(element: HTMLElement, scroll: number, client: number) {
@@ -26,6 +27,24 @@ describe("OverflowText", () => {
     await user.hover(text);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "a-very-long-skill-name",
+    );
+  });
+
+  it("reveals the full text once a part that truncates itself is cut off", async () => {
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <OverflowText text="A long plugin · official">
+          <SourceParts parts={["A long plugin", "official"]} />
+        </OverflowText>
+      </TooltipProvider>,
+    );
+    const plugin = screen.getByText("A long plugin");
+    setWidths(plugin, 300, 100);
+
+    await user.hover(plugin);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "A long plugin · official",
     );
   });
 

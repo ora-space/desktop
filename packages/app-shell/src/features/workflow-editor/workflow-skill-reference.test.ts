@@ -74,20 +74,23 @@ describe("workflow Skill labels", () => {
       },
     };
     expect([
-      workflowSkillLabel(skill, [], appI18n.t),
+      workflowSkillLabel(skill, () => "Architect", appI18n.t),
       workflowSkillLabel(
         { ...skill, source: { kind: "local" } },
-        [],
+        () => "unused",
         appI18n.t,
       ),
     ]).toEqual([
       {
-        label: "archify · arch · obsismc/marketplace",
-        parts: { name: "archify", source: "arch · obsismc/marketplace" },
+        label: "archify · Architect · obsismc/marketplace",
+        parts: {
+          name: "archify",
+          source: ["Architect", "obsismc/marketplace"],
+        },
       },
       {
         label: "archify · 本地",
-        parts: { name: "archify", source: "本地" },
+        parts: { name: "archify", source: ["本地"] },
       },
     ]);
   });

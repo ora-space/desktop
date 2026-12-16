@@ -56,10 +56,18 @@ export function skillOriginDisplay(
   return { origin: pluginOriginDisplay(source.origin, name), pluginName: name };
 }
 
-/** Writes an item's origin as one line, naming the providing plugin before its marketplace. */
-export function itemOriginText(item: ItemOrigin, t: TFunction): string {
+/** Lists what an item's origin names, in display order: the providing plugin, then its marketplace. */
+export function itemOriginParts(
+  item: ItemOrigin,
+  t: TFunction,
+): readonly string[] {
   const { text } = originCopy(item.origin, t);
-  return item.pluginName === undefined ? text : `${item.pluginName} · ${text}`;
+  return item.pluginName === undefined ? [text] : [item.pluginName, text];
+}
+
+/** Writes an item's origin as one line. */
+export function itemOriginText(item: ItemOrigin, t: TFunction): string {
+  return itemOriginParts(item, t).join(" · ");
 }
 
 /**

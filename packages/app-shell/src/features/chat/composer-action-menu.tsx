@@ -19,7 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import { WorkspaceFileIcon } from "../files/workspace-file-visuals";
 import { itemOriginText, skillOriginDisplay } from "../settings/origin-display";
 import { OriginExplanation, OriginLabel } from "../settings/origin-tag";
-import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
+import { usePluginSourceName } from "../../state/hooks/use-installed-plugins";
 import {
   COLLAPSED_ACTION_GROUP_SIZE,
   COMPOSER_ACTION_GROUPS,
@@ -67,7 +67,7 @@ export function ComposerActionMenu({
   selectionLocked = false,
 }: ComposerActionMenuProps) {
   const { t } = useTranslation();
-  const pluginDisplayName = usePluginDisplayName();
+  const pluginSourceName = usePluginSourceName();
   const allVisibleActions = useMemo(
     () => visibleComposerActions(actions, expandedGroups),
     [actions, expandedGroups],
@@ -192,7 +192,7 @@ export function ComposerActionMenu({
                     action={action}
                     active={index === activeIndex}
                     compactFile={filesPalette && action.group === "files"}
-                    pluginDisplayName={pluginDisplayName}
+                    pluginSourceName={pluginSourceName}
                     selectionLocked={rowLocked}
                     buttonRef={(node) => {
                       optionRefs.current[index] = node;
@@ -260,7 +260,7 @@ function ActionOption({
   action,
   active,
   compactFile,
-  pluginDisplayName,
+  pluginSourceName,
   selectionLocked,
   buttonRef,
   onPointerMove,
@@ -271,7 +271,7 @@ function ActionOption({
   active: boolean;
   compactFile: boolean;
   /** Names the plugin that provides a Skill. */
-  pluginDisplayName: (pluginId: string) => string;
+  pluginSourceName: (pluginId: string) => string;
   selectionLocked: boolean;
   buttonRef: (node: HTMLButtonElement | null) => void;
   onPointerMove: (event: PointerEvent<HTMLButtonElement>) => void;
@@ -341,7 +341,7 @@ function ActionOption({
   }
 
   if (action.group === "skills") {
-    const origin = skillOriginDisplay(action.skill.source, pluginDisplayName);
+    const origin = skillOriginDisplay(action.skill.source, pluginSourceName);
     return (
       <Tooltip>
         {/* The trigger is the option button itself: it tracks its own id, so an id set on a rendered

@@ -13,7 +13,10 @@ import { IconRobot } from "@tabler/icons-react";
 import { PluginLogoMark } from "../settings/plugin-logo";
 import { useAgentCatalog } from "../../state/hooks/use-agent-catalog";
 import { useAgents } from "../../state/hooks/use-agents";
-import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
+import {
+  useInstalledPlugins,
+  usePluginSourceName,
+} from "../../state/hooks/use-installed-plugins";
 import { useSkills } from "../../state/hooks/use-skills";
 import {
   formatAgentExecutorLabel,
@@ -45,6 +48,7 @@ export function RunActAgentConfig({
   const agentsQuery = useAgents();
   const skillsQuery = useSkills();
   const pluginsQuery = useInstalledPlugins();
+  const pluginSourceName = usePluginSourceName();
   const mcpById = new Map(
     (pluginsQuery.data ?? [])
       .filter((plugin) => plugin.kind === "mcp")
@@ -147,7 +151,7 @@ export function RunActAgentConfig({
               );
               const skill = "skill" in resolved ? resolved.skill : undefined;
               const name = skill
-                ? workflowSkillLabel(skill, pluginsQuery.data ?? [], t).label
+                ? workflowSkillLabel(skill, pluginSourceName, t).label
                 : `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`;
               const description = skill?.description?.trim() ?? "";
               return (

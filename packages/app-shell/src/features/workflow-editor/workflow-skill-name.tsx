@@ -1,5 +1,6 @@
 import type { WorkflowChoice } from "@ora/workflow-mock";
 import { OverflowText } from "../../components/overflow-text";
+import { SourceParts } from "../../components/source-parts";
 
 /**
  * A Skill in the inspector's narrow lists: its name, then where it comes from.
@@ -18,9 +19,11 @@ export function WorkflowSkillName({
     <span className="block min-w-0 flex-1">
       <OverflowText text={skill.parts.name} className="text-xs" />
       <OverflowText
-        text={skill.parts.source}
+        text={skill.parts.source.join(" · ")}
         className="text-[11px] text-muted-foreground"
-      />
+      >
+        <SourceParts parts={skill.parts.source} />
+      </OverflowText>
     </span>
   );
 }
