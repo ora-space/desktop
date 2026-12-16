@@ -3,6 +3,7 @@ import {
   workflowSkillLabel,
 } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
+import { OverflowText } from "../../../components/overflow-text";
 import { type WorkflowNodeData } from "@ora/workflow-mock";
 import {
   conditionBranchesSummary,
@@ -46,11 +47,8 @@ export function WorkflowNodeParameterSummary({
         binding.skillId,
         resolved.status === "missing" || resolved.status === "ambiguous"
           ? `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`
-          : workflowSkillLabel(
-              resolved.skill,
-              pluginsQuery.data ?? [],
-              t("settings.workflow.skillLocal"),
-            ),
+          : workflowSkillLabel(resolved.skill, pluginsQuery.data ?? [], t)
+              .label,
       ];
     }),
   );
@@ -90,9 +88,9 @@ export function WorkflowNodeParameterSummary({
             {parameter.values.map((value) => (
               <dd
                 key={`${parameter.label}:${value}`}
-                className="m-0 line-clamp-2 break-words rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
+                className="m-0 rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
               >
-                {value}
+                <OverflowText text={value} lines={2} />
               </dd>
             ))}
           </div>

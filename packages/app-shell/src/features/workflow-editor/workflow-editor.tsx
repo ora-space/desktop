@@ -439,11 +439,7 @@ function WorkflowEditorContent({
     }));
     const skills = availableSkills(skillsQuery.data ?? []).map((skill) => ({
       value: skill.id,
-      label: workflowSkillLabel(
-        skill,
-        pluginsQuery.data ?? [],
-        t("settings.workflow.skillLocal"),
-      ),
+      ...workflowSkillLabel(skill, pluginsQuery.data ?? [], t),
     }));
     const mcps = workflowMcpChoices(pluginsQuery.data ?? []);
     const agentModels = agentModelsCatalog.agentModels;
@@ -469,11 +465,7 @@ function WorkflowEditorContent({
         return {
           value: resolved.skill.id,
           catalogId: resolved.skill.id,
-          label: workflowSkillLabel(
-            resolved.skill,
-            pluginsQuery.data ?? [],
-            t("settings.workflow.skillLocal"),
-          ),
+          ...workflowSkillLabel(resolved.skill, pluginsQuery.data ?? [], t),
           status: resolved.status,
           invocationName: resolved.skill.name
             .toLowerCase()

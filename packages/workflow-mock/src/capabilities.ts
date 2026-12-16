@@ -4,6 +4,13 @@ import type { WorkflowAgentConfig, WorkflowNodeKind } from "./node-data";
 export interface WorkflowChoice {
   value: string;
   label: string;
+  /**
+   * The label split into the item's own name and where it comes from, when it has a source.
+   *
+   * Narrow rows put the two on separate lines so a long source cannot hide the name; `label`
+   * stays the complete text for accessible names and search.
+   */
+  parts?: { name: string; source: string };
 }
 
 /** Availability is descriptive: authors can save bindings before configuring the plugin. */

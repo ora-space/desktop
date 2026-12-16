@@ -6,6 +6,7 @@ import { WorkflowAgentCompletionField } from "./workflow-agent-completion-field"
 import type { WorkflowMcpCatalogStatus } from "./mcp-catalog";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { WorkflowSkillName } from "./workflow-skill-name";
 import {
   IconChevronDown,
   IconPlus,
@@ -706,10 +707,12 @@ function AgentConfigurationFields({
                       {availableSkills.map((skill) => (
                         <CommandItem
                           key={skill.value}
+                          // Two lines would read as one run-on name; the label keeps them apart.
+                          aria-label={skill.label}
                           value={`${skill.label} ${skill.value}`}
                           onSelect={() => addSkill(skill.value)}
                         >
-                          {skill.label}
+                          <WorkflowSkillName skill={skill} />
                         </CommandItem>
                       ))}
                     </CommandGroup>
@@ -748,7 +751,7 @@ function AgentConfigurationFields({
                 key={configuredSkill.skillId}
                 className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-2.5 py-2"
               >
-                <span className="min-w-0 truncate text-xs">{skill.label}</span>
+                <WorkflowSkillName skill={skill} />
                 <Switch
                   size="sm"
                   className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"

@@ -147,11 +147,7 @@ export function RunActAgentConfig({
               );
               const skill = "skill" in resolved ? resolved.skill : undefined;
               const name = skill
-                ? workflowSkillLabel(
-                    skill,
-                    pluginsQuery.data ?? [],
-                    t("settings.workflow.skillLocal"),
-                  )
+                ? workflowSkillLabel(skill, pluginsQuery.data ?? [], t).label
                 : `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`;
               const description = skill?.description?.trim() ?? "";
               return (
