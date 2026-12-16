@@ -7,7 +7,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
 import { useUiStore } from "../stores/ui-store";
-import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
+import { leaveForTarget } from "../stores/leave-for-target";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
 import type {
   Reminder,
@@ -88,16 +88,17 @@ async function openTaskHistory(
   taskId: string,
   isLatestClick: () => boolean,
 ): Promise<boolean> {
-  const exists = await stillListed(
-    queryClient,
-    scheduledTaskKeys.all,
-    () => client.scheduledTask.list({}).then((r) => r.tasks),
-    taskId,
-  );
-  if (!exists || !isLatestClick()) return false;
-  if (!(await leaveWorkflowEditor())) return false;
-  if (!isLatestClick()) return false;
-  useUiStore.getState().openScheduledTaskHistory({ taskId });
+  const target = await leaveForTarget(async () => {
+    const exists = await stillListed(
+      queryClient,
+      scheduledTaskKeys.all,
+      () => client.scheduledTask.list({}).then((r) => r.tasks),
+      taskId,
+    );
+    return exists ? { taskId } : null;
+  }, isLatestClick);
+  if (target === null) return false;
+  useUiStore.getState().openScheduledTaskHistory(target);
   return true;
 }
 
@@ -112,23 +113,24 @@ async function openRunSession(
   projectId: string,
   isLatestClick: () => boolean,
 ): Promise<boolean> {
-  const [sessionExists, worktreeExists] = await Promise.all([
-    stillListed(
-      queryClient,
-      sessionKeys.sessions,
-      () => client.session.list({}).then((r) => r.sessions),
-      sessionId,
-    ),
-    stillListed(
-      queryClient,
-      workspaceKeys.tasks,
-      () => client.task.list({}).then((r) => r.tasks),
-      worktreeTaskId,
-    ),
-  ]);
-  if (!sessionExists || !worktreeExists || !isLatestClick()) return false;
-  if (!(await leaveWorkflowEditor())) return false;
-  if (!isLatestClick()) return false;
+  const target = await leaveForTarget(async () => {
+    const [sessionExists, worktreeExists] = await Promise.all([
+      stillListed(
+        queryClient,
+        sessionKeys.sessions,
+        () => client.session.list({}).then((r) => r.sessions),
+        sessionId,
+      ),
+      stillListed(
+        queryClient,
+        workspaceKeys.tasks,
+        () => client.task.list({}).then((r) => r.tasks),
+        worktreeTaskId,
+      ),
+    ]);
+    return sessionExists && worktreeExists ? { sessionId } : null;
+  }, isLatestClick);
+  if (target === null) return false;
   const ui = useUiStore.getState();
   ui.setScheduledTasksOpen(false);
   ui.setNativeSessionsOpen(false);

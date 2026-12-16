@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appI18n } from "../../i18n/i18n-instance";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUiStore } from "../../state/stores/ui-store";
+import { leaveSettings } from "../../state/stores/settings-leave";
 import {
   createHookWrapper,
   createTestQueryClient,
@@ -339,62 +340,11 @@ describe("SettingsDialog developer options", () => {
 
   it("protects unsaved plugin configuration when switching settings categories", async () => {
     const state = createFixtureState();
-    state.installedPlugins.push({
-      id: "official/weather",
-      namespace: "official",
-      name: "weather",
-      displayName: "weather",
-      version: "1.2.0",
-      description: "Weather plugin",
-      homepage: null,
-      license: null,
-      origin: { kind: "official" },
-      kind: "agent",
-      agentDisplayName: "weather",
-      logo: null,
-      installationValidity: { validity: "valid" },
-      configuration: { state: "available", completeness: "incomplete" },
-      runtime: "stopped",
-    });
-    state.pluginConfigurations.set("official/weather", {
-      pluginId: "official/weather",
-      schemaVersion: 1,
-      revision: 0n,
-      declarationFingerprint: "declaration-1",
-      settings: [
-        {
-          declaration: {
-            id: "endpoint",
-            title: "Endpoint",
-            description: "Service URL",
-            type: "string",
-            required: true,
-            order: null,
-            default: null,
-          },
-          storedValue: null,
-          effectiveValue: null,
-          redacted: false,
-          source: "absent",
-          valueErrorCode: null,
-        },
-      ],
-      summary: { state: "available", completeness: "incomplete" },
-    });
+    addIncompleteWeatherPlugin(state);
     const user = userEvent.setup();
     renderDialog(createTestClient(createFixtureHandlers(state)));
 
-    await user.click(screen.getByRole("button", { name: "Plugins" }));
-    await user.click(
-      await screen.findByRole("button", {
-        name: /Plugin management actions/,
-      }),
-    );
-    await user.click(
-      await screen.findByRole("menuitem", { name: /Manage plugins/ }),
-    );
-    await user.click(await screen.findByRole("button", { name: "Configure" }));
-    await user.type(await screen.findByLabelText("Endpoint"), "https://api");
+    await editWeatherConfiguration(user);
     await user.click(screen.getByRole("button", { name: "Appearance" }));
 
     expect(
@@ -410,6 +360,87 @@ describe("SettingsDialog developer options", () => {
     expect(
       await screen.findByRole("heading", { name: "Appearance" }),
     ).toBeInTheDocument();
+  });
+
+  // A notification click closes Settings through the same prompt as closing it by hand: keeping
+  // Settings open refuses the navigation, discarding lets it go on (ora-space/desktop#938 review).
+  it("asks before a notification closes Settings over unsaved plugin configuration", async () => {
+    const state = createFixtureState();
+    addIncompleteWeatherPlugin(state);
+    const user = userEvent.setup();
+    renderDialog(createTestClient(createFixtureHandlers(state)));
+    await editWeatherConfiguration(user);
+
+    let kept: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      kept = leaveSettings();
+    });
+    await screen.findByRole("alertdialog", {
+      name: "Save configuration changes?",
+    });
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    const keptResult = await kept;
+    const openAfterCancel = useUiStore.getState().settingsOpen;
+
+    let discarded: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      discarded = leaveSettings();
+    });
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+
+    expect([
+      keptResult,
+      openAfterCancel,
+      await discarded,
+      useUiStore.getState().settingsOpen,
+    ]).toEqual([false, true, true, false]);
+  });
+
+  // A click left without an answer would never show its reminder again.
+  it("answers every waiting notification: a newer click replaces the older, and unmounting refuses", async () => {
+    const state = createFixtureState();
+    addIncompleteWeatherPlugin(state);
+    const user = userEvent.setup();
+    const view = renderDialog(createTestClient(createFixtureHandlers(state)));
+    await editWeatherConfiguration(user);
+
+    const answers: Array<[string, boolean]> = [];
+    const leave = (click: string) =>
+      act(async () => {
+        void leaveSettings().then((closed) => answers.push([click, closed]));
+      });
+    await leave("first");
+    const whileAsking = [...answers];
+    await leave("second");
+    const afterSecond = [...answers];
+    await act(async () => view.unmount());
+
+    expect([whileAsking, afterSecond, answers]).toEqual([
+      [],
+      [["first", false]],
+      [
+        ["first", false],
+        ["second", false],
+      ],
+    ]);
+  });
+
+  it("closes Settings at once for a notification when nothing is unsaved", async () => {
+    renderDialog(createTestClient(createFixtureHandlers(createFixtureState())));
+    await screen.findByRole("dialog", { name: "Settings" });
+
+    let closed: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      closed = leaveSettings();
+    });
+
+    expect([await closed, useUiStore.getState().settingsOpen]).toEqual([
+      true,
+      false,
+    ]);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
   });
 
   it("opens on the requested settings category when deep-linked", async () => {
@@ -476,6 +507,69 @@ describe("SettingsDialog developer options", () => {
     expect(useUiStore.getState().settingsCategory).toBe("plugins");
   });
 });
+
+/** A plugin whose required endpoint is unset, so typing into it leaves unsaved configuration. */
+function addIncompleteWeatherPlugin(state: FixtureState): void {
+  state.installedPlugins.push({
+    id: "official/weather",
+    namespace: "official",
+    name: "weather",
+    displayName: "weather",
+    version: "1.2.0",
+    description: "Weather plugin",
+    homepage: null,
+    license: null,
+    origin: { kind: "official" },
+    kind: "agent",
+    agentDisplayName: "weather",
+    logo: null,
+    installationValidity: { validity: "valid" },
+    configuration: { state: "available", completeness: "incomplete" },
+    runtime: "stopped",
+  });
+  state.pluginConfigurations.set("official/weather", {
+    pluginId: "official/weather",
+    schemaVersion: 1,
+    revision: 0n,
+    declarationFingerprint: "declaration-1",
+    settings: [
+      {
+        declaration: {
+          id: "endpoint",
+          title: "Endpoint",
+          description: "Service URL",
+          type: "string",
+          required: true,
+          order: null,
+          default: null,
+        },
+        storedValue: null,
+        effectiveValue: null,
+        redacted: false,
+        source: "absent",
+        valueErrorCode: null,
+      },
+    ],
+    summary: { state: "available", completeness: "incomplete" },
+  });
+}
+
+/** Opens the weather plugin's configuration and types into it without saving. */
+async function editWeatherConfiguration(
+  user: ReturnType<typeof userEvent.setup>,
+): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Plugins" }));
+  await user.click(
+    await screen.findByRole("button", {
+      name: /Plugin management actions/,
+    }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: /Manage plugins/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Configure" }));
+  await user.type(await screen.findByLabelText("Endpoint"), "https://api");
+}
 
 /** Renders the real settings dialog with shared client, query, chat, i18n, and platform providers. */
 function renderDialog(

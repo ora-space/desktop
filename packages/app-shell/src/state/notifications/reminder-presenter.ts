@@ -99,21 +99,26 @@ export interface FocusSource {
 /** Matches the scheduled-task queue this replaces (ADR D4). */
 const MAX_PENDING_REMINDERS = 20;
 
-/** Matches the host's bound on toasts that keep a click callback (ADR D5). */
-export const MAX_CLICKABLE_REMINDERS = 32;
-
 /**
- * Keys remembered for dedupe. A repeated delivery arrives right after the original, so a
- * bounded window keeps "once per key" without growing for the life of the process.
+ * Reminders remembered, for dedupe and for a later click. A repeated delivery arrives right
+ * after the original, so a bounded window keeps "once per key" without growing for the life of
+ * the process.
+ *
+ * Clicks share the window instead of the host's bound of 32 callbacks (ADR D5): at its bound the
+ * host keeps the older callbacks and shows newer toasts without one, so evicting at the same
+ * count here would drop exactly the targets whose clicks still arrive.
  */
-const REMEMBERED_KEYS = 1_000;
+const REMEMBERED_REMINDERS = 1_000;
 
 /** Presents reminders by focus and keeps the bounded pending queue. */
 export class ReminderPresenter implements ReminderSink {
   private readonly seen = new Set<string>();
   /** Insertion order is age: the first entry is the oldest. */
   private readonly pending = new Map<string, Reminder>();
-  /** System notifications whose click the host may still deliver, by target, oldest first. */
+  /**
+   * System notifications whose click may still arrive, by target, oldest first. The host does
+   * not say which ones hold a callback, so one that never gets a click stays until evicted.
+   */
   private readonly clickable = new Map<string, Reminder>();
   private focused: boolean;
   /** Set once a real focus reading or event arrived, so a late startup read cannot undo it. */
@@ -225,11 +230,11 @@ export class ReminderPresenter implements ReminderSink {
     }
   }
 
-  /** Same replacement and eviction as the pending queue, under the host's bound. */
+  /** Same replacement and eviction as the pending queue, under the wider window. */
   private rememberClickable(reminder: Reminder): void {
     this.clickable.delete(reminder.target);
     this.clickable.set(reminder.target, reminder);
-    while (this.clickable.size > MAX_CLICKABLE_REMINDERS) {
+    while (this.clickable.size > REMEMBERED_REMINDERS) {
       const oldest = this.clickable.keys().next().value;
       if (oldest === undefined) break;
       this.clickable.delete(oldest);
@@ -238,7 +243,7 @@ export class ReminderPresenter implements ReminderSink {
 
   private remember(key: string): void {
     this.seen.add(key);
-    if (this.seen.size > REMEMBERED_KEYS) {
+    if (this.seen.size > REMEMBERED_REMINDERS) {
       const oldest = this.seen.values().next().value;
       if (oldest !== undefined) this.seen.delete(oldest);
     }

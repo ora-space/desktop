@@ -408,6 +408,52 @@ describe("ReminderPresenter", () => {
     );
   });
 
+  it("opens the first target when more than 32 others were notified before its click", async () => {
+    const focus = focusDouble();
+    const { channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    const opened: string[] = [];
+    for (let i = 0; i <= 33; i += 1) {
+      presenter.present(
+        reminder(`k${i}`, `session:${i}`, {
+          open: async () => {
+            opened.push(`session:${i}`);
+            return true;
+          },
+        }),
+      );
+    }
+
+    // The host keeps its first 32 callbacks, so the first toast is still clickable.
+    click("session:0");
+    await settle();
+
+    expect(opened).toEqual(["session:0"]);
+  });
+
+  it("forgets the oldest click targets beyond 1,000", async () => {
+    const focus = focusDouble();
+    const { channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    const opened: string[] = [];
+    for (let i = 0; i <= 1_000; i += 1) {
+      presenter.present(
+        reminder(`k${i}`, `session:${i}`, {
+          open: async () => {
+            opened.push(`session:${i}`);
+            return true;
+          },
+        }),
+      );
+    }
+
+    click("session:0");
+    click("session:1");
+    await settle();
+
+    expect(opened).toEqual(["session:1"]);
+  });
+
   it("shows the toast again when a clicked notification cannot open its target", async () => {
     const focus = focusDouble();
     const { calls, channels, click } = channelsDouble();

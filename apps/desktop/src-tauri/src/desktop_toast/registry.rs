@@ -110,6 +110,7 @@ impl<T> CallbackRegistry<T> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use std::rc::Rc;
 
     #[test]
     fn a_tag_beyond_the_bound_gets_no_slot_until_one_is_released() {
@@ -129,6 +130,19 @@ mod tests {
             (over, released, after_release, registry.len()),
             (None, true, true, MAX_CALLBACK_TOASTS)
         );
+    }
+
+    /// The number is written out on purpose: the ADR promises 32 clickable toasts, and a test
+    /// that reads the constant would follow any change to it.
+    #[test]
+    fn exactly_32_toasts_hold_callbacks_at_the_same_time() {
+        let mut registry = CallbackRegistry::default();
+
+        let held = (0..40)
+            .filter(|index| registry.register(&format!("tag-{index}"), ()).is_some())
+            .count();
+
+        assert_eq!(held, 32);
     }
 
     #[test]
@@ -163,6 +177,34 @@ mod tests {
             (stale_after_withdraw, older_clicked, registry.len()),
             (false, true, 0)
         );
+    }
+
+    /// `Rc` counts show what the registry still keeps alive: a confirmed replacement must let the
+    /// toast it replaced go, or every update of one target would pin another toast.
+    #[test]
+    fn a_confirmed_replacement_lets_go_of_the_toast_it_replaced() {
+        let mut registry = CallbackRegistry::default();
+        let older = Rc::new(());
+        registry.register("tag", older.clone()).expect("slot");
+        let newer = registry.register("tag", Rc::new(())).expect("slot");
+        let before_shown = Rc::strong_count(&older);
+
+        registry.confirm("tag", newer);
+
+        assert_eq!((before_shown, Rc::strong_count(&older)), (2, 1));
+    }
+
+    /// A show that fails late must not take down the toast that replaced it meanwhile.
+    #[test]
+    fn a_stale_withdrawal_leaves_the_newer_toasts_slot() {
+        let mut registry = CallbackRegistry::default();
+        let stale = registry.register("tag", "older").expect("slot");
+        let newer = registry.register("tag", "newer").expect("slot");
+        registry.confirm("tag", newer);
+
+        registry.withdraw("tag", stale);
+
+        assert_eq!((registry.len(), registry.release("tag", newer)), (1, true));
     }
 
     #[test]

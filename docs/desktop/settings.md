@@ -116,9 +116,11 @@ does not count as looking at a node; the node must be on the run's stage, whethe
 the stage moved to it on its own. A node inside a loop counts only in the round it is waiting in,
 and clicking its notification opens that round. Ora keeps at most 20 such
 notices: a newer one for the same session or node replaces the older one, and the oldest is dropped
-beyond 20. If a click or **View** cannot open the target (it was deleted, it could not be read, or
-the workflow editor could not save its draft), the notice appears again. Kept notices and notices
-shown again stay until you close them or open their target.
+beyond 20. A click with Settings open closes Settings first, asking about unsaved plugin
+configuration the way closing it by hand does. If a click or **View** cannot open the target (it was
+deleted, it could not be read, the workflow editor could not save its draft, or you kept Settings
+open), the notice appears again. Kept notices and notices shown again stay until you close them or
+open their target.
 
 The notification names the project for a chat, and the run and the node for a workflow. It never
 includes the session title, the reply, tool input or error messages, because system notifications
