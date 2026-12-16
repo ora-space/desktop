@@ -1,11 +1,14 @@
 use std::path::Path;
 
 use ora_logging::{ErrorReport, ora_error};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::desktop_data_directory;
 use crate::error::DesktopBootstrapError;
+
+/// Prevents a pending WebView load or a second launch from revealing the failed splash.
+pub(super) struct StartupFailed;
 
 /// Reports startup failures without loading the workbench or invoking a backend command.
 pub(super) fn show(app: &AppHandle, error: &DesktopBootstrapError) {
@@ -15,6 +18,10 @@ pub(super) fn show(app: &AppHandle, error: &DesktopBootstrapError) {
 
     // Early failures can happen before file logging is available.
     crate::cli::write_parent_console(&message);
+    app.manage(StartupFailed);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
     let on_close = app.clone();
     app.dialog()
         .message(message)

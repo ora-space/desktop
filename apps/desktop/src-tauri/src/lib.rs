@@ -26,8 +26,10 @@ use ora_logging::{
     ora_info, ora_warn, register_gitlancer_logger,
 };
 use ora_runtime_settings::RuntimeLogLevelManager;
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
@@ -74,7 +76,12 @@ pub fn run() {
         // centered from the moment the interface opens instead of showing a blank
         // window while the shell (and backend) initialize.
         .on_page_load(|webview, _payload| {
-            if webview.label() == "main" {
+            if webview.label() == "main"
+                && webview
+                    .app_handle()
+                    .try_state::<startup_failure::StartupFailed>()
+                    .is_none()
+            {
                 let _ = webview.window().show();
             }
         });
@@ -83,7 +90,9 @@ pub fn run() {
         // process reaches backend bootstrap. The callback runs in the process
         // that already owns the window.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if app.try_state::<startup_failure::StartupFailed>().is_none()
+                && let Some(window) = app.get_webview_window("main")
+            {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -140,13 +149,23 @@ pub fn run() {
         .invoke_handler(include!("app_commands.rs"))
         .build(tauri::generate_context!())
         .map(|app| {
-            app.run(|handle, event| {
-                if matches!(event, tauri::RunEvent::Exit)
-                    && let Some(state) = handle.try_state::<DesktopState>()
-                {
-                    state.streams.shutdown();
+            let requested_exit_code = Rc::new(Cell::new(None));
+            let event_exit_code = Rc::clone(&requested_exit_code);
+            let runtime_exit_code = app.run_return(move |handle, event| match event {
+                tauri::RunEvent::ExitRequested {
+                    code: Some(code), ..
+                } => {
+                    event_exit_code.set(Some(code));
                 }
-            })
+                tauri::RunEvent::Exit => {
+                    if let Some(state) = handle.try_state::<DesktopState>() {
+                        state.streams.shutdown();
+                    }
+                }
+                _ => {}
+            });
+            // Wry emits the requested code but returns its event loop's own status.
+            requested_exit_code.get().unwrap_or(runtime_exit_code)
         });
     // Tauri has released managed backend state at this point, so process owners already had an
     // opportunity to shut down gracefully. The reaper now forcefully clears any survivors.
@@ -156,7 +175,7 @@ pub fn run() {
             error = %error,
         );
     }
-    run_result.expect("error while running tauri application");
+    std::process::exit(run_result.expect("error while running tauri application"));
 }
 
 /// Runs blocking startup off the UI thread. Recovery may dispatch async agent work.
