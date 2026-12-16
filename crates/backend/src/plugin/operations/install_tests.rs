@@ -34,6 +34,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::fs::File;
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(windows)]
@@ -4396,6 +4398,25 @@ fn listed_workflow_names(pool: &RepositoryPool) -> Vec<String> {
     names
 }
 
+/// Deletes one marketplace workflow document's durable source record.
+///
+/// A pack member installed before `workflow_document_imports` existed (schema 21) reads as
+/// unrecorded; deleting the row reproduces that state without changing any other fixture.
+fn forget_workflow_document_record(root: &Path, plugin_id: &str, source_file: &str) {
+    let (namespace, identifier) = plugin_id.split_once('/').expect("canonical plugin id");
+    let connection = rusqlite::Connection::open(root.join("test.sqlite")).expect("open sqlite");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .expect("set busy timeout");
+    connection
+        .execute(
+            "DELETE FROM workflow_document_imports
+             WHERE source_namespace = ?1 AND identifier = ?2 AND document_path = ?3",
+            rusqlite::params![namespace, identifier, source_file],
+        )
+        .expect("delete workflow document source record");
+}
+
 /// Returns one installed package's document path for a document a test rewrites in place.
 fn installed_workflow_document(
     root: &Path,
@@ -5693,28 +5714,49 @@ async fn workflow_summary_tracks_marketplace_source_across_uninstall_and_reinsta
     assert_eq!(restored.source_plugin_id.as_deref(), Some(PLUGIN_ID));
 }
 
-/// A Pack install opens a new cycle only for the members that the Pack run itself installed;
-/// an already-installed member is skipped and keeps any deletion from its active cycle. Both
-/// members start with a deleted copy, so the reinstalled member's recovery proves the Pack used
-/// a new install cycle rather than an in-cycle retry, which would leave the copy deleted.
+/// A Pack install opens a new cycle only for the member it installed and retries the skipped
+/// marketplace workflow members inside their running cycle: unrecorded and freed-conflict paths
+/// import while a deleted copy stays deleted.
 #[tokio::test]
 async fn pack_install_opens_a_new_cycle_only_for_members_installed_by_that_run() {
     let _trace = trace_guard();
     let data_dir = TempDir::new().expect("data dir");
     let pool = test_pool(data_dir.path());
     let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
-    const MEMBER_SKIPPED: &str = "ora-space.wf-skipped";
-    const MEMBER_SKIPPED_ID: &str = "official/ora-space.wf-skipped";
+    const MEMBER_DELETED: &str = "ora-space.wf-deleted";
+    const MEMBER_DELETED_ID: &str = "official/ora-space.wf-deleted";
+    const MEMBER_UNRECORDED: &str = "ora-space.wf-unrecorded";
+    const MEMBER_UNRECORDED_ID: &str = "official/ora-space.wf-unrecorded";
+    const MEMBER_CONFLICT: &str = "ora-space.wf-conflict";
+    const MEMBER_CONFLICT_ID: &str = "official/ora-space.wf-conflict";
     const MEMBER_NEW: &str = "ora-space.wf-new";
     const MEMBER_NEW_ID: &str = "official/ora-space.wf-new";
     const PACK: &str = "ora-space.workflow-pack";
     const PACK_ID: &str = "official/ora-space.workflow-pack";
 
-    let (skipped_artifact, skipped_sha) = build_workflow_artifact(
+    let unrecorded_document = WORKFLOW_DOCUMENT
+        .replace("导入流程", "遗留流程")
+        .replace("\"version\":\"1.0.0\"", "\"version\":\"3.0.0\"");
+    let conflict_document = WORKFLOW_DOCUMENT
+        .replace("导入流程", "冲突流程")
+        .replace("\"version\":\"1.0.0\"", "\"version\":\"4.0.0\"");
+    let (deleted_artifact, deleted_sha) = build_workflow_artifact(
         data_dir.path(),
-        MEMBER_SKIPPED,
+        MEMBER_DELETED,
         "0.1.0",
         &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+    );
+    let (unrecorded_artifact, unrecorded_sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER_UNRECORDED,
+        "0.1.0",
+        &[("3.0.0.json", unrecorded_document.as_str())],
+    );
+    let (conflict_artifact, conflict_sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER_CONFLICT,
+        "0.1.0",
+        &[("4.0.0.json", conflict_document.as_str())],
     );
     let (new_artifact, new_sha) = build_workflow_artifact(
         data_dir.path(),
@@ -5723,28 +5765,53 @@ async fn pack_install_opens_a_new_cycle_only_for_members_installed_by_that_run()
         &[("2.0.0.json", SECOND_WORKFLOW_DOCUMENT)],
     );
     let members_toml = format!(
-        "{}{}",
-        member_table(MEMBER_SKIPPED),
+        "{}{}{}{}",
+        member_table(MEMBER_DELETED),
+        member_table(MEMBER_UNRECORDED),
+        member_table(MEMBER_CONFLICT),
         member_table(MEMBER_NEW)
     );
     stage_marketplace_checkout(
         data_dir.path(),
         &[
             (
-                MEMBER_SKIPPED,
-                workflow_listing(MEMBER_SKIPPED, "0.1.0", &skipped_sha),
+                MEMBER_DELETED,
+                workflow_listing(MEMBER_DELETED, "0.1.0", &deleted_sha),
+            ),
+            (
+                MEMBER_UNRECORDED,
+                workflow_listing(MEMBER_UNRECORDED, "0.1.0", &unrecorded_sha),
+            ),
+            (
+                MEMBER_CONFLICT,
+                workflow_listing(MEMBER_CONFLICT, "0.1.0", &conflict_sha),
             ),
             (MEMBER_NEW, workflow_listing(MEMBER_NEW, "0.1.0", &new_sha)),
             (PACK, pack_listing(PACK, &members_toml)),
         ],
     );
-    host.use_local_marketplace_release(MEMBER_SKIPPED_ID, skipped_artifact);
+    host.use_local_marketplace_release(MEMBER_DELETED_ID, deleted_artifact);
+    host.use_local_marketplace_release(MEMBER_UNRECORDED_ID, unrecorded_artifact);
+    host.use_local_marketplace_release(MEMBER_CONFLICT_ID, conflict_artifact);
     host.use_local_marketplace_release(MEMBER_NEW_ID, new_artifact);
 
-    // Give both members a deleted copy, then uninstall only the member the Pack run will
-    // install: the skipped member keeps its deletion inside its own cycle, while the reinstalled
-    // member's surviving record must be recovered by the Pack's new cycle.
-    for plugin_id in [MEMBER_SKIPPED_ID, MEMBER_NEW_ID] {
+    // The user's own workflow occupies the conflict member's name during its first install, so
+    // its source path records `conflict_skipped`; renaming it frees the name for the pack retry.
+    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+    let blocking = workflows
+        .create(ora_contracts::CreateWorkflowRequest {
+            name: "冲突流程".to_owned(),
+            graph: None,
+            source_workflow_id: None,
+        })
+        .expect("create the user's workflow");
+
+    for plugin_id in [
+        MEMBER_DELETED_ID,
+        MEMBER_UNRECORDED_ID,
+        MEMBER_CONFLICT_ID,
+        MEMBER_NEW_ID,
+    ] {
         plugins
             .install(InstallPluginRequest {
                 hook_execution_acknowledged: false,
@@ -5753,18 +5820,38 @@ async fn pack_install_opens_a_new_cycle_only_for_members_installed_by_that_run()
             .await
             .expect("pre-install the member");
     }
-    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
     let listed = workflows
         .list(ora_contracts::ListWorkflowsRequest {})
         .expect("list workflows");
-    assert_eq!(listed.workflows.len(), 2);
-    for workflow in listed.workflows {
+    let delete_workflow = |name: &str| {
+        let workflow = listed
+            .workflows
+            .iter()
+            .find(|workflow| workflow.name == name)
+            .unwrap_or_else(|| panic!("workflow {name} should exist after pre-install"));
         workflows
             .delete(ora_contracts::DeleteWorkflowRequest {
-                workflow_id: workflow.id,
+                workflow_id: workflow.id.clone(),
             })
             .expect("delete the member's imported workflow");
-    }
+    };
+    // The skipped member keeps its deleted copy (ImportedDeleted); the new member will recover its
+    // deleted copy through the pack's new cycle.
+    delete_workflow("导入流程");
+    delete_workflow("发布流程");
+    // The unrecorded member reads as a legacy schema-21 install: no copy and no source record.
+    delete_workflow("遗留流程");
+    forget_workflow_document_record(
+        data_dir.path(),
+        MEMBER_UNRECORDED_ID,
+        "assets/workflows/3.0.0.json",
+    );
+    workflows
+        .update(ora_contracts::UpdateWorkflowRequest {
+            workflow_id: blocking.workflow.id.clone(),
+            name: "冲突流程-旧".to_owned(),
+        })
+        .expect("rename the user's workflow to free the conflict name");
     plugins
         .uninstall(UninstallPluginRequest {
             plugin_id: MEMBER_NEW_ID.to_owned(),
@@ -5773,7 +5860,10 @@ async fn pack_install_opens_a_new_cycle_only_for_members_installed_by_that_run()
         })
         .await
         .expect("uninstall the member the Pack will reinstall");
-    assert_eq!(listed_workflow_names(&pool), Vec::<String>::new());
+    assert_eq!(
+        listed_workflow_names(&pool),
+        vec!["冲突流程-旧".to_string()]
+    );
 
     let installed = plugins
         .install(InstallPluginRequest {
@@ -5787,29 +5877,523 @@ async fn pack_install_opens_a_new_cycle_only_for_members_installed_by_that_run()
         installed.outcome,
         InstallOutcome::PackInstalled {
             members: vec![MEMBER_NEW_ID.to_owned()],
-            skipped: vec![MEMBER_SKIPPED_ID.to_owned()],
+            skipped: vec![
+                MEMBER_DELETED_ID.to_owned(),
+                MEMBER_UNRECORDED_ID.to_owned(),
+                MEMBER_CONFLICT_ID.to_owned(),
+            ],
             failed: None,
         }
     );
     assert!(
         matches!(
             installed.workflows.as_slice(),
+            [
+                MarketplaceWorkflowOutcome::Imported {
+                    plugin_id: installed_member,
+                    source_file: installed_file,
+                    name: installed_name,
+                    version: installed_version,
+                    ..
+                },
+                MarketplaceWorkflowOutcome::SkippedDeletedCopy {
+                    plugin_id: deleted_member,
+                    source_file: deleted_file,
+                },
+                MarketplaceWorkflowOutcome::Imported {
+                    plugin_id: unrecorded_member,
+                    source_file: unrecorded_file,
+                    name: unrecorded_name,
+                    version: unrecorded_version,
+                    ..
+                },
+                MarketplaceWorkflowOutcome::Imported {
+                    plugin_id: conflict_member,
+                    source_file: conflict_file,
+                    name: conflict_name,
+                    version: conflict_version,
+                    ..
+                },
+            ] if installed_member == MEMBER_NEW_ID
+                && installed_file == "assets/workflows/2.0.0.json"
+                && installed_name == "发布流程"
+                && installed_version == "2.0.0"
+                && deleted_member == MEMBER_DELETED_ID
+                && deleted_file == "assets/workflows/1.0.0.json"
+                && unrecorded_member == MEMBER_UNRECORDED_ID
+                && unrecorded_file == "assets/workflows/3.0.0.json"
+                && unrecorded_name == "遗留流程"
+                && unrecorded_version == "3.0.0"
+                && conflict_member == MEMBER_CONFLICT_ID
+                && conflict_file == "assets/workflows/4.0.0.json"
+                && conflict_name == "冲突流程"
+                && conflict_version == "4.0.0"
+        ),
+        "the installed member opens a new cycle, skipped unrecorded/conflict paths import, and the skipped deleted copy stays deleted: {:?}",
+        installed.workflows
+    );
+    assert_eq!(
+        listed_workflow_names(&pool),
+        vec![
+            "冲突流程".to_string(),
+            "冲突流程-旧".to_string(),
+            "发布流程".to_string(),
+            "遗留流程".to_string(),
+        ],
+        "the skipped member's deleted copy is not revived while the other skipped paths import"
+    );
+}
+
+/// A reinstall reports a skipped member's conflict again until its name is freed, and then
+/// imports the document through the skipped member's in-cycle retry.
+#[tokio::test]
+async fn pack_reinstall_rejudges_a_skipped_members_conflict() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const MEMBER: &str = "ora-space.wf-conflict";
+    const MEMBER_ID: &str = "official/ora-space.wf-conflict";
+    const PACK: &str = "ora-space.workflow-pack";
+    const PACK_ID: &str = "official/ora-space.workflow-pack";
+
+    let conflict_document = WORKFLOW_DOCUMENT.replace("导入流程", "冲突流程");
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER,
+        "0.1.0",
+        &[("4.0.0.json", conflict_document.as_str())],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+            (PACK, pack_listing(PACK, &member_table(MEMBER))),
+        ],
+    );
+    host.use_local_marketplace_release(MEMBER_ID, artifact);
+    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+    let mine = workflows
+        .create(ora_contracts::CreateWorkflowRequest {
+            name: "冲突流程".to_owned(),
+            graph: None,
+            source_workflow_id: None,
+        })
+        .expect("create the user's workflow");
+
+    let first = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("install the pack");
+    assert_eq!(
+        first.outcome,
+        InstallOutcome::PackInstalled {
+            members: vec![MEMBER_ID.to_owned()],
+            skipped: Vec::new(),
+            failed: None,
+        }
+    );
+    assert_eq!(
+        first.workflows,
+        vec![MarketplaceWorkflowOutcome::SkippedConflict {
+            plugin_id: MEMBER_ID.to_owned(),
+            source_file: "assets/workflows/4.0.0.json".to_owned(),
+            name: "冲突流程".to_owned(),
+            known_conflict: false,
+        }]
+    );
+
+    let still_conflicting = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("reinstall the pack");
+    assert_eq!(
+        still_conflicting.outcome,
+        InstallOutcome::PackInstalled {
+            members: Vec::new(),
+            skipped: vec![MEMBER_ID.to_owned()],
+            failed: None,
+        }
+    );
+    assert_eq!(
+        still_conflicting.workflows,
+        vec![MarketplaceWorkflowOutcome::SkippedConflict {
+            plugin_id: MEMBER_ID.to_owned(),
+            source_file: "assets/workflows/4.0.0.json".to_owned(),
+            name: "冲突流程".to_owned(),
+            known_conflict: true,
+        }],
+        "a skipped member's conflict record is re-judged inside the running cycle"
+    );
+    assert_eq!(listed_workflow_names(&pool), vec!["冲突流程".to_string()]);
+
+    workflows
+        .update(ora_contracts::UpdateWorkflowRequest {
+            workflow_id: mine.workflow.id.clone(),
+            name: "冲突流程-旧".to_owned(),
+        })
+        .expect("rename the blocking workflow");
+    let imported = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("reinstall the pack after freeing the name");
+    assert!(
+        matches!(
+            imported.workflows.as_slice(),
             [MarketplaceWorkflowOutcome::Imported {
                 plugin_id,
                 source_file,
                 name,
                 ..
-            }] if plugin_id == MEMBER_NEW_ID
-                && source_file == "assets/workflows/2.0.0.json"
-                && name == "发布流程"
+            }] if plugin_id == MEMBER_ID
+                && source_file == "assets/workflows/4.0.0.json"
+                && name == "冲突流程"
         ),
-        "only the member installed by this pack run opens a new cycle and recovers its deleted copy: {:?}",
+        "the skipped member's conflict is re-judged and imported once the name is free: {:?}",
+        imported.workflows
+    );
+    assert_eq!(
+        listed_workflow_names(&pool),
+        vec!["冲突流程".to_string(), "冲突流程-旧".to_string(),]
+    );
+}
+
+/// A failed pack run never re-imports its skipped members' documents, even when an unrecorded
+/// document would otherwise be retried in the cycle.
+#[tokio::test]
+async fn failed_pack_install_does_not_reimport_skipped_member_documents() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const SKIPPED_MEMBER: &str = "ora-space.wf-legacy";
+    const SKIPPED_MEMBER_ID: &str = "official/ora-space.wf-legacy";
+    const FAILING_MEMBER: &str = "ora-space.wf-failing";
+    const FAILING_MEMBER_ID: &str = "official/ora-space.wf-failing";
+    const PACK: &str = "ora-space.workflow-pack";
+    const PACK_ID: &str = "official/ora-space.workflow-pack";
+
+    let legacy_document = WORKFLOW_DOCUMENT.replace("导入流程", "遗留流程");
+    let (skipped_artifact, skipped_sha) = build_workflow_artifact(
+        data_dir.path(),
+        SKIPPED_MEMBER,
+        "0.1.0",
+        &[("3.0.0.json", legacy_document.as_str())],
+    );
+    let (failing_artifact, failing_sha) = build_workflow_artifact(
+        data_dir.path(),
+        FAILING_MEMBER,
+        "0.1.0",
+        &[("1.0.0.json", WORKFLOW_DOCUMENT)],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (
+                SKIPPED_MEMBER,
+                workflow_listing(SKIPPED_MEMBER, "0.1.0", &skipped_sha),
+            ),
+            (
+                FAILING_MEMBER,
+                workflow_listing(FAILING_MEMBER, "0.1.0", &failing_sha),
+            ),
+            (
+                PACK,
+                pack_listing(
+                    PACK,
+                    &format!(
+                        "{}{}",
+                        member_table(SKIPPED_MEMBER),
+                        member_table(FAILING_MEMBER)
+                    ),
+                ),
+            ),
+        ],
+    );
+    host.use_local_marketplace_release(SKIPPED_MEMBER_ID, skipped_artifact);
+    host.use_local_marketplace_release(FAILING_MEMBER_ID, failing_artifact.clone());
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: SKIPPED_MEMBER_ID.to_owned(),
+        })
+        .await
+        .expect("pre-install the skipped member");
+    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+    let listed = workflows
+        .list(ora_contracts::ListWorkflowsRequest {})
+        .expect("list workflows");
+    workflows
+        .delete(ora_contracts::DeleteWorkflowRequest {
+            workflow_id: listed.workflows[0].id.clone(),
+        })
+        .expect("delete the skipped member's workflow");
+    forget_workflow_document_record(
+        data_dir.path(),
+        SKIPPED_MEMBER_ID,
+        "assets/workflows/3.0.0.json",
+    );
+    // Corrupt the only member the pack run has to download so the run fails and rolls back.
+    fs::write(&failing_artifact, b"corrupted").expect("corrupt the failing member artifact");
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("a pack member failure is reported inside the pack outcome");
+    assert!(
+        matches!(
+            &installed.outcome,
+            InstallOutcome::PackInstalled {
+                members,
+                skipped,
+                failed: Some(failure),
+            } if members.is_empty()
+                && skipped == &vec![SKIPPED_MEMBER_ID.to_owned()]
+                && failure.plugin_id == FAILING_MEMBER_ID
+                && failure.rollback_failures.is_empty()
+        ),
+        "the pack run fails on the damaged member and skips the pre-installed one: {:?}",
+        installed.outcome
+    );
+    assert_eq!(
+        installed.workflows,
+        Vec::new(),
+        "a failed pack run performs no in-cycle document retry for its skipped members"
+    );
+    assert_eq!(
+        listed_workflow_names(&pool),
+        Vec::<String>::new(),
+        "the skipped member's unrecorded document stays unimported"
+    );
+}
+
+/// A genuine IO failure while re-reading a skipped member's document keeps the same boundary as a
+/// newly installed member: the pack response is an internal error rather than a per-document
+/// failure, and the retry succeeds once the read works again.
+#[tokio::test]
+async fn pack_reinstall_propagates_a_real_io_error_from_a_skipped_member_document() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const MEMBER: &str = "ora-space.wf-legacy";
+    const MEMBER_ID: &str = "official/ora-space.wf-legacy";
+    const PACK: &str = "ora-space.workflow-pack";
+    const PACK_ID: &str = "official/ora-space.workflow-pack";
+
+    let legacy_document = WORKFLOW_DOCUMENT.replace("导入流程", "遗留流程");
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER,
+        "0.1.0",
+        &[("1.0.0.json", legacy_document.as_str())],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+            (PACK, pack_listing(PACK, &member_table(MEMBER))),
+        ],
+    );
+    host.use_local_marketplace_release(MEMBER_ID, artifact);
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: MEMBER_ID.to_owned(),
+        })
+        .await
+        .expect("pre-install the skipped member");
+    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+    let listed = workflows
+        .list(ora_contracts::ListWorkflowsRequest {})
+        .expect("list workflows");
+    workflows
+        .delete(ora_contracts::DeleteWorkflowRequest {
+            workflow_id: listed.workflows[0].id.clone(),
+        })
+        .expect("delete the skipped member's workflow");
+    forget_workflow_document_record(data_dir.path(), MEMBER_ID, "assets/workflows/1.0.0.json");
+
+    let document = installed_workflow_document(data_dir.path(), MEMBER, "0.1.0", "1.0.0.json");
+    // Discovery only lists regular files, so a real read failure is injected by the OS: an
+    // exclusive Windows handle denies the subsequent open, and Unix mode 0 denies the read.
+    #[cfg(windows)]
+    let document_guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&document)
+            .expect("hold the skipped member document exclusively")
+    };
+    #[cfg(unix)]
+    let document_guard = {
+        let mode = fs::metadata(&document)
+            .expect("document metadata")
+            .permissions()
+            .mode();
+        fs::set_permissions(&document, fs::Permissions::from_mode(0o000))
+            .expect("make the skipped member document unreadable");
+        mode
+    };
+
+    let result = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await;
+
+    #[cfg(windows)]
+    drop(document_guard);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&document, fs::Permissions::from_mode(document_guard))
+            .expect("restore the document's read permission");
+    }
+
+    let error =
+        result.expect_err("a real IO error on a skipped member document fails the pack response");
+    assert_eq!(error.classification(), ErrorClassification::Internal);
+    assert_eq!(
+        error.to_string(),
+        "failed to read an installed workflow document"
+    );
+    assert_eq!(listed_workflow_names(&pool), Vec::<String>::new());
+
+    let retried = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("reinstall the pack once the document reads again");
+    assert!(
+        matches!(
+            retried.workflows.as_slice(),
+            [MarketplaceWorkflowOutcome::Imported { plugin_id, name, .. }]
+                if plugin_id == MEMBER_ID && name == "遗留流程"
+        ),
+        "the skipped member's unrecorded document imports once the IO error is fixed: {:?}",
+        retried.workflows
+    );
+}
+
+/// Local `.orax` workflow copies live in the reserved `local` namespace and stay outside a pack's
+/// skipped-member document retry.
+#[tokio::test]
+async fn pack_reinstall_leaves_local_orax_workflow_copies_untouched() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    const MEMBER: &str = "ora-space.wf-market";
+    const MEMBER_ID: &str = "official/ora-space.wf-market";
+    const PACK: &str = "ora-space.workflow-pack";
+    const PACK_ID: &str = "official/ora-space.workflow-pack";
+
+    let market_document = WORKFLOW_DOCUMENT.replace("导入流程", "市场流程");
+    let (artifact, sha) = build_workflow_artifact(
+        data_dir.path(),
+        MEMBER,
+        "0.1.0",
+        &[("1.0.0.json", market_document.as_str())],
+    );
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (MEMBER, workflow_listing(MEMBER, "0.1.0", &sha)),
+            (PACK, pack_listing(PACK, &member_table(MEMBER))),
+        ],
+    );
+    host.use_local_marketplace_release(MEMBER_ID, artifact);
+
+    let local_archive = data_dir.path().join("local-wf.orax");
+    let local_document = WORKFLOW_DOCUMENT.replace("导入流程", "本地流程");
+    write_workflow_orax(
+        &local_archive,
+        "ora.local-only",
+        &[("2.0.0.json", local_document.as_str())],
+    );
+    let imported = plugins
+        .import(ImportPluginRequest {
+            path: local_archive.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .expect("import the local workflow package");
+    assert_eq!(imported.plugin_id, "local/ora.local-only");
+    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+    let listed = workflows
+        .list(ora_contracts::ListWorkflowsRequest {})
+        .expect("list workflows");
+    let local_copy = listed
+        .workflows
+        .iter()
+        .find(|workflow| workflow.name == "本地流程")
+        .expect("local import creates the local workflow copy");
+    workflows
+        .delete(ora_contracts::DeleteWorkflowRequest {
+            workflow_id: local_copy.id.clone(),
+        })
+        .expect("delete the local copy");
+
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: MEMBER_ID.to_owned(),
+        })
+        .await
+        .expect("pre-install the skipped member");
+    let listed = workflows
+        .list(ora_contracts::ListWorkflowsRequest {})
+        .expect("list workflows");
+    let market_copy = listed
+        .workflows
+        .iter()
+        .find(|workflow| workflow.name == "市场流程")
+        .expect("member install creates its workflow copy");
+    assert_eq!(market_copy.source_plugin_id.as_deref(), Some(MEMBER_ID));
+    workflows
+        .delete(ora_contracts::DeleteWorkflowRequest {
+            workflow_id: market_copy.id.clone(),
+        })
+        .expect("delete the marketplace copy");
+    forget_workflow_document_record(data_dir.path(), MEMBER_ID, "assets/workflows/1.0.0.json");
+
+    let installed = plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.to_owned(),
+        })
+        .await
+        .expect("reinstall the pack");
+    assert!(
+        matches!(
+            installed.workflows.as_slice(),
+            [MarketplaceWorkflowOutcome::Imported { plugin_id, name, .. }]
+                if plugin_id == MEMBER_ID && name == "市场流程"
+        ),
+        "only the skipped marketplace member is retried: {:?}",
         installed.workflows
     );
     assert_eq!(
         listed_workflow_names(&pool),
-        vec!["发布流程".to_string()],
-        "the skipped member's deleted workflow stays deleted"
+        vec!["市场流程".to_string()],
+        "the deleted local `.orax` copy is not touched or revived"
     );
 }
 
@@ -6798,5 +7382,157 @@ fn pack_install_logs_workflow_documents_attributed_to_the_member_under_the_pack_
     assert_eq!(summaries[0].field("plugin_id"), Some(PACK_ID));
     assert_eq!(summaries[0].field("documents"), Some("1"));
     assert_eq!(summaries[0].field("imported"), Some("1"));
+    assert_eq!(summaries[0].field("failed"), Some("0"));
+}
+
+/// A pack install logs a skipped member's in-cycle retry outcome together with the newly
+/// installed member's outcome under the same install operation and summary.
+#[test]
+fn pack_install_logs_skipped_member_retry_outcomes_in_the_install_log() {
+    const MEMBER_SKIPPED: &str = "ora-space.cdase-skipped";
+    const MEMBER_SKIPPED_ID: &str = "official/ora-space.cdase-skipped";
+    const MEMBER_NEW: &str = "ora-space.cdase-new";
+    const MEMBER_NEW_ID: &str = "official/ora-space.cdase-new";
+    const PACK: &str = "ora-space.cdase-pack";
+    const PACK_ID: &str = "official/ora-space.cdase-pack";
+    let recorder = LogRecorder::default();
+    let (new_workflow_id, skipped_workflow_id) =
+        with_recorded_trace_logging(recorder.layer(), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime")
+                .block_on(async {
+                    let data_dir = TempDir::new().expect("data dir");
+                    let pool = test_pool(data_dir.path());
+                    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+
+                    let skipped_document = WORKFLOW_DOCUMENT.replace("导入流程", "遗留流程");
+                    let (skipped_artifact, skipped_sha) = build_workflow_artifact(
+                        data_dir.path(),
+                        MEMBER_SKIPPED,
+                        "0.1.0",
+                        &[("1.0.0.json", skipped_document.as_str())],
+                    );
+                    let (new_artifact, new_sha) = build_workflow_artifact(
+                        data_dir.path(),
+                        MEMBER_NEW,
+                        "0.1.0",
+                        &[("2.0.0.json", SECOND_WORKFLOW_DOCUMENT)],
+                    );
+                    let members = format!(
+                        "{}{}",
+                        member_table(MEMBER_SKIPPED),
+                        member_table(MEMBER_NEW)
+                    );
+                    stage_marketplace_checkout(
+                        data_dir.path(),
+                        &[
+                            (
+                                MEMBER_SKIPPED,
+                                workflow_listing(MEMBER_SKIPPED, "0.1.0", &skipped_sha),
+                            ),
+                            (MEMBER_NEW, workflow_listing(MEMBER_NEW, "0.1.0", &new_sha)),
+                            (PACK, pack_listing(PACK, &members)),
+                        ],
+                    );
+                    host.use_local_marketplace_release(MEMBER_SKIPPED_ID, skipped_artifact);
+                    host.use_local_marketplace_release(MEMBER_NEW_ID, new_artifact);
+
+                    // Pre-install one member so the pack run skips it, then drop its copy and
+                    // source record so the skipped-member retry imports it again.
+                    plugins
+                        .install(InstallPluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: MEMBER_SKIPPED_ID.to_owned(),
+                        })
+                        .await
+                        .expect("pre-install the skipped member");
+                    let workflows = crate::workflow::WorkflowApi::new(pool.clone(), SystemClock);
+                    let listed = workflows
+                        .list(ora_contracts::ListWorkflowsRequest {})
+                        .expect("list workflows");
+                    workflows
+                        .delete(ora_contracts::DeleteWorkflowRequest {
+                            workflow_id: listed.workflows[0].id.clone(),
+                        })
+                        .expect("delete the skipped member's copy");
+                    forget_workflow_document_record(
+                        data_dir.path(),
+                        MEMBER_SKIPPED_ID,
+                        "assets/workflows/1.0.0.json",
+                    );
+                    recorder.clear();
+
+                    let installed = plugins
+                        .install(InstallPluginRequest {
+                            hook_execution_acknowledged: false,
+                            plugin_id: PACK_ID.to_owned(),
+                        })
+                        .await
+                        .expect("install the pack");
+                    assert_eq!(
+                        installed.outcome,
+                        InstallOutcome::PackInstalled {
+                            members: vec![MEMBER_NEW_ID.to_owned()],
+                            skipped: vec![MEMBER_SKIPPED_ID.to_owned()],
+                            failed: None,
+                        }
+                    );
+                    match installed.workflows.as_slice() {
+                        [
+                            MarketplaceWorkflowOutcome::Imported {
+                                plugin_id: new_member,
+                                workflow_id: new_id,
+                                ..
+                            },
+                            MarketplaceWorkflowOutcome::Imported {
+                                plugin_id: skipped_member,
+                                workflow_id: skipped_id,
+                                ..
+                            },
+                        ] if new_member == MEMBER_NEW_ID && skipped_member == MEMBER_SKIPPED_ID => {
+                            (new_id.clone(), skipped_id.clone())
+                        }
+                        other => {
+                            panic!("expected the new member then the skipped retry: {other:?}")
+                        }
+                    }
+                })
+        });
+
+    let events = recorder.workflow_import_events();
+    let (results, summaries) = partition_workflow_events(&events);
+    assert_eq!(results.len(), 2, "{events:?}");
+    assert_eq!(results[0].level, tracing::Level::INFO);
+    assert_eq!(results[0].field("operation"), Some("install"));
+    assert_eq!(results[0].field("plugin_id"), Some(MEMBER_NEW_ID));
+    assert_eq!(
+        results[0].field("source_file"),
+        Some("assets/workflows/2.0.0.json")
+    );
+    assert_eq!(results[0].field("outcome"), Some("imported"));
+    assert_eq!(
+        results[0].field("workflow_id"),
+        Some(new_workflow_id.as_str())
+    );
+    assert_eq!(results[1].level, tracing::Level::INFO);
+    assert_eq!(results[1].field("operation"), Some("install"));
+    assert_eq!(results[1].field("plugin_id"), Some(MEMBER_SKIPPED_ID));
+    assert_eq!(
+        results[1].field("source_file"),
+        Some("assets/workflows/1.0.0.json")
+    );
+    assert_eq!(results[1].field("outcome"), Some("imported"));
+    assert_eq!(
+        results[1].field("workflow_id"),
+        Some(skipped_workflow_id.as_str())
+    );
+    assert_eq!(summaries.len(), 1, "{events:?}");
+    assert_eq!(summaries[0].level, tracing::Level::INFO);
+    assert_eq!(summaries[0].field("operation"), Some("install"));
+    assert_eq!(summaries[0].field("plugin_id"), Some(PACK_ID));
+    assert_eq!(summaries[0].field("documents"), Some("2"));
+    assert_eq!(summaries[0].field("imported"), Some("2"));
     assert_eq!(summaries[0].field("failed"), Some("0"));
 }
