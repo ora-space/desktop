@@ -16,7 +16,7 @@ Skill 是一条目录行加上磁盘上的包 `<数据根目录>/atoms/skills/<n
 
 已安装的 Skill 插件可以为脚本声明公开与敏感字段。声明方式、启动环境快照、重启生效和安全边界见 [Skill 插件配置](skill-configuration.zh.md)。
 
-- `availability` 根据包计算：包目录缺失、根 `SKILL.md` 缺失或 manifest 解析失败时，Skill 标为不可用（`unavailable`），而不是被删除或让请求失败；新建或导入同名 Skill 可以恢复那个包并保留它的 id。检查或读取 manifest 时发生 I/O 错误则标为 `unknown`：列表其余部分照常加载，用户可以重试读取；列表重新请求失败时，读取失败横幅仍提供重试，不必重新打开设置页。`unknown` 行在包恢复可读之前拒绝同名的新建、导入和更新，避免用重建覆盖可能仍有内容的包。已知边界：Windows 上断开的网络盘仍映射为 `NotFound`，这类包会读成不可用而不是 `unknown`。
+- `availability` 根据包计算：包目录缺失、根 `SKILL.md` 缺失或 manifest 解析失败时，Skill 标为不可用（`unavailable`），而不是被删除或让请求失败；新建或导入同名 Skill 可以恢复那个包并保留它的 id。检查或读取 manifest 时发生 I/O 错误则标为 `unknown`：列表其余部分照常加载，用户可以重试读取；列表重新请求失败时，读取失败横幅仍提供重试，不必重新打开设置页。`unknown` 行在包恢复可读之前拒绝同名的新建、导入和更新，避免用重建覆盖可能仍有内容的包。导入预检遇到这样的同名包时，只把该候选标为 `unreadable` 并附上原因，其余候选照常预览；提交该候选时报告失败且不改动包。已知边界：Windows 上断开的网络盘仍映射为 `NotFound`，这类包会读成不可用而不是 `unknown`。
 - 会话清单把读不了的包当作未知而不是已删除：包读不了期间，已告知会话的 Skill 不宣告移除，未告知的也不新增。
 - 新建时同时写入行和一个最小的 `SKILL.md`。更新时先暂存一份副本，只改写 manifest（保留未知的 front matter 和正文），名称变化时重命名目录，并保留未修改的包文件。删除时软删除行，并把目录移入事务备份。
 
@@ -33,8 +33,8 @@ SQLite 与文件系统之间的原子性来自日志和启动恢复，而不是�
 Skill 导入是一个两阶段会话，来源是一个文件夹树或一个归档（`.zip`、`.skill`、`.tar.gz`、`.tgz`）：
 
 1. `prepareSkillImport` 接收系统选择器选中的本地路径（由 Desktop 读取文件，所以最多 200 MiB 的内容从不经过 IPC），在操作系统临时目录中物化一个经过校验的快照，找出互不重叠的 `SKILL.md` 边界并解析每个 manifest。它从不改动正式存储。
-2. `getSkillImport` 预览每个候选：`ready`、`conflict`（已有包可用的 Skill，提供 `skip` 或 `overwrite`）或 `invalid`。
-3. `commitSkillImport` 要求每个冲突都有决定，冻结这些决定后按稳定的路径顺序在后台导入。每个 Skill 与它的行一起原子地提升，一个失败从不回滚其他 Skill。已接受的提交不能取消；用相同的决定重试会回放已存的结果。
+2. `getSkillImport` 预览每个候选：`ready`、`conflict`（已有包可用的 Skill，提供 `skip` 或 `overwrite`）、`invalid`，或 `unreadable`（同名包无法读取，附上原因，其余候选照常预览）。
+3. `commitSkillImport` 要求每个冲突都有决定，冻结这些决定后按稳定的路径顺序在后台导入。每个 Skill 与它的行一起原子地提升，一个失败从不回滚其他 Skill；`unreadable` 候选以失败结束且不改动它的包。已接受的提交不能取消；用相同的决定重试会回放已存的结果。
 4. `cancelSkillImport` 结束尚未提交的会话。
 
 会话只存在于内存中并会过期；已完成的会话在保留期内保存轻量的结果。归档安全（zip-slip、加密和特殊条目、可移植的大小写冲突、条目和字节预算）由 `ora-utils::archive` 和 `ora-utils::path` 负责；Skill 的上限和 manifest 解析由 `ora-skill-package` 负责。插件 surface 可以从一次下载触发同样的导入，见 [Surface](../plugins/surfaces.zh.md#下载)。
