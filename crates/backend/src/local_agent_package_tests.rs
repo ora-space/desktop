@@ -40,6 +40,7 @@ async fn locally_built_opencode_and_claude_packages_import_together() {
         eprintln!("skipping local Agent package import: build artifacts are absent");
         return;
     }
+    let _trace = crate::test_backend::trace_logging_guard();
     let temporary = tempfile::tempdir().expect("temporary backend root");
     let backend = Backend::open(BackendPaths {
         app_data_directory: temporary.path().join("data"),
