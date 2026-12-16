@@ -17,6 +17,7 @@ import {
   type DesktopNotificationsCapability,
   type DesktopUpdateCapability,
   type DesktopUpdateStatus,
+  type DiagnosticExportOptions,
   type DiagnosticLogsCapability,
   type InstallationCapability,
   type DownloadAction,
@@ -98,6 +99,9 @@ function createTauriWindowControls(): WindowControlsCapability {
 /** Wires the location handoff commands exposed by the Desktop runtime. */
 function createTauriLocationActions(): LocationActionsCapability {
   return {
+    // Linux `open_location` currently rejects all targets because no desktop-environment
+    // launcher is wired yet; hide "Show in folder" there instead of offering a broken button.
+    canRevealInFileManager: detectWindowManagerOs() !== "linux",
     resolveTaskCwd: (taskId) =>
       invoke<{ path: string }>("resolve_task_cwd", {
         request: { taskId },
@@ -290,9 +294,9 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     createTauriWindowFocus();
 
   readonly diagnosticLogs: DiagnosticLogsCapability = {
-    exportLogs: () => this.exportLogs(),
-    exportSessionDiagnostics: (sessionId) =>
-      this.exportSessionDiagnostics(sessionId),
+    exportLogs: (options) => this.exportLogs(options),
+    exportSessionDiagnostics: (sessionId, options) =>
+      this.exportSessionDiagnostics(sessionId, options),
     downloadPluginLog: (pluginId, fileStem) =>
       this.downloadPluginLog(pluginId, fileStem),
   };
@@ -372,38 +376,57 @@ export class TauriPlatformAdapter implements PlatformAdapter {
   }
 
   /** Exports every retained Ora and plugin log as one ZIP through the native save dialog. */
-  private exportLogs(): Promise<boolean> {
+  private exportLogs(
+    options?: DiagnosticExportOptions,
+  ): Promise<string | null> {
     return this.saveThroughDialog(
       `ora-logs-${localTimestamp()}.zip`,
       { name: "ZIP", extensions: ["zip"] },
-      (destination) => invoke("export_logs", { request: { destination } }),
+      async (destination) => {
+        try {
+          await invoke("export_logs", { request: { destination } });
+        } catch (error) {
+          throw normalizeInvokeError(error);
+        }
+      },
+      options?.onExportStart,
     );
   }
 
   /** Exports the logs plus one session's raw history; the host resolves every source path. */
-  private exportSessionDiagnostics(sessionId: string): Promise<boolean> {
+  private exportSessionDiagnostics(
+    sessionId: string,
+    options?: DiagnosticExportOptions,
+  ): Promise<string | null> {
     return this.saveThroughDialog(
       `ora-diagnostics-${sessionId.slice(0, 8)}-${localTimestamp()}.zip`,
       { name: "ZIP", extensions: ["zip"] },
-      (destination) =>
-        invoke("export_session_diagnostics", {
-          request: { sessionId, destination },
-        }),
+      async (destination) => {
+        try {
+          await invoke("export_session_diagnostics", {
+            request: { sessionId, destination },
+          });
+        } catch (error) {
+          throw normalizeInvokeError(error);
+        }
+      },
+      options?.onExportStart,
     );
   }
 
   /** Saves one plugin's host-owned log while sharing the adapter's native-dialog lock. */
-  private downloadPluginLog(
+  private async downloadPluginLog(
     pluginId: string,
     fileStem: string,
   ): Promise<boolean> {
     const stem = fileStem.replace(/[^A-Za-z0-9._-]+/g, "-") || "plugin";
-    return this.saveThroughDialog(
+    const saved = await this.saveThroughDialog(
       `ora-plugin-${stem}-${localDateStamp()}.log`,
       { name: "Log", extensions: ["log"] },
       (destination) =>
         invoke("download_plugin_log", { request: { pluginId, destination } }),
     );
+    return saved !== null;
   }
 
   /** Runs one native save dialog and hands the chosen destination to the host command. */
@@ -411,16 +434,18 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     defaultPath: string,
     filter: { name: string; extensions: string[] },
     copy: (destination: string) => Promise<unknown>,
-  ): Promise<boolean> {
+    onStart?: (destination: string) => void,
+  ): Promise<string | null> {
     const destination = await this.runNativeDialog(() =>
       save({
         defaultPath,
         filters: [filter],
       }),
     );
-    if (destination === null) return false;
+    if (destination === null) return null;
+    onStart?.(destination);
     await copy(destination);
-    return true;
+    return destination;
   }
 
   /** Hands an http(s)/mailto URL to the host browser instead of a new webview. */

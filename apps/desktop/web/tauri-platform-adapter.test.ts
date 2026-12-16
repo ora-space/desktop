@@ -425,10 +425,16 @@ describe("TauriPlatformAdapter", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 8, 3, 12, 5, 9));
     saveMock.mockResolvedValue("/home/ora/ora-logs.zip");
+    const onExportStart = vi.fn();
     const adapter = createTauriPlatformAdapter();
 
-    await expect(adapter.diagnosticLogs.exportLogs()).resolves.toBe(true);
+    await expect(
+      adapter.diagnosticLogs.exportLogs({ onExportStart }),
+    ).resolves.toBe("/home/ora/ora-logs.zip");
 
+    expect(onExportStart).toHaveBeenCalledExactlyOnceWith(
+      "/home/ora/ora-logs.zip",
+    );
     expect(saveMock).toHaveBeenCalledWith({
       defaultPath: "ora-logs-20260903-120509.zip",
       filters: [{ name: "ZIP", extensions: ["zip"] }],
@@ -448,7 +454,7 @@ describe("TauriPlatformAdapter", () => {
       adapter.diagnosticLogs.exportSessionDiagnostics(
         "0f3a9c1e-1111-4222-8333-444455556666",
       ),
-    ).resolves.toBe(true);
+    ).resolves.toBe("/home/ora/diagnostics.zip");
 
     expect(saveMock).toHaveBeenCalledWith({
       defaultPath: "ora-diagnostics-0f3a9c1e-20260903-120509.zip",
@@ -460,6 +466,60 @@ describe("TauriPlatformAdapter", () => {
         destination: "/home/ora/diagnostics.zip",
       },
     });
+  });
+
+  it("normalizes contract errors rejected by diagnostic export commands", async () => {
+    saveMock.mockResolvedValue("/home/ora/data/ora-logs.zip");
+    invokeMock.mockRejectedValueOnce({
+      code: "diagnostic_export_destination_protected",
+      params: {},
+      requestId: "00000000-0000-4000-8000-000000000001",
+    });
+    invokeMock.mockRejectedValueOnce({
+      code: "diagnostic_export_session_unavailable",
+      params: {},
+      requestId: "00000000-0000-4000-8000-000000000002",
+    });
+    const adapter = createTauriPlatformAdapter();
+
+    const logsError = await adapter.diagnosticLogs
+      .exportLogs()
+      .catch((error: unknown) => error);
+    expect(logsError).toBeInstanceOf(RemoteContractError);
+    expect((logsError as RemoteContractError).code).toBe(
+      "diagnostic_export_destination_protected",
+    );
+    expect((logsError as RemoteContractError).requestId).toBe(
+      "00000000-0000-4000-8000-000000000001",
+    );
+
+    const sessionError = await adapter.diagnosticLogs
+      .exportSessionDiagnostics("session-1")
+      .catch((error: unknown) => error);
+    expect(sessionError).toBeInstanceOf(RemoteContractError);
+    expect((sessionError as RemoteContractError).code).toBe(
+      "diagnostic_export_session_unavailable",
+    );
+    expect((sessionError as RemoteContractError).requestId).toBe(
+      "00000000-0000-4000-8000-000000000002",
+    );
+  });
+
+  it("advertises reveal-in-folder support based on host OS capability", () => {
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15",
+    });
+    expect(
+      createTauriPlatformAdapter().locationActions.canRevealInFileManager,
+    ).toBe(false);
+
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    });
+    expect(
+      createTauriPlatformAdapter().locationActions.canRevealInFileManager,
+    ).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it("downloads one plugin's log under a sanitized suggested name", async () => {
@@ -489,10 +549,14 @@ describe("TauriPlatformAdapter", () => {
 
   it("does not invoke the host when diagnostic log saving is cancelled", async () => {
     saveMock.mockResolvedValue(null);
+    const onExportStart = vi.fn();
     const adapter = createTauriPlatformAdapter();
 
-    await expect(adapter.diagnosticLogs.exportLogs()).resolves.toBe(false);
+    await expect(
+      adapter.diagnosticLogs.exportLogs({ onExportStart }),
+    ).resolves.toBeNull();
 
+    expect(onExportStart).not.toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
@@ -570,7 +634,7 @@ describe("TauriPlatformAdapter", () => {
     ).resolves.toBe("/home/ora/other.json");
 
     resolveExport!();
-    await expect(exportPromise).resolves.toBe(true);
+    await expect(exportPromise).resolves.toBe("/home/ora/ora-logs.zip");
   });
 
   it("releases the native dialog lock after the save dialog closes while saveTextFile writes", async () => {

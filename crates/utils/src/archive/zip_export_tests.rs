@@ -425,3 +425,107 @@ fn a_directory_chain_is_checked_before_listing() {
     assert!(refuse_links_below(&base, &base.join("logs")).is_err());
     assert!(refuse_links_below(&base, &elsewhere).is_err());
 }
+
+/// `ZipExportError::io_error` unwraps direct and ZIP-wrapped I/O failures while returning `None`
+/// for non-I/O archive errors.
+#[test]
+fn zip_export_error_exposes_underlying_io_errors() {
+    let direct = ZipExportError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        direct.io_error().map(std::io::Error::kind),
+        Some(std::io::ErrorKind::PermissionDenied)
+    );
+
+    let wrapped = ZipExportError::Zip(zip::result::ZipError::Io(std::io::Error::from(
+        std::io::ErrorKind::StorageFull,
+    )));
+    assert_eq!(
+        wrapped.io_error().map(std::io::Error::kind),
+        Some(std::io::ErrorKind::StorageFull)
+    );
+
+    assert!(
+        ZipExportError::Zip(zip::result::ZipError::FileNotFound)
+            .io_error()
+            .is_none()
+    );
+    assert!(
+        ZipExportError::InvalidEntryName("../bad".to_owned())
+            .io_error()
+            .is_none()
+    );
+    assert!(ZipExportError::Poisoned.io_error().is_none());
+}
+
+/// Converting a ZIP error during `write_entry` keeps the original `io::Error` kind and OS code so
+/// disk-full failures while flushing the previous entry are not masked as `ErrorKind::Other`.
+#[test]
+fn zip_error_to_io_preserves_storage_full_kind_and_os_code() {
+    let by_kind = super::zip_error_to_io(zip::result::ZipError::Io(std::io::Error::from(
+        std::io::ErrorKind::StorageFull,
+    )));
+    assert_eq!(by_kind.kind(), std::io::ErrorKind::StorageFull);
+
+    #[cfg(windows)]
+    let raw_code = 112;
+    #[cfg(unix)]
+    let raw_code = 28;
+    let by_os = super::zip_error_to_io(zip::result::ZipError::Io(
+        std::io::Error::from_raw_os_error(raw_code),
+    ));
+    assert_eq!(by_os.raw_os_error(), Some(raw_code));
+
+    let non_io = super::zip_error_to_io(zip::result::ZipError::FileNotFound);
+    assert_eq!(non_io.kind(), std::io::ErrorKind::Other);
+}
+
+/// Sink that fails on write with a caller-supplied I/O error so tests can exercise `start_file`
+/// failures through `write_entry_to` directly.
+struct FailingSeekWriter {
+    error_factory: fn() -> std::io::Error,
+}
+
+impl std::io::Write for FailingSeekWriter {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err((self.error_factory)())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err((self.error_factory)())
+    }
+}
+
+impl std::io::Seek for FailingSeekWriter {
+    fn seek(&mut self, _pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        Ok(0)
+    }
+}
+
+/// `write_entry_to` unwraps `ZipError::Io` from `start_file` at the call site so disk-full and
+/// raw OS errors reach callers intact instead of collapsing into `ErrorKind::Other`.
+#[test]
+fn write_entry_to_preserves_start_file_storage_full_errors() {
+    let mut writer = zip::ZipWriter::new(FailingSeekWriter {
+        error_factory: || std::io::Error::from(std::io::ErrorKind::StorageFull),
+    });
+    let mut source = std::io::Cursor::new(b"hello");
+    let by_kind = super::write_entry_to(&mut writer, "ora/app.log", &mut source, 5).unwrap_err();
+    assert_eq!(by_kind.kind(), std::io::ErrorKind::StorageFull);
+
+    #[cfg(windows)]
+    fn raw_disk_full() -> std::io::Error {
+        std::io::Error::from_raw_os_error(112)
+    }
+    #[cfg(unix)]
+    fn raw_disk_full() -> std::io::Error {
+        std::io::Error::from_raw_os_error(28)
+    }
+
+    let mut os_writer = zip::ZipWriter::new(FailingSeekWriter {
+        error_factory: raw_disk_full,
+    });
+    let mut os_source = std::io::Cursor::new(b"hello");
+    let by_os =
+        super::write_entry_to(&mut os_writer, "ora/app.log", &mut os_source, 5).unwrap_err();
+    assert_eq!(by_os.raw_os_error(), raw_disk_full().raw_os_error());
+}

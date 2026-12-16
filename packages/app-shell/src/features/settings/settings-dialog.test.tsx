@@ -163,14 +163,14 @@ describe("SettingsDialog developer options", () => {
   });
 
   it("offers the log export at the top of Developer options without developer mode", async () => {
-    const exportLogs = vi.fn(async () => true);
+    const exportLogs = vi.fn(async () => "/home/ora/ora-logs.zip");
     renderDialog(
       createTestClient(createFixtureHandlers(createFixtureState())),
       {
         ...createStubPlatform(),
         diagnosticLogs: {
           exportLogs,
-          exportSessionDiagnostics: async () => false,
+          exportSessionDiagnostics: async () => null,
           downloadPluginLog: async () => false,
         },
       },
@@ -211,8 +211,8 @@ describe("SettingsDialog developer options", () => {
     renderDialog(createTestClient(createFixtureHandlers(state)), {
       ...createStubPlatform(),
       diagnosticLogs: {
-        exportLogs: vi.fn(async () => true),
-        exportSessionDiagnostics: async () => false,
+        exportLogs: vi.fn(async () => "/home/ora/ora-logs.zip"),
+        exportSessionDiagnostics: async () => null,
         downloadPluginLog: async () => false,
       },
     });
@@ -250,7 +250,7 @@ describe("SettingsDialog developer options", () => {
       settingsOpen: false,
       settingsCategory: "appearance",
     });
-    const exportLogs = vi.fn(async () => true);
+    const exportLogs = vi.fn(async () => "/home/ora/ora-logs.zip");
     const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "id");
     const error = new RemoteContractError(
       {
@@ -273,7 +273,7 @@ describe("SettingsDialog developer options", () => {
           ...createStubPlatform(),
           diagnosticLogs: {
             exportLogs,
-            exportSessionDiagnostics: async () => false,
+            exportSessionDiagnostics: async () => null,
             downloadPluginLog: async () => false,
           },
         },

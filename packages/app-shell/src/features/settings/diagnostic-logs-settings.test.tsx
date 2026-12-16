@@ -27,10 +27,10 @@ describe("DiagnosticLogsSettings", () => {
     const successToast = vi
       .spyOn(toast, "success")
       .mockImplementation(() => "id");
-    let finishDownload: ((downloaded: boolean) => void) | undefined;
+    let finishDownload: ((savedPath: string | null) => void) | undefined;
     const exportLogs = vi.fn(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<string | null>((resolve) => {
           finishDownload = resolve;
         }),
     );
@@ -38,7 +38,7 @@ describe("DiagnosticLogsSettings", () => {
       ...createStubPlatform(),
       diagnosticLogs: {
         exportLogs,
-        exportSessionDiagnostics: async () => false,
+        exportSessionDiagnostics: async () => null,
         downloadPluginLog: async () => false,
       },
     });
@@ -49,9 +49,14 @@ describe("DiagnosticLogsSettings", () => {
     expect(screen.getByRole("button", { name: "Exporting…" })).toBeDisabled();
     // Resolve inside act so the hook's pending-state reset stays within the test boundary.
     await act(async () => {
-      finishDownload?.(true);
+      finishDownload?.("/home/ora/ora-logs.zip");
     });
-    expect(successToast).toHaveBeenCalledWith("Diagnostic package exported.");
+    expect(successToast).toHaveBeenCalledWith(
+      "Log package exported.",
+      expect.objectContaining({
+        description: "/home/ora/ora-logs.zip",
+      }),
+    );
     expect(screen.getByRole("button", { name: "Export logs" })).toBeEnabled();
   });
 
@@ -59,8 +64,8 @@ describe("DiagnosticLogsSettings", () => {
     renderSettings({
       ...createStubPlatform(),
       diagnosticLogs: {
-        exportLogs: async () => true,
-        exportSessionDiagnostics: async () => true,
+        exportLogs: async () => "/home/ora/ora-logs.zip",
+        exportSessionDiagnostics: async () => "/home/ora/ora-diagnostics.zip",
         downloadPluginLog: async () => false,
       },
     });
@@ -84,8 +89,8 @@ describe("DiagnosticLogsSettings", () => {
     renderSettings({
       ...createStubPlatform(),
       diagnosticLogs: {
-        exportLogs: async () => false,
-        exportSessionDiagnostics: async () => false,
+        exportLogs: async () => null,
+        exportSessionDiagnostics: async () => null,
         downloadPluginLog: async () => false,
       },
     });
@@ -106,7 +111,7 @@ describe("DiagnosticLogsSettings", () => {
       ...createStubPlatform(),
       diagnosticLogs: {
         downloadPluginLog: async () => false,
-        exportSessionDiagnostics: async () => false,
+        exportSessionDiagnostics: async () => null,
         exportLogs: async () => {
           throw new Error("copy failed");
         },
@@ -118,6 +123,7 @@ describe("DiagnosticLogsSettings", () => {
     await waitFor(() =>
       expect(errorToast).toHaveBeenCalledWith(
         "Could not export. Try again later.",
+        { id: undefined },
       ),
     );
     expect(screen.getByRole("button", { name: "Export logs" })).toBeEnabled();

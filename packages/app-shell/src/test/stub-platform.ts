@@ -15,6 +15,7 @@ export function createStubPlatform(): PlatformAdapter {
     },
     windowControls: { kind: "none" },
     locationActions: {
+      canRevealInFileManager: true,
       resolveTaskCwd: async () => "",
       resolveWorkspaceCwd: async () => "",
       open: async () => undefined,

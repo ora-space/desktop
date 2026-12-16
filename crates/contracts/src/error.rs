@@ -450,6 +450,13 @@ pub enum PublicError {
     OpenLocationFailed(OpenLocationFailedParams),
     DesktopUpdateReleaseReplaced(EmptyErrorParams),
     DesktopUpdateNoPendingUpdate(EmptyErrorParams),
+    DiagnosticExportDestinationProtected(EmptyErrorParams),
+    DiagnosticExportDestinationBusy(EmptyErrorParams),
+    DiagnosticExportInProgress(EmptyErrorParams),
+    DiagnosticExportDestinationUnavailable(EmptyErrorParams),
+    DiagnosticExportPermissionDenied(EmptyErrorParams),
+    DiagnosticExportStorageFull(EmptyErrorParams),
+    DiagnosticExportSessionUnavailable(EmptyErrorParams),
     SkillManifestMissing(EmptyErrorParams),
     SkillManifestInvalid(EmptyErrorParams),
     SkillManifestNameBlank(EmptyErrorParams),
@@ -618,6 +625,17 @@ impl PublicError {
             Self::OpenLocationFailed(_) => "open_location_failed",
             Self::DesktopUpdateReleaseReplaced(_) => "desktop_update_release_replaced",
             Self::DesktopUpdateNoPendingUpdate(_) => "desktop_update_no_pending_update",
+            Self::DiagnosticExportDestinationProtected(_) => {
+                "diagnostic_export_destination_protected"
+            }
+            Self::DiagnosticExportDestinationBusy(_) => "diagnostic_export_destination_busy",
+            Self::DiagnosticExportInProgress(_) => "diagnostic_export_in_progress",
+            Self::DiagnosticExportDestinationUnavailable(_) => {
+                "diagnostic_export_destination_unavailable"
+            }
+            Self::DiagnosticExportPermissionDenied(_) => "diagnostic_export_permission_denied",
+            Self::DiagnosticExportStorageFull(_) => "diagnostic_export_storage_full",
+            Self::DiagnosticExportSessionUnavailable(_) => "diagnostic_export_session_unavailable",
             Self::SkillManifestMissing(_) => "skill_manifest_missing",
             Self::SkillManifestInvalid(_) => "skill_manifest_invalid",
             Self::SkillManifestNameBlank(_) => "skill_manifest_name_blank",
@@ -887,6 +905,13 @@ mod tests {
             }),
             PublicError::DesktopUpdateReleaseReplaced(empty),
             PublicError::DesktopUpdateNoPendingUpdate(empty),
+            PublicError::DiagnosticExportDestinationProtected(empty),
+            PublicError::DiagnosticExportDestinationBusy(empty),
+            PublicError::DiagnosticExportInProgress(empty),
+            PublicError::DiagnosticExportDestinationUnavailable(empty),
+            PublicError::DiagnosticExportPermissionDenied(empty),
+            PublicError::DiagnosticExportStorageFull(empty),
+            PublicError::DiagnosticExportSessionUnavailable(empty),
             PublicError::SkillManifestMissing(empty),
             PublicError::SkillManifestInvalid(empty),
             PublicError::SkillManifestNameBlank(empty),
@@ -1100,6 +1125,13 @@ mod tests {
                 | PublicError::OpenLocationFailed(_)
                 | PublicError::DesktopUpdateReleaseReplaced(_)
                 | PublicError::DesktopUpdateNoPendingUpdate(_)
+                | PublicError::DiagnosticExportDestinationProtected(_)
+                | PublicError::DiagnosticExportDestinationBusy(_)
+                | PublicError::DiagnosticExportInProgress(_)
+                | PublicError::DiagnosticExportDestinationUnavailable(_)
+                | PublicError::DiagnosticExportPermissionDenied(_)
+                | PublicError::DiagnosticExportStorageFull(_)
+                | PublicError::DiagnosticExportSessionUnavailable(_)
                 | PublicError::SkillManifestMissing(_)
                 | PublicError::SkillManifestInvalid(_)
                 | PublicError::SkillManifestNameBlank(_)
@@ -1185,7 +1217,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 144);
+        assert_eq!(samples.len(), 151);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

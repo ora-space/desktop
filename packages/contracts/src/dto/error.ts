@@ -124,6 +124,28 @@ export type ContractError =
     | { "code": "open_location_failed"; "params": OpenLocationFailedParams }
     | { "code": "desktop_update_release_replaced"; "params": EmptyErrorParams }
     | { "code": "desktop_update_no_pending_update"; "params": EmptyErrorParams }
+    | {
+      "code": "diagnostic_export_destination_protected";
+      "params": EmptyErrorParams;
+    }
+    | {
+      "code": "diagnostic_export_destination_busy";
+      "params": EmptyErrorParams;
+    }
+    | { "code": "diagnostic_export_in_progress"; "params": EmptyErrorParams }
+    | {
+      "code": "diagnostic_export_destination_unavailable";
+      "params": EmptyErrorParams;
+    }
+    | {
+      "code": "diagnostic_export_permission_denied";
+      "params": EmptyErrorParams;
+    }
+    | { "code": "diagnostic_export_storage_full"; "params": EmptyErrorParams }
+    | {
+      "code": "diagnostic_export_session_unavailable";
+      "params": EmptyErrorParams;
+    }
     | { "code": "skill_manifest_missing"; "params": EmptyErrorParams }
     | { "code": "skill_manifest_invalid"; "params": EmptyErrorParams }
     | { "code": "skill_manifest_name_blank"; "params": EmptyErrorParams }
@@ -425,6 +447,25 @@ export type PublicError =
   | { "code": "open_location_failed"; "params": OpenLocationFailedParams }
   | { "code": "desktop_update_release_replaced"; "params": EmptyErrorParams }
   | { "code": "desktop_update_no_pending_update"; "params": EmptyErrorParams }
+  | {
+    "code": "diagnostic_export_destination_protected";
+    "params": EmptyErrorParams;
+  }
+  | { "code": "diagnostic_export_destination_busy"; "params": EmptyErrorParams }
+  | { "code": "diagnostic_export_in_progress"; "params": EmptyErrorParams }
+  | {
+    "code": "diagnostic_export_destination_unavailable";
+    "params": EmptyErrorParams;
+  }
+  | {
+    "code": "diagnostic_export_permission_denied";
+    "params": EmptyErrorParams;
+  }
+  | { "code": "diagnostic_export_storage_full"; "params": EmptyErrorParams }
+  | {
+    "code": "diagnostic_export_session_unavailable";
+    "params": EmptyErrorParams;
+  }
   | { "code": "skill_manifest_missing"; "params": EmptyErrorParams }
   | { "code": "skill_manifest_invalid"; "params": EmptyErrorParams }
   | { "code": "skill_manifest_name_blank"; "params": EmptyErrorParams }

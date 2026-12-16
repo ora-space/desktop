@@ -6,9 +6,18 @@
 //! the plugin service, the session backend), so an export can never become a way to read other
 //! files under the data root.
 
+mod error;
 mod package;
 
-use ora_backend::{Plugins, SessionExportContext};
+use crate::error::CommandError;
+use crate::state::DesktopState;
+use error::{
+    classify_package_error, classify_session_error, destination_busy_error,
+    export_in_progress_error, validate_destination,
+};
+use ora_backend::{
+    BackendError, Plugins, RequestLifecycle, SessionExportContext, UuidRequestIdGenerator,
+};
 use ora_contracts::{
     GetPluginLogLevelRequest, InstalledPlugin, ListInstalledPluginsRequest, RuntimeLogLevel,
 };
@@ -21,8 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, State};
 use time::format_description::well_known::Rfc3339;
-
-use crate::state::DesktopState;
+use tracing::Instrument;
 
 /// Set while an export runs: a second request is refused instead of queued, because two exports
 /// would compete for the same disk and the user can only be waiting on one.
@@ -33,11 +41,11 @@ struct ExportSlot;
 
 impl ExportSlot {
     /// Takes the slot, or reports that another export is running.
-    fn acquire() -> Result<Self, String> {
+    fn acquire() -> Result<Self, BackendError> {
         EXPORT_IN_PROGRESS
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| Self)
-            .map_err(|_| "another diagnostic export is already running".to_owned())
+            .map_err(|_| export_in_progress_error())
     }
 }
 
@@ -62,22 +70,50 @@ pub struct ExportSessionDiagnosticsRequest {
     destination: PathBuf,
 }
 
+/// Runs one diagnostic export command inside a single `RequestLifecycle` and request span so
+/// both success and failure commit exactly one completion event carrying the returned `requestId`.
+async fn run_export_command<F, Fut>(operation: &'static str, body: F) -> Result<(), CommandError>
+where
+    F: FnOnce(tracing::Span) -> Fut,
+    Fut: std::future::Future<Output = Result<(), BackendError>>,
+{
+    let lifecycle = RequestLifecycle::start(operation, &UuidRequestIdGenerator);
+    let request_span =
+        ora_logging::span_with_request_id("tauri_command", &lifecycle.request_id().to_string());
+    let blocking_span = request_span.clone();
+    async move {
+        match body(blocking_span).await {
+            Ok(()) => {
+                lifecycle.complete_success();
+                Ok(())
+            }
+            Err(error) => Err(CommandError::from_backend_with_lifecycle(error, &lifecycle)),
+        }
+    }
+    .instrument(request_span)
+    .await
+}
+
 /// Exports every retained Ora log and every installed plugin's logs as one ZIP.
 #[tauri::command]
 pub async fn export_logs(
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: ExportLogsRequest,
-) -> Result<(), String> {
-    let _slot = ExportSlot::acquire()?;
-    let directories = Directories::resolve(&app)?;
-    let plan = base_plan(&app, &state, PackageKind::Logs, &directories, None).await?;
-    publish(
-        plan,
-        directories,
-        request.destination,
-        state.export_write_locks.clone(),
-    )
+) -> Result<(), CommandError> {
+    run_export_command("export_logs", |blocking_span| async move {
+        let _slot = ExportSlot::acquire()?;
+        let directories = Directories::resolve(&app)?;
+        let plan = base_plan(&app, &state, PackageKind::Logs, &directories, None).await?;
+        publish(
+            plan,
+            directories,
+            request.destination,
+            state.export_write_locks.clone(),
+            blocking_span,
+        )
+        .await
+    })
     .await
 }
 
@@ -87,29 +123,33 @@ pub async fn export_session_diagnostics(
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: ExportSessionDiagnosticsRequest,
-) -> Result<(), String> {
-    let _slot = ExportSlot::acquire()?;
-    let directories = Directories::resolve(&app)?;
-    let context = state
-        .backend
-        .sessions()
-        .export_context(&request.session_id)
+) -> Result<(), CommandError> {
+    run_export_command("export_session_diagnostics", |blocking_span| async move {
+        let _slot = ExportSlot::acquire()?;
+        let directories = Directories::resolve(&app)?;
+        let context = state
+            .backend
+            .sessions()
+            .export_context(&request.session_id)
+            .await
+            .map_err(classify_session_error)?;
+        let plan = base_plan(
+            &app,
+            &state,
+            PackageKind::Session,
+            &directories,
+            Some(session_plan(&context)),
+        )
+        .await?;
+        publish(
+            plan,
+            directories,
+            request.destination,
+            state.export_write_locks.clone(),
+            blocking_span,
+        )
         .await
-        .map_err(|error| format!("the session cannot be exported: {error}"))?;
-    let plan = base_plan(
-        &app,
-        &state,
-        PackageKind::Session,
-        &directories,
-        Some(session_plan(&context)),
-    )
-    .await?;
-    publish(
-        plan,
-        directories,
-        request.destination,
-        state.export_write_locks.clone(),
-    )
+    })
     .await
 }
 
@@ -123,12 +163,14 @@ struct Directories {
 }
 
 impl Directories {
-    fn resolve(app: &AppHandle) -> Result<Self, String> {
+    fn resolve(app: &AppHandle) -> Result<Self, BackendError> {
         Ok(Self {
-            data: super::desktop_data_directory(app)
-                .map_err(|error| format!("failed to resolve the Ora data directory: {error}"))?,
-            home: super::desktop_home_directory(app)
-                .map_err(|error| format!("failed to resolve the Ora home directory: {error}"))?,
+            data: super::desktop_data_directory(app).map_err(|error| {
+                BackendError::internal("failed to resolve the Ora data directory", error)
+            })?,
+            home: super::desktop_home_directory(app).map_err(|error| {
+                BackendError::internal("failed to resolve the Ora home directory", error)
+            })?,
         })
     }
 
@@ -150,21 +192,15 @@ async fn publish(
     directories: Directories,
     destination: PathBuf,
     write_locks: PathWriteLocks,
-) -> Result<(), String> {
+    span: tracing::Span,
+) -> Result<(), BackendError> {
     publish_with(
         plan,
         directories,
         destination,
         write_locks,
-        |plan, path, protected| {
-            // The directory may be re-pointed during ZIP assembly, so check again before replacing anything.
-            write_package(plan, path, || {
-                validate_destination(path, protected).map_err(|reason| {
-                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason)
-                })
-            })
-            .map_err(|error| format!("diagnostic export failed: {error}"))
-        },
+        span,
+        |plan, path, protected| publish_package(plan, protected, protected, path),
     )
     .await
 }
@@ -175,19 +211,39 @@ async fn publish_with(
     directories: Directories,
     destination: PathBuf,
     write_locks: PathWriteLocks,
-    write: impl FnOnce(&PackagePlan, &Path, &[PathBuf]) -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
+    span: tracing::Span,
+    write: impl FnOnce(&PackagePlan, &Path, &[PathBuf]) -> Result<(), BackendError> + Send + 'static,
+) -> Result<(), BackendError> {
     tauri::async_runtime::spawn_blocking(move || {
-        write_locks
-            .with_lock(&destination, || {
-                let protected = directories.protected();
-                validate_destination(&destination, &protected)?;
-                write(&plan, &destination, &protected)
-            })
-            .map_err(|error| format!("diagnostic export failed: {error}"))?
+        span.in_scope(|| {
+            write_locks
+                .with_lock(&destination, || {
+                    let protected = directories.protected();
+                    write(&plan, &destination, &protected)
+                })
+                .map_err(destination_busy_error)?
+        })
     })
     .await
-    .map_err(|error| format!("diagnostic export task failed: {error}"))?
+    .map_err(|error| BackendError::internal("diagnostic export task failed", error))?
+}
+
+/// Validates the destination before packaging and again immediately before atomic publish.
+fn publish_package(
+    plan: &PackagePlan,
+    initial_protected: &[PathBuf],
+    recheck_protected: &[PathBuf],
+    destination: &Path,
+) -> Result<(), BackendError> {
+    validate_destination(destination, initial_protected)
+        .map_err(error::DestinationError::into_backend_error)?;
+    // The package takes long enough to write for the save directory to be re-pointed, so the
+    // destination is checked again right before it replaces anything.
+    write_package(plan, destination, || {
+        validate_destination(destination, recheck_protected)
+            .map_err(error::DestinationError::into_io_error)
+    })
+    .map_err(classify_package_error)
 }
 
 /// Resolves the facts shared by both packages from the components that own them.
@@ -197,11 +253,11 @@ async fn base_plan(
     kind: PackageKind,
     directories: &Directories,
     session: Option<SessionPlan>,
-) -> Result<PackagePlan, String> {
+) -> Result<PackagePlan, BackendError> {
     let plugins_api = state.backend.plugins();
     let installed = plugins_api
         .list_installed(ListInstalledPluginsRequest {})
-        .map_err(|error| format!("failed to list installed plugins: {error}"))?;
+        .map_err(|error| BackendError::internal("failed to list installed plugins", error))?;
     let mut plugins = Vec::with_capacity(installed.plugins.len());
     let mut unreadable_plugins = Vec::new();
     for plugin in installed.plugins {
@@ -219,11 +275,11 @@ async fn base_plan(
         .runtime_log_level
         .state()
         .await
-        .map_err(|error| format!("failed to read the runtime log level: {error}"))?
+        .map_err(|error| BackendError::internal("failed to read the runtime log level", error))?
         .effective_level;
     let exported_at = ora_logging::clock::now_local()
         .format(&Rfc3339)
-        .map_err(|error| format!("failed to format the export time: {error}"))?;
+        .map_err(|error| BackendError::internal("failed to format the export time", error))?;
     Ok(PackagePlan {
         kind,
         exported_at,
@@ -299,49 +355,48 @@ fn level_name(level: RuntimeLogLevel) -> &'static str {
     }
 }
 
-/// Refuses a destination whose resolved location is inside one of Ora's own directories.
-///
-/// The save dialog's overwrite confirmation only says the user accepts replacing the chosen file;
-/// if that file is Ora-managed data (a session history, a database, an installed plugin), the
-/// replacement would destroy it. The check resolves symbolic links and directory aliases on both
-/// sides before comparing.
-fn validate_destination(destination: &Path, protected: &[PathBuf]) -> Result<(), String> {
-    let file_name = destination
-        .file_name()
-        .ok_or_else(|| "the export destination has no file name".to_owned())?;
-    let parent = destination
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let resolved_parent = parent
-        .canonicalize()
-        .map_err(|error| format!("the export destination directory is unavailable: {error}"))?;
-    let resolved = resolved_parent.join(file_name);
-    // An existing destination may itself be a link into a protected directory.
-    let resolved = resolved.canonicalize().unwrap_or(resolved);
-    for directory in protected {
-        let directory = directory
-            .canonicalize()
-            .unwrap_or_else(|_| directory.clone());
-        // Both checks matter: `persist` replaces the directory entry, not a link's target, so a
-        // link inside a protected directory that points elsewhere would still put the ZIP there
-        // even though `resolved` points outside it.
-        if resolved_parent.starts_with(&directory) || resolved.starts_with(&directory) {
-            return Err("the export destination is inside Ora's own directories".to_owned());
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use super::error::{classify_package_error, validate_destination};
+    use super::package::{OraInfo, PackageKind, PackagePlan, write_package};
     use super::{
-        Directories, ExportSlot, OraInfo, PackageKind, PackagePlan, publish, publish_with,
-        validate_destination, write_package,
+        Directories, ExportSlot, publish, publish_package, publish_with, run_export_command,
     };
+    use ora_backend::ErrorClassification;
+    use ora_contracts::{ContractError, EmptyErrorParams, PublicError};
+    use ora_logging::with_recorded_trace_logging;
     use ora_utils::fs::{PathWriteLockError, PathWriteLocks};
     use pretty_assertions::assert_eq;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::Context;
+
+    #[derive(Clone, Default)]
+    struct EventRecorder(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+    #[derive(Default)]
+    struct FieldCollector(BTreeMap<String, String>);
+
+    impl Visit for FieldCollector {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.insert(field.name().to_owned(), value.to_owned());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name().to_owned(), format!("{value:?}"));
+        }
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for EventRecorder {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            let mut collector = FieldCollector::default();
+            event.record(&mut collector);
+            self.0.lock().unwrap().push(collector.0);
+        }
+    }
 
     /// A busy ZIP destination is preserved, and the lock stays held through publication on retry.
     #[tokio::test]
@@ -373,19 +428,30 @@ mod tests {
         std::fs::write(&destination, b"existing content").unwrap();
         let locks = PathWriteLocks::new();
         let guard = locks.try_acquire(&destination).unwrap();
-        let busy = PathWriteLockError::Busy {
-            path: destination.clone(),
-        };
 
+        let busy_error = publish(
+            plan.clone(),
+            directories(),
+            destination.clone(),
+            locks.clone(),
+            tracing::Span::none(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
-            publish(
-                plan.clone(),
-                directories(),
-                destination.clone(),
-                locks.clone()
+            (
+                busy_error.classification(),
+                busy_error.public_error().code(),
+            ),
+            (
+                ErrorClassification::Conflict,
+                "diagnostic_export_destination_busy",
             )
-            .await,
-            Err(format!("diagnostic export failed: {busy}"))
+        );
+        assert!(
+            !busy_error.to_string().contains("diagnostics.zip")
+                && std::error::Error::source(&busy_error).is_none(),
+            "busy error must not leak destination path into host logs: {busy_error}"
         );
         assert_eq!(
             std::fs::read(&destination).unwrap().as_slice(),
@@ -399,6 +465,7 @@ mod tests {
             directories(),
             destination.clone(),
             locks.clone(),
+            tracing::Span::none(),
             move |plan, path, _| {
                 write_package(plan, path, || {
                     assert!(matches!(
@@ -407,7 +474,7 @@ mod tests {
                     ));
                     Ok(())
                 })
-                .map_err(|error| error.to_string())
+                .map_err(classify_package_error)
             },
         )
         .await
@@ -485,6 +552,118 @@ mod tests {
                 check("home/out.zip").is_err(),
             ],
             [true, true, true, false, false]
+        );
+    }
+
+    /// Both initial validation and the pre-publish recheck preserve
+    /// `diagnostic_export_destination_protected` without masking it as generic permission denied.
+    #[test]
+    fn publish_package_enforces_initial_and_pre_publish_protected_checks() {
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let home = temp.path().join("home");
+        let logs = data.join("logs");
+        let target_dir = temp.path().join("exports");
+        for dir in [&logs, &home, &target_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let plan = PackagePlan {
+            kind: PackageKind::Logs,
+            exported_at: "2026-12-15T00:00:00Z".to_owned(),
+            ora: OraInfo {
+                version: "0.8.0".to_owned(),
+                build: "debug",
+                os: std::env::consts::OS,
+                arch: std::env::consts::ARCH,
+                runtime_log_level: "info".to_owned(),
+            },
+            data_directory: data.clone(),
+            plugin_home: home,
+            ora_log_directory: logs,
+            plugins: Vec::new(),
+            unreadable_plugins: Vec::new(),
+            session: None,
+        };
+        let destination = target_dir.join("out.zip");
+
+        let initial_refusal = publish_package(
+            &plan,
+            std::slice::from_ref(&target_dir),
+            std::slice::from_ref(&target_dir),
+            &destination,
+        )
+        .unwrap_err();
+        assert_eq!(
+            initial_refusal.public_error().code(),
+            "diagnostic_export_destination_protected"
+        );
+        assert!(!destination.exists());
+
+        let pre_publish_refusal = publish_package(
+            &plan,
+            std::slice::from_ref(&data),
+            std::slice::from_ref(&target_dir),
+            &destination,
+        )
+        .unwrap_err();
+        assert_eq!(
+            pre_publish_refusal.public_error().code(),
+            "diagnostic_export_destination_protected"
+        );
+        assert!(!destination.exists());
+    }
+
+    /// Command-level `RequestLifecycle` wiring commits one failure event whose `request_id`
+    /// matches the returned `ContractError` and omits absolute paths from host logs.
+    #[test]
+    fn export_command_lifecycle_commits_failure_event_with_matching_request_id() {
+        let recorder = EventRecorder::default();
+        let command_error = with_recorded_trace_logging(recorder.clone(), || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    run_export_command("export_logs", |_span| async {
+                        let temp = TempDir::new().unwrap();
+                        let missing = temp.path().join("secret-export-dir/out.zip");
+                        validate_destination(&missing, &[])
+                            .map_err(super::error::DestinationError::into_backend_error)
+                    })
+                    .await
+                    .unwrap_err()
+                })
+        });
+
+        let public: ContractError =
+            serde_json::from_value(serde_json::to_value(command_error).unwrap()).unwrap();
+        assert_eq!(
+            public,
+            ContractError {
+                error: PublicError::DiagnosticExportDestinationUnavailable(EmptyErrorParams {}),
+                request_id: public.request_id,
+            }
+        );
+
+        let events = recorder.0.lock().unwrap();
+        let completions: Vec<_> = events
+            .iter()
+            .filter(|fields| fields.get("message").map(String::as_str) == Some("request completed"))
+            .collect();
+        let request_id = public.request_id.to_string();
+        assert_eq!(
+            completions
+                .iter()
+                .map(|fields| {
+                    ["operation", "outcome", "request_id"]
+                        .map(|key| fields.get(key).unwrap().as_str())
+                })
+                .collect::<Vec<_>>(),
+            vec![["export_logs", "failure", request_id.as_str()]]
+        );
+        let serialized_events = format!("{events:?}");
+        assert!(
+            !serialized_events.contains("secret-export-dir"),
+            "host log events leaked destination path: {serialized_events}"
         );
     }
 }

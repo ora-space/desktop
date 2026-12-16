@@ -443,6 +443,27 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("desktop_update_no_pending_update"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("diagnostic_export_destination_protected"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_destination_busy"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_in_progress"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_destination_unavailable"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_permission_denied"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_storage_full"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_session_unavailable"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("skill_manifest_missing"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -898,6 +919,27 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("desktop_update_no_pending_update"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_destination_protected"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_destination_busy"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_in_progress"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_destination_unavailable"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_permission_denied"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_storage_full"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("diagnostic_export_session_unavailable"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("skill_manifest_missing"),
