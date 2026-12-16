@@ -4,7 +4,16 @@ import type { InstalledPlugin, Skill } from "@ora/contracts";
 export type WorkflowSkillResolution =
   | { status: "missing" }
   | { status: "ambiguous"; candidates: readonly Skill[] }
-  | { status: "installed" | "unavailable"; skill: Skill };
+  | { status: "installed" | "unavailable" | "unknown"; skill: Skill };
+
+const AVAILABILITY_STATUS: Record<
+  Skill["availability"],
+  "installed" | "unavailable" | "unknown"
+> = {
+  available: "installed",
+  unavailable: "unavailable",
+  unknown: "unknown",
+};
 
 /** Rust's eq_ignore_ascii_case intentionally does not fold non-ASCII characters. */
 function asciiLower(value: string): string {
@@ -21,7 +30,7 @@ export function resolveWorkflowSkill(
   const exact = skills.find((skill) => skill.id === reference);
   if (exact) {
     return {
-      status: exact.availability === "available" ? "installed" : "unavailable",
+      status: AVAILABILITY_STATUS[exact.availability],
       skill: exact,
     };
   }
@@ -38,7 +47,7 @@ export function resolveWorkflowSkill(
   if (candidates.length > 1) return { status: "ambiguous", candidates };
   const skill = candidates[0]!;
   return {
-    status: skill.availability === "available" ? "installed" : "unavailable",
+    status: AVAILABILITY_STATUS[skill.availability],
     skill,
   };
 }

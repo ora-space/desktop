@@ -28,6 +28,7 @@ const STATUS_TONES: Record<WorkflowDependencyStatus, PillTone> = {
   installed: "ok",
   missing: "warn",
   unavailable: "warn",
+  unknown: "warn",
   ambiguous: "warn",
 };
 

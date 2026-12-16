@@ -117,6 +117,7 @@ describe("buildWorkflowImportReport", () => {
       ambiguous: 0,
       installed: 1,
       unavailable: 0,
+      unknown: 0,
       missing: 1,
     });
     expect(report.refused).toEqual([]);
@@ -139,6 +140,7 @@ describe("buildWorkflowImportReport", () => {
       ambiguous: 0,
       installed: 1,
       unavailable: 0,
+      unknown: 0,
       missing: 0,
     });
   });
@@ -157,6 +159,7 @@ describe("buildWorkflowImportReport", () => {
       ambiguous: 0,
       installed: 0,
       unavailable: 0,
+      unknown: 0,
       missing: 0,
     });
   });
@@ -378,6 +381,7 @@ it("keeps disabled missing references in details without counting them as blocke
     installed: 0,
     missing: 0,
     unavailable: 0,
+    unknown: 0,
     ambiguous: 0,
   });
   expect(
@@ -415,6 +419,39 @@ it("counts unavailable and ambiguous enabled Skill references independently", ()
     installed: 0,
     missing: 0,
     unavailable: 1,
+    unknown: 0,
     ambiguous: 1,
   });
+});
+
+it("counts an unreadable Skill reference as unknown instead of unavailable", () => {
+  const local = availableSkill("review");
+  const locked: Skill = {
+    ...availableSkill("locked"),
+    availability: "unknown",
+  };
+  const report = buildWorkflowImportReport({
+    fileName: "skills.orax",
+    outcomes: [imported("wf", "skills")],
+    graphs: new Map([["wf", agentGraph({ skills: ["review", locked.id] })]]),
+    plugins: [],
+    skills: [local, locked],
+  });
+  expect(report.counts).toEqual({
+    installed: 1,
+    missing: 0,
+    unavailable: 0,
+    unknown: 1,
+    ambiguous: 0,
+  });
+  expect(
+    report.workflows[0]?.dependencies?.map(({ id, status, fix }) => ({
+      id,
+      status,
+      fix,
+    })),
+  ).toEqual([
+    { id: locked.id, status: "unknown", fix: "reviewSkill" },
+    { id: "review", status: "installed", fix: null },
+  ]);
 });

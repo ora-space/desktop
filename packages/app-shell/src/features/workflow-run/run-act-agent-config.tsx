@@ -146,13 +146,17 @@ export function RunActAgentConfig({
                 skillsQuery.retiredSkillIds,
               );
               const skill = "skill" in resolved ? resolved.skill : undefined;
-              const name = skill
+              const label = skill
                 ? workflowSkillLabel(
                     skill,
                     pluginsQuery.data ?? [],
                     t("settings.workflow.skillLocal"),
                   )
                 : `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`;
+              const name =
+                skill !== undefined && resolved.status === "unknown"
+                  ? `${label} · ${t("settings.workflow.transfer.status.unknown")}`
+                  : label;
               const description = skill?.description?.trim() ?? "";
               return (
                 <li key={binding.skillId}>
