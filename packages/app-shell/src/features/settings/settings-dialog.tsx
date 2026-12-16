@@ -134,6 +134,8 @@ export function SettingsDialog() {
     registerSettingsLeave(
       () =>
         new Promise<boolean>((resolve) => {
+          // A newer click replaces one still waiting on the prompt; only one may navigate.
+          settleLeave(false);
           if (pluginConfigurationGuard.current?.isDirty() !== true) {
             setPendingNavigation(null);
             setUpdateReview(undefined);
@@ -141,8 +143,6 @@ export function SettingsDialog() {
             resolve(true);
             return;
           }
-          // A second click while the prompt is up replaces the first; only one may navigate.
-          settleLeave(false);
           pendingLeave.current = resolve;
           setPendingNavigation({ kind: "close" });
         }),
