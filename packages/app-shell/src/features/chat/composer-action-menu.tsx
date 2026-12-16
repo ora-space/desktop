@@ -376,7 +376,9 @@ function ActionOption({
         >
           <span className="block break-words font-medium">{action.label}</span>
           {action.description !== "" && (
-            <span className="mt-0.5 mb-1.5 line-clamp-6 text-muted-foreground">
+            // Skills may carry long usage conditions: they scroll here, so nothing is out of reach and
+            // the source below stays in view.
+            <span className="mt-0.5 mb-1.5 block max-h-24 overflow-y-auto overscroll-contain break-words text-muted-foreground">
               {action.description}
             </span>
           )}
