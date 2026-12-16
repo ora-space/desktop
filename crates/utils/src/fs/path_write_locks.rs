@@ -178,7 +178,7 @@ impl PathWriteLocks {
 
         // An atomic publish may have replaced an intermediate link before we reserved the old keys.
         // Recheck while the keys are held, without holding the registry mutex during filesystem I/O.
-        if PathLockKey::for_destination(path).is_ok_and(|current| current == guard.keys) {
+        if PathLockKey::for_destination(path)? == guard.keys {
             Ok(guard)
         } else {
             Err(busy())
@@ -416,6 +416,31 @@ mod tests {
             locks.try_acquire(&middle).unwrap_err(),
             PathWriteLockError::Busy { path: middle }
         );
+    }
+
+    /// Preserves the I/O error and releases reserved keys if the parent disappears before recheck.
+    #[test]
+    fn reports_an_unavailable_destination_after_recheck() {
+        use super::PathLockKey;
+
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("parent");
+        let destination = parent.join("out.json");
+        std::fs::create_dir(&parent).unwrap();
+        let keys = PathLockKey::for_destination(&destination).unwrap();
+        std::fs::remove_dir(&parent).unwrap();
+
+        let locks = PathWriteLocks::new();
+        assert!(matches!(
+            locks.try_acquire_resolved(&destination, keys),
+            Err(PathWriteLockError::Unavailable {
+                path,
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            }) if path == destination
+        ));
+        std::fs::create_dir(&parent).unwrap();
+        assert!(locks.try_acquire(&destination).is_ok());
     }
 
     /// Refuses paths with no resolvable parent instead of registering a guessed lock key.
