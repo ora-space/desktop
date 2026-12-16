@@ -132,6 +132,19 @@ mod tests {
         );
     }
 
+    /// The number is written out on purpose: the ADR promises 32 clickable toasts, and a test
+    /// that reads the constant would follow any change to it.
+    #[test]
+    fn exactly_32_toasts_hold_callbacks_at_the_same_time() {
+        let mut registry = CallbackRegistry::default();
+
+        let held = (0..40)
+            .filter(|index| registry.register(&format!("tag-{index}"), ()).is_some())
+            .count();
+
+        assert_eq!(held, 32);
+    }
+
     #[test]
     fn the_same_tag_takes_over_its_slot_even_at_the_bound() {
         let mut registry = CallbackRegistry::default();
