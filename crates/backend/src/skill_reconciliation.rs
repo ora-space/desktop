@@ -1268,10 +1268,10 @@ mod tests {
             let temp = TempDir::new().unwrap();
             let skills_root = temp.path().join("atoms").join("skills");
             let database_path = temp.path().join("ora.sqlite3");
-            let stuck = skills_root.join("stuck");
+            let stuck = skills_root.join("a-stuck");
             fs::create_dir_all(stuck.join("nested")).unwrap();
             fs::write(stuck.join("nested").join("note.md"), "partial").unwrap();
-            fs::create_dir_all(skills_root.join("orphan")).unwrap();
+            fs::create_dir_all(skills_root.join("z-orphan")).unwrap();
 
             let pinned = RemovalFailurePin::pin(&stuck);
             let first = reconcile_skill_storage(&pool(&database_path), &skills_root);
@@ -1280,7 +1280,7 @@ mod tests {
                 "a leftover removal failure must not abort reconciliation"
             );
             assert!(
-                !skills_root.join("orphan").exists(),
+                !skills_root.join("z-orphan").exists(),
                 "other leftovers must still be removed"
             );
             let Some(mut pinned) = pinned else {
@@ -1307,7 +1307,7 @@ mod tests {
                 logged.contains("failed to remove untracked skill leftover"),
                 "{logged}"
             );
-            assert!(logged.contains("stuck"), "{logged}");
+            assert!(logged.contains("a-stuck"), "{logged}");
         }
     }
 
