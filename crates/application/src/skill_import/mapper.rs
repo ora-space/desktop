@@ -20,6 +20,7 @@ fn project_candidate(candidate: &super::ports::ImportCandidate) -> SkillImportCa
         CandidateStatus::Ready => SkillImportCandidateStatus::Ready,
         CandidateStatus::Conflict => SkillImportCandidateStatus::Conflict,
         CandidateStatus::Invalid => SkillImportCandidateStatus::Invalid,
+        CandidateStatus::Unreadable => SkillImportCandidateStatus::Unreadable,
     };
     let existing_skill = candidate
         .existing_skill

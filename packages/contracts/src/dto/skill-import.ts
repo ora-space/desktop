@@ -74,7 +74,7 @@ export type SkillImportCandidate = {
   totalSize: bigint;
   status: SkillImportCandidateStatus;
   /**
-   * Stable machine-readable reason for `invalid` candidates.
+   * Stable machine-readable reason for `invalid` and `unreadable` candidates.
    */
   errorCode: string | null;
   /**
@@ -86,7 +86,11 @@ export type SkillImportCandidate = {
 /**
  * Classifies one candidate's readiness for commit.
  */
-export type SkillImportCandidateStatus = "ready" | "conflict" | "invalid";
+export type SkillImportCandidateStatus =
+  | "ready"
+  | "conflict"
+  | "invalid"
+  | "unreadable";
 
 /**
  * Carries the explicit decision for one conflict candidate.

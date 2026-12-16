@@ -3,8 +3,9 @@ use super::{
     SkillImportService,
 };
 use crate::skill::{
-    BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
-    STAGING_DIR_NAME, SkillNameClaimedError,
+    BACKUP_DIR_NAME, CreateHandle, DeleteHandle, DeleteSkillHandler, FilesystemSkillStorage,
+    JOURNAL_DIR_NAME, STAGING_DIR_NAME, SkillNameClaimedError, SkillStorage, SkillStorageError,
+    SwapHandle, TransactionJournal,
 };
 use crate::{Clock, RepositoryError, SkillRepository};
 use ora_contracts::{
@@ -13,10 +14,11 @@ use ora_contracts::{
     SkillImportSession, SkillImportSessionStatus, SkillImportSource,
 };
 use ora_domain::{AuditFields, Namespace, Skill, SkillId};
+use ora_utils::path::StrictRelativePath;
 use pretty_assertions::assert_eq;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -105,20 +107,26 @@ fn build_tar_gz(source: &Path, destination: &Path) {
     encoder.finish().unwrap();
 }
 
-type TestService = SkillImportService<
+type ImportService<Storage> = SkillImportService<
     Arc<FakeSkillRepository>,
-    FilesystemSkillStorage,
+    Storage,
     SequentialIdGenerator,
     TestClock,
     NoopSkillImportProgressPublisher,
 >;
+type TestService = ImportService<FilesystemSkillStorage>;
+type UnreadablePackageTestService = ImportService<UnreadablePackageStorage>;
 
-/// Builds one import service over a fake repository and real filesystem storage.
-fn test_service(
+/// Builds one import service over the given storage port.
+fn test_service_with_storage<Storage>(
     repository: Arc<FakeSkillRepository>,
+    storage: Storage,
     temp_dir: &TempDir,
     idle_timeout: Duration,
-) -> (TestService, Arc<TestClock>) {
+) -> (ImportService<Storage>, Arc<TestClock>)
+where
+    Storage: SkillStorage + Clone + Send + Sync + 'static,
+{
     let clock = Arc::new(TestClock::new(1_000_000));
     let config = SkillImportConfig {
         temp_root: temp_dir.path().join("os-temp"),
@@ -130,13 +138,39 @@ fn test_service(
     };
     let service = SkillImportService::new(
         repository,
-        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        storage,
         SequentialIdGenerator::default(),
         (*clock).clone(),
         NoopSkillImportProgressPublisher,
         config,
     );
     (service, clock)
+}
+
+/// Builds one import service over a fake repository and real filesystem storage.
+fn test_service(
+    repository: Arc<FakeSkillRepository>,
+    temp_dir: &TempDir,
+    idle_timeout: Duration,
+) -> (TestService, Arc<TestClock>) {
+    test_service_with_storage(
+        repository,
+        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        temp_dir,
+        idle_timeout,
+    )
+}
+
+/// Builds one import service that reports the formal `review` package as unreadable.
+fn unreadable_package_service(
+    repository: Arc<FakeSkillRepository>,
+    temp_dir: &TempDir,
+) -> UnreadablePackageTestService {
+    let storage = UnreadablePackageStorage::new(FilesystemSkillStorage::new(
+        temp_dir.path().join("atoms").join("skills"),
+    ));
+    storage.make_unreadable("review");
+    test_service_with_storage(repository, storage, temp_dir, Duration::from_secs(30)).0
 }
 
 /// Creates the on-disk formal directory that backs one pre-seeded skill.
@@ -151,7 +185,10 @@ fn seed_formal_skill(temp_dir: &TempDir, name: &str, description: &str) {
 }
 
 /// Prepares a folder source and returns the prepared session.
-fn prepare_folder(service: &TestService, source: &Path) -> SkillImportSession {
+fn prepare_folder<Storage>(service: &ImportService<Storage>, source: &Path) -> SkillImportSession
+where
+    Storage: SkillStorage + Clone + Send + Sync + 'static,
+{
     service
         .prepare(PrepareSkillImportRequest {
             source: SkillImportSource::Folder {
@@ -163,7 +200,13 @@ fn prepare_folder(service: &TestService, source: &Path) -> SkillImportSession {
 }
 
 /// Polls a session until the commit finishes or the timeout elapses.
-fn wait_for_completion(service: &TestService, session_id: &str) -> SkillImportSession {
+fn wait_for_completion<Storage>(
+    service: &ImportService<Storage>,
+    session_id: &str,
+) -> SkillImportSession
+where
+    Storage: SkillStorage + Clone + Send + Sync + 'static,
+{
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let session = service
@@ -353,6 +396,120 @@ fn previews_conflicts_with_existing_skills() {
     let existing = candidate.existing_skill.as_ref().unwrap();
     assert_eq!(existing.skill_id, "skill-1");
     assert_eq!(existing.description, "Existing review");
+}
+
+#[test]
+fn previews_other_candidates_when_an_existing_same_name_package_is_unreadable() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Existing review", 100, 100);
+    seed_formal_skill(&temp, "review", "Existing review");
+
+    let source = temp.path().join("source");
+    write_manifest(&source, "alpha/SKILL.md", "alpha", "Alpha skill");
+    write_manifest(&source, "review/SKILL.md", "review", "New review");
+    let service = unreadable_package_service(repository, &temp);
+    let session = prepare_folder(&service, &source);
+
+    assert_eq!(session.status, SkillImportSessionStatus::Prepared);
+    assert_eq!(session.candidates.len(), 2);
+    let by_name = |name: &str| {
+        session
+            .candidates
+            .iter()
+            .find(|candidate| candidate.name == name)
+            .unwrap()
+    };
+    let review = by_name("review");
+    assert_eq!(
+        review.status,
+        ora_contracts::SkillImportCandidateStatus::Unreadable
+    );
+    assert_eq!(
+        review.error_code.as_deref(),
+        Some("existing_package_unreadable")
+    );
+    assert!(review.existing_skill.is_none());
+    let alpha = by_name("alpha");
+    assert_eq!(
+        alpha.status,
+        ora_contracts::SkillImportCandidateStatus::Ready
+    );
+    assert!(alpha.error_code.is_none());
+}
+
+#[test]
+fn commits_an_unreadable_same_name_candidate_as_failed_without_overwriting_the_package() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Existing review", 100, 100);
+    seed_formal_skill(&temp, "review", "Existing review");
+    let formal = temp.path().join("atoms").join("skills").join("review");
+    fs::write(formal.join("keep.txt"), "still here").unwrap();
+
+    let source = temp.path().join("source");
+    write_manifest(&source, "alpha/SKILL.md", "alpha", "Alpha skill");
+    write_manifest(&source, "review/SKILL.md", "review", "New review");
+    let service = unreadable_package_service(repository.clone(), &temp);
+    let session = prepare_folder(&service, &source);
+    let session_id = session.session_id.clone();
+
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session_id);
+
+    assert_eq!(completed.progress.total, 2);
+    assert_eq!(completed.progress.processed, 2);
+    let result_by_name = |name: &str| {
+        completed
+            .progress
+            .results
+            .iter()
+            .find(|result| result.name == name)
+            .unwrap()
+    };
+    let review = result_by_name("review");
+    assert_eq!(
+        review.status,
+        ora_contracts::SkillImportResultStatus::Failed
+    );
+    assert_eq!(
+        review.error_code.as_deref(),
+        Some("existing_package_unreadable")
+    );
+    assert_eq!(
+        result_by_name("alpha").status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    assert_eq!(
+        repository
+            .find_skill_by_name(&Namespace::local(), "review")
+            .unwrap()
+            .unwrap()
+            .description,
+        "Existing review"
+    );
+    assert!(
+        fs::read_to_string(formal.join("SKILL.md"))
+            .unwrap()
+            .contains("Existing review")
+    );
+    assert_eq!(
+        fs::read_to_string(formal.join("keep.txt")).unwrap(),
+        "still here"
+    );
+    assert!(
+        temp.path()
+            .join("atoms")
+            .join("skills")
+            .join("alpha")
+            .join("SKILL.md")
+            .is_file()
+    );
 }
 
 #[test]
@@ -1350,6 +1507,150 @@ fn expires_idle_sessions_on_access() {
         commit_error,
         crate::ApplicationError::SkillImport(SkillImportError::SessionNotFound { session_id })
     );
+}
+
+/// Wraps real filesystem storage so one formal package reports a manifest read failure.
+///
+/// Import preview must degrade only that candidate; the wrapper keeps the underlying tree
+/// intact so the commit test can prove the unreadable package was not overwritten.
+#[derive(Clone)]
+struct UnreadablePackageStorage {
+    inner: FilesystemSkillStorage,
+    unreadable: Arc<Mutex<Vec<String>>>,
+}
+
+impl UnreadablePackageStorage {
+    /// Wraps the given filesystem storage with no unreadable packages initially.
+    fn new(inner: FilesystemSkillStorage) -> Self {
+        Self {
+            inner,
+            unreadable: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Makes the formal manifest for one name fail to read.
+    fn make_unreadable(&self, name: &str) {
+        self.unreadable.lock().unwrap().push(name.to_string());
+    }
+}
+
+impl SkillStorage for UnreadablePackageStorage {
+    fn formal_package_path(&self, name: &str) -> Option<PathBuf> {
+        self.inner.formal_package_path(name)
+    }
+    fn create_staging(&self) -> Result<PathBuf, SkillStorageError> {
+        self.inner.create_staging()
+    }
+    fn stage_existing(&self, name: &str, staging: &Path) -> Result<(), SkillStorageError> {
+        self.inner.stage_existing(name, staging)
+    }
+    fn write_file(
+        &self,
+        staging: &Path,
+        relative: &StrictRelativePath,
+        bytes: &[u8],
+    ) -> Result<(), SkillStorageError> {
+        self.inner.write_file(staging, relative, bytes)
+    }
+    fn copy_file(
+        &self,
+        staging: &Path,
+        relative: &StrictRelativePath,
+        source: &Path,
+    ) -> Result<(), SkillStorageError> {
+        self.inner.copy_file(staging, relative, source)
+    }
+    fn write_manifest(&self, staging: &Path, content: &[u8]) -> Result<(), SkillStorageError> {
+        self.inner.write_manifest(staging, content)
+    }
+    fn commit_create(
+        &self,
+        name: &str,
+        skill_id: &SkillId,
+        staging: &Path,
+    ) -> Result<CreateHandle, SkillStorageError> {
+        self.inner.commit_create(name, skill_id, staging)
+    }
+    fn rollback_create(&self, handle: &CreateHandle) -> Result<(), SkillStorageError> {
+        self.inner.rollback_create(handle)
+    }
+    fn finish_create(&self, handle: &CreateHandle) -> Result<(), SkillStorageError> {
+        self.inner.finish_create(handle)
+    }
+    fn commit_swap(
+        &self,
+        name: &str,
+        from_name: &str,
+        skill_id: &SkillId,
+        previous_updated_at: Option<i64>,
+        staging: &Path,
+    ) -> Result<SwapHandle, SkillStorageError> {
+        self.inner
+            .commit_swap(name, from_name, skill_id, previous_updated_at, staging)
+    }
+    fn rollback_swap(&self, handle: &SwapHandle) -> Result<(), SkillStorageError> {
+        self.inner.rollback_swap(handle)
+    }
+    fn finish_swap(&self, handle: &SwapHandle) -> Result<(), SkillStorageError> {
+        self.inner.finish_swap(handle)
+    }
+    fn commit_delete(
+        &self,
+        name: &str,
+        skill_id: &SkillId,
+    ) -> Result<DeleteHandle, SkillStorageError> {
+        self.inner.commit_delete(name, skill_id)
+    }
+    fn rollback_delete(&self, handle: &DeleteHandle) -> Result<(), SkillStorageError> {
+        self.inner.rollback_delete(handle)
+    }
+    fn finish_delete(&self, handle: &DeleteHandle) -> Result<(), SkillStorageError> {
+        self.inner.finish_delete(handle)
+    }
+    fn formal_exists(&self, name: &str) -> bool {
+        self.inner.formal_exists(name)
+    }
+    fn read_package_manifest(
+        &self,
+        package_root: &Path,
+    ) -> Result<Option<Vec<u8>>, SkillStorageError> {
+        self.inner.read_package_manifest(package_root)
+    }
+    fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
+        if self
+            .unreadable
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|key| key == name)
+        {
+            return Err(SkillStorageError::OperationFailed {
+                message: format!("fake unreadable package: {name}"),
+            });
+        }
+        self.inner.read_manifest(name)
+    }
+    fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {
+        self.inner.list_formal_names()
+    }
+    fn remove_temp(&self, path: &Path) -> Result<(), SkillStorageError> {
+        self.inner.remove_temp(path)
+    }
+    fn restore_backup(&self, backup: &Path, name: &str) -> Result<(), SkillStorageError> {
+        self.inner.restore_backup(backup, name)
+    }
+    fn remove_dir(&self, path: &Path) -> Result<(), SkillStorageError> {
+        self.inner.remove_dir(path)
+    }
+    fn remove_formal(&self, name: &str) -> Result<(), SkillStorageError> {
+        self.inner.remove_formal(name)
+    }
+    fn list_journals(&self) -> Result<Vec<TransactionJournal>, SkillStorageError> {
+        self.inner.list_journals()
+    }
+    fn remove_journal(&self, journal: &TransactionJournal) -> Result<(), SkillStorageError> {
+        self.inner.remove_journal(journal)
+    }
 }
 
 /// In-memory skill repository shared across import and commit threads.

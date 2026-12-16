@@ -2,8 +2,9 @@ use super::commit::run_commit;
 use super::errors::{DuplicateSkillName, SkillImportError};
 use super::mapper::{project_progress, project_session, to_internal_decision};
 use super::ports::{
-    CandidateDecision, CandidateStatus, ConflictSkillInfo, ImportCandidate, ImportSessionState,
-    SkillImportConfig, SkillImportIdGenerator, SkillImportProgressPublisher,
+    CandidateDecision, CandidateStatus, ConflictSkillInfo, EXISTING_PACKAGE_UNREADABLE_CODE,
+    ImportCandidate, ImportSessionState, SkillImportConfig, SkillImportIdGenerator,
+    SkillImportProgressPublisher,
 };
 use crate::skill::{SkillStorage, has_usable_package};
 use crate::{ApplicationError, Clock, SkillRepository};
@@ -515,25 +516,32 @@ where
                 .map_err(|error| SkillImportError::Repository {
                     message: error.to_string(),
                 })?;
-            let usable = existing
-                .as_ref()
-                .map(|skill| has_usable_package(storage, &skill.name))
-                .transpose()
-                .map_err(|error| SkillImportError::Storage {
-                    message: error.to_string(),
-                })?
-                .unwrap_or(false);
-            let existing_skill = existing.filter(|_| usable).map(|skill| ConflictSkillInfo {
-                skill_id: skill.id,
-                name: skill.name,
-                updated_at: skill.audit_fields.updated_at,
-                description: skill.description,
-            });
-            let status = if existing_skill.is_some() {
-                CandidateStatus::Conflict
-            } else {
-                CandidateStatus::Ready
+            let (status, error_code) = match existing.as_ref() {
+                None => (CandidateStatus::Ready, None),
+                Some(existing_skill) => match has_usable_package(storage, &existing_skill.name) {
+                    Ok(true) => (CandidateStatus::Conflict, None),
+                    Ok(false) => (CandidateStatus::Ready, None),
+                    Err(error) => {
+                        ora_logging::ora_warn!(
+                            skill_name = %existing_skill.name,
+                            error = %error,
+                            "failed to read existing skill package during import preview; marking candidate unreadable"
+                        );
+                        (
+                            CandidateStatus::Unreadable,
+                            Some(EXISTING_PACKAGE_UNREADABLE_CODE.to_string()),
+                        )
+                    }
+                },
             };
+            let existing_skill = existing
+                .filter(|_| status == CandidateStatus::Conflict)
+                .map(|skill| ConflictSkillInfo {
+                    skill_id: skill.id,
+                    name: skill.name,
+                    updated_at: skill.audit_fields.updated_at,
+                    description: skill.description,
+                });
             Ok(ImportCandidate {
                 candidate_id,
                 name: manifest.name,
@@ -541,7 +549,7 @@ where
                 source_path,
                 boundary: boundary.clone(),
                 status,
-                error_code: None,
+                error_code,
                 existing_skill,
             })
         }
