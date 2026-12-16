@@ -40,11 +40,12 @@ restart behavior and security boundaries.
   `SKILL.md`, or a manifest that fails to parse is `unavailable`. Creating or importing a
   Skill with the same name can restore that package and keep its id. An I/O error while
   inspecting or reading the manifest is `unknown` instead. The rest of the list still loads,
-  and the user can retry the read. Creating, importing or updating a Skill with the same name
-  as an `unknown` row is refused until that package can be read again, so a read failure is
-  never repaired by overwriting a package that may still hold content. Known boundary: a
-  disconnected Windows network drive still reports `NotFound`, so its packages read as
-  `unavailable` rather than `unknown`.
+  and the user can retry the read. When the list refetch itself fails, the read-failure banner
+  keeps a retry action so the user does not have to reopen Settings. Creating, importing or
+  updating a Skill with the same name as an `unknown` row is refused until that package can be
+  read again, so a read failure is never repaired by overwriting a package that may still hold
+  content. Known boundary: a disconnected Windows network drive still reports `NotFound`, so its
+  packages read as `unavailable` rather than `unknown`.
 - Session catalogs treat an unreadable package as unknown rather than deleted: while its package
   cannot be read, a Skill already announced to a session is not announced as removed, and an
   unannounced one is not added.

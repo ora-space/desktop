@@ -278,6 +278,17 @@ export function SkillsSettings({
                   {t("settings.skills.unknownBanner", {
                     count: unknownCount,
                   })}
+                  {skillsQuery.isRefetchError && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-2 w-fit"
+                      disabled={skillsQuery.isFetching}
+                      onClick={() => void invalidateSkills(queryClient)}
+                    >
+                      {t("settings.skills.unknownAction")}
+                    </Button>
+                  )}
                 </AlertDescription>
               </Alert>
             )}
