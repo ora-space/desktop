@@ -425,7 +425,8 @@ impl SkillStorage for FilesystemSkillStorage {
     fn list_journals(&self) -> Result<Vec<TransactionJournal>, SkillStorageError> {
         let root = self.reserved_root(JOURNAL_DIR_NAME);
         let mut journals = Vec::new();
-        if !root.is_dir() {
+        // Never follow a symlinked journal root into an unrelated directory.
+        if !is_real_directory(&root) {
             return Ok(journals);
         }
         for entry in fs::read_dir(&root).map_err(map_storage_error)? {
@@ -483,15 +484,26 @@ fn best_effort_cleanup(journal: &Path, leftover: &Path) {
     }
 }
 
+/// Returns whether `path` is a directory itself, without following a trailing symbolic link.
+fn is_real_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+}
+
 /// Removes one reserved transaction entry, choosing the primitive by entry type.
 ///
 /// A plain file can occupy a package path when the package directory is unavailable; delete
 /// renames that placeholder into the backup root just like a directory. `remove_dir_all` rejects
 /// files, so stale transaction cleanup would fail startup unless non-directory entries are
-/// unlinked individually. Real directories keep recursive removal, and every failure is left to
-/// the caller's error policy rather than swallowed here.
+/// unlinked individually. Real directories keep recursive removal, symbolic links to directories
+/// are unlinked as links (Windows directory links need `remove_dir`, which removes only the
+/// link), and every failure is left to the caller's error policy rather than swallowed here.
 fn remove_transaction_leftover(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type) {
+        return fs::remove_dir(path);
+    }
+    if file_type.is_dir() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -867,6 +879,84 @@ mod tests {
         storage.remove_temp(&leftover).unwrap();
 
         assert!(!leftover.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_temp_unlinks_a_directory_symlink_without_touching_its_target() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let target = temp.path().join("outside");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = temp
+            .path()
+            .join("skills")
+            .join(BACKUP_DIR_NAME)
+            .join("linked");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        storage.remove_temp(&link).unwrap();
+
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_temp_removes_a_directory_symlink_without_touching_its_target() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let target = temp.path().join("outside");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = temp
+            .path()
+            .join("skills")
+            .join(BACKUP_DIR_NAME)
+            .join("linked");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            return;
+        }
+
+        storage.remove_temp(&link).unwrap();
+
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn list_journals_ignores_a_symlinked_journal_root() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let journal = storage.new_journal(
+            crate::skill::JournalOp::Delete,
+            &SkillId::new("skill-1"),
+            "grilling",
+            "grilling",
+            None,
+            None,
+        );
+        fs::write(
+            outside.join("txn.json"),
+            serde_json::to_string(&journal).unwrap(),
+        )
+        .unwrap();
+        let root = temp.path().join("skills").join(JOURNAL_DIR_NAME);
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &root).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside, &root).is_ok();
+        if !linked {
+            return;
+        }
+
+        assert_eq!(storage.list_journals().unwrap(), Vec::new());
+        assert!(outside.join("txn.json").is_file());
     }
 
     #[test]

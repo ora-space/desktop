@@ -257,7 +257,12 @@ fn cleanup_reserved_transactions(
 ) -> Result<(), SkillStorageReconciliationError> {
     for kind in [STAGING_DIR_NAME, BACKUP_DIR_NAME] {
         let root = skills_root.join(kind);
-        if !root.is_dir() {
+        // Inspect the root itself instead of `is_dir()`, which follows a symlinked reserved
+        // root and would let cleanup delete plain files in an unrelated target directory.
+        let Ok(metadata) = fs::symlink_metadata(&root) else {
+            continue;
+        };
+        if !metadata.file_type().is_dir() {
             continue;
         }
         for entry in fs::read_dir(&root).map_err(operation_failed)? {
@@ -316,8 +321,9 @@ mod tests {
     use super::reconcile_skill_storage;
     use ora_application::{
         BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
-        NoopSkillImportProgressPublisher, ProjectRepository, SkillImportConfig, SkillImportService,
-        SkillRepository, SkillStorage, TransactionJournal, UuidSkillImportIdGenerator,
+        NoopSkillImportProgressPublisher, ProjectRepository, STAGING_DIR_NAME, SkillImportConfig,
+        SkillImportService, SkillRepository, SkillStorage, TransactionJournal,
+        UuidSkillImportIdGenerator,
     };
     use ora_contracts::{
         CommitSkillImportRequest, DeleteSkillRequest, GetSkillImportSessionRequest,
@@ -1176,6 +1182,44 @@ mod tests {
                 .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn keeps_external_files_when_reserved_roots_are_symlinks() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        fs::create_dir_all(&skills_root).unwrap();
+        let backup_outside = temp.path().join("outside").join("backup-target");
+        let staging_outside = temp.path().join("outside").join("staging-target");
+        fs::create_dir_all(&backup_outside).unwrap();
+        fs::create_dir_all(&staging_outside).unwrap();
+        let backup_keep = backup_outside.join("keep.txt");
+        let staging_keep = staging_outside.join("keep.txt");
+        fs::write(&backup_keep, "keep backup").unwrap();
+        fs::write(&staging_keep, "keep staging").unwrap();
+        #[cfg(unix)]
+        let (backup_linked, staging_linked) = (
+            std::os::unix::fs::symlink(&backup_outside, skills_root.join(BACKUP_DIR_NAME)).is_ok(),
+            std::os::unix::fs::symlink(&staging_outside, skills_root.join(STAGING_DIR_NAME))
+                .is_ok(),
+        );
+        #[cfg(windows)]
+        let (backup_linked, staging_linked) = (
+            std::os::windows::fs::symlink_dir(&backup_outside, skills_root.join(BACKUP_DIR_NAME))
+                .is_ok(),
+            std::os::windows::fs::symlink_dir(&staging_outside, skills_root.join(STAGING_DIR_NAME))
+                .is_ok(),
+        );
+        if !backup_linked || !staging_linked {
+            return;
+        }
+
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
+        });
+
+        assert_eq!(fs::read_to_string(&backup_keep).unwrap(), "keep backup");
+        assert_eq!(fs::read_to_string(&staging_keep).unwrap(), "keep staging");
     }
 
     #[test]
