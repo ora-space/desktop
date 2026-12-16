@@ -1298,6 +1298,19 @@ export function SkillImportDialog({
     }
   };
 
+  /** Gives every local name conflict the same decision; each one stays individually editable. */
+  const decideAllConflicts = (decision: SkillImportDecision) => {
+    setDecisions((current) => ({
+      ...current,
+      ...Object.fromEntries(
+        conflictCandidates.map((candidate) => [
+          candidate.candidateId,
+          decision,
+        ]),
+      ),
+    }));
+  };
+
   const commit = async () => {
     if (session === null || needsDecisions || restoreBlocked) return;
     const frozenDecisions: Array<SkillImportConflictDecision> =
@@ -1381,6 +1394,29 @@ export function SkillImportDialog({
                   name: restoreName ?? "",
                 })}
               </p>
+            )}
+            {isPrepared && conflictCandidates.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span>
+                  {t("settings.skills.importLocalConflicts", {
+                    count: conflictCandidates.length,
+                  })}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => decideAllConflicts("skip")}
+                >
+                  {t("settings.skills.importSkipAll")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => decideAllConflicts("overwrite")}
+                >
+                  {t("settings.skills.importOverwriteAll")}
+                </Button>
+              </div>
             )}
             <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border p-3">
               {session.candidates.map((candidate) => {
