@@ -9,7 +9,7 @@ use crate::path::strip_verbatim_prefix;
 /// Reports why an in-process write lock for a destination path could not be acquired.
 #[derive(Debug, Eq, PartialEq)]
 pub enum PathWriteLockError {
-    /// Another operation in this process is already writing to the same resolved destination.
+    /// A concurrent write owns the destination, or its resolved location changed during acquisition.
     Busy { path: PathBuf },
     /// The supplied path does not identify a writable directory entry.
     MissingFileName { path: PathBuf },
@@ -152,18 +152,37 @@ impl PathWriteLocks {
 
     /// Acquires exclusive in-process write ownership for `path` without blocking.
     pub fn try_acquire(&self, path: &Path) -> Result<PathWriteGuard, PathWriteLockError> {
-        let keys = PathLockKey::for_destination(path)?;
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        if keys.iter().any(|key| active.contains(key)) {
-            return Err(PathWriteLockError::Busy {
-                path: path.to_path_buf(),
-            });
+        self.try_acquire_resolved(path, PathLockKey::for_destination(path)?)
+    }
+
+    /// Reserves the resolved keys and verifies they still identify the destination.
+    fn try_acquire_resolved(
+        &self,
+        path: &Path,
+        keys: Vec<PathLockKey>,
+    ) -> Result<PathWriteGuard, PathWriteLockError> {
+        let busy = || PathWriteLockError::Busy {
+            path: path.to_path_buf(),
+        };
+        {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            if keys.iter().any(|key| active.contains(key)) {
+                return Err(busy());
+            }
+            active.extend(keys.iter().cloned());
         }
-        active.extend(keys.iter().cloned());
-        Ok(PathWriteGuard {
+        let guard = PathWriteGuard {
             active: Arc::clone(&self.active),
             keys,
-        })
+        };
+
+        // An atomic publish may have replaced an intermediate link before we reserved the old keys.
+        // Recheck while the keys are held, without holding the registry mutex during filesystem I/O.
+        if PathLockKey::for_destination(path).is_ok_and(|current| current == guard.keys) {
+            Ok(guard)
+        } else {
+            Err(busy())
+        }
     }
 
     /// Runs `operation` while holding an exclusive in-process write lock for `path`.
@@ -358,6 +377,45 @@ mod tests {
 
         assert!(locks.try_acquire(&target).is_ok());
         assert!(locks.try_acquire(&link).is_ok());
+    }
+
+    /// Rejects stale keys when a completed writer replaces an intermediate symlink before reservation.
+    #[cfg(unix)]
+    #[test]
+    fn rejects_stale_keys_after_an_intermediate_link_is_replaced() {
+        use super::PathLockKey;
+
+        let temp = TempDir::new().unwrap();
+        let first = temp.path().join("first.json");
+        let middle = temp.path().join("middle.json");
+        let target = temp.path().join("target.json");
+        let replacement = temp.path().join("replacement.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::fs::write(&replacement, "[]").unwrap();
+        std::os::unix::fs::symlink("middle.json", &first).unwrap();
+        std::os::unix::fs::symlink("target.json", &middle).unwrap();
+
+        let locks = PathWriteLocks::new();
+        let stale_keys = PathLockKey::for_destination(&first).unwrap();
+        locks
+            .with_lock(&middle, || std::fs::rename(&replacement, &middle))
+            .unwrap()
+            .unwrap();
+        let middle_guard = locks.try_acquire(&middle).unwrap();
+
+        assert_eq!(
+            locks.try_acquire_resolved(&first, stale_keys).unwrap_err(),
+            PathWriteLockError::Busy {
+                path: first.clone()
+            }
+        );
+        assert!(locks.try_acquire(&target).is_ok());
+        drop(middle_guard);
+        let _retry = locks.try_acquire(&first).unwrap();
+        assert_eq!(
+            locks.try_acquire(&middle).unwrap_err(),
+            PathWriteLockError::Busy { path: middle }
+        );
     }
 
     /// Refuses paths with no resolvable parent instead of registering a guessed lock key.
