@@ -731,6 +731,88 @@ describe("atom settings content", () => {
     );
   });
 
+  it("keeps the banner retry when the skill list refetch fails after retrying a read failure", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+      {
+        id: "skill-2",
+        name: "kept-skill",
+        namespace: "local",
+        description: "Readable package",
+        source: { kind: "local" } as const,
+        availability: "available",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    let failList = false;
+    const listSkills = vi.fn(async () => {
+      if (failList) throw new Error("list failed");
+      return { skills: [...state.skills] };
+    });
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    failList = true;
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(screen.queryByText("locked-skill")).not.toBeInTheDocument(),
+    );
+    expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+    expect(screen.getByText("无法加载技能。")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 个技能的技能包读取失败，请检查磁盘或权限后重试。"),
+    ).toBeInTheDocument();
+    // The failed list hides rows and their inline actions, but the banner keeps retry reachable.
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.queryByText("kept-skill")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "编辑" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "删除" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "处理" }),
+    ).not.toBeInTheDocument();
+    const bannerRetry = screen.getByRole("button", { name: "重试" });
+    expect(bannerRetry).toBeEnabled();
+
+    // The banner retry recovers the list without reopening the pane.
+    failList = false;
+    await user.click(bannerRetry);
+    expect(await screen.findByText("locked-skill")).toBeInTheDocument();
+    expect(screen.getByText("kept-skill")).toBeInTheDocument();
+  });
+
   it("imports one Agent Markdown file with an overwrite decision", async () => {
     const user = userEvent.setup();
     const markdown =

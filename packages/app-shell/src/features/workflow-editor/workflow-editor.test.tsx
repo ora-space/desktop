@@ -3459,6 +3459,38 @@ describe("WorkflowEditor", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("shows an unreadable Skill as read failed in the editor instead of unavailable", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state, () => {
+      state.skills.push({
+        id: "code-defect-scan",
+        namespace: "local",
+        name: "code-defect-scan",
+        description: "skill",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      });
+    });
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    await waitFor(() =>
+      expect(within(reviewNode).getByLabelText("配置参数")).toHaveTextContent(
+        "code-defect-scan · 本地 · 读取失败",
+      ),
+    );
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    const skillSwitch = await screen.findByRole("switch", {
+      name: "启用或禁用 code-defect-scan · 本地 · 读取失败",
+    });
+    expect(skillSwitch).toBeChecked();
+    expect(
+      screen.queryByRole("switch", {
+        name: "启用或禁用 code-defect-scan · 本地 · 不可用",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
   it("adds, disables, and removes configured Agent Skills", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -4642,6 +4674,79 @@ describe("WorkflowEditor", () => {
         expect(within(dialog).queryByText(/项启用依赖尚未就绪/)).toBeNull();
     },
   );
+
+  it("shows an unreadable Skill as read failed in the import preview without rebuild guidance", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    renderEditor(undefined, state, () => {
+      state.skills.push({
+        id: "locked-skill",
+        namespace: "local",
+        name: "locked-skill",
+        description: "skill",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      });
+    });
+    await screen.findByLabelText("工作流画布");
+
+    const imported = createMockWorkflow("zh-CN");
+    for (const node of imported.nodes)
+      if (node.data.agentConfig) {
+        node.data.agentConfig.skills = [];
+        node.data.agentConfig.mcps = [];
+      }
+    const agent = imported.nodes.find((node) => node.data.kind === "agent")!;
+    agent.data.agentConfig!.skills = [
+      { skillId: "locked-skill", enabled: true },
+      { skillId: "missing-skill", enabled: true },
+    ];
+    fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "导入工作流…" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.upload(
+      within(dialog).getByLabelText("拖入文件，或点击选择"),
+      new File([JSON.stringify(imported)], "read-failed.json", {
+        type: "application/json",
+      }),
+    );
+
+    expect(
+      await within(dialog).findByText("2 项启用依赖尚未就绪。"),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByText(
+        "仍可导入并编辑；启动前请补齐缺失依赖、修复不可用 Skill、为歧义 Skill 指定来源，或检查读取失败 Skill 的磁盘与权限后重试读取。",
+      ),
+    ).toBeVisible();
+    expect(within(dialog).queryByText(/重新上传|重建/)).not.toBeInTheDocument();
+    const readiness = within(dialog).getByRole("region", {
+      name: "插件依赖",
+    });
+    const lockedRow = within(readiness)
+      .getAllByText("locked-skill")[0]!
+      .closest("li");
+    const unavailableRow = within(readiness)
+      .getAllByText("missing-skill")[0]!
+      .closest("li");
+    if (lockedRow === null || unavailableRow === null) {
+      throw new Error("dependency rows are not rendered");
+    }
+    expect(within(lockedRow).getByText("读取失败")).toHaveClass(
+      "bg-amber-500/10",
+    );
+    expect(
+      within(lockedRow).getByRole("button", { name: "去查看" }),
+    ).toBeVisible();
+    expect(within(unavailableRow).getByText("不可用")).toHaveClass(
+      "bg-amber-500/10",
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "仍然导入" }),
+    ).toBeVisible();
+  });
 
   /** Stubs the blank pane so middle-drag panning works under jsdom's missing layout. */
   function canvasPaneForPan(canvas: HTMLElement): HTMLElement {

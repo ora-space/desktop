@@ -15,14 +15,22 @@ export function WorkflowSkillName({
   if (skill.parts === undefined) {
     return <OverflowText text={skill.label} className="text-xs" />;
   }
+  const { name, source, status } = skill.parts;
   return (
     <span className="block min-w-0 flex-1">
-      <OverflowText text={skill.parts.name} className="text-xs" />
+      <OverflowText text={name} className="text-xs" />
       <OverflowText
-        text={skill.parts.source.join(" · ")}
+        text={[...source, ...(status === undefined ? [] : [status])].join(
+          " · ",
+        )}
         className="text-[11px] text-muted-foreground"
       >
-        <SourceParts parts={skill.parts.source} />
+        <span className="flex min-w-0">
+          <SourceParts parts={source} />
+          {status !== undefined && (
+            <span className="shrink-0 whitespace-pre"> · {status}</span>
+          )}
+        </span>
       </OverflowText>
     </span>
   );

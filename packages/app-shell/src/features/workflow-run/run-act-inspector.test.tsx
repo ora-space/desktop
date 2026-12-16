@@ -275,6 +275,32 @@ describe("RunActInspector agent config", () => {
     expect(await screen.findByText("探索仓库结构与约束")).toBeInTheDocument();
   });
 
+  it("marks an unreadable Skill as read failed in the run inspector", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    renderInspector(undefined, {
+      handlers: {
+        listSkills: async () => ({
+          skills: [
+            {
+              id: "sk-explore",
+              namespace: "local",
+              name: "openspec-explore",
+              description: "探索仓库结构与约束",
+              source: { kind: "local" } as const,
+              availability: "unknown",
+            },
+          ],
+        }),
+      },
+    });
+
+    expect(
+      await screen.findByRole("button", {
+        name: "查看 Skill「openspec-explore · 本地 · 读取失败」简介",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("safely renders an agent config when optional fields like skills, mcps, or roleId are undefined", async () => {
     await appI18n.changeLanguage("zh-CN");
     renderInspector(

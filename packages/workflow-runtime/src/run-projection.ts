@@ -118,3 +118,34 @@ export function latestMemberRoundId(
     );
   return latest?.id ?? null;
 }
+
+/** The round of a container that one execution of its member ran in. */
+export type NodeRunRound =
+  { kind: "loop"; roundId: string } | { kind: "iteration"; iteration: number };
+
+/**
+ * Finds the node and round one node run belongs to, or `null` when the run no longer holds it: a
+ * resume or restart replaces earlier executions. `round` is `null` outside any container.
+ */
+export function locateNodeRun(
+  run: GraphWorkflowRun,
+  nodeRunId: string,
+): { nodeId: string; round: NodeRunRound | null } | null {
+  for (const round of run.rounds ?? []) {
+    for (const [nodeId, state] of Object.entries(round.nodeStates)) {
+      if (state.nodeRunId === nodeRunId)
+        return { nodeId, round: { kind: "loop", roundId: round.id } };
+    }
+  }
+  // Iteration members keep one state per round here; `nodeStates` holds only their latest one.
+  for (const [nodeId, states] of Object.entries(run.roundStates ?? {})) {
+    for (const { nodeRunId: id, iteration } of states) {
+      if (id === nodeRunId && iteration !== undefined)
+        return { nodeId, round: { kind: "iteration", iteration } };
+    }
+  }
+  for (const [nodeId, state] of Object.entries(run.nodeStates)) {
+    if (state.nodeRunId === nodeRunId) return { nodeId, round: null };
+  }
+  return null;
+}

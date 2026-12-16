@@ -91,7 +91,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.missingWarningTitle":
       "{{total}} 项启用依赖尚未就绪。",
     "settings.workflow.transfer.missingWarning":
-      "仍可导入并编辑；启动前请补齐缺失依赖、修复不可用 Skill，或为歧义 Skill 指定来源。",
+      "仍可导入并编辑；启动前请补齐缺失依赖、修复不可用 Skill、为歧义 Skill 指定来源，或检查读取失败 Skill 的磁盘与权限后重试读取。",
     "settings.workflow.transfer.unavailableWarning":
       "{{total}} 个 MCP 已安装但当前不可用。启动不受影响，但运行到使用它的节点时会失败，请检查其状态或配置。",
     "settings.workflow.transfer.allInstalled":
@@ -106,6 +106,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.listSeparator": "、",
     "settings.workflow.transfer.status.installed": "已安装",
     "settings.workflow.transfer.status.unavailable": "不可用",
+    "settings.workflow.transfer.status.unknown": "读取失败",
     "settings.workflow.transfer.status.missing": "未安装",
     "settings.workflow.transfer.status.ambiguous": "来源有歧义",
     "settings.workflow.transfer.chooseSkillSource":
@@ -779,7 +780,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.missingWarningTitle":
       "{{total}} enabled dependencies are not ready. ",
     "settings.workflow.transfer.missingWarning":
-      "You can still import and edit. Before starting, install missing dependencies, fix unavailable Skills, or select a source for ambiguous Skills.",
+      "You can still import and edit. Before starting, install missing dependencies, fix unavailable Skills, select a source for ambiguous Skills, or check disk access and retry read-failed Skills.",
     "settings.workflow.transfer.unavailableWarning":
       "{{total}} MCP plugins are installed but unavailable. Launch is unaffected, but nodes using them will fail when reached. Check their status or configuration.",
     "settings.workflow.transfer.allInstalled":
@@ -796,6 +797,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.listSeparator": ", ",
     "settings.workflow.transfer.status.installed": "Installed",
     "settings.workflow.transfer.status.unavailable": "Unavailable",
+    "settings.workflow.transfer.status.unknown": "Read failed",
     "settings.workflow.transfer.status.missing": "Not installed",
     "settings.workflow.transfer.status.ambiguous": "Ambiguous source",
     "settings.workflow.transfer.chooseSkillSource":

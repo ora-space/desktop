@@ -2092,6 +2092,84 @@ it("sends an unavailable Skill to the Skills settings page", async () => {
   act(() => useUiStore.setState({ settingsOpen: false }));
 });
 
+/** An unreadable Skill is reported as a read failure and reviewed on the Skills page. */
+it("reports an unreadable Skill as read failed instead of unavailable in the import report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWorkflowPackage();
+  state.importTarget = weatherInstalled();
+  state.skills.skills.push(
+    {
+      id: "skill-locked",
+      namespace: "local",
+      name: "release-notes",
+      description: "Writes release notes",
+      source: { kind: "local" },
+      availability: "unknown",
+    },
+    {
+      id: "skill-missing",
+      namespace: "local",
+      name: "missing-skill",
+      description: "Missing package",
+      source: { kind: "local" },
+      availability: "unavailable",
+    },
+  );
+  state.importedWorkflows = [
+    {
+      state: "imported",
+      sourceFile: "assets/workflows/1.0.0.json",
+      workflowId: "workflow-1",
+      name: "发布流程",
+      version: "1.0.0",
+    },
+  ];
+  seedImportedWorkflow(
+    state,
+    "workflow-1",
+    "发布流程",
+    agentGraph({ skills: ["release-notes", "missing-skill"] }),
+  );
+  act(() =>
+    useUiStore.setState({ settingsOpen: false, settingsCategory: "plugins" }),
+  );
+  renderSettings(client, platformPickingWorkflowPackage());
+
+  const report = await openImportReport(user);
+  expect(
+    await within(report).findByText("2 项启用依赖尚未就绪。"),
+  ).toBeVisible();
+  expect(within(report).getByRole("status")).toHaveClass("bg-amber-500/10");
+  expect(
+    within(report).getByText(/或检查读取失败 Skill 的磁盘与权限后重试读取/),
+  ).toBeVisible();
+  expect(within(report).queryByText(/重新上传|重建/)).not.toBeInTheDocument();
+  const lockedRow = within(report)
+    .getAllByText("release-notes")[0]!
+    .closest("li");
+  const unavailableRow = within(report)
+    .getAllByText("missing-skill")[0]!
+    .closest("li");
+  if (lockedRow === null || unavailableRow === null) {
+    throw new Error("dependency rows are not rendered");
+  }
+  expect(within(lockedRow).getByText("读取失败")).toHaveClass(
+    "bg-amber-500/10",
+  );
+  expect(within(unavailableRow).getByText("不可用")).toHaveClass(
+    "bg-amber-500/10",
+  );
+  await user.click(
+    within(lockedRow).getByRole("button", { name: /去查看|Review/ }),
+  );
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const ui = useUiStore.getState();
+  expect(ui.settingsOpen).toBe(true);
+  expect(ui.settingsCategory).toBe("skills");
+  act(() => useUiStore.setState({ settingsOpen: false }));
+});
+
 /**
  * Installs a Workflow package that carries a document the local machine cannot run yet: the
  * market entry must answer with the same per-workflow dependency report as the local import

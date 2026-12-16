@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { Skill } from "@ora/contracts";
+import type { WorkflowChoice } from "@ora/workflow-mock";
 import {
   itemOriginParts,
   skillOriginDisplay,
@@ -9,7 +10,16 @@ import {
 export type WorkflowSkillResolution =
   | { status: "missing" }
   | { status: "ambiguous"; candidates: readonly Skill[] }
-  | { status: "installed" | "unavailable"; skill: Skill };
+  | { status: "installed" | "unavailable" | "unknown"; skill: Skill };
+
+const AVAILABILITY_STATUS: Record<
+  Skill["availability"],
+  "installed" | "unavailable" | "unknown"
+> = {
+  available: "installed",
+  unavailable: "unavailable",
+  unknown: "unknown",
+};
 
 /** Rust's eq_ignore_ascii_case intentionally does not fold non-ASCII characters. */
 function asciiLower(value: string): string {
@@ -26,7 +36,7 @@ export function resolveWorkflowSkill(
   const exact = skills.find((skill) => skill.id === reference);
   if (exact) {
     return {
-      status: exact.availability === "available" ? "installed" : "unavailable",
+      status: AVAILABILITY_STATUS[exact.availability],
       skill: exact,
     };
   }
@@ -43,7 +53,7 @@ export function resolveWorkflowSkill(
   if (candidates.length > 1) return { status: "ambiguous", candidates };
   const skill = candidates[0]!;
   return {
-    status: skill.availability === "available" ? "installed" : "unavailable",
+    status: AVAILABILITY_STATUS[skill.availability],
     skill,
   };
 }
@@ -53,20 +63,29 @@ export function resolveWorkflowSkill(
  *
  * A plugin Skill names its plugin and that plugin's marketplace, because either alone can be
  * shared by two namesakes. `pluginName` comes from `usePluginSourceName`, which also covers a
- * plugin whose installed record is unavailable.
+ * plugin whose installed record is unavailable. A Skill whose package cannot be read says so, as
+ * the workflow will not launch with it.
  */
 export function workflowSkillLabel(
   skill: Skill,
   pluginName: (pluginId: string) => string,
   t: TFunction,
-): { label: string; parts: { name: string; source: readonly string[] } } {
+): Required<Pick<WorkflowChoice, "label" | "parts">> {
   const source =
     skill.source.kind === "local"
       ? [t("settings.workflow.skillLocal")]
       : itemOriginParts(skillOriginDisplay(skill.source, pluginName), t);
+  const status =
+    skill.availability === "unknown"
+      ? [t("settings.workflow.transfer.status.unknown")]
+      : [];
   return {
-    label: [skill.name, ...source].join(" · "),
-    parts: { name: skill.name, source },
+    label: [skill.name, ...source, ...status].join(" · "),
+    parts: {
+      name: skill.name,
+      source,
+      ...(status[0] === undefined ? {} : { status: status[0] }),
+    },
   };
 }
 

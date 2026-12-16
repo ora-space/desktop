@@ -129,6 +129,7 @@ pub async fn set_notification_preferences(
         chat_and_workflow,
         chat_turns,
         workflow_awaiting,
+        workflow_run_ended,
     } = request.preferences;
     run_async_backend(
         "set_notification_preferences",
@@ -138,6 +139,7 @@ pub async fn set_notification_preferences(
                     chat_and_workflow,
                     chat_turns,
                     workflow_awaiting,
+                    workflow_run_ended,
                 })
                 .await
                 .map(notification_preferences_response)
@@ -393,12 +395,14 @@ fn notification_preferences_response(
         chat_and_workflow,
         chat_turns,
         workflow_awaiting,
+        workflow_run_ended,
     } = preferences;
     NotificationPreferencesResponse {
         preferences: NotificationPreferences {
             chat_and_workflow,
             chat_turns,
             workflow_awaiting,
+            workflow_run_ended,
         },
     }
 }

@@ -10,8 +10,9 @@ export interface WorkflowChoice {
    * Narrow rows put the two on separate lines so a long source cannot hide the name; `label`
    * stays the complete text for accessible names and search. The source lists its own parts, such
    * as a plugin and its marketplace, so each can be shortened without hiding the others.
+   * `status` names a problem with the item and is never shortened.
    */
-  parts?: { name: string; source: readonly string[] };
+  parts?: { name: string; source: readonly string[]; status?: string };
 }
 
 /** Availability is descriptive: authors can save bindings before configuring the plugin. */
@@ -53,7 +54,7 @@ export interface WorkflowCapabilities {
   skills: WorkflowChoice[];
   /** Resolves persisted legacy references against the complete runtime catalog. */
   resolveSkill?: (reference: string) => WorkflowChoice & {
-    status: "installed" | "unavailable" | "missing" | "ambiguous";
+    status: "installed" | "unavailable" | "unknown" | "missing" | "ambiguous";
     catalogId?: string;
     invocationName?: string;
   };

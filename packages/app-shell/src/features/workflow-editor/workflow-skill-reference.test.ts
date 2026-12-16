@@ -35,6 +35,43 @@ describe("workflow Skill references (shared with launch preflight)", () => {
         expect("skill" in resolved && resolved.skill.id).toBe(catalogId);
     },
   );
+  it("keeps unreadable Skill packages unknown instead of unavailable", () => {
+    const local: Skill = {
+      ...skills[0]!,
+      id: "local-locked",
+      namespace: "local",
+      name: "locked",
+      availability: "unknown",
+    };
+    const plugin: Skill = {
+      ...skills[0]!,
+      id: "plugin:official/review-pack:locked",
+      namespace: "official/review-pack",
+      name: "locked",
+      source: {
+        kind: "plugin",
+        pluginId: "official/review-pack",
+        origin: { kind: "official" },
+      },
+      availability: "unknown",
+    };
+    expect(resolveWorkflowSkill("local-locked", [local])).toEqual({
+      status: "unknown",
+      skill: local,
+    });
+    expect(resolveWorkflowSkill("LOCKED", [local])).toEqual({
+      status: "unknown",
+      skill: local,
+    });
+    expect(resolveWorkflowSkill(plugin.id, [plugin])).toEqual({
+      status: "unknown",
+      skill: plugin,
+    });
+    expect(resolveWorkflowSkill("official/review-pack", [plugin])).toEqual({
+      status: "unknown",
+      skill: plugin,
+    });
+  });
   it("does not fall back through a soft-deleted catalog identity", () => {
     expect(
       resolveWorkflowSkill(
@@ -80,6 +117,11 @@ describe("workflow Skill labels", () => {
         () => "unused",
         appI18n.t,
       ),
+      workflowSkillLabel(
+        { ...skill, availability: "unknown" },
+        () => "Architect",
+        appI18n.t,
+      ),
     ]).toEqual([
       {
         label: "archify · Architect · obsismc/marketplace",
@@ -91,6 +133,14 @@ describe("workflow Skill labels", () => {
       {
         label: "archify · 本地",
         parts: { name: "archify", source: ["本地"] },
+      },
+      {
+        label: "archify · Architect · obsismc/marketplace · 读取失败",
+        parts: {
+          name: "archify",
+          source: ["Architect", "obsismc/marketplace"],
+          status: "读取失败",
+        },
       },
     ]);
   });

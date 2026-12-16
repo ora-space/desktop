@@ -378,6 +378,45 @@ describe("collectWorkflowDependencies", () => {
     ]);
   });
 
+  it("keeps unreadable Skill packages unknown and sorts them before unavailable ones", () => {
+    const nodes = [agentNode("Analyze", [], ["review", "locked", "broken"])];
+    const skills = [
+      skill("review", "available"),
+      skill("locked", "unknown"),
+      skill("broken", "unavailable"),
+    ];
+
+    expect(collectWorkflowDependencies(nodes, [], skills)).toEqual([
+      {
+        kind: "skill",
+        id: "locked",
+        label: "locked",
+        status: "unknown",
+        fix: "reviewSkill",
+        enabled: false,
+        nodeTitles: ["Analyze"],
+      },
+      {
+        kind: "skill",
+        id: "broken",
+        label: "broken",
+        status: "unavailable",
+        fix: "reviewSkill",
+        enabled: false,
+        nodeTitles: ["Analyze"],
+      },
+      {
+        kind: "skill",
+        id: "review",
+        label: "review",
+        status: "installed",
+        fix: null,
+        enabled: false,
+        nodeTitles: ["Analyze"],
+      },
+    ]);
+  });
+
   it("routes unusable MCPs to configuration or the plugin manager", () => {
     const plugins = [
       mcpPlugin("ora/tavily", "Tavily", {

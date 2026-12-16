@@ -47,11 +47,15 @@ export function WorkflowNodeParameterSummary({
         skillsQuery.data ?? [],
         skillsQuery.retiredSkillIds,
       );
+      if (resolved.status === "missing" || resolved.status === "ambiguous") {
+        return [
+          binding.skillId,
+          `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`,
+        ];
+      }
       return [
         binding.skillId,
-        resolved.status === "missing" || resolved.status === "ambiguous"
-          ? `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`
-          : workflowSkillLabel(resolved.skill, pluginSourceName, t).label,
+        workflowSkillLabel(resolved.skill, pluginSourceName, t).label,
       ];
     }),
   );

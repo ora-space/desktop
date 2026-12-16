@@ -1,16 +1,24 @@
 use std::collections::HashSet;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::path::{
-    canonicalize_longest_existing_prefix, normalize_absolute, strip_verbatim_prefix,
-};
+use crate::path::strip_verbatim_prefix;
 
 /// Reports why an in-process write lock for a destination path could not be acquired.
 #[derive(Debug, Eq, PartialEq)]
 pub enum PathWriteLockError {
-    /// Another operation in this process is already writing to the same resolved destination.
+    /// A concurrent write owns the destination, or its resolved location changed during acquisition.
     Busy { path: PathBuf },
+    /// The supplied path does not identify a writable directory entry.
+    MissingFileName { path: PathBuf },
+    /// The parent directory or an existing destination could not be resolved.
+    Unavailable {
+        path: PathBuf,
+        kind: io::ErrorKind,
+        raw_os_error: Option<i32>,
+    },
 }
 
 impl std::fmt::Display for PathWriteLockError {
@@ -21,6 +29,27 @@ impl std::fmt::Display for PathWriteLockError {
                 "another write is already in progress for {}",
                 path.display()
             ),
+            Self::MissingFileName { path } => {
+                write!(
+                    formatter,
+                    "write destination has no file name: {}",
+                    path.display()
+                )
+            }
+            Self::Unavailable {
+                path,
+                kind,
+                raw_os_error,
+            } => {
+                let source = raw_os_error
+                    .map(io::Error::from_raw_os_error)
+                    .unwrap_or_else(|| io::Error::from(*kind));
+                write!(
+                    formatter,
+                    "cannot resolve write destination {}: {source}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -37,23 +66,45 @@ struct PathLockKey {
 }
 
 impl PathLockKey {
-    /// Resolves `path` into a canonical comparison key that matches equivalent spellings.
-    ///
-    /// Relative paths are anchored to the current directory, lexical `.` / `..` segments are
-    /// collapsed before resolving the longest existing prefix so symlinks and directory aliases
-    /// match even when the destination file does not exist yet. On Windows, case-folding ensures
-    /// different casing of a not-yet-created file still collides on the same key.
-    fn from_path(path: &Path) -> Self {
-        let anchored = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(path))
-                .unwrap_or_else(|_| path.to_path_buf())
+    /// Resolves the destination's directory entry and any distinct canonical target.
+    fn for_destination(path: &Path) -> Result<Vec<Self>, PathWriteLockError> {
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| PathWriteLockError::MissingFileName {
+                path: path.to_path_buf(),
+            })?;
+        let unavailable = |source: io::Error| PathWriteLockError::Unavailable {
+            path: path.to_path_buf(),
+            kind: source.kind(),
+            raw_os_error: source.raw_os_error(),
         };
-        let lexically_normalized = normalize_absolute(&anchored);
-        let resolved = canonicalize_longest_existing_prefix(&lexically_normalized);
-        let plain = strip_verbatim_prefix(&resolved);
+        let parent = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Let the filesystem interpret the parent, including `..` after a symlink.
+        let entry = parent.canonicalize().map_err(unavailable)?.join(file_name);
+        let entry_key = Self::from_resolved_path(&entry);
+        match fs::symlink_metadata(&entry) {
+            Ok(_) => {
+                // A write may follow a link, while an atomic publish may replace the link itself.
+                // Hold both locations. Canonicalization also rejects an existing dangling link.
+                let target = entry.canonicalize().map_err(unavailable)?;
+                let target_key = Self::from_resolved_path(&target);
+                if entry_key == target_key {
+                    Ok(vec![entry_key])
+                } else {
+                    Ok(vec![entry_key, target_key])
+                }
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(vec![entry_key]),
+            Err(source) => Err(unavailable(source)),
+        }
+    }
+
+    /// Normalizes an already-resolved path for comparison, including Windows case folding.
+    fn from_resolved_path(path: &Path) -> Self {
+        let plain = strip_verbatim_prefix(path);
 
         #[cfg(windows)]
         {
@@ -86,7 +137,9 @@ impl PathLockKey {
 /// Tracks in-flight writes by resolved destination path so overlapping writes are rejected.
 ///
 /// Unlike [`super::ExclusiveFileLock`], this registry stays entirely in memory and creates no
-/// sidecar lock files, which makes it suitable for arbitrary user-chosen export destinations.
+/// sidecar lock files, which makes it suitable for user-chosen export destinations. It compares
+/// resolved path names and does not coalesce distinct hard links to one file. It assumes external
+/// processes do not change the directory or symlink used to resolve a destination during a write.
 #[derive(Clone, Debug, Default)]
 pub struct PathWriteLocks {
     active: Arc<Mutex<HashSet<PathLockKey>>>,
@@ -99,17 +152,36 @@ impl PathWriteLocks {
 
     /// Acquires exclusive in-process write ownership for `path` without blocking.
     pub fn try_acquire(&self, path: &Path) -> Result<PathWriteGuard, PathWriteLockError> {
-        let key = PathLockKey::from_path(path);
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        if active.insert(key.clone()) {
-            Ok(PathWriteGuard {
-                active: Arc::clone(&self.active),
-                key,
-            })
+        self.try_acquire_resolved(path, PathLockKey::for_destination(path)?)
+    }
+
+    /// Reserves the resolved keys and verifies they still identify the destination.
+    fn try_acquire_resolved(
+        &self,
+        path: &Path,
+        keys: Vec<PathLockKey>,
+    ) -> Result<PathWriteGuard, PathWriteLockError> {
+        let busy = || PathWriteLockError::Busy {
+            path: path.to_path_buf(),
+        };
+        {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            if keys.iter().any(|key| active.contains(key)) {
+                return Err(busy());
+            }
+            active.extend(keys.iter().cloned());
+        }
+        let guard = PathWriteGuard {
+            active: Arc::clone(&self.active),
+            keys,
+        };
+
+        // An atomic publish may have replaced an intermediate link before we reserved the old keys.
+        // Recheck while the keys are held, without holding the registry mutex during filesystem I/O.
+        if PathLockKey::for_destination(path)? == guard.keys {
+            Ok(guard)
         } else {
-            Err(PathWriteLockError::Busy {
-                path: path.to_path_buf(),
-            })
+            Err(busy())
         }
     }
 
@@ -131,13 +203,15 @@ impl PathWriteLocks {
 #[derive(Debug)]
 pub struct PathWriteGuard {
     active: Arc<Mutex<HashSet<PathLockKey>>>,
-    key: PathLockKey,
+    keys: Vec<PathLockKey>,
 }
 
 impl Drop for PathWriteGuard {
     fn drop(&mut self) {
         let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        active.remove(&self.key);
+        for key in &self.keys {
+            active.remove(key);
+        }
     }
 }
 
@@ -189,11 +263,6 @@ mod tests {
             .join("..")
             .join(".")
             .join("out.json");
-        let non_existent_parent_bounce = temp
-            .path()
-            .join("does-not-exist")
-            .join("..")
-            .join("out.json");
         let locks = PathWriteLocks::new();
 
         let _guard = locks.try_acquire(&canonical_target).expect("first lock");
@@ -201,12 +270,6 @@ mod tests {
             locks.try_acquire(&dotted_target).unwrap_err(),
             PathWriteLockError::Busy {
                 path: dotted_target,
-            }
-        );
-        assert_eq!(
-            locks.try_acquire(&non_existent_parent_bounce).unwrap_err(),
-            PathWriteLockError::Busy {
-                path: non_existent_parent_bounce,
             }
         );
 
@@ -231,6 +294,168 @@ mod tests {
                 PathWriteLockError::Busy { path: upper_target }
             );
         }
+    }
+
+    /// Covers filesystem ordering for a parent traversal through a relative symlink.
+    #[cfg(unix)]
+    #[test]
+    fn follows_directory_symlink_before_resolving_parent_component() {
+        let temp = TempDir::new().expect("temp dir");
+        let redirected = temp.path().join("redirected");
+        std::fs::create_dir_all(redirected.join("child")).expect("target parent");
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink("redirected/child", &alias).expect("relative symlink");
+
+        let target = redirected.join("out.json");
+        let alternate = alias.join("..").join("out.json");
+        let locks = PathWriteLocks::new();
+        let _target_lock = locks.try_acquire(&target).expect("direct target lock");
+
+        assert_eq!(
+            locks.try_acquire(&alternate).unwrap_err(),
+            PathWriteLockError::Busy { path: alternate }
+        );
+        assert!(locks.try_acquire(&temp.path().join("out.json")).is_ok());
+    }
+
+    /// Verifies a dangling final symlink is rejected before a write can create its target.
+    #[cfg(unix)]
+    #[test]
+    fn rejects_dangling_file_symlinks_without_running_the_write() {
+        let temp = TempDir::new().expect("temp dir");
+        let target = temp.path().join("target.json");
+        let link = temp.path().join("alias.json");
+        std::os::unix::fs::symlink("target.json", &link).expect("relative symlink");
+        let locks = PathWriteLocks::new();
+
+        let error = locks
+            .with_lock(&link, || std::fs::write(&link, "{}"))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PathWriteLockError::Unavailable {
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            }
+        ));
+        assert!(!target.exists());
+        assert!(locks.try_acquire(&target).is_ok());
+    }
+
+    /// Keeps both names locked while a writer atomically replaces the directory entry.
+    #[cfg(unix)]
+    #[test]
+    fn holds_the_link_and_its_target_even_after_replacing_the_link() {
+        let temp = TempDir::new().expect("temp dir");
+        let target = temp.path().join("target.json");
+        std::fs::write(&target, "{}").expect("link target");
+        let link = temp.path().join("alias.json");
+        std::os::unix::fs::symlink("target.json", &link).expect("relative symlink");
+        let locks = PathWriteLocks::new();
+        let target_guard = locks.try_acquire(&target).expect("target lock");
+        assert_eq!(
+            locks.try_acquire(&link).unwrap_err(),
+            PathWriteLockError::Busy { path: link.clone() }
+        );
+        drop(target_guard);
+        let link_guard = locks.try_acquire(&link).expect("link lock");
+        assert_eq!(
+            locks.try_acquire(&target).unwrap_err(),
+            PathWriteLockError::Busy {
+                path: target.clone()
+            }
+        );
+
+        let replacement = temp.path().join("replacement.json");
+        std::fs::write(&replacement, "[]").expect("replacement file");
+        std::fs::rename(&replacement, &link).expect("replace the link entry");
+        assert_eq!(
+            locks.try_acquire(&link).unwrap_err(),
+            PathWriteLockError::Busy { path: link.clone() }
+        );
+        drop(link_guard);
+
+        assert!(locks.try_acquire(&target).is_ok());
+        assert!(locks.try_acquire(&link).is_ok());
+    }
+
+    /// Rejects stale keys when a completed writer replaces an intermediate symlink before reservation.
+    #[cfg(unix)]
+    #[test]
+    fn rejects_stale_keys_after_an_intermediate_link_is_replaced() {
+        use super::PathLockKey;
+
+        let temp = TempDir::new().unwrap();
+        let first = temp.path().join("first.json");
+        let middle = temp.path().join("middle.json");
+        let target = temp.path().join("target.json");
+        let replacement = temp.path().join("replacement.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::fs::write(&replacement, "[]").unwrap();
+        std::os::unix::fs::symlink("middle.json", &first).unwrap();
+        std::os::unix::fs::symlink("target.json", &middle).unwrap();
+
+        let locks = PathWriteLocks::new();
+        let stale_keys = PathLockKey::for_destination(&first).unwrap();
+        locks
+            .with_lock(&middle, || std::fs::rename(&replacement, &middle))
+            .unwrap()
+            .unwrap();
+        let middle_guard = locks.try_acquire(&middle).unwrap();
+
+        assert_eq!(
+            locks.try_acquire_resolved(&first, stale_keys).unwrap_err(),
+            PathWriteLockError::Busy {
+                path: first.clone()
+            }
+        );
+        assert!(locks.try_acquire(&target).is_ok());
+        drop(middle_guard);
+        let _retry = locks.try_acquire(&first).unwrap();
+        assert_eq!(
+            locks.try_acquire(&middle).unwrap_err(),
+            PathWriteLockError::Busy { path: middle }
+        );
+    }
+
+    /// Preserves the I/O error and releases reserved keys if the parent disappears before recheck.
+    #[test]
+    fn reports_an_unavailable_destination_after_recheck() {
+        use super::PathLockKey;
+
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("parent");
+        let destination = parent.join("out.json");
+        std::fs::create_dir(&parent).unwrap();
+        let keys = PathLockKey::for_destination(&destination).unwrap();
+        std::fs::remove_dir(&parent).unwrap();
+
+        let locks = PathWriteLocks::new();
+        assert!(matches!(
+            locks.try_acquire_resolved(&destination, keys),
+            Err(PathWriteLockError::Unavailable {
+                path,
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            }) if path == destination
+        ));
+        std::fs::create_dir(&parent).unwrap();
+        assert!(locks.try_acquire(&destination).is_ok());
+    }
+
+    /// Refuses paths with no resolvable parent instead of registering a guessed lock key.
+    #[test]
+    fn rejects_missing_destination_parent() {
+        let temp = TempDir::new().expect("temp dir");
+        let destination = temp.path().join("missing").join("out.json");
+        let locks = PathWriteLocks::new();
+        assert!(matches!(
+            locks.try_acquire(&destination),
+            Err(PathWriteLockError::Unavailable {
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            })
+        ));
     }
 
     /// Holds the lock for the full duration of `with_lock` across threads and releases it on error or panic.

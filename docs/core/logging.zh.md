@@ -29,6 +29,8 @@ Desktop 在打开存储之前先以 `debug` 初始化临时日志，然后恢复
 
 Desktop 启动失败时，原生错误对话框会显示原因、恢复指引，以及能够确定的数据目录和日志目录。如果启动在日志初始化前失败，日志目录可能尚未创建。
 
+诊断导出、插件日志下载和工作流导出共用 Desktop 宿主的目标路径锁。可解析的符号链接与其目标共用一把锁。如果现有符号链接的目标无法解析，Desktop 会拒绝导出，请选择其他保存位置。不同的硬链接使用各自的锁。
+
 ## JSON 事件契约
 
 每个 sink 每行写一个 JSON 对象，包含 `timestamp`、`level`、`target` 和 `message`。`method`、`span`、`trace_id` 和 `request_id` 只在附加时出现。业务元数据放在 `context` 下，失败细节放在 `error` 下。按字段前缀路由：`error.kind` 进入 `error`，`context.operation` 进入 `context`，其他无法识别的字段都进入 `context`。空的 `context` 和 `error` 对象会省略。
