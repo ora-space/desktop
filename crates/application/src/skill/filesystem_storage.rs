@@ -484,9 +484,20 @@ fn best_effort_cleanup(journal: &Path, leftover: &Path) {
     }
 }
 
-/// Returns whether `path` is a directory itself, without following a trailing symbolic link.
+/// Returns whether `path` is a real directory itself, without following a trailing link.
+///
+/// Windows directory symlinks and junctions report `is_dir() == false` from `symlink_metadata`,
+/// while `is_symlink_dir` also rejects reparse-point metadata that would otherwise look ambiguous.
 fn is_real_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type) {
+        return false;
+    }
+    metadata.is_dir() && !file_type.is_symlink()
 }
 
 /// Removes one reserved transaction entry, choosing the primitive by entry type.
@@ -497,7 +508,26 @@ fn is_real_directory(path: &Path) -> bool {
 /// unlinked individually. Real directories keep recursive removal, symbolic links to directories
 /// are unlinked as links (Windows directory links need `remove_dir`, which removes only the
 /// link), and every failure is left to the caller's error policy rather than swallowed here.
+///
+/// A linked or non-directory parent is refused so cleanup started from journal recovery or
+/// post-commit paths cannot follow a symlinked reserved root into an external directory.
 fn remove_transaction_leftover(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        match fs::symlink_metadata(parent) {
+            Ok(_) if !is_real_directory(parent) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing to remove a transaction leftover through a linked or non-directory root: {}",
+                        parent.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     let file_type = fs::symlink_metadata(path)?.file_type();
     #[cfg(windows)]
     if std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type) {
@@ -600,11 +630,14 @@ fn map_promote_error(error: io::Error, name: &str) -> SkillStorageError {
 #[cfg(test)]
 mod tests {
     use super::{FilesystemSkillStorage, map_promote_error};
-    use crate::skill::{BACKUP_DIR_NAME, JOURNAL_DIR_NAME, SkillStorage, SkillStorageError};
+    use crate::skill::{
+        BACKUP_DIR_NAME, JOURNAL_DIR_NAME, STAGING_DIR_NAME, SkillStorage, SkillStorageError,
+    };
     use ora_domain::SkillId;
     use pretty_assertions::assert_eq;
     use std::fs;
     use std::io;
+    use std::path::Path;
     use tempfile::TempDir;
 
     /// Creates one storage root and its formal parent for transaction tests.
@@ -612,6 +645,28 @@ mod tests {
         let root = temp.path().join("skills");
         fs::create_dir_all(&root).unwrap();
         FilesystemSkillStorage::new(root)
+    }
+
+    /// Creates a directory link without following it; Windows junctions need no privilege.
+    #[cfg(unix)]
+    fn link_directory(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+    }
+
+    /// Creates a directory junction through mklink, which is a cmd builtin.
+    #[cfg(windows)]
+    fn link_directory(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -881,9 +936,8 @@ mod tests {
         assert!(!leftover.exists());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn remove_temp_unlinks_a_directory_symlink_without_touching_its_target() {
+    fn remove_temp_unlinks_a_directory_link_without_touching_its_target() {
         let temp = TempDir::new().unwrap();
         let storage = storage(&temp);
         let target = temp.path().join("outside");
@@ -895,36 +949,33 @@ mod tests {
             .join(BACKUP_DIR_NAME)
             .join("linked");
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        link_directory(&target, &link);
 
         storage.remove_temp(&link).unwrap();
 
         assert!(fs::symlink_metadata(&link).is_err());
         assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"keep");
+        assert!(target.is_dir());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn remove_temp_removes_a_directory_symlink_without_touching_its_target() {
-        let temp = TempDir::new().unwrap();
-        let storage = storage(&temp);
-        let target = temp.path().join("outside");
-        fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("keep.txt"), b"keep").unwrap();
-        let link = temp
-            .path()
-            .join("skills")
-            .join(BACKUP_DIR_NAME)
-            .join("linked");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
-            return;
+    fn remove_temp_refuses_a_linked_transaction_root_without_touching_external_files() {
+        for kind in [BACKUP_DIR_NAME, STAGING_DIR_NAME] {
+            let temp = TempDir::new().unwrap();
+            let storage = storage(&temp);
+            let outside = temp.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let sentinel = outside.join("txn");
+            fs::write(&sentinel, b"keep").unwrap();
+            let reserved_root = temp.path().join("skills").join(kind);
+            link_directory(&outside, &reserved_root);
+
+            let error = storage.remove_temp(&reserved_root.join("txn")).unwrap_err();
+
+            assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+            assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+            assert!(fs::symlink_metadata(&reserved_root).is_ok());
         }
-
-        storage.remove_temp(&link).unwrap();
-
-        assert!(fs::symlink_metadata(&link).is_err());
-        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"keep");
     }
 
     #[test]
@@ -947,16 +998,11 @@ mod tests {
         )
         .unwrap();
         let root = temp.path().join("skills").join(JOURNAL_DIR_NAME);
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&outside, &root).is_ok();
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(&outside, &root).is_ok();
-        if !linked {
-            return;
-        }
+        link_directory(&outside, &root);
 
         assert_eq!(storage.list_journals().unwrap(), Vec::new());
         assert!(outside.join("txn.json").is_file());
+        assert!(fs::symlink_metadata(&root).is_ok());
     }
 
     #[test]

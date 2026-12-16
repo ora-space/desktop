@@ -250,7 +250,10 @@ fn remove_if_present(
     Ok(())
 }
 
-/// Removes every leftover transaction directory under the reserved staging and backup roots.
+/// Removes every leftover transaction entry under the reserved staging and backup roots.
+///
+/// A reserved root that is a symbolic link or Windows junction is skipped with a warning instead
+/// of being traversed, so cleanup can never unlink files in whatever directory the link targets.
 fn cleanup_reserved_transactions(
     storage: &FilesystemSkillStorage,
     skills_root: &Path,
@@ -259,10 +262,25 @@ fn cleanup_reserved_transactions(
         let root = skills_root.join(kind);
         // Inspect the root itself instead of `is_dir()`, which follows a symlinked reserved
         // root and would let cleanup delete plain files in an unrelated target directory.
-        let Ok(metadata) = fs::symlink_metadata(&root) else {
-            continue;
+        let metadata = match fs::symlink_metadata(&root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(operation_failed(error)),
         };
-        if !metadata.file_type().is_dir() {
+        let file_type = metadata.file_type();
+        #[cfg(windows)]
+        let is_link =
+            file_type.is_symlink() || std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type);
+        #[cfg(not(windows))]
+        let is_link = file_type.is_symlink();
+        if is_link {
+            ora_warn!(
+                message = "skipping skill transaction cleanup for a linked reserved root",
+                reserved_root = %root.display(),
+            );
+            continue;
+        }
+        if !metadata.is_dir() {
             continue;
         }
         for entry in fs::read_dir(&root).map_err(operation_failed)? {
@@ -356,6 +374,28 @@ mod tests {
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+
+    /// Creates a directory link without following it; Windows junctions need no privilege.
+    #[cfg(unix)]
+    fn link_directory(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+    }
+
+    /// Creates a directory junction through mklink, which is a cmd builtin.
+    #[cfg(windows)]
+    fn link_directory(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Writes one journal marker at its self-referencing absolute file path.
@@ -1185,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_external_files_when_reserved_roots_are_symlinks() {
+    fn keeps_external_files_when_reserved_roots_are_links() {
         let temp = TempDir::new().unwrap();
         let skills_root = temp.path().join("atoms").join("skills");
         fs::create_dir_all(&skills_root).unwrap();
@@ -1197,22 +1237,8 @@ mod tests {
         let staging_keep = staging_outside.join("keep.txt");
         fs::write(&backup_keep, "keep backup").unwrap();
         fs::write(&staging_keep, "keep staging").unwrap();
-        #[cfg(unix)]
-        let (backup_linked, staging_linked) = (
-            std::os::unix::fs::symlink(&backup_outside, skills_root.join(BACKUP_DIR_NAME)).is_ok(),
-            std::os::unix::fs::symlink(&staging_outside, skills_root.join(STAGING_DIR_NAME))
-                .is_ok(),
-        );
-        #[cfg(windows)]
-        let (backup_linked, staging_linked) = (
-            std::os::windows::fs::symlink_dir(&backup_outside, skills_root.join(BACKUP_DIR_NAME))
-                .is_ok(),
-            std::os::windows::fs::symlink_dir(&staging_outside, skills_root.join(STAGING_DIR_NAME))
-                .is_ok(),
-        );
-        if !backup_linked || !staging_linked {
-            return;
-        }
+        link_directory(&backup_outside, &skills_root.join(BACKUP_DIR_NAME));
+        link_directory(&staging_outside, &skills_root.join(STAGING_DIR_NAME));
 
         ora_logging::with_trace_logging(|| {
             reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
@@ -1220,6 +1246,8 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&backup_keep).unwrap(), "keep backup");
         assert_eq!(fs::read_to_string(&staging_keep).unwrap(), "keep staging");
+        assert!(fs::symlink_metadata(skills_root.join(BACKUP_DIR_NAME)).is_ok());
+        assert!(fs::symlink_metadata(skills_root.join(STAGING_DIR_NAME)).is_ok());
     }
 
     #[test]
