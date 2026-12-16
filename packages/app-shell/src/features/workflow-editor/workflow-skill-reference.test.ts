@@ -33,6 +33,43 @@ describe("workflow Skill references (shared with launch preflight)", () => {
         expect("skill" in resolved && resolved.skill.id).toBe(catalogId);
     },
   );
+  it("keeps unreadable Skill packages unknown instead of unavailable", () => {
+    const local: Skill = {
+      ...skills[0]!,
+      id: "local-locked",
+      namespace: "local",
+      name: "locked",
+      availability: "unknown",
+    };
+    const plugin: Skill = {
+      ...skills[0]!,
+      id: "plugin:official/review-pack:locked",
+      namespace: "official/review-pack",
+      name: "locked",
+      source: {
+        kind: "plugin",
+        pluginId: "official/review-pack",
+        origin: { kind: "official" },
+      },
+      availability: "unknown",
+    };
+    expect(resolveWorkflowSkill("local-locked", [local])).toEqual({
+      status: "unknown",
+      skill: local,
+    });
+    expect(resolveWorkflowSkill("LOCKED", [local])).toEqual({
+      status: "unknown",
+      skill: local,
+    });
+    expect(resolveWorkflowSkill(plugin.id, [plugin])).toEqual({
+      status: "unknown",
+      skill: plugin,
+    });
+    expect(resolveWorkflowSkill("official/review-pack", [plugin])).toEqual({
+      status: "unknown",
+      skill: plugin,
+    });
+  });
   it("does not fall back through a soft-deleted catalog identity", () => {
     expect(
       resolveWorkflowSkill(

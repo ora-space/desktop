@@ -286,7 +286,7 @@ export const pluginTranslations = {
     "settings.plugins.importReportMissingTitle":
       "{{count}} 项启用依赖尚未就绪。",
     "settings.plugins.importReportMissing":
-      "工作流已经导入。启动前请补齐缺失依赖、修复不可用 Skill，或在编辑器中为歧义 Skill 指定来源。",
+      "工作流已经导入。启动前请补齐缺失依赖、修复不可用 Skill、在编辑器中为歧义 Skill 指定来源，或检查读取失败 Skill 的磁盘与权限后重试读取。",
     "settings.plugins.importReportUnavailable":
       "{{count}} 个 MCP 已安装但当前不可用。启动不受影响，但运行到使用它的节点时会失败，请检查其状态或配置。",
     "settings.plugins.importReportReady":
@@ -786,7 +786,7 @@ export const pluginTranslations = {
     "settings.plugins.importReportMissingTitle":
       "{{count}} enabled dependencies are not ready.",
     "settings.plugins.importReportMissing":
-      "The workflows are imported. Before starting, install missing dependencies, fix unavailable Skills, or select a source for ambiguous Skills in the editor.",
+      "The workflows are imported. Before starting, install missing dependencies, fix unavailable Skills, select a source for ambiguous Skills in the editor, or check disk access and retry read-failed Skills.",
     "settings.plugins.importReportUnavailable":
       "{{count}} MCP plugins are installed but unavailable. Launch is unaffected, but nodes using them will fail when reached. Check their status or configuration.",
     "settings.plugins.importReportReady":

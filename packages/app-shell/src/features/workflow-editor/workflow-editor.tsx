@@ -466,14 +466,18 @@ function WorkflowEditorContent({
             status: resolved.status,
           };
         }
+        const label = workflowSkillLabel(
+          resolved.skill,
+          pluginsQuery.data ?? [],
+          t("settings.workflow.skillLocal"),
+        );
         return {
           value: resolved.skill.id,
           catalogId: resolved.skill.id,
-          label: workflowSkillLabel(
-            resolved.skill,
-            pluginsQuery.data ?? [],
-            t("settings.workflow.skillLocal"),
-          ),
+          label:
+            resolved.status === "unknown"
+              ? `${label} · ${t("settings.workflow.transfer.status.unknown")}`
+              : label,
           status: resolved.status,
           invocationName: resolved.skill.name
             .toLowerCase()

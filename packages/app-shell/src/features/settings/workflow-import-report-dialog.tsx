@@ -359,8 +359,9 @@ function WorkflowImportDependencies({
 }
 
 /**
- * One readiness verdict for enabled references: missing, unavailable, and ambiguous Skill
- * bindings all prevent launch. Disabled references stay visible in the details only.
+ * One readiness verdict for enabled references: missing, unavailable, unknown (read failed), and
+ * ambiguous Skill bindings all prevent launch. Disabled references stay visible in the details
+ * only.
  *
  * The counts cover the workflows whose graph could be read back, so a workflow still unread keeps
  * the summary from claiming the package needs nothing or is ready: the package-wide verdict would
@@ -368,7 +369,7 @@ function WorkflowImportDependencies({
  */
 function ReportBanner({ report }: { report: WorkflowImportReport }) {
   const { t } = useTranslation();
-  const { missing, unavailable, ambiguous, installed } = report.counts;
+  const { missing, unavailable, unknown, ambiguous, installed } = report.counts;
   const unavailableMcps = new Set(
     report.workflows.flatMap((workflow) =>
       (workflow.dependencies ?? [])
@@ -381,7 +382,7 @@ function ReportBanner({ report }: { report: WorkflowImportReport }) {
         .map((dependency) => dependency.id),
     ),
   ).size;
-  const blocked = missing + unavailable - unavailableMcps + ambiguous;
+  const blocked = missing + unavailable - unavailableMcps + ambiguous + unknown;
   const total = blocked + unavailableMcps + installed;
   const unavailableNotice = unavailableMcps > 0 && (
     <Banner tone="info">

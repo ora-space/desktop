@@ -45,7 +45,7 @@ export interface WorkflowCapabilities {
   skills: WorkflowChoice[];
   /** Resolves persisted legacy references against the complete runtime catalog. */
   resolveSkill?: (reference: string) => WorkflowChoice & {
-    status: "installed" | "unavailable" | "missing" | "ambiguous";
+    status: "installed" | "unavailable" | "unknown" | "missing" | "ambiguous";
     catalogId?: string;
     invocationName?: string;
   };

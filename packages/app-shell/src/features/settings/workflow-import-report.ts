@@ -35,6 +35,7 @@ export interface WorkflowImportDependencyCounts {
   ambiguous: number;
   installed: number;
   unavailable: number;
+  unknown: number;
   missing: number;
 }
 
@@ -255,6 +256,7 @@ export function buildWorkflowImportReport(input: {
     ambiguous: 0,
     installed: 0,
     unavailable: 0,
+    unknown: 0,
     missing: 0,
   };
   for (const status of counted.values()) counts[status] += 1;
