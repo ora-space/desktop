@@ -39,6 +39,8 @@ export interface WorkflowLibraryItem {
   imported?: boolean;
   /** Imported from a marketplace plugin that is currently uninstalled; informational only. */
   sourcePluginUninstalled?: boolean;
+  /** Display name of the marketplace plugin that brought the workflow in. */
+  sourcePluginName?: string;
 }
 
 interface WorkflowManagerProps {
@@ -272,6 +274,11 @@ export function WorkflowManager({
                 type="button"
                 disabled={selectionDisabled}
                 onClick={() => onSelect(workflow.id)}
+                title={
+                  workflow.sourcePluginName === undefined
+                    ? workflow.name
+                    : `${workflow.name} · ${t("settings.workflow.sourcePlugin", { name: workflow.sourcePluginName })}`
+                }
                 className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60"
               >
                 <IconRoute className="size-4 shrink-0 text-muted-foreground" />

@@ -3476,7 +3476,9 @@ describe("WorkflowEditor", () => {
     expect(screen.queryByText("missing-skill")).not.toBeInTheDocument();
     const skillSearch = screen.getByLabelText("搜索可添加的 Skill");
     await user.type(skillSearch, "archive");
-    await user.click(screen.getByText("openspec-archive-change · 本地"));
+    await user.click(
+      screen.getByRole("option", { name: "openspec-archive-change · 本地" }),
+    );
 
     const archiveSwitch = screen.getByRole("switch", {
       name: "启用或禁用 openspec-archive-change · 本地",
@@ -3506,7 +3508,7 @@ describe("WorkflowEditor", () => {
       }),
     );
     expect(
-      screen.queryByText("openspec-archive-change · 本地"),
+      screen.queryByText("openspec-archive-change"),
     ).not.toBeInTheDocument();
   });
 
@@ -5121,6 +5123,12 @@ describe("useDeleteWorkflow", () => {
       await within(uninstalledBtn).findByText("来源插件已卸载"),
     ).toBeVisible();
     expect(within(otherNsBtn).getByText("来源插件已卸载")).toBeVisible();
+    // A removed plugin has no display name left; its identifier still says where it came from.
+    expect(uninstalledBtn).toHaveAttribute(
+      "title",
+      "已卸载来源流程 · 来自插件「ora.cdase-workflow」",
+    );
+    expect(localBtn).toHaveAttribute("title", "本地自建流程");
     expect(within(installedBtn).queryByText("来源插件已卸载")).toBeNull();
     expect(within(localBtn).queryByText("来源插件已卸载")).toBeNull();
 
