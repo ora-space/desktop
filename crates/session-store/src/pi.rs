@@ -214,7 +214,7 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
             MAX_LIST_SCAN_WINDOW_BYTES,
             /*identity*/ true,
         )?;
-        let (mut tail, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
+        let (mut tail, _, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
         // Tail runs to EOF: any tail entry with no child in the tail is provably a leaf of the
         // full append-only tree, making the count a true lower bound (`<= actual_branch_count`).
         scan_window(

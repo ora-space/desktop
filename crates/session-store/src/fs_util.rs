@@ -1,10 +1,12 @@
-//! Symlink-safe filesystem predicates for traversing agent-native session stores.
+//! Symlink-safe filesystem predicates and traversal for agent-native session stores.
 //!
 //! Store traversal must never follow symlinks (or Windows directory junctions) placed inside a
 //! store root to files or directories outside the root.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::SessionStoreError;
 
 /// Classifies a `symlink_metadata` file type without following symlinks or Windows junctions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +62,50 @@ pub(crate) fn is_real_file(path: &Path) -> bool {
 /// Reports whether `path` is a real directory (not a file, symlink, Windows junction, or missing).
 pub(crate) fn is_real_dir(path: &Path) -> bool {
     entry_kind(path) == EntryKind::RealDir
+}
+
+/// Iterates every `<id>.jsonl` session file one real project directory below `root`, in stable
+/// order (the shared Claude Code / CodeAgentCLI projects layout). An absent root is an agent
+/// that has never run here (empty list). Symlinked project directories and session files are
+/// never followed; top-level cache files and orphan sibling directories are tolerated silently.
+pub(crate) fn project_jsonl_files(root: &Path) -> Result<Vec<PathBuf>, SessionStoreError> {
+    let mut files = Vec::new();
+    let projects = match fs::read_dir(root) {
+        Ok(projects) => projects,
+        // An absent store is simply an agent that has never run here.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(source) => {
+            return Err(SessionStoreError::Io {
+                path: root.to_path_buf(),
+                source,
+            });
+        }
+    };
+    for project in projects {
+        let project = project.map_err(|source| SessionStoreError::Io {
+            path: root.to_path_buf(),
+            source,
+        })?;
+        let project_path = project.path();
+        if !is_real_dir(&project_path) {
+            continue;
+        }
+        for entry in fs::read_dir(&project_path).map_err(|source| SessionStoreError::Io {
+            path: project_path.clone(),
+            source,
+        })? {
+            let entry = entry.map_err(|source| SessionStoreError::Io {
+                path: project_path.clone(),
+                source,
+            })?;
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "jsonl") && is_real_file(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 #[cfg(test)]

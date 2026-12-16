@@ -176,7 +176,8 @@ impl NativeSessions {
                             .contains(&(summary.harness.clone(), summary.native_session_id.clone()))
                         {
                             "ora"
-                        } else if !projection.complete
+                        } else if harness_fails_closed(&summary.harness)
+                            || !projection.complete
                             || projection.blocked_ids.contains(&summary.native_session_id)
                         {
                             "unknown"
@@ -274,6 +275,16 @@ impl NativeSessions {
         request: GetNativeResumeCommandRequest,
     ) -> Result<GetNativeResumeCommandResponse, BackendError> {
         let (harness, native_session_id) = validate_resume_target(&request)?;
+        // D5 fail-closed harness-wide: the official CodeAgent plugin can write Ora-created
+        // sessions into the browsed store, and its ACP-id-to-store-id equivalence has not
+        // been verified with the real plugin (circus#1967). Until a verified mapping is
+        // registered, no codeagentcli session can be proven external, so resume is refused
+        // for the whole harness rather than risking a double write.
+        if harness_fails_closed(&harness) {
+            return Err(invalid_request(
+                "codeagentcli ownership mapping is unverified; resume is refused for this harness until it is registered",
+            ));
+        }
         let shell = request.shell;
         let lookup = Arc::clone(&self.lookup);
         let bindings = self.bindings.clone();
@@ -421,6 +432,16 @@ fn registered_harness(agent_ref: &str) -> Option<RegisteredHarness> {
         }
         _ => None,
     }
+}
+
+/// Harnesses whose ACP-id-to-store-id equivalence has NOT been verified with the real
+/// plugin (root ADR D5). The official CodeAgent adapter (`official/ora-space.codeagent`)
+/// writes Ora-created sessions into the same `~/.cac/projects` store the browser reads
+/// when the install is not department-managed, and its ACP ids may differ from the store's
+/// file names. Until circus#1967 registers a verified mapping, such a harness fails closed
+/// harness-wide: unmatched rows are `unknown` (never `external`) and resume is refused.
+fn harness_fails_closed(harness: &str) -> bool {
+    harness == ora_session_store::HARNESS_CODEAGENTCLI
 }
 
 /// Checks the resume target the request names and returns it in owned form: the id must be a
@@ -708,8 +729,8 @@ fn powershell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        NativeSessions, RegisteredHarness, is_safe_token, registered_harness, store_public_error,
-        unavailable_reason,
+        NativeSessions, RegisteredHarness, harness_fails_closed, is_safe_token, registered_harness,
+        render_resume_command, store_public_error, unavailable_reason,
     };
     use crate::error::ErrorClassification;
     use crate::test_backend::backend_paths;
@@ -759,6 +780,7 @@ mod tests {
                     "PI_CODING_AGENT_SESSION_DIR" => {
                         Some(root.join("pi-sessions").into_os_string())
                     }
+                    "CODEAGENT3_CONFIG_DIR" => Some(root.join("cac").into_os_string()),
                     _ => None,
                 })
         }
@@ -906,6 +928,35 @@ mod tests {
             )
             .unwrap();
         }
+        /// Writes one CodeAgentCLI session file (a genuine prompt plus one streamed answer)
+        /// under the cac projects root, with fixed cwd for assertions.
+        fn write_codeagent_session(&self, native_session_id: &str, cwd: &str) {
+            let directory = self
+                .temporary
+                .path()
+                .join("cac")
+                .join("projects")
+                .join("C--Users-dev");
+            std::fs::create_dir_all(&directory).unwrap();
+            let prompt = serde_json::json!({
+                "type": "user", "cwd": cwd, "sessionId": native_session_id,
+                "timestamp": "2026-12-14T15:00:00.000+08:00", "isUserPrompt": true,
+                "message": {"role": "user", "content": "hello"}
+            });
+            let answer = serde_json::json!({
+                "type": "assistant", "sessionId": native_session_id,
+                "timestamp": "2026-12-14T07:00:01.000Z", "_cac_modelId": "m",
+                "message": {"id": "m1", "role": "assistant",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "usage": {"input_tokens": 10, "output_tokens": 3}}
+            });
+            std::fs::write(
+                directory.join(format!("{native_session_id}.jsonl")),
+                format!("{prompt}\n{answer}\n"),
+            )
+            .unwrap();
+        }
+
         /// Writes one Claude Code session file with an explicit `timestamp`, so ordering tests
         /// can mix parsable and unparsable values across harnesses.
         fn write_claude_session_at(&self, native_session_id: &str, cwd: &str, timestamp: &str) {
@@ -1044,6 +1095,172 @@ mod tests {
         assert_eq!(
             pi.command,
             "Set-Location -LiteralPath 'D:/project/circus' -ErrorAction Stop; pi --session 01a2270e-d805-77e5-9ab7-daa76c9cab00"
+        );
+    }
+
+    /// The codeagentcli resume fragment is `codeagent --sessions` (real-machine verified,
+    /// circus#1726), assembled per shell like every other harness. The use-case gate refuses
+    /// the harness separately (D5 fail-closed, circus#1967); this pins the rendering that a
+    /// future verified mapping will re-enable.
+    #[test]
+    fn renders_resume_for_codeagentcli() {
+        let id = "7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f";
+        let powershell = render_resume_command(
+            "codeagentcli",
+            id,
+            "C:\\Users\\dev",
+            NativeResumeShell::PowerShell,
+        )
+        .expect("codeagentcli command");
+        assert_eq!(
+            powershell,
+            "Set-Location -LiteralPath 'C:/Users/dev' -ErrorAction Stop; codeagent --sessions 7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f"
+        );
+        let posix = render_resume_command(
+            "codeagentcli",
+            id,
+            "C:\\Users\\dev",
+            NativeResumeShell::Posix,
+        )
+        .expect("posix command");
+        assert_eq!(
+            posix,
+            "cd -- 'C:\\Users\\dev' && codeagent --sessions 7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f"
+        );
+    }
+
+    /// D5 fail-closed harness-wide: with a complete, empty ownership projection a codeagentcli
+    /// row is still `unknown` (never `external`), and resume is refused for the harness even
+    /// though the session exists and its id is shell-safe, while the verified harnesses stay
+    /// resumable (circus#1960 review, circus#1967). Written with assertion macros only so a
+    /// mutation that inverts the gate or the origin fails via a clean assertion red.
+    #[test]
+    fn codeagentcli_d5_fails_closed_origin_and_resume() {
+        let fixture = Fixture::new();
+        let codeagent_id = "7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f";
+        let claude_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_codeagent_session(codeagent_id, "C:\\Users\\dev");
+        fixture.write_claude_session(claude_id, "C:\\Users\\dev");
+        let listed = fixture.runtime.block_on(
+            fixture
+                .native()
+                .list(ora_contracts::ListNativeSessionsRequest {}),
+        );
+        assert!(listed.is_ok(), "list must succeed");
+        let response = listed.unwrap();
+        let codeagent_origin = response
+            .sessions
+            .iter()
+            .find(|session| session.harness == "codeagentcli")
+            .map(|session| session.origin.clone());
+        assert_eq!(
+            codeagent_origin.as_deref(),
+            Some("unknown"),
+            "codeagentcli row must be unknown, never external"
+        );
+        // The complete projection still marks other harnesses' unmatched rows external.
+        let claude_origin = response
+            .sessions
+            .iter()
+            .find(|session| session.harness == "claude_code")
+            .map(|session| session.origin.clone());
+        assert_eq!(claude_origin.as_deref(), Some("external"));
+        // codeagentcli resume is refused for both shells before any store read.
+        for shell in [NativeResumeShell::PowerShell, NativeResumeShell::Posix] {
+            let refused = fixture.resume(GetNativeResumeCommandRequest {
+                harness: "codeagentcli".to_owned(),
+                native_session_id: codeagent_id.to_owned(),
+                shell,
+            });
+            assert!(
+                refused.is_err(),
+                "codeagentcli resume must fail closed for {shell:?}"
+            );
+            assert_eq!(
+                refused.unwrap_err().classification(),
+                ErrorClassification::InvalidRequest
+            );
+        }
+        // The verified harnesses stay resumable: inverting the gate to refuse them is a bug.
+        let claude_resume = fixture.resume(GetNativeResumeCommandRequest {
+            harness: "claude_code".to_owned(),
+            native_session_id: claude_id.to_owned(),
+            shell: NativeResumeShell::Posix,
+        });
+        assert!(
+            claude_resume.is_ok(),
+            "a verified external harness must stay resumable"
+        );
+        // The refusal fires BEFORE any store read: an id with no file still gets the
+        // unverified-mapping InvalidRequest, never a store-derived NotFound/read error.
+        let absent = fixture.resume(GetNativeResumeCommandRequest {
+            harness: "codeagentcli".to_owned(),
+            native_session_id: "00000000-0000-4000-8000-000000000000".to_owned(),
+            shell: NativeResumeShell::PowerShell,
+        });
+        assert!(
+            absent.is_err(),
+            "absent codeagentcli id must still be refused"
+        );
+        assert_eq!(
+            absent.unwrap_err().classification(),
+            ErrorClassification::InvalidRequest,
+            "the fail-closed gate must precede the store lookup (not NotFound)"
+        );
+        // Target validation still applies to codeagentcli: an unsafe id is refused.
+        let unsafe_id = fixture.resume(GetNativeResumeCommandRequest {
+            harness: "codeagentcli".to_owned(),
+            native_session_id: "-leading-dash".to_owned(),
+            shell: NativeResumeShell::PowerShell,
+        });
+        assert!(
+            unsafe_id.is_err(),
+            "an unsafe codeagentcli id must be refused"
+        );
+        assert_eq!(
+            unsafe_id.unwrap_err().classification(),
+            ErrorClassification::InvalidRequest
+        );
+    }
+
+    /// The codeagentcli fail-closed origin is independent of whether the projection owns any
+    /// session: even with a readable Ora-owned Claude binding present, an unmatched codeagentcli
+    /// row stays `unknown` because its mapping is still unverified (circus#1967).
+    #[test]
+    fn codeagentcli_d5_unknown_even_with_owned_bindings() {
+        let fixture = Fixture::new();
+        let codeagent_id = "7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f";
+        let claude_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_codeagent_session(codeagent_id, "C:\\Users\\dev");
+        fixture.write_claude_session(claude_id, "C:\\Users\\dev");
+        // A real Ora-owned Claude binding makes the projection own a session.
+        fixture.seed_session("session-1", "official/ora-space.claude", claude_id);
+        let listed = fixture.runtime.block_on(
+            fixture
+                .native()
+                .list(ora_contracts::ListNativeSessionsRequest {}),
+        );
+        assert!(listed.is_ok(), "list must succeed");
+        let response = listed.unwrap();
+        let claude_origin = response
+            .sessions
+            .iter()
+            .find(|session| session.harness == "claude_code")
+            .map(|session| session.origin.clone());
+        assert_eq!(
+            claude_origin.as_deref(),
+            Some("ora"),
+            "the seeded Claude binding must be proven Ora-owned"
+        );
+        let codeagent_origin = response
+            .sessions
+            .iter()
+            .find(|session| session.harness == "codeagentcli")
+            .map(|session| session.origin.clone());
+        assert_eq!(
+            codeagent_origin.as_deref(),
+            Some("unknown"),
+            "codeagentcli stays unknown even when other sessions are Ora-owned"
         );
     }
 
@@ -1523,6 +1740,14 @@ mod tests {
         assert!(registered_harness("ora-space.claude").is_none());
         assert!(registered_harness("other/ora-space.claude").is_none());
         assert!(registered_harness("official/ora-space.pi").is_none());
+        // The official CodeAgent plugin stays unregistered until circus#1967 verifies its
+        // ACP-id-to-store-id mapping; its harness fails closed instead.
+        assert!(registered_harness("official/ora-space.codeagent").is_none());
+        assert!(registered_harness("ora-space.codeagentcli").is_none());
+        assert!(harness_fails_closed("codeagentcli"));
+        assert!(!harness_fails_closed("claude_code"));
+        assert!(!harness_fails_closed("opencode"));
+        assert!(!harness_fails_closed("pi"));
     }
     /// A native session proven by the current binding is marked Ora and never resumable, while
     /// an external session in the same store stays resumable. Directory shape is irrelevant:

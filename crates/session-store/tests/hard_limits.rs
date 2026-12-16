@@ -1042,3 +1042,814 @@ fn out_of_range_timestamp_still_lists() {
         "the raw string survives normalization and still sorts as the newest instant"
     );
 }
+
+/// Writes one CodeAgentCLI session file with a single prompt line at the given second.
+fn write_codeagent_session(project: &Path, id: &str, second: u32) {
+    let line = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": id,
+        "timestamp": format!("2026-12-14T07:00:{second:02}Z"),
+        "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+}
+
+/// Small bookkeeping lines totaling at least `bytes`, so a tail window starts inside padding
+/// (a one-line fragment) instead of inside the huge line.
+fn padding_lines(bytes: usize) -> String {
+    let line = "{\"type\":\"file-history-snapshot\",\"messageId\":\"m\",\"snapshot\":{\"trackedFileBackups\":{}},\"isSnapshotUpdate\":false}\n";
+    line.repeat(bytes / line.len() + 1)
+}
+
+/// An oversized CodeAgentCLI transcript reads only its tail window and reports the truncation.
+#[test]
+fn oversized_codeagent_transcript_reads_the_tail_window() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "big",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "x".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}
+    });
+    let tail = [
+        serde_json::json!({
+            "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "big",
+            "timestamp": "2026-12-14T15:00:01+08:00", "isUserPrompt": true,
+            "message": {"role": "user", "content": "recent question"}
+        }),
+        serde_json::json!({
+            "type": "assistant", "sessionId": "big",
+            "timestamp": "2026-12-14T07:00:02Z", "_cac_modelId": "m",
+            "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "recent answer"}],
+                "usage": {"input_tokens": 7, "output_tokens": 3}}
+        }),
+    ];
+    // Padding keeps the tail window's initial fragment to one small line, leaving the whole
+    // trailing record budget for the tail itself (the fragment is charged, root ADR D6).
+    let mut body = huge.to_string();
+    body.push('\n');
+    body.push_str(&padding_lines(MAX_TRANSCRIPT_FILE_BYTES as usize));
+    for line in &tail {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(project.join("big.jsonl"), body).unwrap();
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript("big", 0, 50).unwrap();
+    assert!(read.transcript.truncated);
+    assert_eq!(read.transcript.entries.len(), 2);
+    assert_eq!(
+        read.transcript.entries[0].parts,
+        vec![ora_session_store::NativePart::Text {
+            text: "recent question".to_owned()
+        }]
+    );
+    assert_eq!(read.transcript.usage.input_tokens, 7);
+}
+
+/// CodeAgentCLI's total scan budget keeps the newest-mtime files and flags the dropped remainder.
+#[test]
+fn codeagent_total_scan_budget_keeps_newest_files_and_flags_truncation() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let mut sizes = Vec::new();
+    for index in 0..3 {
+        let id = format!("b{index}");
+        write_codeagent_session(&project, &id, index as u32);
+        let path = project.join(format!("{id}.jsonl"));
+        // Distinct modification times: b2 newest, b0 oldest.
+        let modified =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60 * (3 - index as u64));
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        sizes.push(fs::metadata(&path).unwrap().len());
+    }
+    // Budget covers exactly the two newest files (b2 + b1); b0 must be dropped.
+    let budget = sizes[2] + sizes[1];
+    let read = ora_session_store::codeagent_list_sessions_with_budget(root.path(), budget).unwrap();
+    assert!(read.truncated);
+    assert_eq!(
+        read.truncation_reason,
+        Some(ListTruncationReason::ScanBudget)
+    );
+    assert_eq!(read.sessions.len(), 2);
+    assert!(read.sessions.iter().all(|s| s.native_session_id != "b0"));
+
+    // A budget covering everything drops nothing.
+    let full = ora_session_store::codeagent_list_sessions_with_budget(
+        root.path(),
+        sizes.iter().sum::<u64>(),
+    )
+    .unwrap();
+    assert!(!full.truncated);
+    assert_eq!(full.sessions.len(), 3);
+}
+
+/// The last usage chunk wins even when the first (zero-usage) chunk sits in the head window and
+/// the real last chunk sits in the tail window — the real-machine streaming shape (circus#1726).
+/// The unread middle's usage is a lower-bound loss, never double counted.
+#[test]
+fn windowed_codeagent_usage_takes_the_last_chunk_across_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let head_prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "w",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    let first_chunk = serde_json::json!({
+        "type": "assistant", "sessionId": "w", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "start"}],
+            "usage": {"input_tokens": 0, "output_tokens": 0}}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "w", "timestamp": "2026-12-14T07:00:02Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let last_chunk = serde_json::json!({
+        "type": "assistant", "sessionId": "w", "timestamp": "2026-12-14T07:00:03Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 500, "output_tokens": 40,
+                "cache_read_input_tokens": 100, "cache_creation_input_tokens": 10}}
+    });
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let body = format!("{head_prompt}\n{first_chunk}\n{huge}\n{pad}{last_chunk}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("w.jsonl"), body).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    // m1's zero first chunk is in the head window; its real last chunk is in the tail window.
+    assert_eq!(session.usage.input_tokens, 500);
+    assert_eq!(session.usage.output_tokens, 40);
+    assert_eq!(session.usage.cache_read_tokens, 100);
+    assert_eq!(session.usage.cache_write_tokens, 10);
+    // One prompt plus m1; the unread middle's m_huge is not counted.
+    assert_eq!(session.message_count, 2);
+}
+
+/// A windowed CodeAgentCLI file's title is head-window identity (root ADR D6): an `ai-title`
+/// that sits only in the scanned tail never names the row; counts and usage stay declared
+/// lower bounds.
+#[test]
+fn windowed_codeagent_tail_title_never_names_the_row() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let head_prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "t",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "head question"}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "t", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let tail_title = serde_json::json!({
+        "type": "ai-title", "aiTitle": "Tail title", "sessionId": "t"
+    });
+    let tail_answer = serde_json::json!({
+        "type": "assistant", "sessionId": "t", "timestamp": "2026-12-14T07:00:03Z",
+        "message": {"id": "m_tail", "role": "assistant",
+            "content": [{"type": "text", "text": "tail answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let body = format!("{head_prompt}\n{huge}\n{pad}{tail_title}\n{tail_answer}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("t.jsonl"), body).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    assert_eq!(session.title, None);
+    assert_eq!(session.first_prompt.as_deref(), Some("head question"));
+    assert_eq!(session.updated_at.as_deref(), Some("2026-12-14T07:00:03Z"));
+    // The unread middle's m_huge usage is lost; the tail's m_tail counters survive.
+    assert_eq!(session.usage.input_tokens, 7);
+}
+
+/// Identity comes from every line of the scanned head window: a genuine prompt past the 400th
+/// line but inside the head bytes is still extracted (the byte window bounds the work, not an
+/// arbitrary line count).
+#[test]
+fn windowed_codeagent_identity_uses_the_full_head_window() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let mut body = String::new();
+    let init = serde_json::json!({
+        "type": "system", "subtype": "init", "cwd": "C:\\Users\\dev", "sessionId": "h",
+        "timestamp": "2026-12-14T15:00:00+08:00"
+    });
+    body.push_str(&init.to_string());
+    body.push('\n');
+    let bookkeeping = serde_json::json!({
+        "type": "file-history-snapshot", "messageId": "m",
+        "snapshot": {"trackedFileBackups": {}}, "isSnapshotUpdate": false
+    });
+    for _ in 0..401 {
+        body.push_str(&bookkeeping.to_string());
+        body.push('\n');
+    }
+    let prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "h",
+        "timestamp": "2026-12-14T15:01:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "prompt past line 400"}
+    });
+    body.push_str(&prompt.to_string());
+    body.push('\n');
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "h", "timestamp": "2026-12-14T07:01:01Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    body.push_str(&huge.to_string());
+    body.push('\n');
+    body.push_str(&padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize));
+    let tail = serde_json::json!({
+        "type": "assistant", "sessionId": "h", "timestamp": "2026-12-14T07:01:02Z",
+        "message": {"id": "m_tail", "role": "assistant",
+            "content": [{"type": "text", "text": "tail"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    body.push_str(&tail.to_string());
+    body.push('\n');
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("h.jsonl"), body).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    assert_eq!(
+        session.first_prompt.as_deref(),
+        Some("prompt past line 400")
+    );
+    assert_eq!(session.usage.input_tokens, 7);
+}
+
+/// A genuine prompt in the scanned tail never names a windowed row (root ADR D6 head-window
+/// identity): the head's unmarked user fallback keeps naming it, while the tail prompt still
+/// counts as a conversation message.
+#[test]
+fn windowed_codeagent_tail_prompt_never_names_the_row() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let injected = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "p",
+        "timestamp": "2026-12-14T15:00:00+08:00",
+        "message": {"role": "user", "content": "injected context"}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "p", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let genuine = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "p",
+        "timestamp": "2026-12-14T15:01:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "real question"}
+    });
+    let answer = serde_json::json!({
+        "type": "assistant", "sessionId": "p", "timestamp": "2026-12-14T07:01:02Z",
+        "message": {"id": "m_tail", "role": "assistant",
+            "content": [{"type": "text", "text": "answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    let body = format!("{injected}\n{huge}\n{pad}{genuine}\n{answer}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("p.jsonl"), body).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    assert_eq!(session.first_prompt.as_deref(), Some("injected context"));
+    assert_eq!(session.message_count, 2);
+}
+
+/// Plain unmarked user text in the scanned tail is NOT a first-prompt fallback for a windowed
+/// file (root ADR D6 head-window identity): with no user record in the head, the row keeps no
+/// first prompt but is still listed.
+#[test]
+fn windowed_codeagent_tail_plain_user_is_not_a_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "assistant", "cwd": "C:\\Users\\dev", "sessionId": "q",
+        "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let plain = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "q",
+        "timestamp": "2026-12-14T15:01:00+08:00",
+        "message": {"role": "user", "content": "tail plain question"}
+    });
+    let answer = serde_json::json!({
+        "type": "assistant", "sessionId": "q", "timestamp": "2026-12-14T07:01:02Z",
+        "message": {"id": "m_tail", "role": "assistant",
+            "content": [{"type": "text", "text": "answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    let body = format!("{huge}\n{pad}{plain}\n{answer}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("q.jsonl"), body).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    assert_eq!(session.first_prompt, None);
+}
+
+/// A windowed file whose head window carries no identity at all (no cwd, no timestamp, no
+/// prompt) is still listed with its file-name id and `stats_truncated` (root ADR D6): the
+/// no-identity drop rule applies only to fully scanned files. `cwd` may fall back to the tail.
+#[test]
+fn windowed_codeagent_without_head_identity_keeps_the_row() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    // Head and most of the tail are bookkeeping lines without cwd or timestamp.
+    let mut body = padding_lines(MAX_LIST_SCAN_FILE_BYTES as usize + 1024);
+    let tail = serde_json::json!({
+        "type": "assistant", "cwd": "C:\\Users\\dev", "sessionId": "noid",
+        "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "tail only"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    body.push_str(&tail.to_string());
+    body.push('\n');
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("noid.jsonl"), body).unwrap();
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert_eq!(session.native_session_id, "noid");
+    assert!(session.stats_truncated);
+    assert_eq!(session.created_at, None);
+    assert_eq!(session.title, None);
+    assert_eq!(session.first_prompt, None);
+    // cwd is the one identity column allowed to fall back to the tail window.
+    assert_eq!(session.cwd, "C:\\Users\\dev");
+    assert_eq!(session.usage.input_tokens, 7);
+}
+
+/// A windowed file with no `cwd` anywhere (head AND tail) and no head-window timestamp is
+/// still listed with its file-name id: the no-identity drop rule applies only to fully
+/// scanned files (root ADR D6). Pins the `!windowed &&` guard — dropping it discards this
+/// row (circus#1960 review).
+#[test]
+fn windowed_codeagent_without_any_cwd_keeps_the_row() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    // Bookkeeping lines only: neither window carries cwd, timestamp or prompt, so both
+    // drop-rule inputs (empty cwd, no created_at) hold and only the windowed guard keeps
+    // the row.
+    let body = padding_lines(MAX_LIST_SCAN_FILE_BYTES as usize + 1024);
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("nocwd.jsonl"), body).unwrap();
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert_eq!(session.native_session_id, "nocwd");
+    assert!(session.stats_truncated);
+    assert!(session.cwd.is_empty());
+    assert_eq!(session.created_at, None);
+    assert_eq!(session.first_prompt, None);
+}
+
+/// A windowed file charges the full per-file budget including the tail window's discarded
+/// starting fragment: with a total budget of exactly one file budget, a second (older, small)
+/// file must be dropped. Undercharging the fragment would admit it (review P2-2/P2-4).
+#[test]
+fn windowed_codeagent_charges_the_tail_fragment_into_the_total_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    // The small older file is written first and given an older mtime.
+    write_codeagent_session(&project, "small", 0);
+    let small_path = project.join("small.jsonl");
+    let small_len = fs::metadata(&small_path).unwrap().len();
+    std::fs::File::options()
+        .write(true)
+        .open(&small_path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)),
+        )
+        .unwrap();
+    let head_prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "w",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "w", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let last_chunk = serde_json::json!({
+        "type": "assistant", "sessionId": "w", "timestamp": "2026-12-14T07:00:03Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 500, "output_tokens": 40}}
+    });
+    // Build the padding from a known line so the window start is provably mid-line.
+    let pad_line = "{\"type\":\"file-history-snapshot\",\"messageId\":\"m\",\"snapshot\":{\"trackedFileBackups\":{}},\"isSnapshotUpdate\":false}\n";
+    let pad = pad_line.repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize / pad_line.len() + 1);
+    let last = format!("{last_chunk}\n");
+    let tail_region = pad.len() + last.len();
+    assert!(tail_region > MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let offset_in_pad = tail_region - MAX_LIST_SCAN_WINDOW_BYTES as usize;
+    assert_ne!(
+        offset_in_pad % pad_line.len(),
+        0,
+        "the tail window must start inside a padding line, not on a boundary"
+    );
+    let body = format!("{head_prompt}\n{huge}\n{pad}{last}");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("w.jsonl"), body).unwrap();
+
+    // Exactly one file budget: the windowed file consumes all of it (head window + discarded
+    // fragment + tail scan), so the small older file is dropped and the read flags truncation.
+    let read = ora_session_store::codeagent_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES,
+    )
+    .unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(read.sessions[0].native_session_id, "w");
+    assert!(read.sessions[0].stats_truncated);
+
+    // Even one byte short of admitting the older file must still exclude it. Omitting the
+    // discarded fragment from the charge would free enough budget to admit it (P2-6): the
+    // fragment is smaller than the small file, so the exact-budget assertion alone is not
+    // tight enough to catch an undercharge.
+    let almost = ora_session_store::codeagent_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES + small_len - 1,
+    )
+    .unwrap();
+    assert!(almost.truncated);
+    assert_eq!(almost.sessions.len(), 1);
+
+    // One small-file budget more admits both: admission follows the actual charge.
+    let read = ora_session_store::codeagent_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES + small_len,
+    )
+    .unwrap();
+    assert!(!read.truncated);
+    assert_eq!(read.sessions.len(), 2);
+}
+
+/// A windowed file's `last-prompt` cache is head-window identity too (root ADR D6): a cache
+/// record sitting only in the scanned tail never names the row.
+#[test]
+fn windowed_codeagent_tail_last_prompt_never_names_the_row() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let head = serde_json::json!({
+        "type": "assistant", "cwd": "C:\\Users\\dev", "sessionId": "c",
+        "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m_head", "role": "assistant",
+            "content": [{"type": "text", "text": "head answer"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1}}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "c", "timestamp": "2026-12-14T07:00:02Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let tail_cache = serde_json::json!({
+        "type": "last-prompt", "lastPrompt": "Tail cache", "sessionId": "c"
+    });
+    let body = format!("{head}\n{huge}\n{pad}{tail_cache}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("c.jsonl"), body).unwrap();
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    assert_eq!(session.first_prompt, None);
+    assert_eq!(session.title, None);
+}
+
+/// The per-file boundary is inclusive: a file of exactly MAX_LIST_SCAN_FILE_BYTES is scanned
+/// whole (not windowed), so identity past the head window is still extracted. The budget ends
+/// precisely at the file's end, which is conservatively a budget stop (lower-bound stats,
+/// provisional usage discarded) rather than a probe read past the budget.
+#[test]
+fn codeagent_file_exactly_at_the_per_file_budget_is_scanned_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "b",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    let answer = serde_json::json!({
+        "type": "assistant", "sessionId": "b", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 10, "output_tokens": 2}}
+    });
+    // The title sits past the 4 MiB head window but inside the 8 MiB file budget.
+    let pad_before = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024);
+    let title = "{\"type\":\"ai-title\",\"aiTitle\":\"Named later\",\"sessionId\":\"b\"}\n";
+    let mut body = format!("{prompt}\n{pad_before}{title}{answer}\n");
+    // A final bookkeeping line sized to land the file on exactly the per-file budget.
+    let filler_prefix = "{\"type\":\"file-history-snapshot\",\"pad\":\"";
+    let filler_suffix = "\"}\n";
+    let remaining =
+        MAX_LIST_SCAN_FILE_BYTES as usize - body.len() - filler_prefix.len() - filler_suffix.len();
+    body.push_str(&format!(
+        "{filler_prefix}{}{filler_suffix}",
+        "x".repeat(remaining)
+    ));
+    assert_eq!(body.len() as u64, MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("b.jsonl"), body).unwrap();
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    // Whole-file scan: identity from every line, including the title past the head window.
+    assert_eq!(session.title.as_deref(), Some("Named later"));
+    assert_eq!(session.first_prompt.as_deref(), Some("hello"));
+    assert_eq!(session.message_count, 2);
+    // Conservative exact-fit budget stop: lower-bound stats, provisional usage discarded.
+    assert!(session.stats_truncated);
+    assert_eq!(session.usage.input_tokens, 0);
+}
+
+/// The composition where the tail window's discarded fragment consumes the ENTIRE tail
+/// window: the last 4 MiB are one still-unterminated line, so the open skips the whole
+/// window, the tail scan gets a zero budget and yields nothing, and the row keeps only its
+/// head-window identity with lower-bound stats (root ADR D6).
+#[test]
+fn windowed_codeagent_tail_window_entirely_inside_one_unterminated_line() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "f",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    // Head: prompt plus padding past the head window; tail: one huge line with NO newline,
+    // larger than the tail window, so the window lies entirely inside the fragment.
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024);
+    let huge_tail = "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024 * 1024);
+    let body = format!("{prompt}\n{pad}{huge_tail}");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    assert!(!body.ends_with('\n'));
+    fs::write(project.join("f.jsonl"), body).unwrap();
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    // Only the head window contributed: the prompt counts, no usage is collected.
+    assert_eq!(session.message_count, 1);
+    assert_eq!(session.first_prompt.as_deref(), Some("hello"));
+    assert_eq!(session.usage.input_tokens, 0);
+}
+
+/// Windowed usage is a true lower bound even for decreasing counters: a message whose final
+/// (lower) chunk sits in the unread middle contributes nothing from its provisional head
+/// observation, while the full transcript reports the true final value.
+#[test]
+fn windowed_codeagent_usage_never_exceeds_the_true_total() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    fs::create_dir_all(&project).unwrap();
+    let prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "u",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    let head_chunk = serde_json::json!({
+        "type": "assistant", "sessionId": "u", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "start"}],
+            "usage": {"input_tokens": 120, "output_tokens": 5}}
+    });
+    // One ~4 MiB bookkeeping line pushes m1's final chunk past the head window.
+    let middle_pad = serde_json::json!({
+        "type": "file-history-snapshot", "messageId": "m",
+        "snapshot": {"trackedFileBackups": {}, "pad": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize)},
+        "isSnapshotUpdate": false
+    });
+    let final_chunk = serde_json::json!({
+        "type": "assistant", "sessionId": "u", "timestamp": "2026-12-14T07:00:02Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 100, "output_tokens": 20}}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "u", "timestamp": "2026-12-14T07:00:03Z",
+        "message": {"id": "m_huge", "role": "assistant",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let pad = padding_lines(MAX_LIST_SCAN_WINDOW_BYTES as usize);
+    let tail_answer = serde_json::json!({
+        "type": "assistant", "sessionId": "u", "timestamp": "2026-12-14T07:00:04Z",
+        "message": {"id": "m_tail", "role": "assistant",
+            "content": [{"type": "text", "text": "tail"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    let body = format!(
+        "{prompt}\n{head_chunk}\n{middle_pad}\n{final_chunk}\n{huge}\n{pad}{tail_answer}\n"
+    );
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("u.jsonl"), body).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let session = &read.sessions[0];
+    assert!(session.stats_truncated);
+    // m1's provisional head value (120) must not leak into the lower-bound total: only the
+    // tail's m_tail (7) contributes; m1's true final (100) is in the unread middle.
+    assert_eq!(session.usage.input_tokens, 7);
+    assert_eq!(session.message_count, 3);
+
+    // The full transcript reads the true final values: m1=100, m_huge=999, m_tail=7.
+    let transcript = store.read_transcript("u", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.usage.input_tokens, 1106);
+}
+
+/// An oversized main transcript keeps truncated=true even when every subagent file is small:
+/// the subagent flags OR into the main flag, never overwrite it.
+#[test]
+fn oversized_codeagent_main_with_small_subagent_stays_truncated() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    let subagents = project.join("big").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "big",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "x".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}
+    });
+    let tail = serde_json::json!({
+        "type": "assistant", "sessionId": "big", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "recent answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    let mut body = huge.to_string();
+    body.push('\n');
+    body.push_str(&tail.to_string());
+    body.push('\n');
+    fs::write(project.join("big.jsonl"), body).unwrap();
+    let sub = serde_json::json!({
+        "type": "assistant", "uuid": "sa1", "isSidechain": true, "agentId": "x",
+        "timestamp": "2026-12-14T07:00:02Z",
+        "message": {"id": "sm1", "role": "assistant",
+            "content": [{"type": "text", "text": "small sub"}],
+            "usage": {"input_tokens": 2, "output_tokens": 1}}
+    });
+    fs::write(subagents.join("agent-x.jsonl"), format!("{sub}\n")).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript("big", 0, 50).unwrap();
+    assert!(read.transcript.truncated);
+    assert_eq!(read.transcript.entries.len(), 2);
+    assert_eq!(read.transcript.usage.input_tokens, 9);
+}
+
+/// An oversized CodeAgentCLI subagent transcript reads only its own tail window: the main file
+/// and a smaller sibling subagent are never dropped (root ADR D6 per-file caps).
+#[test]
+fn oversized_codeagent_subagent_reads_its_own_tail_window_without_dropping_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("C--Users-dev");
+    let subagents = project.join("s1").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let prompt = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "s1",
+        "timestamp": "2026-12-14T15:00:00+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "hello"}
+    });
+    let main_answer = serde_json::json!({
+        "type": "assistant", "sessionId": "s1", "timestamp": "2026-12-14T07:00:01Z",
+        "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "main answer"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3}}
+    });
+    fs::write(
+        project.join("s1.jsonl"),
+        format!("{prompt}\n{main_answer}\n"),
+    )
+    .unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "C:\\Users\\dev", "sessionId": "s1",
+        "timestamp": "2026-12-14T15:00:02+08:00", "isUserPrompt": true,
+        "message": {"role": "user", "content": "x".repeat(MAX_TRANSCRIPT_FILE_BYTES as usize + 1024)}
+    });
+    let big_tail = serde_json::json!({
+        "type": "assistant", "uuid": "ba1", "isSidechain": true, "agentId": "big",
+        "timestamp": "2026-12-14T07:00:03Z",
+        "message": {"id": "bm1", "role": "assistant",
+            "content": [{"type": "text", "text": "big tail"}],
+            "usage": {"input_tokens": 5, "output_tokens": 2}}
+    });
+    fs::write(
+        subagents.join("agent-big.jsonl"),
+        format!("{huge}\n{big_tail}\n"),
+    )
+    .unwrap();
+    let small = serde_json::json!({
+        "type": "assistant", "uuid": "sa1", "isSidechain": true, "agentId": "small",
+        "timestamp": "2026-12-14T07:00:02Z",
+        "message": {"id": "sm1", "role": "assistant",
+            "content": [{"type": "text", "text": "small sub"}],
+            "usage": {"input_tokens": 2, "output_tokens": 1}}
+    });
+    fs::write(subagents.join("agent-small.jsonl"), format!("{small}\n")).unwrap();
+
+    let store = NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.read_transcript("s1", 0, 50).unwrap();
+    assert!(read.transcript.truncated);
+    // main prompt + main answer + small sub + big sub's tail record.
+    assert_eq!(read.transcript.entries.len(), 4);
+    assert_eq!(read.transcript.usage.input_tokens, 14);
+    assert!(read.transcript.entries.iter().any(|e| {
+        e.parts.iter().any(
+            |p| matches!(p, ora_session_store::NativePart::Text { text } if text == "big tail"),
+        )
+    }));
+}

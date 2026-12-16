@@ -2,11 +2,13 @@
 //!
 //! Supported harnesses are discovered from the same filesystem paths and environment variables
 //! each agent uses: Claude Code JSONL (`~/.claude/projects/`), OpenCode SQLite
-//! (`$XDG_DATA_HOME/opencode/opencode.db`), and Pi Agent tree-structured JSONL
-//! (`~/.pi/agent/sessions/`). Stores belong to the agent that wrote them: this crate never
+//! (`$XDG_DATA_HOME/opencode/opencode.db`), Pi Agent tree-structured JSONL
+//! (`~/.pi/agent/sessions/`), and CodeAgentCLI JSONL (`$CODEAGENT3_CONFIG_DIR` / `~/.cac`
+//! `projects/`). Stores belong to the agent that wrote them: this crate never
 //! creates, mutates, or locks those files.
 
 mod claude;
+mod codeagent;
 mod fs_util;
 mod json;
 mod opencode;
@@ -28,6 +30,9 @@ pub const HARNESS_OPENCODE: &str = "opencode";
 
 /// Stable harness identifier for Pi Agent.
 pub const HARNESS_PI: &str = "pi";
+
+/// Stable harness identifier for CodeAgentCLI (`$CODEAGENT3_CONFIG_DIR` / `~/.cac`).
+pub const HARNESS_CODEAGENTCLI: &str = "codeagentcli";
 
 /// Hard cap on list rows returned per harness, newest activity first (root ADR D6).
 pub const MAX_LIST_SESSIONS: usize = 2000;
@@ -73,6 +78,10 @@ const KNOWN_HARNESSES: &[HarnessDescriptor] = &[
         id: HARNESS_PI,
         display_name: "Pi Agent",
     },
+    HarnessDescriptor {
+        id: HARNESS_CODEAGENTCLI,
+        display_name: "CodeAgentCLI",
+    },
 ];
 
 /// Boundary-test seam: Claude list scan with an explicit total byte budget. Production
@@ -82,6 +91,10 @@ pub use claude::list_sessions_with_budget as claude_list_sessions_with_budget;
 /// Boundary-test seam: Pi list scan with an explicit total byte budget. Production
 /// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
 pub use pi::list_sessions_with_budget as pi_list_sessions_with_budget;
+
+/// Boundary-test seam: CodeAgentCLI list scan with an explicit total byte budget. Production
+/// callers go through [`NativeStore::list_sessions`], which applies [`MAX_LIST_SCAN_TOTAL_BYTES`].
+pub use codeagent::list_sessions_with_budget as codeagent_list_sessions_with_budget;
 
 /// Returns metadata for every harness supported by this crate.
 pub fn known_harnesses() -> &'static [HarnessDescriptor] {
@@ -95,6 +108,7 @@ pub fn resume_cli_command(harness_id: &str, native_session_id: &str) -> Option<S
         HARNESS_CLAUDE_CODE => Some(format!("claude --resume {native_session_id}")),
         HARNESS_OPENCODE => Some(format!("opencode --session {native_session_id}")),
         HARNESS_PI => Some(format!("pi --session {native_session_id}")),
+        HARNESS_CODEAGENTCLI => Some(format!("codeagent --sessions {native_session_id}")),
         _ => None,
     }
 }
@@ -373,6 +387,8 @@ pub enum NativeStore {
     OpenCode { database: PathBuf },
     /// Pi Agent JSONL sessions under the sessions directory.
     Pi { root: PathBuf },
+    /// CodeAgentCLI JSONL sessions under `<CODEAGENT3_CONFIG_DIR | ~/.cac>/projects`.
+    CodeAgentCli { root: PathBuf },
 }
 
 impl NativeStore {
@@ -382,6 +398,7 @@ impl NativeStore {
             Self::Claude { .. } => HARNESS_CLAUDE_CODE,
             Self::OpenCode { .. } => HARNESS_OPENCODE,
             Self::Pi { .. } => HARNESS_PI,
+            Self::CodeAgentCli { .. } => HARNESS_CODEAGENTCLI,
         }
     }
 
@@ -391,6 +408,7 @@ impl NativeStore {
             Self::Claude { root } => (HARNESS_CLAUDE_CODE, root),
             Self::OpenCode { database } => (HARNESS_OPENCODE, database),
             Self::Pi { root } => (HARNESS_PI, root),
+            Self::CodeAgentCli { root } => (HARNESS_CODEAGENTCLI, root),
         }
     }
 }
@@ -413,6 +431,7 @@ impl NativeSessionStore for NativeStore {
                 })?
             }
             Self::Pi { root } => pi::list_sessions(root)?,
+            Self::CodeAgentCli { root } => codeagent::list_sessions(root)?,
         };
         let capped = cap_list(read.sessions);
         let truncation_reason = read.truncation_reason.or(capped.truncation_reason);
@@ -430,6 +449,7 @@ impl NativeSessionStore for NativeStore {
             Self::Claude { root } => claude::session_summary(root, native_session_id),
             Self::OpenCode { database } => opencode::session_summary(database, native_session_id),
             Self::Pi { root } => pi::session_summary(root, native_session_id),
+            Self::CodeAgentCli { root } => codeagent::session_summary(root, native_session_id),
         }
     }
 
@@ -449,6 +469,9 @@ impl NativeSessionStore for NativeStore {
             }
             Self::Pi { root } => {
                 pi::read_transcript(root, native_session_id, offset_entries, max_entries)
+            }
+            Self::CodeAgentCli { root } => {
+                codeagent::read_transcript(root, native_session_id, offset_entries, max_entries)
             }
         }
     }
@@ -475,6 +498,12 @@ pub fn resolve_stores(lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Ve
     {
         stores.push(NativeStore::Pi { root });
     }
+    if let Some(config_dir) = codeagent::config_dir(lookup) {
+        let root = config_dir.join("projects");
+        if root.is_dir() {
+            stores.push(NativeStore::CodeAgentCli { root });
+        }
+    }
     stores
 }
 
@@ -486,8 +515,8 @@ pub fn process_env_lookup(name: &str) -> Option<std::ffi::OsString> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HARNESS_CLAUDE_CODE, HARNESS_OPENCODE, HARNESS_PI, NativeSessionStore, NativeStore,
-        resolve_stores,
+        HARNESS_CLAUDE_CODE, HARNESS_CODEAGENTCLI, HARNESS_OPENCODE, HARNESS_PI,
+        NativeSessionStore, NativeStore, resolve_stores,
     };
     use pretty_assertions::assert_eq;
 
@@ -497,7 +526,7 @@ mod tests {
         assert_eq!(resolve_stores(&|_| None), Vec::new());
     }
 
-    /// All three first-batch agents are resolved from the same environment lookup when their
+    /// All four supported agents are resolved from the same environment lookup when their
     /// files exist.
     #[test]
     fn resolves_all_known_agents_from_the_lookup() {
@@ -505,6 +534,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("claude").join("projects")).unwrap();
         std::fs::create_dir_all(root.path().join("data").join("opencode")).unwrap();
         std::fs::create_dir_all(root.path().join("pi-sessions")).unwrap();
+        std::fs::create_dir_all(root.path().join("cac").join("projects")).unwrap();
         std::fs::write(
             root.path()
                 .join("data")
@@ -520,6 +550,7 @@ mod tests {
                 "PI_CODING_AGENT_SESSION_DIR",
                 root.path().join("pi-sessions"),
             ),
+            ("CODEAGENT3_CONFIG_DIR", root.path().join("cac")),
         ];
         let stores = resolve_stores(&|name| {
             values
@@ -532,10 +563,28 @@ mod tests {
                 .iter()
                 .map(NativeStore::harness_id)
                 .collect::<Vec<_>>(),
-            vec![HARNESS_CLAUDE_CODE, HARNESS_OPENCODE, HARNESS_PI]
+            vec![
+                HARNESS_CLAUDE_CODE,
+                HARNESS_OPENCODE,
+                HARNESS_PI,
+                HARNESS_CODEAGENTCLI,
+            ]
         );
         assert_eq!(stores[0].list_sessions().unwrap().sessions, Vec::new());
         assert_eq!(stores[2].list_sessions().unwrap().sessions, Vec::new());
+        assert_eq!(stores[3].list_sessions().unwrap().sessions, Vec::new());
+    }
+
+    /// CodeAgentCLI is discovered only when the projects directory exists: the config variable
+    /// alone, without `projects/`, registers no store (A1 negative path).
+    #[test]
+    fn codeagent_store_requires_the_projects_directory() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("cac")).unwrap();
+        let stores = resolve_stores(&|name| {
+            (name == "CODEAGENT3_CONFIG_DIR").then(|| root.path().join("cac").into_os_string())
+        });
+        assert_eq!(stores, Vec::new());
     }
 
     /// Exceeding the per-harness row cap reports `SessionCap` truncation.

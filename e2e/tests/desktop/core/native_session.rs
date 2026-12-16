@@ -15,6 +15,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CLAUDE_SESSION_ID: &str = "3f9a1c20-7d2e-4b1a-9c33-2a1b0c9d8e7f";
 const OPENCODE_SESSION_ID: &str = "ses_e2efixture01";
 const PI_SESSION_ID: &str = "01a2270e-d805-77e5-9ab7-daa76c9cab00";
+const CODEAGENT_SESSION_ID: &str = "7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f";
 /// Epoch milliseconds for 2026-09-21T18:13:20Z, the fixture's base time.
 const OC_T0: i64 = 1_790_000_000_000;
 
@@ -152,12 +153,55 @@ fn write_pi_store(pi_sessions: &Path) -> io::Result<()> {
     )
 }
 
+/// Writes a CodeAgentCLI JSONL session under `<cac>/projects/C--Users-dev/` with the
+/// real-machine streaming shape: the first assistant chunk carries zero usage and the last
+/// chunk carries the real counters (circus#1726).
+fn write_codeagent_store(config_dir: &Path) -> io::Result<()> {
+    let project = config_dir.join("projects").join("C--Users-dev");
+    fs::create_dir_all(&project)?;
+    let lines = [
+        serde_json::json!({
+            "type": "system", "subtype": "init", "parentUuid": null,
+            "sessionId": CODEAGENT_SESSION_ID, "cwd": "C:\\Users\\dev",
+            "timestamp": "2026-12-14T15:00:00.000+08:00", "version": "1.2615.02.05"
+        }),
+        serde_json::json!({
+            "type": "user", "uuid": "c1", "parentUuid": null,
+            "sessionId": CODEAGENT_SESSION_ID, "cwd": "C:\\Users\\dev",
+            "timestamp": "2026-12-14T15:00:01.000+08:00", "isUserPrompt": true,
+            "message": {"role": "user", "content": "Inspect CodeAgentCLI"}
+        }),
+        serde_json::json!({
+            "type": "assistant", "uuid": "c2", "parentUuid": "c1",
+            "sessionId": CODEAGENT_SESSION_ID, "timestamp": "2026-12-14T07:00:02.000Z",
+            "_cac_modelId": "test-model-full-alias",
+            "message": {"id": "msg_cac_1", "role": "assistant", "model": "test-model-short",
+                "content": [{"type": "thinking", "thinking": "Inspecting."}],
+                "usage": {"input_tokens": 0, "output_tokens": 0}}
+        }),
+        serde_json::json!({
+            "type": "assistant", "uuid": "c3", "parentUuid": "c2",
+            "sessionId": CODEAGENT_SESSION_ID, "timestamp": "2026-12-14T07:00:03.000Z",
+            "_cac_modelId": "test-model-full-alias",
+            "message": {"id": "msg_cac_1", "role": "assistant", "model": "test-model-short",
+                "content": [{"type": "text", "text": "CodeAgentCLI ready"}],
+                "usage": {"input_tokens": 80, "output_tokens": 15}}
+        }),
+    ];
+    let mut body = String::new();
+    for line in lines {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    fs::write(project.join(format!("{CODEAGENT_SESSION_ID}.jsonl")), body)
+}
+
 /// Quotes a string as a single-quoted SQL literal.
 fn sql_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Returns the fixture environment that points all three agents at directories under `root`.
+/// Returns the fixture environment that points all four agents at directories under `root`.
 fn fixture_env(root: &Path) -> Vec<(String, OsString)> {
     vec![
         (
@@ -171,6 +215,10 @@ fn fixture_env(root: &Path) -> Vec<(String, OsString)> {
         (
             "PI_CODING_AGENT_SESSION_DIR".to_string(),
             root.join("pi-sessions").as_os_str().to_os_string(),
+        ),
+        (
+            "CODEAGENT3_CONFIG_DIR".to_string(),
+            root.join("cac").as_os_str().to_os_string(),
         ),
     ]
 }
@@ -193,7 +241,7 @@ fn open_native_backend(
     Ok((backend, sessions))
 }
 
-/// Lists native sessions across Claude Code, OpenCode, and Pi Agent.
+/// Lists native sessions across Claude Code, OpenCode, Pi Agent, and CodeAgentCLI.
 #[test]
 fn backend_lists_sessions_from_all_native_stores() -> TestResult {
     run_case(async {
@@ -201,10 +249,11 @@ fn backend_lists_sessions_from_all_native_stores() -> TestResult {
         write_claude_store(&setup.root().join("claude"))?;
         write_opencode_store(&setup.root().join("data"))?;
         write_pi_store(&setup.root().join("pi-sessions"))?;
+        write_codeagent_store(&setup.root().join("cac"))?;
         let (_backend, sessions) = open_native_backend(&setup)?;
         let response = sessions.list(ListNativeSessionsRequest {}).await?;
 
-        assert_eq!(response.sessions.len(), 3);
+        assert_eq!(response.sessions.len(), 4);
         let statuses: Vec<(&str, usize, &str)> = response
             .harnesses
             .iter()
@@ -216,16 +265,34 @@ fn backend_lists_sessions_from_all_native_stores() -> TestResult {
                 ("claude_code", 1, "available"),
                 ("opencode", 1, "available"),
                 ("pi", 1, "available"),
+                ("codeagentcli", 1, "available"),
             ]
         );
-        // Newest first: Pi (11-29) > Claude (11-20) > OpenCode (09-21).
+        // Newest first: CodeAgentCLI (12-14) > Pi (11-29) > Claude (11-20) > OpenCode (09-21).
         assert_eq!(
             response
                 .sessions
                 .iter()
                 .map(|s| s.harness.as_str())
                 .collect::<Vec<_>>(),
-            vec!["pi", "claude_code", "opencode"]
+            vec!["codeagentcli", "pi", "claude_code", "opencode"]
+        );
+        // D5 fail-closed: codeagentcli's ACP-id-to-store-id mapping is unverified, so its row
+        // is `unknown` even with a complete empty projection; the other harnesses stay
+        // `external` (circus#1960 review, circus#1967).
+        let origins: Vec<(&str, &str)> = response
+            .sessions
+            .iter()
+            .map(|s| (s.harness.as_str(), s.origin.as_str()))
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                ("codeagentcli", "unknown"),
+                ("pi", "external"),
+                ("claude_code", "external"),
+                ("opencode", "external"),
+            ]
         );
         Ok(())
     })
@@ -239,6 +306,7 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
         write_claude_store(&setup.root().join("claude"))?;
         write_opencode_store(&setup.root().join("data"))?;
         write_pi_store(&setup.root().join("pi-sessions"))?;
+        write_codeagent_store(&setup.root().join("cac"))?;
         let (_backend, sessions) = open_native_backend(&setup)?;
 
         let claude_page = sessions
@@ -260,6 +328,53 @@ fn backend_reads_transcripts_and_renders_resume_commands() -> TestResult {
             })
             .await?;
         assert_eq!(pi_page.entries.len(), 2);
+
+        let codeagent_page = sessions
+            .get_transcript(GetNativeTranscriptRequest {
+                harness: "codeagentcli".to_owned(),
+                native_session_id: CODEAGENT_SESSION_ID.to_owned(),
+                offset_entries: 0,
+                max_entries: 50,
+            })
+            .await?;
+        // The two streamed assistant chunks merge into one entry beside the user prompt.
+        assert_eq!(codeagent_page.entries.len(), 2);
+
+        // D5 fail-closed harness-wide: codeagentcli resume is refused until the official
+        // plugin's id mapping is verified (circus#1967); the `codeagent --sessions` rendering
+        // itself stays pinned by the backend's render-level test.
+        let codeagent_refused = match sessions
+            .resume_command(GetNativeResumeCommandRequest {
+                harness: "codeagentcli".to_owned(),
+                native_session_id: CODEAGENT_SESSION_ID.to_owned(),
+                shell: NativeResumeShell::PowerShell,
+            })
+            .await
+        {
+            Ok(_) => return Err("codeagentcli resume must fail closed".into()),
+            Err(error) => error,
+        };
+        assert_eq!(
+            codeagent_refused.classification(),
+            ora_backend::ErrorClassification::InvalidRequest
+        );
+        // The fail-closed gate precedes the store lookup: an id absent from the store is still
+        // refused with InvalidRequest, never a store-derived NotFound.
+        let codeagent_absent = match sessions
+            .resume_command(GetNativeResumeCommandRequest {
+                harness: "codeagentcli".to_owned(),
+                native_session_id: "00000000-0000-4000-8000-000000000000".to_owned(),
+                shell: NativeResumeShell::PowerShell,
+            })
+            .await
+        {
+            Ok(_) => return Err("absent codeagentcli id must still fail closed".into()),
+            Err(error) => error,
+        };
+        assert_eq!(
+            codeagent_absent.classification(),
+            ora_backend::ErrorClassification::InvalidRequest
+        );
 
         let resume = sessions
             .resume_command(GetNativeResumeCommandRequest {
@@ -298,6 +413,7 @@ fn backend_reports_agents_without_stores_as_not_installed() -> TestResult {
                 ("claude_code", "not_installed"),
                 ("opencode", "not_installed"),
                 ("pi", "not_installed"),
+                ("codeagentcli", "not_installed"),
             ]
         );
         Ok(())
