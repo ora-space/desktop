@@ -223,7 +223,11 @@ describe("atom settings content", () => {
       items.map(
         (item) => item.querySelector("[data-slot=origin-tag]")?.textContent,
       ),
-    ).toEqual(["用户", "obsismc/marketplace", "本地包"]);
+    ).toEqual([
+      "用户",
+      "review-pack · obsismc/marketplace",
+      "Lint Pack · 本地包",
+    ]);
     // The digest-suffixed namespace is identity only and never reaches the page.
     expect(screen.queryByText(/22222222/)).toBeNull();
 
@@ -234,7 +238,7 @@ describe("atom settings content", () => {
     await user.unhover(within(items[0]!).getByText("用户"));
 
     const localTag = within(items[2]!).getByRole("button", {
-      name: "本地包 · 查看来源插件详情",
+      name: "Lint Pack · 本地包 · 查看来源插件详情",
     });
     await user.hover(localTag);
     await waitFor(() =>
@@ -245,7 +249,7 @@ describe("atom settings content", () => {
 
     await user.click(
       within(items[1]!).getByRole("button", {
-        name: "obsismc/marketplace · 查看来源插件详情",
+        name: "review-pack · obsismc/marketplace · 查看来源插件详情",
       }),
     );
     expect(onOpenPlugin).toHaveBeenCalledWith(marketPluginId);

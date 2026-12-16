@@ -129,6 +129,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.importAnyway": "仍然导入",
     "settings.workflow.transfer.importDraftSuccess": "已导入「{{name}}」为草稿",
     "settings.workflow.transfer.importedBadge": "新导入",
+    "settings.workflow.sourcePlugin": "来自插件「{{name}}」",
     "settings.workflow.sourcePluginUninstalledBadge": "来源插件已卸载",
     "settings.workflow.transfer.exportMenuItem": "导出…",
     "settings.workflow.transfer.addMenu": "新建或导入工作流",
@@ -477,9 +478,12 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.retryDelay": "初始退避 (秒)",
     "settings.workflow.script.dryRunTitle": "单节点 Mock 试跑",
     "settings.workflow.script.dryRunWorkspace": "试跑工作区",
-    "settings.workflow.script.dryRunTemporaryDirectory": "无工作区（临时工作目录）",
-    "settings.workflow.script.dryRunStaleResult": "设置已变更，请重新试跑后再同步。",
-    "settings.workflow.script.dryRunWorkspaceRequired": "使用工作区文件或工作子目录时必须选择工作区。",
+    "settings.workflow.script.dryRunTemporaryDirectory":
+      "无工作区（临时工作目录）",
+    "settings.workflow.script.dryRunStaleResult":
+      "设置已变更，请重新试跑后再同步。",
+    "settings.workflow.script.dryRunWorkspaceRequired":
+      "使用工作区文件或工作子目录时必须选择工作区。",
     "settings.workflow.script.dryRunMockInputs": "Mock 输入 (JSON)",
     "settings.workflow.script.dryRunResetInputs": "重置模板",
     "settings.workflow.script.dryRunRun": "试跑节点",
@@ -501,13 +505,18 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.dryRunSchemaInvalid": "不符合声明 Schema",
     "settings.workflow.script.dryRunSchemaNotDeclared": "未声明业务输出变量",
     "settings.workflow.script.dryRunFieldMatched": "匹配",
-    "settings.workflow.script.dryRunFieldMissing": "本次未返回（保留声明，可手动删除）",
+    "settings.workflow.script.dryRunFieldMissing":
+      "本次未返回（保留声明，可手动删除）",
     "settings.workflow.script.dryRunFieldTypeMismatch": "类型不匹配",
     "settings.workflow.script.dryRunFieldExtra": "新增字段",
-    "settings.workflow.script.dryRunSyncOutputs": "将返回字段同步到输出变量定义",
-    "settings.workflow.script.dryRunSyncedNotice": "已同步 {{count}} 个输出字段",
-    "settings.workflow.script.dryRunSkippedNotice": "已跳过 {{count}} 个不可同步字段（{{names}}）",
-    "settings.workflow.script.dryRunInvalidInputsJson": "Mock 输入必须是合法的 JSON 对象",
+    "settings.workflow.script.dryRunSyncOutputs":
+      "将返回字段同步到输出变量定义",
+    "settings.workflow.script.dryRunSyncedNotice":
+      "已同步 {{count}} 个输出字段",
+    "settings.workflow.script.dryRunSkippedNotice":
+      "已跳过 {{count}} 个不可同步字段（{{names}}）",
+    "settings.workflow.script.dryRunInvalidInputsJson":
+      "Mock 输入必须是合法的 JSON 对象",
     "settings.workflow.searchAvailableAgentModels": "搜索可用 Agent 模型",
     "settings.workflow.noAvailableAgentModels": "没有可用 Agent 模型",
     "settings.workflow.searchAvailableRoles": "搜索可用角色",
@@ -814,6 +823,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.importDraftSuccess":
       "Imported “{{name}}” as a draft",
     "settings.workflow.transfer.importedBadge": "Imported",
+    "settings.workflow.sourcePlugin": "From plugin “{{name}}”",
     "settings.workflow.sourcePluginUninstalledBadge":
       "Source plugin uninstalled",
     "settings.workflow.transfer.exportMenuItem": "Export…",
@@ -1194,9 +1204,12 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.retryDelay": "Initial backoff (s)",
     "settings.workflow.script.dryRunTitle": "Single-node mock dry-run",
     "settings.workflow.script.dryRunWorkspace": "Dry-run workspace",
-    "settings.workflow.script.dryRunTemporaryDirectory": "No workspace (temporary working directory)",
-    "settings.workflow.script.dryRunStaleResult": "Settings changed. Run the node again to sync.",
-    "settings.workflow.script.dryRunWorkspaceRequired": "Select a workspace to run a workspace file or custom working directory.",
+    "settings.workflow.script.dryRunTemporaryDirectory":
+      "No workspace (temporary working directory)",
+    "settings.workflow.script.dryRunStaleResult":
+      "Settings changed. Run the node again to sync.",
+    "settings.workflow.script.dryRunWorkspaceRequired":
+      "Select a workspace to run a workspace file or custom working directory.",
     "settings.workflow.script.dryRunMockInputs": "Mock inputs (JSON)",
     "settings.workflow.script.dryRunResetInputs": "Reset template",
     "settings.workflow.script.dryRunRun": "Run node",
@@ -1215,16 +1228,23 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.dryRunRawOutput": "ORA_OUTPUT_FILE raw output",
     "settings.workflow.script.dryRunSchemaCheck": "Output schema check",
     "settings.workflow.script.dryRunSchemaValid": "Matches declared schema",
-    "settings.workflow.script.dryRunSchemaInvalid": "Does not match declared schema",
-    "settings.workflow.script.dryRunSchemaNotDeclared": "No declared business outputs",
+    "settings.workflow.script.dryRunSchemaInvalid":
+      "Does not match declared schema",
+    "settings.workflow.script.dryRunSchemaNotDeclared":
+      "No declared business outputs",
     "settings.workflow.script.dryRunFieldMatched": "Matched",
-    "settings.workflow.script.dryRunFieldMissing": "Missing from this run (kept, can be removed manually)",
+    "settings.workflow.script.dryRunFieldMissing":
+      "Missing from this run (kept, can be removed manually)",
     "settings.workflow.script.dryRunFieldTypeMismatch": "Type mismatch",
     "settings.workflow.script.dryRunFieldExtra": "Extra field",
-    "settings.workflow.script.dryRunSyncOutputs": "Sync returned fields to output definitions",
-    "settings.workflow.script.dryRunSyncedNotice": "Synced {{count}} output fields",
-    "settings.workflow.script.dryRunSkippedNotice": "Skipped {{count}} non-syncable fields ({{names}})",
-    "settings.workflow.script.dryRunInvalidInputsJson": "Mock inputs must be a valid JSON object",
+    "settings.workflow.script.dryRunSyncOutputs":
+      "Sync returned fields to output definitions",
+    "settings.workflow.script.dryRunSyncedNotice":
+      "Synced {{count}} output fields",
+    "settings.workflow.script.dryRunSkippedNotice":
+      "Skipped {{count}} non-syncable fields ({{names}})",
+    "settings.workflow.script.dryRunInvalidInputsJson":
+      "Mock inputs must be a valid JSON object",
     "settings.workflow.searchAvailableAgentModels":
       "Search available Agent models",
     "settings.workflow.noAvailableAgentModels": "No available Agent models",

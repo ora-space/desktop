@@ -136,7 +136,10 @@ import {
 } from "./workflow-iteration-graph";
 import { WorkflowGlobalVariablesDialog } from "./workflow-global-variables-dialog";
 import { workflowMcpChoices } from "./mcp-catalog";
-import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
+import {
+  useInstalledPlugins,
+  usePluginSourceName,
+} from "../../state/hooks/use-installed-plugins";
 import {
   useWorkflowEditorStore,
   type WorkflowEditorLibraryActions,
@@ -400,6 +403,7 @@ function WorkflowEditorContent({
   const projectsQuery = useProjects();
   const workspacesQuery = useWorkspaces();
   const pluginsQuery = useInstalledPlugins();
+  const pluginSourceName = usePluginSourceName();
   const agentModelsCatalog = useWorkflowAgentModels();
   const dryRunWorkspaces = useMemo(() => {
     const projectNames = new Map(
@@ -439,11 +443,7 @@ function WorkflowEditorContent({
     }));
     const skills = availableSkills(skillsQuery.data ?? []).map((skill) => ({
       value: skill.id,
-      label: workflowSkillLabel(
-        skill,
-        pluginsQuery.data ?? [],
-        t("settings.workflow.skillLocal"),
-      ),
+      ...workflowSkillLabel(skill, pluginSourceName, t),
     }));
     const mcps = workflowMcpChoices(pluginsQuery.data ?? []);
     const agentModels = agentModelsCatalog.agentModels;
@@ -466,18 +466,10 @@ function WorkflowEditorContent({
             status: resolved.status,
           };
         }
-        const label = workflowSkillLabel(
-          resolved.skill,
-          pluginsQuery.data ?? [],
-          t("settings.workflow.skillLocal"),
-        );
         return {
           value: resolved.skill.id,
           catalogId: resolved.skill.id,
-          label:
-            resolved.status === "unknown"
-              ? `${label} · ${t("settings.workflow.transfer.status.unknown")}`
-              : label,
+          ...workflowSkillLabel(resolved.skill, pluginSourceName, t),
           status: resolved.status,
           invocationName: resolved.skill.name
             .toLowerCase()
@@ -509,6 +501,7 @@ function WorkflowEditorContent({
     skillsQuery.data,
     skillsQuery.retiredSkillIds,
     pluginsQuery.data,
+    pluginSourceName,
   ]);
   const agentModelsLoading =
     capabilitiesOverride === undefined && agentModelsCatalog.isLoading;

@@ -15,6 +15,18 @@ export type OriginDisplay =
   | { kind: "official" }
   | { kind: "marketplace"; label: string };
 
+/**
+ * An origin together with the plugin that supplied the item, when the item is part of a plugin.
+ *
+ * The marketplace alone cannot tell two namesakes of one marketplace apart, so everything a
+ * plugin contains names that plugin first. `pluginName` is absent when the origin describes the
+ * plugin itself, or a Skill that belongs to no plugin.
+ */
+export interface ItemOrigin {
+  origin: OriginDisplay;
+  pluginName?: string;
+}
+
 /** Projects a host-computed plugin origin onto its display form. */
 export function pluginOriginDisplay(
   origin: PluginOrigin,
@@ -33,15 +45,29 @@ export function pluginOriginDisplay(
 /**
  * Projects a Skill's source onto its display form; a plugin Skill shows its plugin's origin.
  *
- * `pluginName` resolves a plugin id to the name a local package's tooltip shows.
+ * `pluginName` resolves a plugin id to the name shown for the plugin that provides the Skill.
  */
 export function skillOriginDisplay(
   source: SkillSource,
   pluginName: (pluginId: string) => string,
-): OriginDisplay {
-  return source.kind === "local"
-    ? { kind: "user" }
-    : pluginOriginDisplay(source.origin, pluginName(source.pluginId));
+): ItemOrigin {
+  if (source.kind === "local") return { origin: { kind: "user" } };
+  const name = pluginName(source.pluginId);
+  return { origin: pluginOriginDisplay(source.origin, name), pluginName: name };
+}
+
+/** Lists what an item's origin names, in display order: the providing plugin, then its marketplace. */
+export function itemOriginParts(
+  item: ItemOrigin,
+  t: TFunction,
+): readonly string[] {
+  const { text } = originCopy(item.origin, t);
+  return item.pluginName === undefined ? [text] : [item.pluginName, text];
+}
+
+/** Writes an item's origin as one line. */
+export function itemOriginText(item: ItemOrigin, t: TFunction): string {
+  return itemOriginParts(item, t).join(" · ");
 }
 
 /**

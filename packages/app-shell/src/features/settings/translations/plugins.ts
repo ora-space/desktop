@@ -32,6 +32,7 @@ export const pluginTranslations = {
     "errors.pack_no_applicable_members":
       "集合包 {{pluginId}} 没有适用于本次安装的成员。",
     "settings.plugins.packsSection": "已安装集合包",
+    "settings.plugins.providedByPack": "来自集合包「{{name}}」",
     "settings.plugins.packMembersCount": "{{count}} 个成员",
     "settings.plugins.packUninstall": "卸载集合包",
     "settings.plugins.packMemberPreExisting": "预装",
@@ -493,6 +494,7 @@ export const pluginTranslations = {
     "errors.pack_no_applicable_members":
       "Pack {{pluginId}} has no member that applies to this installation.",
     "settings.plugins.packsSection": "Installed packs",
+    "settings.plugins.providedByPack": "From pack “{{name}}”",
     "settings.plugins.packMembersCount": "{{count}} members",
     "settings.plugins.packUninstall": "Uninstall pack",
     "settings.plugins.packMemberPreExisting": "pre-existing",

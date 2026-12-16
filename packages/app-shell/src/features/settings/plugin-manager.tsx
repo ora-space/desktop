@@ -4,6 +4,7 @@ import type {
   AvailablePlugin,
   InstalledPlugin,
   MarketplaceWorkflowOutcome,
+  PackInstallationStatus,
   UpdatePluginResponse,
 } from "@ora/contracts";
 import {
@@ -47,6 +48,10 @@ import {
 import { McpHealthRow } from "./mcp-health-row";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { PluginLogo } from "./plugin-logo";
+import { OverflowText } from "../../components/overflow-text";
+import { pluginOriginDisplay } from "./origin-display";
+import { OriginTag } from "./origin-tag";
+import { packTitle, packsProviding } from "./pack-members";
 import {
   documentsUndelivered,
   workflowDocumentSummary,
@@ -83,6 +88,7 @@ export function PluginManager({
   onConfigure,
   onResolveDependency,
   availableById,
+  packs = [],
   onImport,
   importing,
   filter,
@@ -100,6 +106,8 @@ export function PluginManager({
     fix: WorkflowDependencyFix,
   ) => void;
   availableById?: ReadonlyMap<string, AvailablePlugin>;
+  /** Recorded pack installations, so a plugin a pack brought in can name that pack. */
+  packs?: readonly PackInstallationStatus[];
   onImport: () => void;
   importing: boolean;
   /** The settings pane owns the filter so navigation can reveal one exact target plugin. */
@@ -234,6 +242,9 @@ export function PluginManager({
               onConfigure={onConfigure}
               onResolveDependency={onResolveDependency}
               available={availableById?.get(plugin.id)}
+              packTitles={packsProviding(plugin.id, packs).map((pack) =>
+                packTitle(pack.packId, availableById),
+              )}
               developerTools={developerTools}
             />
           ))}
@@ -248,6 +259,7 @@ function InstalledPluginRow({
   onConfigure,
   onResolveDependency,
   available,
+  packTitles,
   developerTools,
 }: {
   plugin: InstalledPlugin;
@@ -256,6 +268,8 @@ function InstalledPluginRow({
     | ((dependency: WorkflowDependency, fix: WorkflowDependencyFix) => void)
     | undefined;
   available: AvailablePlugin | undefined;
+  /** Titles of the packs that brought this plugin in. */
+  packTitles: string[];
   developerTools: boolean;
 }) {
   const { t } = useTranslation();
@@ -388,20 +402,50 @@ function InstalledPluginRow({
       <div className="flex items-center gap-3 py-3">
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">
-            {plugin.displayName}
+          <OverflowText
+            text={plugin.displayName}
+            className="text-sm font-medium"
+          />
+          <span className="my-0.5 flex min-w-0 flex-wrap items-center gap-1">
+            <OriginTag
+              origin={pluginOriginDisplay(plugin.origin, plugin.displayName)}
+            />
+            {packTitles.length > 0 && (
+              <Badge
+                variant="secondary"
+                className="min-w-0 max-w-full shrink justify-start font-normal text-muted-foreground"
+              >
+                <OverflowText
+                  text={t("settings.plugins.providedByPack", {
+                    name: packTitles.join(", "),
+                  })}
+                />
+              </Badge>
+            )}
           </span>
-          <span className="block truncate text-xs text-muted-foreground">
-            {plugin.id}
-          </span>
-          <span className="mt-0.5 block truncate text-[11px] text-muted-foreground/80">
-            {plugin.version} · {plugin.kind} ·{" "}
-            {plugin.runtime === "failed"
-              ? plugin.failureReason
-              : plugin.runtime}
-            {plugin.kind === "hook" &&
-              ` · ${plugin.executable}${plugin.supportedAgents.length > 0 ? ` · ${plugin.supportedAgents.join(", ")}` : ""}${plugin.target ? ` · ${plugin.target}` : ""}`}
-          </span>
+          <OverflowText
+            text={plugin.id}
+            className="text-xs text-muted-foreground"
+          />
+          <OverflowText
+            text={[
+              plugin.version,
+              plugin.kind,
+              plugin.runtime === "failed"
+                ? plugin.failureReason
+                : plugin.runtime,
+              ...(plugin.kind === "hook"
+                ? [
+                    plugin.executable,
+                    ...(plugin.supportedAgents.length > 0
+                      ? [plugin.supportedAgents.join(", ")]
+                      : []),
+                    ...(plugin.target ? [plugin.target] : []),
+                  ]
+                : []),
+            ].join(" · ")}
+            className="mt-0.5 text-[11px] text-muted-foreground/80"
+          />
           {plugin.configuration.state === "available" &&
             plugin.configuration.completeness === "incomplete" && (
               <Badge variant="secondary" className="mt-1">

@@ -28,9 +28,13 @@ artifact retrieval mode. Operations: `listMarketplaceSources`, `addMarketplaceSo
   differs (`segment/name`, or `segment/…/name`, host and port included when needed), and a group whose
   labels would still collide falls back to full URLs. Adding a namesake source relabels the others on
   the next query without moving any namespace or plugin id. A namespace whose binding cannot be read
-  degrades to its slug with a warning instead of failing the list. The chat `/` menu, the Skills page
-  and marketplace cards render this label; the plugin detail page shows the full canonical source URL
-  with a copy button (the official marketplace shows "Ora official marketplace"). See
+  degrades to its slug with a warning instead of failing the list. The chat `/` menu, the Skills page,
+  the workflow Skill picker, marketplace cards and the installed-plugin list render this label. A
+  Skill names its plugin before the label, so namesakes of one marketplace stay apart; plugins sharing
+  both display name and label put their identifier before the name. A plugin a pack brought in also
+  names that pack. The plugin detail page shows the full canonical source URL with a copy button (the
+  official marketplace shows "Ora official marketplace"). An installed pack whose marketplace no
+  longer lists it shows the canonical URL recorded at installation. See
   [Origin presentation](https://github.com/ora-space/specs/blob/main/decisions/desktop/plugin/registry/20261127-plugin-origin-presentation.md).
 - **Enabled.** Disabling keeps the URL, branch, proxy policy, position and namespace binding but
   drops the source from sync, listing and installation.

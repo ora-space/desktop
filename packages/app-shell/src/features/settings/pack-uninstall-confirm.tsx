@@ -10,6 +10,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@ora/ui";
+import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
+import { packMemberLabel } from "./pack-members";
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
@@ -35,6 +37,7 @@ export function PackUninstallConfirm({
 }) {
   const { t } = useTranslation();
   const client = useContractsClient();
+  const displayName = usePluginDisplayName(open);
   const plan = useQuery({
     queryKey: ["pack-uninstall-plan", packId],
     queryFn: () => client.plugin.packUninstallPlan({ pluginId: packId }),
@@ -86,9 +89,11 @@ export function PackUninstallConfirm({
               <h4 className="mb-1 font-medium">
                 {t("settings.plugins.packUninstallRemoved")}
               </h4>
-              <ul className="list-disc pl-4 text-muted-foreground">
+              <ul className="list-disc break-words pl-4 text-muted-foreground">
                 {removable.map((memberId) => (
-                  <li key={memberId}>{memberId}</li>
+                  <li key={memberId}>
+                    {packMemberLabel(memberId, displayName)}
+                  </li>
                 ))}
               </ul>
             </section>
@@ -98,14 +103,14 @@ export function PackUninstallConfirm({
               <h4 className="mb-1 font-medium">
                 {t("settings.plugins.packUninstallPreserved")}
               </h4>
-              <ul className="list-disc pl-4 text-muted-foreground">
+              <ul className="list-disc break-words pl-4 text-muted-foreground">
                 {(computed?.preserve ?? []).map((entry) => (
                   <li key={entry.memberId}>
                     {t(
                       entry.reason === "pre_existing"
                         ? "settings.plugins.packUninstallPreservedPreExisting"
                         : "settings.plugins.packUninstallPreservedVersionChanged",
-                      { member: entry.memberId },
+                      { member: packMemberLabel(entry.memberId, displayName) },
                     )}
                   </li>
                 ))}
@@ -117,9 +122,11 @@ export function PackUninstallConfirm({
               <h4 className="mb-1 font-medium">
                 {t("settings.plugins.packUninstallAlreadyMissing")}
               </h4>
-              <ul className="list-disc pl-4 text-muted-foreground">
+              <ul className="list-disc break-words pl-4 text-muted-foreground">
                 {(computed?.alreadyMissing ?? []).map((memberId) => (
-                  <li key={memberId}>{memberId}</li>
+                  <li key={memberId}>
+                    {packMemberLabel(memberId, displayName)}
+                  </li>
                 ))}
               </ul>
             </section>
