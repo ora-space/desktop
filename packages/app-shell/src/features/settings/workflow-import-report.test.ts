@@ -299,6 +299,37 @@ describe("marketplaceWorkflowReportInput", () => {
     });
   });
 
+  it("marks deleted copies from skipped Pack members for the member reinstall recovery", () => {
+    const report = marketplaceWorkflowReportInput(
+      "official/ora-space.pack",
+      [
+        {
+          state: "imported",
+          pluginId: "official/ora-space.wf-new",
+          sourceFile: "assets/workflows/1.0.0.json",
+          workflowId: "workflow-1",
+          name: "导入流程",
+          version: "1.0.0",
+        },
+        {
+          state: "skipped_deleted_copy",
+          pluginId: "official/ora-space.wf-skipped",
+          sourceFile: "assets/workflows/deleted.json",
+        },
+      ],
+      "install",
+      new Set(["official/ora-space.wf-skipped"]),
+    );
+
+    expect(report?.deletedCopies).toEqual([
+      {
+        pluginId: "official/ora-space.wf-skipped",
+        sourceFile: "assets/workflows/deleted.json",
+        skippedMember: true,
+      },
+    ]);
+  });
+
   it("opens an upgrade report on a first conflict alongside known ones, and stays closed when only neutral skips exist", () => {
     expect(
       marketplaceWorkflowReportInput(

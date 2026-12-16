@@ -208,7 +208,11 @@ export function WorkflowImportReportDialog({
                           {entry.sourceFile}
                         </p>
                         <p className="text-muted-foreground">
-                          {t("settings.plugins.workflowDocumentDeletedCopy")}
+                          {t(
+                            entry.skippedMember
+                              ? "settings.plugins.workflowDocumentSkippedMemberDeletedCopy"
+                              : "settings.plugins.workflowDocumentDeletedCopy",
+                          )}
                         </p>
                       </div>
                       {isPackMember && onOpenInstalledPlugin !== undefined && (

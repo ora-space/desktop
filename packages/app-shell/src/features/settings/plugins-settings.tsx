@@ -69,6 +69,7 @@ import type { PluginConfigurationNavigationGuard } from "./plugin-configuration-
 import { PluginDownloadProgress } from "./plugin-download-progress";
 import {
   documentsUndelivered,
+  packSkippedMemberIds,
   showPluginInstallOutcome,
   type MarketplaceImportTrigger,
   workflowDocumentSummary,
@@ -884,7 +885,12 @@ function AvailablePluginCard({
       response.workflows,
       "install",
     );
-    reportWorkflowDocuments(response.pluginId, response.workflows, "install");
+    reportWorkflowDocuments(
+      response.pluginId,
+      response.workflows,
+      "install",
+      packSkippedMemberIds(response.outcome),
+    );
   };
   /**
    * Opens the same dependency report the local import shows when a market install or upgrade
@@ -898,8 +904,14 @@ function AvailablePluginCard({
     pluginId: string,
     workflows: readonly MarketplaceWorkflowOutcome[],
     trigger: MarketplaceImportTrigger,
+    skippedMemberIds?: ReadonlySet<string>,
   ) => {
-    const report = marketplaceWorkflowReportInput(pluginId, workflows, trigger);
+    const report = marketplaceWorkflowReportInput(
+      pluginId,
+      workflows,
+      trigger,
+      skippedMemberIds,
+    );
     if (report !== null) onWorkflowReport(report);
   };
   const failUpdate = (cause: unknown) => {

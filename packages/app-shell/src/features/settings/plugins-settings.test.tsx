@@ -4527,6 +4527,235 @@ it("attributes Pack workflow conflicts to each member and navigates to its insta
 });
 
 /**
+ * A Pack reinstall revisits its skipped members inside their running cycle: a surviving copy is
+ * the normal answer there, so it stays out of the document summary, the warning Toast, and the
+ * report instead of making a plain success look like document news.
+ */
+it("keeps a Pack reinstall silent when a skipped member's surviving copy is unchanged", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const errorToast = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  expect(successToast.mock.calls[0]?.[0]).toMatch(/集合包安装完成/);
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toMatch(/跳过 1 个已存在成员/);
+  expect(description).not.toMatch(/已有副本|already have a copy/);
+  expect(warningToast).not.toHaveBeenCalled();
+  expect(errorToast).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+/**
+ * A skipped member's unrecorded document imports on a Pack reinstall: it joins the ordinary
+ * install summary and dependency report, while a surviving copy beside it stays silent.
+ */
+it("imports a skipped member's unrecorded document on a Pack reinstall and opens its report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+    {
+      state: "imported",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/3.0.0.json",
+      workflowId: "workflow-legacy",
+      name: "遗留流程",
+      version: "3.0.0",
+    },
+  ];
+  seedImportedWorkflow(
+    state,
+    "workflow-legacy",
+    "遗留流程",
+    agentGraph({ skills: [] }),
+  );
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toMatch(/导入 1 个工作流文档/);
+  expect(description).not.toMatch(/已有副本|already have a copy/);
+  expect(warningToast).not.toHaveBeenCalled();
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("遗留流程")).toBeVisible();
+});
+
+/**
+ * A skipped member whose conflict still blocks its document is news on a Pack install even when
+ * the conflict was already known: it follows the install trigger's warning Toast and report, not
+ * an upgrade's neutral summary.
+ */
+it("reports a skipped member's remaining name conflict through the Pack install warning and report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: true,
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(warningToast).toHaveBeenCalled());
+  expect(successToast).not.toHaveBeenCalled();
+  expect(warningToast.mock.calls[0]?.[0]).toMatch(
+    /集合包已安装，但工作流未导入/,
+  );
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("1 份未导入")).toBeVisible();
+  expect(within(report).getByText(CORE_MEMBER_ID)).toBeVisible();
+  expect(
+    within(report).getByText(/与现有工作流「发布流程」同名（仍未解决）/),
+  ).toBeVisible();
+});
+
+/**
+ * A deleted copy of a skipped member is not revived by retrying the Pack. When nothing new was
+ * imported and only such deleted copies remain, the success Toast names the working recovery:
+ * uninstall the member itself and reinstall it, not a vague pack success or a card retry.
+ */
+it("explains that a skipped Pack member's deleted copy needs that member uninstalled and reinstalled", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+    {
+      state: "skipped_deleted_copy",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/deleted.json",
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toContain(
+    "已跳过成员的工作流副本已被删除，如需恢复请先卸载对应成员再重装",
+  );
+  expect(description).not.toMatch(/卸载后重装可恢复/);
+  expect(warningToast).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+/**
+ * When the report opens for another reason, a skipped member's deleted copy is still listed with
+ * the member reinstall recovery rather than the ordinary package reinstall hint.
+ */
+it("uses the member reinstall guidance for a skipped member's deleted copy when the Pack report opens", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: true,
+    },
+    {
+      state: "skipped_deleted_copy",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/deleted.json",
+    },
+  ];
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("2 份未导入")).toBeVisible();
+  expect(
+    within(report).getByText("副本已删除，如需恢复请先卸载对应成员再重装"),
+  ).toBeVisible();
+  expect(within(report).queryByText("副本已删除，卸载后重装可恢复")).toBeNull();
+  expect(warningToast.mock.calls[0]?.[1]?.description).toContain(
+    "1 份已跳过成员的副本已删除，如需恢复请先卸载对应成员再重装",
+  );
+});
+
+/**
  * A Pack has no InstalledPlugin, so its detail page stays on the install branch after the
  * install; the report and its member navigation must render there too, not only on the
  * installed branches a single plugin reaches.
