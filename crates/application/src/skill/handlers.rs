@@ -13,7 +13,9 @@ use ora_contracts::{
     GetSkillRequest, GetSkillResponse, ListSkillsRequest, ListSkillsResponse, SkillAvailability,
     UpdateSkillRequest, UpdateSkillResponse,
 };
-use ora_domain::{AuditFields, Namespace, PluginOriginCatalog, PluginOriginSource, Skill, SkillId};
+use ora_domain::{
+    AuditFields, Namespace, PluginOriginCatalog, PluginOriginSource, Skill, SkillId, SkillOrigin,
+};
 use ora_skill_package::manifest::{render_manifest, rewrite_manifest, rewrite_manifest_body};
 
 /// Origin snapshot for handlers that only ever return user-owned Skills.
@@ -226,6 +228,9 @@ where
     /// Lists every visible skill and reports whether its formal package is still loadable.
     ///
     /// A package that cannot be read is reported as `Unknown` instead of failing the list.
+    /// An unreachable storage root is diagnosed once and reported through
+    /// [`ListSkillsResponse::storage_root_reachable`] instead of letting each local row look
+    /// like an independent package failure.
     pub fn handle(
         &self,
         request: ListSkillsRequest,
@@ -247,11 +252,26 @@ where
             .repository
             .list_skills()
             .map_err(ApplicationError::from_skill_repository_error)?;
+        let storage_root_reachable = match self.storage.check_formal_root() {
+            Ok(()) => true,
+            Err(error) => {
+                ora_logging::ora_warn!(
+                    error = %error,
+                    "skill storage root is unreachable; reporting local skill availability as unknown"
+                );
+                false
+            }
+        };
         let origins = self.origins.plugin_origins();
         let mut mapped = Vec::new();
         let mut available = Vec::new();
         for skill in skills {
-            let availability = package_availability(&self.storage, &skill);
+            let availability =
+                if !storage_root_reachable && matches!(&skill.origin, SkillOrigin::Local) {
+                    SkillAvailability::Unknown
+                } else {
+                    package_availability(&self.storage, &skill)
+                };
             if availability == SkillAvailability::Available {
                 available.push(skill.clone());
             }
@@ -260,6 +280,7 @@ where
         observe(&available);
         Ok(ListSkillsResponse {
             skills: mapped,
+            storage_root_reachable,
             local_skill_names_for_export: Default::default(),
             retired_skill_ids: None,
         })

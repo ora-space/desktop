@@ -1,7 +1,7 @@
 use super::storage::{
     BACKUP_DIR_NAME, CreateHandle, DeleteHandle, JOURNAL_DIR_NAME, JournalOp, JournalPhase,
     STAGING_DIR_NAME, SkillStorage, SkillStorageError, SwapHandle, TransactionJournal,
-    load_manifest,
+    formal_root_present, load_manifest,
 };
 use ora_domain::SkillId;
 use ora_utils::path::StrictRelativePath;
@@ -417,6 +417,17 @@ impl SkillStorage for FilesystemSkillStorage {
         self.formal_path(name).is_dir()
     }
 
+    fn check_formal_root(&self) -> Result<(), SkillStorageError> {
+        formal_root_present(fs::metadata(&self.skills_root))
+            .map(|_| ())
+            .map_err(|error| SkillStorageError::OperationFailed {
+                message: format!(
+                    "failed to inspect skill storage root {}: {error}",
+                    self.skills_root.display()
+                ),
+            })
+    }
+
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
         #[cfg(test)]
         self.manifest_reads.fetch_add(1, Ordering::SeqCst);
@@ -438,7 +449,7 @@ impl SkillStorage for FilesystemSkillStorage {
 
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {
         let mut names = Vec::new();
-        if !self.skills_root.is_dir() {
+        if !formal_root_present(fs::metadata(&self.skills_root)).map_err(map_storage_error)? {
             return Ok(names);
         }
         for entry in fs::read_dir(&self.skills_root).map_err(map_storage_error)? {
@@ -1274,5 +1285,77 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+    }
+
+    #[test]
+    fn list_formal_names_treats_a_missing_root_as_empty() {
+        let temp = TempDir::new().unwrap();
+        let storage = FilesystemSkillStorage::new(temp.path().join("missing-skills"));
+
+        assert_eq!(storage.list_formal_names().unwrap(), Vec::<String>::new());
+        storage.check_formal_root().unwrap();
+    }
+
+    #[test]
+    fn check_formal_root_accepts_an_existing_skills_root() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+
+        storage.check_formal_root().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_formal_names_and_root_check_fail_when_the_root_cannot_be_inspected() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("atoms");
+        let skills_root = parent.join("skills");
+        fs::create_dir_all(&skills_root).unwrap();
+        let storage = FilesystemSkillStorage::new(skills_root.clone());
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let restore_perms = RestorePerms(parent);
+        // Root ignores 0o000 permissions on Unix; only assert when metadata actually fails.
+        if fs::metadata(&skills_root).is_ok() {
+            return;
+        }
+
+        let list_error = storage.list_formal_names().unwrap_err();
+        assert!(matches!(
+            list_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
+        let root_error = storage.check_formal_root().unwrap_err();
+        assert!(matches!(
+            root_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
+        drop(restore_perms);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn list_formal_names_and_root_check_fail_when_the_root_path_cannot_be_inspected() {
+        let temp = TempDir::new().unwrap();
+        let storage = FilesystemSkillStorage::new(temp.path().join("in:valid").join("skills"));
+
+        // A colon inside a path component is invalid on Windows, so metadata below it fails
+        // with an error other than NotFound; is_dir() used to fold that into an empty directory.
+        let list_error = storage.list_formal_names().unwrap_err();
+        assert!(matches!(
+            list_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
+        let root_error = storage.check_formal_root().unwrap_err();
+        assert!(matches!(
+            root_error,
+            SkillStorageError::OperationFailed { .. }
+        ));
     }
 }

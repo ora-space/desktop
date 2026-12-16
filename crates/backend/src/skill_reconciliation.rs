@@ -13,7 +13,8 @@ use thiserror::Error;
 /// Reports startup reconciliation failures that must block backend readiness.
 ///
 /// Missing or incomplete packages stay in the catalog as unavailable and never surface
-/// here. Only I/O or repository failures during recovery remain fatal.
+/// here. An unreachable storage root is diagnosed and left untouched rather than blocking
+/// startup. Only I/O or repository failures during recovery remain fatal.
 #[derive(Debug, Error)]
 pub enum SkillStorageReconciliationError {
     #[error("skill storage reconciliation failed: {message}")]
@@ -28,12 +29,25 @@ pub enum SkillStorageReconciliationError {
 /// without a root `SKILL.md` are removed; untracked complete packages are left in place.
 /// Packages that cannot be read are kept in place with a per-item warning: a read failure
 /// must neither abort reconciliation nor delete a directory that may still hold a package.
+/// A storage root that cannot be inspected (for example a disconnected network drive) is
+/// diagnosed once and left untouched, so startup can continue and Settings can explain the
+/// root-level failure instead of per-row warnings.
 pub(crate) fn reconcile_skill_storage(
     pool: &RepositoryPool,
     skills_root: &Path,
 ) -> Result<(), SkillStorageReconciliationError> {
     let repository = SqliteSkillRepository::new(pool.clone());
     let storage = FilesystemSkillStorage::new(skills_root.to_path_buf());
+
+    if let Err(error) = storage.check_formal_root() {
+        ora_warn!(
+            message =
+                "skill storage root is unreachable; keeping catalog rows and directories until it can be inspected",
+            skills_root = %skills_root.display(),
+            error = error.to_string(),
+        );
+        return Ok(());
+    }
 
     let journals = storage.list_journals().map_err(operation_failed)?;
     for journal in journals {
@@ -1070,6 +1084,94 @@ mod tests {
                 .is_some()
         );
         assert!(locked.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diagnoses_unreachable_storage_root_and_leaves_rows_and_directories_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("atoms");
+        let skills_root = parent.join("skills");
+        create_formal(&skills_root, "review", "---\nname: review\n---\n");
+        fs::create_dir_all(skills_root.join("orphan")).unwrap();
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        struct RestorePerms(std::path::PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let restore_perms = RestorePerms(parent);
+        // Root ignores 0o000 permissions on Unix; only assert when metadata actually fails.
+        if fs::metadata(&skills_root).is_ok() {
+            return;
+        }
+
+        let (result, logs) = ora_logging::capture_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root)
+        });
+        result.unwrap();
+        drop(restore_perms);
+
+        assert!(logs.contains("skill storage root is unreachable"));
+        assert!(!logs.contains("failed to read skill package manifest"));
+        assert!(skills_root.join("review").join("SKILL.md").is_file());
+        assert!(skills_root.join("orphan").is_dir());
+        assert!(
+            repository
+                .find_skill_by_name(&Namespace::local(), "review")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn diagnoses_unreachable_storage_root_when_metadata_cannot_inspect_the_root() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("in:valid").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let (result, logs) = ora_logging::capture_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root)
+        });
+        result.unwrap();
+
+        assert!(logs.contains("skill storage root is unreachable"));
+        assert!(
+            repository
+                .find_skill_by_name(&Namespace::local(), "review")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

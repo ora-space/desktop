@@ -643,6 +643,34 @@ fn list_reports_unknown_for_unreadable_packages_without_failing_the_list() {
     assert!(warning.contains(" WARN "), "{logged}");
     assert!(warning.contains("skill_id=skill-1"), "{logged}");
     assert!(warning.contains("skill_name=review"), "{logged}");
+    assert_eq!(listed.storage_root_reachable, true);
+}
+
+#[test]
+fn list_reports_an_unreachable_storage_root_separately_from_package_read_failures() {
+    let repository = Rc::new(FakeSkillRepository::with_skills(vec![
+        skill("skill-1", "review", "Reviews", 1, 1, false),
+        skill("skill-2", "kept", "Kept", 1, 1, false),
+    ]));
+    let storage = Rc::new(FakeSkillStorage::with_manifest("kept", "Kept"));
+    storage.make_root_unreachable();
+
+    let listed = ListSkillsHandler::new(repository, storage, PluginOriginCatalog::UNTRACKED)
+        .handle(ListSkillsRequest {})
+        .unwrap();
+
+    assert_eq!(listed.storage_root_reachable, false);
+    assert_eq!(
+        listed
+            .skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.availability))
+            .collect::<Vec<_>>(),
+        vec![
+            ("review", ora_contracts::SkillAvailability::Unknown),
+            ("kept", ora_contracts::SkillAvailability::Unknown),
+        ]
+    );
 }
 
 #[test]
@@ -1209,6 +1237,7 @@ struct FakeSkillStorage {
     fail: Cell<bool>,
     fail_swap: Cell<bool>,
     unreadable: RefCell<Vec<String>>,
+    root_unreachable: Cell<bool>,
 }
 
 impl FakeSkillStorage {
@@ -1231,6 +1260,9 @@ impl FakeSkillStorage {
     }
     fn make_unreadable(&self, name: &str) {
         self.unreadable.borrow_mut().push(name.to_string());
+    }
+    fn make_root_unreachable(&self) {
+        self.root_unreachable.set(true);
     }
     fn take_fail(&self) -> Result<(), SkillStorageError> {
         if self.fail.replace(false) {
@@ -1415,12 +1447,26 @@ impl SkillStorage for Rc<FakeSkillStorage> {
         self.formal.borrow().contains_key(name)
     }
     fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
+        if self.root_unreachable.get() {
+            return Err(SkillStorageError::OperationFailed {
+                message: "fake unreachable storage root".to_string(),
+            });
+        }
         if self.unreadable.borrow().iter().any(|key| key == name) {
             return Err(SkillStorageError::OperationFailed {
                 message: format!("fake unreadable package: {name}"),
             });
         }
         Ok(self.formal.borrow().get(name).cloned())
+    }
+    fn check_formal_root(&self) -> Result<(), SkillStorageError> {
+        if self.root_unreachable.get() {
+            Err(SkillStorageError::OperationFailed {
+                message: "fake unreachable storage root".to_string(),
+            })
+        } else {
+            Ok(())
+        }
     }
     fn list_formal_names(&self) -> Result<Vec<String>, SkillStorageError> {
         Ok(self.formal.borrow().keys().cloned().collect())

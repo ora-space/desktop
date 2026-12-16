@@ -344,6 +344,10 @@ mod tests {
             self.inner.formal_exists(name)
         }
 
+        fn check_formal_root(&self) -> Result<(), SkillStorageError> {
+            self.inner.check_formal_root()
+        }
+
         fn read_manifest(&self, name: &str) -> Result<Option<Vec<u8>>, SkillStorageError> {
             self.inner.read_manifest(name)
         }

@@ -61,6 +61,14 @@ export type ListSkillsRequest = Record<symbol, never>;
 export type ListSkillsResponse = {
   skills: Array<Skill>;
   /**
+   * Reports whether the local skills root could be inspected.
+   *
+   * `false` means the storage root itself is unreachable (for example a disconnected network
+   * drive or revoked permissions), so local rows cannot be inspected for reasons unrelated
+   * to an individual package. A missing root is empty, not unreachable, and reports `true`.
+   */
+  storageRootReachable: boolean;
+  /**
    * Portable names for local catalog IDs, including soft-deleted records, used only on export.
    */
   localSkillNamesForExport?: { [key in string]: string };
