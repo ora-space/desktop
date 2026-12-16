@@ -149,9 +149,11 @@ pub(super) fn plan(
         };
         if affected {
             invalidate.push(row.id.to_string());
-            // Only agents have an external session. Composite and swift rows are
-            // retired under the run gate, not sent to the session stopper.
-            if row.status == WorkflowNodeStatus::Running && row.node_type == "agent" {
+            // Agents and scripts have external sessions or child processes that must quiesce.
+            // Composite and swift rows are retired under the run gate.
+            if row.status == WorkflowNodeStatus::Running
+                && matches!(row.node_type.as_str(), "agent" | "script")
+            {
                 stop.push(row.id.to_string());
             }
         } else {

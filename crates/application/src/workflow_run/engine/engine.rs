@@ -690,7 +690,15 @@ where
         scope_id: &ora_domain::WorkflowScopeId,
         pool: &WorkflowVariablePool,
     ) -> Result<bool, EngineError> {
-        if let Err(failure) = runtime.check_dispatch(node, context) {
+        let revised = self
+            .repository
+            .revised_graph(&context.run.id, node_run_id)?;
+        let effective_node = revised
+            .as_ref()
+            .and_then(|revised_graph| revised_graph.execution_node(&node.id))
+            .unwrap_or(node);
+        let effective_graph = revised.as_ref().unwrap_or(graph);
+        if let Err(failure) = runtime.check_dispatch(effective_node, context) {
             let now = self.clock.now_timestamp_millis();
             let advanced =
                 self.repository
@@ -702,14 +710,21 @@ where
                 &context.run.id,
                 advanced,
                 EndingNodeRun {
-                    node_id: node.id.clone(),
+                    node_id: effective_node.id.clone(),
                     node_run_id: node_run_id.clone(),
                 },
                 now,
             );
             return Ok(false);
         }
-        runtime.dispatch(node_run_id, node, context, graph, scope_id, pool);
+        runtime.dispatch(
+            node_run_id,
+            effective_node,
+            context,
+            effective_graph,
+            scope_id,
+            pool,
+        );
         Ok(true)
     }
 

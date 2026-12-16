@@ -34,6 +34,30 @@ pub(super) fn data(data: &mut Value) {
                 }
             }
         }
+        Some("script") => {
+            if let Some(config) = data.get_mut("scriptConfig").and_then(Value::as_object_mut) {
+                if let Some(source) = config.get_mut("source").and_then(Value::as_object_mut)
+                    && source.get("kind").and_then(Value::as_str).map(str::trim)
+                        == Some("workspaceFile")
+                {
+                    source.entry("args").or_insert(json!([]));
+                }
+                config.entry("inputs").or_insert(json!([]));
+                config.entry("workingDir").or_insert(Value::Null);
+                config.entry("timeoutMs").or_insert(json!(60_000));
+                if matches!(config.get("retry"), None | Some(Value::Null)) {
+                    config.insert(
+                        "retry".to_string(),
+                        json!({
+                            "enabled": false,
+                            "maxRetries": 2,
+                            "initialDelaySeconds": 5,
+                        }),
+                    );
+                }
+                config.entry("env").or_insert(json!({}));
+            }
+        }
         _ => {}
     }
 }

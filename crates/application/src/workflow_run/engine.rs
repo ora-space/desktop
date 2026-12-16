@@ -88,7 +88,7 @@ pub use run_end::{
 pub use script::{
     ScriptConfig, ScriptEnvironmentError, ScriptInputBinding, ScriptOutputField, ScriptRuntime,
     ScriptSource, parse_script_config_for_dry_run, validate_script_environment,
-    validate_script_output_name,
+    validate_script_output_name, validate_workspace_relative_path,
 };
 pub use script_dry_run::{
     ScriptDryRunFieldCheck, ScriptDryRunFieldStatus, ScriptDryRunSchemaReport,
@@ -99,7 +99,7 @@ pub use skill_delivery::{
 };
 pub use snapshot_switch::{SnapshotIncompatibility, SnapshotSwitchPlan, plan_snapshot_switch};
 pub use structured_output::{StructuredOutputError, extract_json_object, validate_against_schema};
-pub use variable_pool::{WorkflowVariablePool, WorkflowVariablePoolError};
+pub use variable_pool::{VariableSelector, WorkflowVariablePool, WorkflowVariablePoolError};
 pub use variable_template::{VariableTemplateError, render_variable_template};
 
 #[cfg(test)]

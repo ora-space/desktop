@@ -630,6 +630,31 @@ pub(super) async fn drive_script_node(
     backend: &dyn ScriptExecutionBackend,
     attempt_guard: ScriptAttemptGuard,
 ) {
+    let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
+    let revised = match debug_store.revised_graph(context.run.id.as_ref(), node_run_id.as_ref()) {
+        Ok(graph) => graph,
+        Err(err) => {
+            attempt_guard.finish(Ok(()));
+            report_script_failure(
+                callback,
+                &context.run.id,
+                node_run_id,
+                NodeFailure::new(
+                    NodeFailureKind::ScriptInvalidConfig,
+                    format!(
+                        "script node `{}` failed to resolve revised debug configuration: {err}",
+                        node.id
+                    ),
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let node = revised
+        .as_ref()
+        .and_then(|graph| graph.execution_node(&node.id))
+        .unwrap_or(node);
     let Some(config) = node.script_config.as_ref() else {
         attempt_guard.finish(Ok(()));
         report_script_failure(

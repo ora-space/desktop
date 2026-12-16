@@ -110,7 +110,8 @@ pub use workflow_run::{
     SnapshotIncompatibility, SnapshotSwitchPlan, StartPrerequisitesError, StartWorkflowRunResult,
     StructuredOutputError, StructuredTextExposure, TransitionOrigin, UnknownNodeType,
     UnrecognizedAuthoringNode, UpdateWorkflowRunInputResult, UuidWorkflowNodeRunIdGenerator,
-    UuidWorkflowRunIdGenerator, VariableTemplateError, WorkflowGraph, WorkflowGraphNode,
+    UuidWorkflowRunIdGenerator, VariableSelector, VariableTemplateError, WorkflowGraph,
+    WorkflowGraphNode,
     WorkflowNodeRunIdGenerator, WorkflowRetryRepository, WorkflowRetryTimer, WorkflowRunCallback,
     WorkflowRunControlHandler, WorkflowRunCreateOutcome, WorkflowRunEndOutcome, WorkflowRunEnded,
     WorkflowRunEngine, WorkflowRunEngineRepository, WorkflowRunIdGenerator,
@@ -121,7 +122,7 @@ pub use workflow_run::{
     parse_script_config_for_dry_run, plan_snapshot_switch, render_variable_template,
     resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id, retry_chain_from_payload,
     running_row_blocks_resume, script_origin_blocked_message, validate_against_schema,
-    validate_script_environment, validate_script_output_name,
+    validate_script_environment, validate_script_output_name, validate_workspace_relative_path,
 };
 pub use workspace_diff::{
     CommitWorkspaceChangesHandler, CommitWorkspaceGitRequest, GitWorkspaceDiffReader,

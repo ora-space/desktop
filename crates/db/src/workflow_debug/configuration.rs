@@ -94,6 +94,51 @@ pub(super) fn prepare(
         render_variable_template(&agent.prompt, &pool)
             .map_err(|e| invalid("/agentConfig/prompt", e))?;
     }
+    if let Some(script) = &node.script_config {
+        let (snap_origin, wf_origin): (String, Option<String>) = db.query_row(
+            "SELECT snap.origin, w.origin FROM workflow_runs r
+             JOIN workflow_snapshots snap ON snap.id = r.snapshot_id
+             LEFT JOIN workflows w ON w.id = snap.workflow_id
+             WHERE r.id = ?1",
+            [&request.run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let snap = ora_domain::WorkflowOrigin::parse_or_unknown(&snap_origin);
+        let wf = wf_origin.map_or(ora_domain::WorkflowOrigin::Unknown, |raw| {
+            ora_domain::WorkflowOrigin::parse_or_unknown(&raw)
+        });
+        let origin = ora_domain::WorkflowOrigin::combine_fail_closed(snap, wf);
+        ora_application::validate_script_environment(origin, &node.id, &node.title, &script.env)
+            .map_err(|err| {
+                invalid(
+                    "/scriptConfig/env",
+                    DebugPatchReason::Validation(err.to_string()),
+                )
+            })?;
+        for binding in &script.inputs {
+            match pool.resolve(&binding.variable_selector) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(invalid(
+                        "/scriptConfig/inputs",
+                        Reason::VariableUnavailable {
+                            variable: binding.variable_selector.qualified(),
+                        },
+                    )
+                    .into());
+                }
+                Err(_) => {
+                    return Err(invalid(
+                        "/scriptConfig/inputs",
+                        Reason::InvalidVariablePath {
+                            variable: binding.variable_selector.qualified(),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+    }
     let predicted_branch = node
         .condition_config
         .as_ref()
@@ -264,10 +309,19 @@ fn replace(
                     "iteratorSelector" | "collectSelector" | "errorStrategy",
                 ],
             ) => true,
+            ("script", slice) => super::script_patch::is_allowed_path(slice),
             _ => false,
         };
         if !allowed {
             return Err(invalid(path, Reason::FieldNotEditable));
+        }
+        if kind == "script" {
+            let field = parts.last().copied().unwrap_or("");
+            let canonical = super::script_patch::validate_and_canonicalize(path, field, value)?;
+            *data
+                .pointer_mut(path)
+                .ok_or_else(|| invalid(path, Reason::FieldMissing))? = canonical;
+            continue;
         }
         // Validate field shapes before graph parsing loses the edited JSON pointer. Condition
         // comparison values deliberately accept arbitrary JSON, including null.

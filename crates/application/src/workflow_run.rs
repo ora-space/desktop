@@ -28,7 +28,8 @@ pub use engine::{
     ScriptRuntime, ScriptSource, SnapshotIncompatibility, SnapshotSwitchPlan,
     StartPrerequisitesError, StartWorkflowRunResult, StructuredOutputError, StructuredTextExposure,
     TransitionOrigin, UnknownNodeType, UnrecognizedAuthoringNode, UpdateWorkflowRunInputResult,
-    VariableTemplateError, WorkflowGraph, WorkflowGraphNode, WorkflowNodeRunIdGenerator,
+    VariableSelector, VariableTemplateError, WorkflowGraph, WorkflowGraphNode,
+    WorkflowNodeRunIdGenerator,
     WorkflowRetryRepository, WorkflowRetryTimer, WorkflowRunCallback, WorkflowRunControlHandler,
     WorkflowRunEndOutcome, WorkflowRunEnded, WorkflowRunEngine, WorkflowRunEngineRepository,
     WorkflowRunInvalidationPublisher, WorkflowRunPayload, WorkflowRunPayloadError,
@@ -38,6 +39,7 @@ pub use engine::{
     render_variable_template, resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
     retry_chain_from_payload, running_row_blocks_resume, script_origin_blocked_message,
     validate_against_schema, validate_script_environment, validate_script_output_name,
+    validate_workspace_relative_path,
 };
 pub use handlers::{
     CreateWorkflowRunHandler, DeleteWorkflowRunHandler, GetWorkflowRunHandler,

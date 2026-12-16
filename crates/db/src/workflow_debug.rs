@@ -22,6 +22,7 @@ mod normalize;
 mod operations;
 mod pending;
 mod read_set;
+mod script_patch;
 mod while_round;
 pub use while_round::restore_while_round;
 pub(crate) use while_round::resume_while_replays;

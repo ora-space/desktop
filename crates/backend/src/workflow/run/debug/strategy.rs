@@ -140,7 +140,8 @@ fn plan_root(
         {
             invalidate.push(attempt.id.to_string());
             // Parked attempts are isolated by the fence until retirement; only running ones need a stop.
-            let local = attempt.node_type == "loop" || in_round && attempt.node_type != "agent";
+            let local = attempt.node_type == "loop"
+                || in_round && !matches!(attempt.node_type.as_str(), "agent" | "script");
             if attempt.status == WorkflowNodeStatus::Running && !local {
                 stop.push(attempt.id.to_string());
             }
