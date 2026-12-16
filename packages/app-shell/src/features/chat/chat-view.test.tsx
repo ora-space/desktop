@@ -570,6 +570,20 @@ describe("Composer", () => {
               },
             },
           },
+          {
+            ...skill,
+            id: "plugin:marketplace.22222222/diagrams:archify",
+            namespace: "marketplace.22222222/diagrams",
+            source: {
+              kind: "plugin",
+              pluginId: "marketplace.22222222/diagrams",
+              origin: {
+                kind: "marketplace",
+                sourceUrl: "https://github.com/obsismc/marketplace",
+                label: "obsismc/marketplace",
+              },
+            },
+          },
         ]}
       />,
     );
@@ -581,13 +595,26 @@ describe("Composer", () => {
       options.map((option) => option.getAttribute("aria-description")),
     ).toEqual([
       "用户 · Draws architecture",
-      "obsismc/marketplace · Draws architecture",
+      "arch · obsismc/marketplace · Draws architecture",
+      "diagrams · obsismc/marketplace · Draws architecture",
     ]);
     expect(
       options.map(
-        (option) => option.querySelector("[data-slot=origin-tag]")?.textContent,
+        (option) =>
+          option.querySelector("[data-slot=origin-label]")?.textContent,
       ),
-    ).toEqual(["用户", "obsismc/marketplace"]);
+    ).toEqual([
+      "用户",
+      "arch · obsismc/marketplace",
+      "diagrams · obsismc/marketplace",
+    ]);
+    // The digest-suffixed namespace is identity only and never reaches the menu.
+    expect(screen.getByRole("listbox")).not.toHaveTextContent(/22222222/);
+
+    await user.hover(options[2]!);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      /archify.*Draws architecture.*diagrams · obsismc\/marketplace/,
+    );
   });
 
   it("keeps the pending notice above the options and out of keyboard selection", async () => {

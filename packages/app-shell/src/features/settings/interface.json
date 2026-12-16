@@ -10,12 +10,12 @@
       "purpose": "Composer plugin chips consume the existing synthetic display catalog; this is not authoritative installed-plugin data."
     },
     "./origin-tag": {
-      "exports": ["OriginTag"],
-      "purpose": "The composer's Skill rows label namesake Skills with the same origin tag the settings use."
+      "exports": ["OriginExplanation", "OriginLabel"],
+      "purpose": "The composer's Skill rows name each Skill's providing plugin and marketplace the same way the settings do."
     },
     "./origin-display": {
-      "exports": ["originCopy", "skillOriginDisplay"],
-      "purpose": "The composer projects a Skill's source onto the tag and names the origin in the row's accessible description."
+      "exports": ["itemOriginText", "skillOriginDisplay"],
+      "purpose": "The composer and the workflow editor describe a Skill's source in one line of text with the same wording."
     },
     "./plugin-logo": {
       "exports": ["PluginLogoMark"],

@@ -15,9 +15,10 @@ import {
   IconSparkles,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 import { WorkspaceFileIcon } from "../files/workspace-file-visuals";
-import { originCopy, skillOriginDisplay } from "../settings/origin-display";
-import { OriginTag } from "../settings/origin-tag";
+import { itemOriginText, skillOriginDisplay } from "../settings/origin-display";
+import { OriginExplanation, OriginLabel } from "../settings/origin-tag";
 import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
 import {
   COLLAPSED_ACTION_GROUP_SIZE,
@@ -269,7 +270,7 @@ function ActionOption({
   action: ComposerAction;
   active: boolean;
   compactFile: boolean;
-  /** Names a local package's plugin in a Skill row's origin tooltip. */
+  /** Names the plugin that provides a Skill. */
   pluginDisplayName: (pluginId: string) => string;
   selectionLocked: boolean;
   buttonRef: (node: HTMLButtonElement | null) => void;
@@ -339,33 +340,60 @@ function ActionOption({
     );
   }
 
-  const origin =
-    action.group === "skills"
-      ? skillOriginDisplay(action.skill.source, pluginDisplayName)
-      : undefined;
+  if (action.group === "skills") {
+    const origin = skillOriginDisplay(action.skill.source, pluginDisplayName);
+    return (
+      <Tooltip>
+        {/* The trigger is the option button itself: it tracks its own id, so an id set on a rendered
+            child instead would close the tooltip as soon as highlighting re-renders the row. */}
+        <TooltipTrigger
+          {...sharedProps}
+          // The row keeps the Skill's name as its option name; its source and purpose only
+          // describe it, so namesakes are told apart without renaming either of them.
+          aria-label={action.label}
+          aria-description={[itemOriginText(origin, t), action.description]
+            .filter(Boolean)
+            .join(" · ")}
+          className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {actionIcon(action)}
+          {/* The name gets the whole first line: a source beside it used to cut it short. */}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] leading-tight">
+              {action.label}
+            </span>
+            <OriginLabel
+              {...origin}
+              className="mt-0.5 text-[11px] leading-tight text-muted-foreground group-aria-selected:text-accent-foreground/70"
+            />
+          </span>
+        </TooltipTrigger>
+        {/* Beside the menu, so reading one Skill never covers the rows next to it. */}
+        <TooltipContent
+          side="right"
+          sideOffset={12}
+          className="block max-w-72 text-left"
+        >
+          <span className="block break-words font-medium">{action.label}</span>
+          {action.description !== "" && (
+            <span className="mt-0.5 mb-1.5 line-clamp-6 text-muted-foreground">
+              {action.description}
+            </span>
+          )}
+          <OriginExplanation {...origin} />
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+
   return (
     <button
       {...sharedProps}
-      // A Skill row keeps the Skill's name as its option name; the origin tag only describes it.
-      {...(origin === undefined
-        ? {}
-        : {
-            "aria-label": action.label,
-            // Keep the Skill's purpose audible too: aria-description replaces title, so merging
-            // the origin with the description preserves what title alone used to convey.
-            "aria-description": [originCopy(origin, t).text, action.description]
-              .filter(Boolean)
-              .join(" · "),
-          })}
       title={action.description || undefined}
       className="group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] outline-none transition-colors duration-150 hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       {actionIcon(action)}
       <span className="min-w-0 flex-1 truncate">{action.label}</span>
-      {/* Namesake Skills from different sources would otherwise look identical. */}
-      {origin !== undefined && (
-        <OriginTag origin={origin} className="max-w-32 shrink-0" />
-      )}
       {action.group === "commands" && action.hint && (
         <span className="max-w-24 truncate font-mono text-[10px] text-muted-foreground">
           {action.hint}

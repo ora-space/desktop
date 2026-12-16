@@ -14,6 +14,7 @@ import { usePlatform } from "../../platform";
 import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
 import { skillOriginDisplay } from "./origin-display";
 import { OriginTag } from "./origin-tag";
+import { OverflowText } from "../../components/overflow-text";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -112,8 +113,10 @@ interface AtomManagerConfig {
   /** Marks rows supplied by immutable sources such as installed plugins. */
   isItemReadOnly?: (item: AtomRecord) => boolean;
 
-  /** Renders source ownership in the row's top-right action area. */
-  getItemBadge?: (item: AtomRecord) => ReactNode;
+  /** Renders where the item comes from on a line of its own below the name. */
+  getItemSource?: (item: AtomRecord) => ReactNode;
+  /** Renders source-specific actions in the row's top-right action area. */
+  getItemActions?: (item: AtomRecord) => ReactNode;
   /** Opens pane-owned recovery when an unavailable row is activated. */
   onActivateUnavailable?: (item: AtomRecord) => void;
   /** Marks rows whose source could not be read; they offer a retry instead of editing. */
@@ -296,26 +299,30 @@ export function SkillsSettings({
           "source" in item && item.source.kind === "plugin"
         }
 
-        getItemBadge={(item) => {
+        getItemSource={(item) => {
           if (!("source" in item)) return undefined;
           const origin = skillOriginDisplay(item.source, pluginDisplayName);
-          if (item.source.kind !== "plugin") {
-            return <OriginTag origin={origin} />;
+          if (item.source.kind !== "plugin") return <OriginTag {...origin} />;
+          const pluginId = item.source.pluginId;
+          return (
+            <OriginTag
+              {...origin}
+              action={{
+                label: t("settings.skills.viewSourcePlugin"),
+                onActivate: () => onOpenPlugin?.(pluginId),
+              }}
+            />
+          );
+        }}
+        getItemActions={(item) => {
+          if (!("source" in item) || item.source.kind !== "plugin") {
+            return undefined;
           }
           const pluginId = item.source.pluginId;
           return (
-            <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
-              <OriginTag
-                origin={origin}
-                action={{
-                  label: t("settings.skills.viewSourcePlugin"),
-                  onActivate: () => onOpenPlugin?.(pluginId),
-                }}
-              />
-              <DeletePluginSkillsButton
-                onDelete={() => setPluginDeleteTarget(pluginId)}
-              />
-            </div>
+            <DeletePluginSkillsButton
+              onDelete={() => setPluginDeleteTarget(pluginId)}
+            />
           );
         }}
         onActivateUnavailable={(item) => {
@@ -485,7 +492,8 @@ function AtomManager({
   isItemUnavailable,
   isItemReadOnly,
 
-  getItemBadge,
+  getItemSource,
+  getItemActions,
   onActivateUnavailable,
   isItemUnknown,
   onRetryUnknown,
@@ -628,7 +636,7 @@ function AtomManager({
               const unknown = isItemUnknown?.(item) === true;
               const readOnly = isItemReadOnly?.(item) === true;
 
-              const itemBadge = getItemBadge?.(item);
+              const itemSource = getItemSource?.(item);
               return (
                 <div
                   key={item.id}
@@ -650,9 +658,10 @@ function AtomManager({
                     </div>
                     <div className="min-w-0">
                       <div className="flex min-w-0 items-center gap-2">
-                        <p className="truncate text-sm font-medium">
-                          {item.name}
-                        </p>
+                        <OverflowText
+                          text={item.name}
+                          className="text-sm font-medium"
+                        />
                         {unavailable && (
                           <Badge
                             variant="outline"
@@ -670,6 +679,9 @@ function AtomManager({
                           </Badge>
                         )}
                       </div>
+                      {itemSource !== undefined && (
+                        <div className="mt-1 flex min-w-0">{itemSource}</div>
+                      )}
                       <p
                         className={cn(
                           "mt-0.5 text-xs leading-5 text-muted-foreground",
@@ -683,7 +695,7 @@ function AtomManager({
                     </div>
                   </div>
                   <div className="flex items-start justify-end gap-1">
-                    {itemBadge}
+                    {getItemActions?.(item)}
                     {unknown && (
                       <Button
                         variant="ghost"

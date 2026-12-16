@@ -497,7 +497,7 @@ describe("SettingsDialog developer options", () => {
     await user.click(screen.getByRole("button", { name: "Skills" }));
     await user.click(
       await screen.findByRole("button", {
-        name: "Official · View source plugin details",
+        name: "weather · Official · View source plugin details",
       }),
     );
 

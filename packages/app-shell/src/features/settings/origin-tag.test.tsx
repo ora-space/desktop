@@ -24,7 +24,7 @@ describe("OriginTag", () => {
     );
   });
 
-  it("shows a marketplace label without leaking its address into the tooltip", async () => {
+  it("spells out a marketplace label in the tooltip, where it is never cut off", async () => {
     const user = userEvent.setup();
     render(
       <AppI18nProvider>
@@ -37,9 +37,32 @@ describe("OriginTag", () => {
     await user.hover(screen.getByText("obsismc/marketplace"));
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip).toHaveTextContent(
-      /第三方插件市场，首次从该市场引入|Third-party plugin marketplace/,
+      /obsismc\/marketplace.*(第三方插件市场，首次从该市场引入|Third-party plugin marketplace)/,
     );
-    expect(tooltip).not.toHaveTextContent(/obsismc|github/);
+    expect(tooltip).not.toHaveTextContent(/https:|github/);
+  });
+
+  it("names the providing plugin before the marketplace, so one marketplace's namesakes differ", () => {
+    const source = (pluginId: string) =>
+      skillOriginDisplay(
+        { kind: "plugin", pluginId, origin: { kind: "official" } },
+        (id) => (id === "official/arch" ? "Architect" : "Diagrams"),
+      );
+    render(
+      <AppI18nProvider>
+        <OriginTag {...source("official/arch")} />
+        <OriginTag {...source("official/diagrams")} />
+      </AppI18nProvider>,
+    );
+
+    expect(
+      [...document.querySelectorAll("[data-slot=origin-tag]")].map(
+        (tag) => tag.textContent,
+      ),
+    ).toEqual([
+      expect.stringMatching(/^Architect · (官方|Official)$/),
+      expect.stringMatching(/^Diagrams · (官方|Official)$/),
+    ]);
   });
 
   it("names a local package's plugin and explains a user Skill", async () => {
@@ -47,7 +70,7 @@ describe("OriginTag", () => {
     render(
       <AppI18nProvider>
         <OriginTag
-          origin={skillOriginDisplay(
+          {...skillOriginDisplay(
             {
               kind: "plugin",
               pluginId: "local/lint-pack",
@@ -56,9 +79,7 @@ describe("OriginTag", () => {
             () => "Lint Pack",
           )}
         />
-        <OriginTag
-          origin={skillOriginDisplay({ kind: "local" }, () => "unused")}
-        />
+        <OriginTag {...skillOriginDisplay({ kind: "local" }, () => "unused")} />
       </AppI18nProvider>,
     );
 
