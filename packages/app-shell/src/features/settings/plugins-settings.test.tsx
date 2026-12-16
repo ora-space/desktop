@@ -823,6 +823,30 @@ it("refreshes Pack installations after a reinstall fills a missing member", asyn
   ).toBeInTheDocument();
 });
 
+/** Delisted packs keep their journaled address, which is all that separates two namesakes. */
+it("shows the journaled source of installed Packs that are no longer listed", async () => {
+  const { state, client } = clientWithPack();
+  state.packInstallations = ["first", "second"].map((owner) => ({
+    packId: `marketplace.${owner}/python-pack`,
+    sourceUrl: `https://github.com/${owner}/marketplace`,
+    members: [],
+  }));
+  renderSettings(client);
+
+  const packs = (
+    await screen.findByRole("heading", {
+      name: /已安装集合包|Installed packs/,
+    })
+  ).closest("section")!;
+  expect(
+    await within(packs).findByText("https://github.com/first/marketplace"),
+  ).toBeInTheDocument();
+  expect(
+    within(packs).getByText("https://github.com/second/marketplace"),
+  ).toBeInTheDocument();
+  expect(within(packs).getAllByText("python-pack")).toHaveLength(2);
+});
+
 /** A plugin a Pack brought in names that Pack; one it merely found installed does not. */
 it("attributes installed plugins to the Pack that brought them in", async () => {
   const user = userEvent.setup();

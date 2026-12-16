@@ -606,6 +606,7 @@ export function PluginsSettings({
           <InstalledPacksSection
             packs={packInstallations.data ?? []}
             availableById={availableById}
+            listingsPending={available.isPending}
             onUninstall={(packId) => setUninstallingPack(packId)}
           />
 
@@ -655,10 +656,13 @@ function PluginsScroll({ children }: { children: ReactNode }) {
 function InstalledPacksSection({
   packs,
   availableById,
+  listingsPending,
   onUninstall,
 }: {
   packs: PackInstallationStatus[];
   availableById: Map<string, AvailablePlugin>;
+  /** Until listings load, a pack without one is not yet known to be delisted. */
+  listingsPending: boolean;
   onUninstall: (packId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -679,16 +683,31 @@ function InstalledPacksSection({
               className="rounded-lg border border-border p-3"
             >
               <div className="flex items-center gap-2">
-                <OverflowText
-                  text={packTitle(pack.packId, availableById)}
-                  className="text-sm font-medium"
-                />
-                {listing !== undefined && (
-                  <OriginTag
-                    origin={pluginOriginDisplay(listing.origin, listing.title)}
-                    className="max-w-40"
+                <div className="min-w-0 flex-1">
+                  <OverflowText
+                    text={packTitle(pack.packId, availableById)}
+                    className="text-sm font-medium"
                   />
-                )}
+                  {listing !== undefined ? (
+                    <div className="mt-0.5 flex min-w-0">
+                      <OriginTag
+                        origin={pluginOriginDisplay(
+                          listing.origin,
+                          listing.title,
+                        )}
+                      />
+                    </div>
+                  ) : (
+                    // Only the listing carries a marketplace label. Once it is gone, the journaled
+                    // address is all that separates two packs sharing an identifier.
+                    !listingsPending && (
+                      <OverflowText
+                        text={pack.sourceUrl}
+                        className="mt-0.5 text-xs text-muted-foreground"
+                      />
+                    )
+                  )}
+                </div>
                 <span className="shrink-0 text-xs text-muted-foreground">
                   {t("settings.plugins.packMembersCount", {
                     count: pack.members.length,
@@ -697,7 +716,7 @@ function InstalledPacksSection({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="ml-auto shrink-0"
+                  className="shrink-0"
                   onClick={() => onUninstall(pack.packId)}
                 >
                   {t("settings.plugins.packUninstall")}
