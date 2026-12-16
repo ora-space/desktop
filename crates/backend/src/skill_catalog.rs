@@ -5,9 +5,12 @@ use crate::skill_revision::SkillRevision;
 use ora_agent_runtime::{
     RuntimeError, SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource,
 };
-use ora_application::{FilesystemSkillStorage, SkillRepository as _, skill_package_is_usable};
+use ora_application::{
+    ApplicationError, FilesystemSkillStorage, RepositoryError, SkillRepository as _,
+    skill_package_is_usable,
+};
 use ora_db::{RepositoryPool, SqliteSkillRepository};
-use ora_domain::{Skill, SkillOrigin, WorkspaceId};
+use ora_domain::{Skill, SkillId, SkillOrigin, WorkspaceId};
 use ora_logging::ora_warn;
 use ora_utils::path::strip_verbatim_prefix;
 use std::collections::BTreeSet;
@@ -50,8 +53,51 @@ impl DesktopSkillCatalog {
 /// the same Skills read by either one must give the same set, or each read would count a change.
 pub(crate) fn skill_package_dir(skills_root: &Path, skill: &Skill) -> PathBuf {
     match &skill.origin {
-        SkillOrigin::Local => skills_root.join(&skill.name),
+        SkillOrigin::Local => strip_verbatim_prefix(&skills_root.join(&skill.name)),
         SkillOrigin::Plugin { package_root, .. } => strip_verbatim_prefix(package_root),
+    }
+}
+
+/// What a reference to one Skill finds at the moment it is followed.
+#[derive(Debug)]
+pub(crate) enum ResolvedSkill {
+    Usable {
+        skill: Box<Skill>,
+        skill_md_path: PathBuf,
+    },
+    /// Nothing is installed under this identity, or its package is confirmed missing or broken.
+    Unusable,
+    /// The package exists as far as anyone knows but could not be read, so nobody can vouch for it.
+    Unreadable(ApplicationError),
+}
+
+/// Follows one catalog ID to the Skill it names right now, never to a namesake.
+///
+/// Workflow dispatch and chat messages share this rule. Only a failing catalog query is an error:
+/// it says nothing about the Skill, so callers must not report it as one that is gone.
+pub(crate) fn resolve_exact_skill(
+    skills_root: &Path,
+    skill_repository: &SqliteSkillRepository,
+    catalog_skill_id: &str,
+) -> Result<ResolvedSkill, RepositoryError> {
+    Ok(
+        match skill_repository.find_skill(&SkillId::new(catalog_skill_id))? {
+            Some(skill) => resolve_cataloged_skill(skills_root, skill),
+            None => ResolvedSkill::Unusable,
+        },
+    )
+}
+
+/// Checks the package of a Skill already found in the catalog.
+pub(crate) fn resolve_cataloged_skill(skills_root: &Path, skill: Skill) -> ResolvedSkill {
+    let storage = FilesystemSkillStorage::new(skills_root.to_path_buf());
+    match skill_package_is_usable(&storage, &skill) {
+        Ok(true) => ResolvedSkill::Usable {
+            skill_md_path: skill_package_dir(skills_root, &skill).join("SKILL.md"),
+            skill: Box::new(skill),
+        },
+        Ok(false) => ResolvedSkill::Unusable,
+        Err(error) => ResolvedSkill::Unreadable(error),
     }
 }
 
