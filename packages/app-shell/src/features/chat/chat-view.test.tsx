@@ -58,9 +58,8 @@ import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import {
   DraftSendAbandonedError,
-  noteComposerSendAdoptedSession,
+  noteFailedSendSession,
   reparkDraftComposerContent,
-  resetComposerSendAdoptionsForTests,
 } from "../../state/session-drafts";
 import { FILE_MENTION_DEBOUNCE_MS } from "./use-composer-file-mentions";
 
@@ -114,7 +113,6 @@ afterEach(() => {
   // A test that set fake timers and was aborted by its own timeout would
   // otherwise strand every later userEvent await on a clock nobody advances.
   vi.useRealTimers();
-  resetComposerSendAdoptionsForTests();
   useDraftSessionsStore.getState().clear();
   useComposerInputStore.getState().reset();
   resetComposerFileDeliveriesForTests();
@@ -739,18 +737,20 @@ describe("Composer", () => {
       expect(parked(sendKey)).toBeUndefined();
       return {
         textarea,
-        refuse: () =>
+        refuse: (createdSession?: string) =>
           act(async () => {
-            refuse(
-              new RemoteContractError(
-                {
-                  code: "selected_skill_unavailable",
-                  params: { skillName: "review", position: 1 },
-                  requestId: "00000000-0000-4000-8000-000000000000",
-                },
-                null,
-              ),
+            const error = new RemoteContractError(
+              {
+                code: "selected_skill_unavailable",
+                params: { skillName: "review", position: 1 },
+                requestId: "00000000-0000-4000-8000-000000000000",
+              },
+              null,
             );
+            if (createdSession !== undefined) {
+              noteFailedSendSession(error, createdSession);
+            }
+            refuse(error);
             await sent.catch(() => undefined);
           }),
       };
@@ -818,11 +818,10 @@ describe("Composer", () => {
             .selectDraft(draftId, null, "project-1"),
         ),
       );
-      noteComposerSendAdoptedSession(draftKey, "adopted-session");
       select("session-b");
       await flushComposerEffects();
 
-      await refuse();
+      await refuse("adopted-session");
 
       expect(parked(draftKey)).toBeUndefined();
       expect(parked("adopted-session")).toMatchObject({
@@ -1976,7 +1975,6 @@ describe("Composer", () => {
     expect(onSend).toHaveBeenCalledOnce();
 
     // First-send adopted the session it created, then the user opened a third chat.
-    noteComposerSendAdoptedSession(`draft:${draftId}`, "adopted-session");
     await act(() => {
       useWorkspaceSelectionStore
         .getState()
@@ -1986,7 +1984,9 @@ describe("Composer", () => {
     await waitFor(() => expect(composerText(textarea)).toBe(""));
 
     await act(async () => {
-      rejectSend(new Error("attach failed"));
+      const error = new Error("attach failed");
+      noteFailedSendSession(error, "adopted-session");
+      rejectSend(error);
       await sendPromise.then(
         () => undefined,
         () => undefined,
@@ -2023,7 +2023,6 @@ describe("Composer", () => {
     const textarea = screen.getByRole("textbox");
     await user.type(textarea, "keep on session{Enter}");
 
-    noteComposerSendAdoptedSession(`draft:${draftId}`, "adopted-session");
     await act(() => {
       useWorkspaceSelectionStore
         .getState()
@@ -2033,7 +2032,9 @@ describe("Composer", () => {
     await waitFor(() => expect(composerText(textarea)).toBe(""));
 
     await act(async () => {
-      rejectSend(new Error("attach failed"));
+      const error = new Error("attach failed");
+      noteFailedSendSession(error, "adopted-session");
+      rejectSend(error);
       await sendPromise.then(
         () => undefined,
         () => undefined,

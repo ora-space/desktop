@@ -50,7 +50,7 @@ import { useComposerInputStore } from "../../state/stores/composer-input-store";
 import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import {
   DraftSendAbandonedError,
-  noteComposerSendAdoptedSession,
+  noteFailedSendSession,
   reparkDraftComposerContent,
 } from "../../state/session-drafts";
 import { useChatStore } from "../../chat-store-context";
@@ -600,10 +600,6 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       if (draftId !== null) {
         useDraftSessionsStore.getState().bindToSession(draftId, sessionId);
       }
-      // Composer hard-fail restore needs the adopted id even after the user
-      // navigates away during startup; cleared once that catch settles. Keyed by the
-      // pre-rekey conversation so project/task landings (no draft) work too.
-      noteComposerSendAdoptedSession(currentKey, sessionId);
       // Composer-local stores follow the conversation onto its final session id
       // before the optimistic turn changes surfaces.
       useComposerPluginSelectionStore.getState().rekey(currentKey, sessionId);
@@ -645,6 +641,8 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       setPendingSend(null);
       await sent;
     } catch (error) {
+      // The composer puts the message back on this session, wherever the user is by now.
+      noteFailedSendSession(error, sessionId);
       // `start` already persisted the session before this block began, so a
       // failure in the local setup under it cannot be answered by restoring the
       // draft the way a failed handshake is: that would leave a real session
