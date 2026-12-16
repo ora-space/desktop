@@ -138,16 +138,35 @@ pub(crate) fn load_manifest(
     read_bytes(manifest).map(Some).map_err(map_error)
 }
 
+/// Windows raw OS error codes that report an unreachable drive or share as [`io::ErrorKind::NotFound`].
+///
+/// `ERROR_INVALID_DRIVE` (15), `ERROR_BAD_NETPATH` (53) and `ERROR_BAD_NET_NAME` (67) mean the
+/// drive or network share cannot be reached at all. Windows folds them into `NotFound`, so a
+/// mapped network drive that disconnects would otherwise look like a missing skills root and
+/// leave readers acting on a fabricated empty listing. The remaining `NotFound` codes (for
+/// example `ERROR_FILE_NOT_FOUND` 2 and `ERROR_PATH_NOT_FOUND` 3) still mean absent.
+const UNREACHABLE_ROOT_OS_ERRORS: [i32; 3] = [15, 53, 67];
+
+/// Reports whether one metadata failure says the root cannot be reached rather than being absent.
+fn is_unreachable_root_error(error: &io::Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|code| UNREACHABLE_ROOT_OS_ERRORS.contains(&code))
+}
+
 /// Classifies formal-root metadata into "directory present" without swallowing reachability failures.
 ///
 /// `Path::is_dir()` folds every metadata error into `false`, so a disconnected network drive or
 /// revoked permission makes the whole skills root look like an empty tree. `NotFound` and
 /// `NotADirectory` mean there is no formal tree yet, which readers treat as empty; a non-directory
-/// path that can be inspected has no formal tree either. Every other metadata error must surface
-/// so callers diagnose an unreachable root instead of acting on a fabricated empty listing.
+/// path that can be inspected has no formal tree either. Windows drive and network failures that
+/// only surface as `NotFound` through the raw OS error code still count as unreachable. Every other
+/// metadata error must surface so callers diagnose an unreachable root instead of acting on a
+/// fabricated empty listing.
 pub(crate) fn formal_root_present(metadata: io::Result<fs::Metadata>) -> Result<bool, io::Error> {
     match metadata {
         Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if is_unreachable_root_error(&error) => Err(error),
         Err(error)
             if matches!(
                 error.kind(),
@@ -454,6 +473,29 @@ mod tests {
             formal_root_present(Err(io::Error::other("network name no longer available")))
                 .unwrap_err();
         assert_eq!(disconnected.to_string(), "network name no longer available");
+    }
+
+    #[test]
+    fn windows_drive_and_network_errors_are_unreachable_roots_not_absent_trees() {
+        // Windows reports these three codes as NotFound: an unmapped drive (15), a missing
+        // network path (53) and a missing network name (67). A disconnected mapped drive must
+        // surface as unreachable instead of passing for an empty formal tree.
+        for code in [15, 53, 67] {
+            let error = formal_root_present(Err(io::Error::from_raw_os_error(code))).unwrap_err();
+
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn absent_file_and_path_errors_keep_meaning_no_formal_tree() {
+        for code in [2, 3] {
+            assert_eq!(
+                formal_root_present(Err(io::Error::from_raw_os_error(code))).unwrap(),
+                false
+            );
+        }
     }
 
     #[test]

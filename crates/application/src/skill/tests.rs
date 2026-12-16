@@ -674,6 +674,44 @@ fn list_reports_an_unreachable_storage_root_separately_from_package_read_failure
 }
 
 #[test]
+fn list_reports_an_unreachable_root_for_windows_drive_and_network_error_codes() {
+    // Windows raw codes 15, 53 and 67 surface as NotFound through io::ErrorKind; listing with a
+    // real filesystem storage must still report the root as unreachable and keep local rows
+    // unknown instead of treating the root as an empty directory.
+    for code in [15, 53, 67] {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("skills");
+        fs::create_dir_all(skills_root.join("review")).unwrap();
+        fs::write(
+            skills_root.join("review").join("SKILL.md"),
+            "---\nname: review\ndescription: Reviews\n---\n",
+        )
+        .unwrap();
+        let repository = Rc::new(FakeSkillRepository::with_skills(vec![skill(
+            "skill-1", "review", "Reviews", 1, 1, false,
+        )]));
+        let storage = FilesystemSkillStorage::with_root_metadata_error(skills_root, code);
+
+        let (listed, logs) = ora_logging::capture_trace_logging(|| {
+            ListSkillsHandler::new(repository, storage, PluginOriginCatalog::UNTRACKED)
+                .handle(ListSkillsRequest {})
+        });
+        let listed = listed.unwrap();
+
+        assert_eq!(listed.storage_root_reachable, false);
+        assert_eq!(
+            listed
+                .skills
+                .iter()
+                .map(|skill| (skill.name.as_str(), skill.availability))
+                .collect::<Vec<_>>(),
+            vec![("review", ora_contracts::SkillAvailability::Unknown)]
+        );
+        assert_eq!(logs.matches("skill storage root is unreachable").count(), 1);
+    }
+}
+
+#[test]
 fn list_observation_excludes_unreadable_packages() {
     let repository = Rc::new(FakeSkillRepository::with_skills(vec![
         skill("skill-1", "review", "Reviews", 1, 1, false),

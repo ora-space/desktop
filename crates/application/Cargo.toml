@@ -11,6 +11,10 @@ path = "src/lib.rs"
 [lints]
 workspace = true
 
+[features]
+# Exposes storage seams that inject platform metadata failures for cross-crate tests.
+test-support = []
+
 [dependencies]
 gitlancer = { workspace = true }
 gray_matter = { workspace = true }
