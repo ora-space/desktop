@@ -110,6 +110,8 @@ export const skillTranslations = {
     "settings.skills.unknownAction": "重试",
     "settings.skills.unknownBanner":
       "{{count}} 个技能的技能包读取失败，请检查磁盘或权限后重试。",
+    "settings.skills.storageRootUnreachableBanner":
+      "无法访问技能存储目录，请检查磁盘连接或权限后重试。",
     "settings.skills.importRestoreHint": "请导入名为“{{name}}”的技能包以恢复。",
     "settings.skills.importRestoreMissing":
       "导入内容里没有名为“{{name}}”的技能。",
@@ -294,6 +296,8 @@ export const skillTranslations = {
     "settings.skills.unknownAction": "Retry",
     "settings.skills.unknownBanner":
       "{{count}} skill package(s) could not be read. Check disk or permissions, then retry.",
+    "settings.skills.storageRootUnreachableBanner":
+      "The skill storage folder is unreachable. Check the disk connection or permissions, then retry.",
     "settings.skills.importRestoreHint":
       "Import a package named “{{name}}” to restore it.",
     "settings.skills.importRestoreMissing":

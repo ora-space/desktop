@@ -211,6 +211,7 @@ export function SkillsSettings({
     null,
   );
   const skills = skillsQuery.data ?? EMPTY_SKILLS;
+  const storageRootReachable = skillsQuery.storageRootReachable;
   const unavailableLocalCount = skills.filter(
     (skill) =>
       skill.availability === "unavailable" && skill.source.kind === "local",
@@ -220,7 +221,9 @@ export function SkillsSettings({
       skill.availability === "unavailable" && skill.source.kind === "plugin",
   ).length;
   const unknownCount = skills.filter(
-    (skill) => skill.availability === "unknown",
+    (skill) =>
+      skill.availability === "unknown" &&
+      (storageRootReachable || skill.source.kind === "plugin"),
   ).length;
   const items = useMemo(
     () =>
@@ -288,6 +291,14 @@ export function SkillsSettings({
                       : t("settings.skills.unavailableBanner", {
                           count: unavailableLocalCount,
                         })}
+                </AlertDescription>
+              </Alert>
+            )}
+            {!storageRootReachable && (
+              <Alert>
+                <IconAlertTriangle />
+                <AlertDescription>
+                  {t("settings.skills.storageRootUnreachableBanner")}
                 </AlertDescription>
               </Alert>
             )}

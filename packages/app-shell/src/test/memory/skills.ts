@@ -17,7 +17,10 @@ export function createSkillMemory(): SkillMemoryState {
 /** Registers only the skills operations explicitly requested by a fixture. */
 export function skillHandlers(state: SkillMemoryState) {
   return {
-    listSkills: async () => ({ skills: [...state.skills] }),
+    listSkills: async () => ({
+      skills: [...state.skills],
+      storageRootReachable: true,
+    }),
     digestLocalSkills: async ({ names }) => ({
       digests: Object.fromEntries(
         names.flatMap((name) => {
