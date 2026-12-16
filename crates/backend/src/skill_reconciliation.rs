@@ -221,18 +221,26 @@ fn recover_journal(
 }
 
 /// Restores the pre-swap package after recovery proves the database write never committed.
+///
+/// Recovery can be retried after it restored the backup but failed on a later cleanup step.
+/// Once the backup has been moved back, the formal path already holds the original package, so
+/// deleting it without a backup to restore would destroy the only copy. Only replace the formal
+/// package while the backup is still present.
 fn restore_interrupted_swap(
     storage: &FilesystemSkillStorage,
     journal: &TransactionJournal,
     backup: &Path,
     skills_root: &Path,
 ) -> Result<(), SkillStorageReconciliationError> {
+    if !backup.try_exists().map_err(operation_failed)? {
+        return Ok(());
+    }
     if storage.formal_exists(&journal.name) {
         storage
             .remove_dir(&skills_root.join(&journal.name))
             .map_err(operation_failed)?;
     }
-    if backup.exists() && !storage.formal_exists(&journal.from_name) {
+    if !storage.formal_exists(&journal.from_name) {
         storage
             .restore_backup(backup, &journal.from_name)
             .map_err(operation_failed)?;
@@ -461,6 +469,76 @@ mod tests {
         );
         assert!(!backup.exists());
         assert!(!skills_root.join(".ora-journal").join("txn.json").exists());
+    }
+
+    #[test]
+    fn repeated_startup_after_failed_staging_cleanup_keeps_restored_swap_package() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Old description",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        create_formal(&skills_root, "review", "new body");
+        let backup = skills_root.join(BACKUP_DIR_NAME).join("txn");
+        create_formal(&skills_root.join(BACKUP_DIR_NAME), "txn", "old body");
+        let outside = temp.path().join("outside");
+        create_formal(&outside, "staged", "staged body");
+        link_directory(&outside, &skills_root.join(STAGING_DIR_NAME));
+        let staging = skills_root.join(STAGING_DIR_NAME).join("staged");
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Swap {
+                previous_updated_at: Some(100),
+            },
+            skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: staging.to_string_lossy().into_owned(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Prepared,
+            file: skills_root
+                .join(JOURNAL_DIR_NAME)
+                .join("txn.json")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        write_journal(&journal);
+
+        // First startup restores the backup, then refuses to clean the linked staging root.
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap_err();
+        });
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(!backup.exists());
+        assert!(Path::new(&journal.file).is_file());
+
+        // Second startup has no backup left; it must keep the restored package in place.
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap_err();
+        });
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("staged").join("SKILL.md")).unwrap(),
+            "staged body"
+        );
+        assert!(fs::symlink_metadata(skills_root.join(STAGING_DIR_NAME)).is_ok());
     }
 
     #[test]
