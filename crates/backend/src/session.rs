@@ -7,11 +7,12 @@ use crate::error::BackendError;
 use crate::workflow::run::interactive::WorkflowSessionTurns;
 use ora_application::{GetSessionHandler, ListSessionsHandler, RenameSessionHandler};
 use ora_contracts::*;
-use ora_db::{RepositoryPool, SqliteSessionRepository};
+use ora_db::{RepositoryPool, SqliteSessionRepository, SqliteSkillRepository};
 use std::sync::Arc;
 
 pub(crate) mod bindings;
 mod export_context;
+mod selected_skills;
 pub use export_context::{SessionExportContext, SessionPromptInactivity};
 #[cfg(test)]
 mod tests;
@@ -30,18 +31,22 @@ pub struct Sessions {
     agent_runtime: Arc<AgentRuntimeManager>,
     workflow_turns: WorkflowSessionTurns,
     app_events: AppEventPublisher,
+    skill_repository: SqliteSkillRepository,
+    skills_root: std::path::PathBuf,
 }
 
 impl Sessions {
     /// Captures the shared runtime and restricted workflow-turn coordination from composition.
     pub(crate) fn new(
         pool: RepositoryPool,
+        skills_root: std::path::PathBuf,
         sessions_root: std::path::PathBuf,
         agent_runtime: Arc<AgentRuntimeManager>,
         workflow_turns: WorkflowSessionTurns,
         app_events: AppEventPublisher,
     ) -> Self {
         let repository = SqliteSessionRepository::new(pool.clone());
+        let skill_repository = SqliteSkillRepository::new(pool.clone());
         Self {
             pool,
             repository: repository.clone(),
@@ -52,6 +57,8 @@ impl Sessions {
             agent_runtime,
             workflow_turns,
             app_events,
+            skill_repository,
+            skills_root,
         }
     }
 
@@ -153,10 +160,18 @@ impl Sessions {
     }
 
     /// Streams a human prompt with workflow admission and drop cleanup owned by the run module.
+    ///
+    /// Picked Skills resolve before admission, so a message refused over one leaves an awaiting
+    /// workflow node untouched.
     pub async fn prompt(
         &self,
         request: PromptSessionRequest,
     ) -> Result<SessionEventStream<PromptSessionEvent>, BackendError> {
+        let request = selected_skills::point_at_selected_skills(
+            request,
+            &self.skills_root,
+            &self.skill_repository,
+        )?;
         self.workflow_turns
             .prompt(&self.agent_runtime, request)
             .await

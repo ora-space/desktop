@@ -177,6 +177,7 @@ async fn say(backend: &Backend, session_id: &str, text: &str) -> TestResult {
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
         record_prompt: None,
+        selected_skills: Vec::new(),
         model: None,
     }))
     .await
