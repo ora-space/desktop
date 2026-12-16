@@ -1,4 +1,4 @@
-import { isTerminalRunStatus } from "@ora/workflow-runtime";
+import { isTerminalRunStatus, memberLoopId } from "@ora/workflow-runtime";
 import {
   useEffect,
   useMemo,
@@ -86,8 +86,9 @@ interface RunTheaterProps {
   /** Reports a completed interactive node so the workspace can follow its successor. */
   onNodeCompleted?: (nodeId: string) => void;
   /**
-   * A node whose container round a reminder asked to open in place of the default one. Applied
-   * once the round is in `run`, then reported through `onRequestedRoundApplied`.
+   * A node a reminder asked to open, with the container round to show. A named round is applied
+   * once it is in `run`; a `null` one drops the round picked earlier, so the container shows its
+   * default again. Either is then reported through `onRequestedRoundApplied`.
    */
   requestedRound?: RunNodeFocusRequest | null;
   onRequestedRoundApplied?: () => void;
@@ -168,6 +169,22 @@ export function RunTheater({
       ...current,
       [requestedLoopRound.parentLoopNodeId]: requestedLoopRound.id,
     }));
+    setLoopResultId(null);
+  }
+
+  // Applied once per request, so a round picked after it is kept.
+  const [defaultedRequest, setDefaultedRequest] =
+    useState<RunNodeFocusRequest | null>(null);
+  const requestedDefaultRound = requested !== null && requested.round === null;
+  if (requestedDefaultRound && requested !== defaultedRequest) {
+    setDefaultedRequest(requested);
+    setSelectedRound(null);
+    const loopId = memberLoopId(run, requested.nodeId) ?? requested.nodeId;
+    setLoopRoundSelection((current) => {
+      const next = { ...current };
+      delete next[loopId];
+      return next;
+    });
     setLoopResultId(null);
   }
 
@@ -361,7 +378,9 @@ export function RunTheater({
     setSelectedRound(requestedIteration);
   }
   const requestedRoundApplied =
-    requestedLoopRound !== undefined || requestedIteration !== null;
+    requestedDefaultRound ||
+    requestedLoopRound !== undefined ||
+    requestedIteration !== null;
   useEffect(() => {
     if (requestedRoundApplied) onRequestedRoundApplied?.();
   }, [requestedRound, requestedRoundApplied, onRequestedRoundApplied]);

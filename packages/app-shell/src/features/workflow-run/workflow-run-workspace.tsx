@@ -466,7 +466,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   ) {
     setAppliedNodeFocus(nodeFocusRequest);
     const toNode = nodeFocusRequest.view === "node" ? nodeFocusRequest : null;
-    setRequestedRound(toNode !== null && toNode.round !== null ? toNode : null);
+    setRequestedRound(toNode);
     setConversationNodeId(null);
     // The result act owns the stage only while nothing is pinned.
     setFocusNodeId(toNode?.nodeId ?? null);

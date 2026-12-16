@@ -454,6 +454,18 @@ describe("WorkflowRunWorkspace", () => {
         appI18n.t("workflowRun.theater.roundPosition", { round: 1, total: 3 }),
       ),
     );
+    // A reminder whose execution was replaced names no round: the member's latest one, not the
+    // round still picked on the open stage.
+    act(() => focus.requestFocus("run-1", "fix", null));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", {
+          name: appI18n.t("workflowRun.theater.selectRound"),
+        }),
+      ).toHaveTextContent(
+        appI18n.t("workflowRun.theater.roundPosition", { round: 3, total: 3 }),
+      ),
+    );
     act(() => focus.requestResult("run-1"));
     expect(
       await screen.findByRole("heading", {

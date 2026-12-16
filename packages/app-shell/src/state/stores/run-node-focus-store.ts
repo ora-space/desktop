@@ -8,7 +8,8 @@ export interface RunNodeFocusRequest {
   nodeId: string;
   /**
    * For a container member, the round to show: the stage shows one round at a time, opening a loop
-   * on its first and an iteration on its latest. `null` leaves that default.
+   * on its first and an iteration on its latest. `null` asks for that default, even
+   * over a round the user picked earlier.
    */
   round: NodeRunRound | null;
 }

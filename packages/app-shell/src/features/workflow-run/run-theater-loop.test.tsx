@@ -228,7 +228,13 @@ function mount(
       "session-2": conversation("SECOND SESSION"),
     },
   });
-  function View({ value }: { value: GraphWorkflowRun }) {
+  function View({
+    value,
+    asked,
+  }: {
+    value: GraphWorkflowRun;
+    asked: RunNodeFocusRequest | null;
+  }) {
     const [focus, setFocus] = useState<string | null>(initialFocus);
     const [session, setSession] = useState<string | null>(null);
     return (
@@ -246,17 +252,20 @@ function mount(
         onShowOverview={() => {}}
         sessionConversationNodeId={session}
         onSessionConversationNodeIdChange={setSession}
-        requestedRound={requestedRound}
+        requestedRound={asked}
         onRequestedRoundApplied={onRequestedRoundApplied}
       />
     );
   }
-  const view = render(<View value={run} />, {
+  const view = render(<View value={run} asked={requestedRound} />, {
     wrapper: createHookWrapper(client, createTestQueryClient(), chat),
   });
   return {
     ...view,
-    update: (value: GraphWorkflowRun) => view.rerender(<View value={value} />),
+    update: (
+      value: GraphWorkflowRun,
+      asked: RunNodeFocusRequest | null = requestedRound,
+    ) => view.rerender(<View value={value} asked={asked} />),
   };
 }
 
@@ -496,6 +505,35 @@ it("publishes the act on stage with its loop round, and none on the run's result
     null,
     { runId: "run", nodeId: "writer", roundId: "scope-1" },
     null,
+  ]);
+});
+
+// A failed Loop itself, or a member whose execution was replaced, names no round: the open stage
+// drops the round picked earlier, and a round picked afterwards stays.
+it("returns a loop to its default round when a reminder names none, once per request", async () => {
+  const user = userEvent.setup();
+  const stagedRound = () => useRunNodeFocusStore.getState().staged?.roundId;
+  const request = (): RunNodeFocusRequest => ({
+    runId: "run",
+    view: "node",
+    nodeId: "writer",
+    round: null,
+  });
+  const run = fixture();
+  const view = mount(run, { initialFocus: "writer" });
+  await user.click(screen.getByRole("button", { name: /Round 2 ·/ }));
+  const picked = stagedRound();
+  view.update(run, request());
+  const defaulted = stagedRound();
+  await user.click(screen.getByRole("button", { name: /Round 2 ·/ }));
+  const pickedAfter = stagedRound();
+  view.update(run, request());
+
+  expect([picked, defaulted, pickedAfter, stagedRound()]).toEqual([
+    "scope-2",
+    "scope-1",
+    "scope-2",
+    "scope-1",
   ]);
 });
 
