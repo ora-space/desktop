@@ -719,7 +719,8 @@ export type WorkflowNodeStatus =
   | "running"
   | "succeeded"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  | "failedHandled";
 
 /**
  * Public workflow run payload without persistence audit metadata.

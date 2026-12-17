@@ -1180,6 +1180,87 @@ fn fail_node_writes_error_detail_and_preserves_existing_payload_keys() {
     assert_eq!(parsed["error_detail"]["message"], "review failed");
 }
 
+/// The failure branch can only observe a handled row with its committed variables.
+#[test]
+fn handled_failure_keeps_run_active_and_commits_only_failure_outputs() {
+    let (temp_dir, pool) = bootstrapped_pool();
+    let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let mut payload = ora_application::WorkflowRunPayload::default();
+    for (name, kind) in [
+        ("script.output", "string"),
+        ("script.errorType", "string"),
+        ("script.errorMessage", "string"),
+        ("script.stdout", "string"),
+    ] {
+        payload.variable_pool.declare(name, kind, "script");
+    }
+    payload
+        .variable_pool
+        .values
+        .insert("script.output".into(), "old output".into());
+    let run_id = seed_run(
+        &temp_dir,
+        &pool,
+        WorkflowRunStatus::Running,
+        Some(serde_json::to_string(&payload).unwrap()),
+        None,
+        Some(20),
+        None,
+    );
+    let id = WorkflowNodeRunId::new("nr-script");
+    repository
+        .start_ready_nodes(
+            &run_id,
+            &[NodeRunToStart {
+                id: id.clone(),
+                scope_id: ora_domain::WorkflowScopeId::new(format!("root:{run_id}")),
+                node_id: "script".into(),
+                node_type: "script".into(),
+                input: None,
+                iteration: None,
+            }],
+            30,
+        )
+        .unwrap();
+    let mut failure = NodeFailure::new(NodeFailureKind::ScriptNonZeroExit, "failed");
+    failure.script_system_outputs = Some(serde_json::Map::from_iter([(
+        "stdout".into(),
+        "process stdout".into(),
+    )]));
+    repository
+        .fail_node(
+            &id,
+            failure,
+            ora_application::FailurePropagation::FailureRoute,
+            40,
+        )
+        .unwrap();
+    let node = repository.find_node_run_by_id(&id).unwrap().unwrap();
+    assert_eq!(node.status, WorkflowNodeStatus::FailedHandled);
+    assert_eq!(node.output, None);
+    let (status, payload): (i64, String) = pool
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT run_status, payload FROM workflow_runs WHERE id = ?1",
+                [run_id.as_ref()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(status, WorkflowRunStatus::Running.database_value());
+    let payload: ora_application::WorkflowRunPayload = serde_json::from_str(&payload).unwrap();
+    assert_eq!(
+        payload.variable_pool.values,
+        [
+            ("script.errorType".into(), "script_non_zero_exit".into()),
+            ("script.errorMessage".into(), "failed".into()),
+            ("script.stdout".into(), "process stdout".into()),
+        ]
+        .into_iter()
+        .collect()
+    );
+}
+
 /// A second failure of the same node after resume increments `error_detail.attempt`.
 #[test]
 fn fail_node_increments_attempt_after_resume_from_failure() {

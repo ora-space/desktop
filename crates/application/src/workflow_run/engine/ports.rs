@@ -41,6 +41,8 @@ pub enum FailurePropagation {
     /// The row fails but the run stays active; the owning composite runtime records the round
     /// as failed and advances.
     Composite,
+    /// The node committed a handled execution failure and the scheduler follows its fail port.
+    FailureRoute,
 }
 
 /// How one settled iteration round continues, committed in the same transaction as the ledger

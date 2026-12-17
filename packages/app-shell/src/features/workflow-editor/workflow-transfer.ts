@@ -1,4 +1,8 @@
 import type { InstalledPlugin, Skill } from "@ora/contracts";
+import {
+  serializeWorkflowGraph,
+  workflowGraphRecord,
+} from "@ora/workflow-runtime";
 import { resolveWorkflowSkill } from "./workflow-skill-reference";
 import {
   WORKFLOW_NODE_KINDS,
@@ -179,11 +183,16 @@ export function parseWorkflowImportFile(
   if (typeof value.name !== "string" || value.name.trim() === "") {
     return { ok: false, failure: { reason: "missingName" } };
   }
-  if (!Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
+  const graph = workflowGraphRecord(value);
+  if (
+    graph === null ||
+    !Array.isArray(graph.nodes) ||
+    !Array.isArray(graph.edges)
+  ) {
     return { ok: false, failure: { reason: "missingGraph" } };
   }
   const knownKinds: readonly string[] = WORKFLOW_NODE_KINDS;
-  for (const node of value.nodes) {
+  for (const node of graph.nodes) {
     const data = isRecord(node) && isRecord(node.data) ? node.data : undefined;
     const kind = data?.kind;
     if (typeof kind !== "string" || !knownKinds.includes(kind)) {
@@ -212,16 +221,33 @@ export function parseWorkflowImportFile(
   return {
     ok: true,
     workflow: {
-      ...(value as unknown as DemoWorkflow),
+      ...(graph as unknown as DemoWorkflow),
+      name: value.name,
       id: typeof value.id === "string" ? value.id : "",
       description:
-        typeof value.description === "string" ? value.description : "",
+        typeof graph.description === "string" ? graph.description : "",
       updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
-      viewport: isRecord(value.viewport)
-        ? (value.viewport as unknown as DemoWorkflow["viewport"])
+      viewport: isRecord(graph.viewport)
+        ? (graph.viewport as unknown as DemoWorkflow["viewport"])
         : { x: 0, y: 0, zoom: 1 },
     },
   };
+}
+
+/** Uses the storage codec to choose the graph shape while keeping exchange identity at root. */
+export function serializeWorkflowExport(workflow: DemoWorkflow): string {
+  const graphDocument: unknown = JSON.parse(serializeWorkflowGraph(workflow));
+  const document =
+    isRecord(graphDocument) && graphDocument.schemaVersion === 3
+      ? {
+          ...graphDocument,
+          name: workflow.name,
+          id: workflow.id,
+          description: workflow.description,
+          updatedAt: workflow.updatedAt,
+        }
+      : workflow;
+  return `${JSON.stringify(document, null, 2)}\n`;
 }
 
 /** Summarizes executable content; editor annotations are not counted as nodes. */

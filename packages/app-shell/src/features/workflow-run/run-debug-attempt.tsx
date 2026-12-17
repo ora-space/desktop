@@ -43,7 +43,14 @@ function AttemptFacts({
       )}
       {attempt && (
         <>
-          <RunStatusBadge status={attempt.status} quiet />
+          <RunStatusBadge
+            status={
+              attempt.status === "failedHandled"
+                ? "failed_handled"
+                : attempt.status
+            }
+            quiet
+          />
           {attempt.superseded && (
             <p>
               {t("workflowRun.debug.superseded")} {attempt.retiredByOperationId}

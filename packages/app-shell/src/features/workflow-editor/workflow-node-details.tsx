@@ -965,7 +965,9 @@ function JunctionNodeDetails({
           htmlFor="workflow-node-failure-strategy"
         >
           <Select
-            value={node.data.failureStrategy ?? "fail"}
+            value={
+              node.data.failureStrategy === "continue" ? "continue" : "fail"
+            }
             onValueChange={(strategy) => {
               if (strategy === "fail" || strategy === "continue") {
                 onUpdate({
@@ -981,7 +983,9 @@ function JunctionNodeDetails({
             >
               <LocalizedSelectValue
                 options={failureOptions}
-                value={node.data.failureStrategy ?? "fail"}
+                value={
+                  node.data.failureStrategy === "continue" ? "continue" : "fail"
+                }
               />
             </SelectTrigger>
             <SelectContent>

@@ -317,9 +317,13 @@ fn settle_round_outcome(
         });
     }
     let collect = &config.collect_selector;
-    let collect_succeeded = round_rows
-        .iter()
-        .any(|row| row.node_id == collect.node_id && row.status == WorkflowNodeStatus::Succeeded);
+    let collect_succeeded = round_rows.iter().any(|row| {
+        row.node_id == collect.node_id
+            && matches!(
+                row.status,
+                WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
+            )
+    });
     if !collect_succeeded {
         // No member failed: the round fails for the iteration's own reason.
         return Ok(SettledRound {

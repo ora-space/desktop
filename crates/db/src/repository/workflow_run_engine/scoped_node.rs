@@ -181,6 +181,18 @@ pub(super) fn fail(
                 node_payload.as_deref(),
                 now,
             )?;
+            if propagation == FailurePropagation::FailureRoute {
+                commit_failure_route(&transaction, node_run_id, &failure, now)?;
+                if scope_id == root_scope_id {
+                    rewrite_current_nodes(&transaction, &WorkflowRunId::new(run_id), now, |nodes| {
+                        nodes.retain(|id| id != &node_id);
+                    })?;
+                }
+                transaction.commit()?;
+                return Ok(RunEndingAdvanceResult::Advanced {
+                    run: RunTransition::Unchanged,
+                });
+            }
             let error = failure.message;
             if propagation == FailurePropagation::Composite {
                 rewrite_current_nodes(&transaction, &WorkflowRunId::new(run_id), now, |nodes| {
@@ -254,6 +266,72 @@ pub(super) fn fail(
             })
         })
         .map_err(engine_repository_error_from_database)
+}
+
+/// Commits the eligible failure and its typed variables before its route becomes visible.
+fn commit_failure_route(
+    transaction: &Transaction<'_>,
+    node_run_id: &WorkflowNodeRunId,
+    failure: &NodeFailure,
+    now: i64,
+) -> Result<(), crate::DatabaseError> {
+    let (run_id, node_id, scope_id, is_root, state): (String, String, String, bool, String) =
+        transaction.query_row(
+            "SELECT node.run_id, node.node_id, node.scope_id, node.scope_id = root.scope_id,
+                CASE WHEN node.scope_id = root.scope_id THEN run.payload ELSE scope.state END
+         FROM workflow_node_runs node
+         JOIN workflow_runs run ON run.id = node.run_id
+         JOIN workflow_run_root_scopes root ON root.run_id = run.id
+         JOIN workflow_execution_scopes scope ON scope.id = node.scope_id
+         WHERE node.id = ?1",
+            [node_run_id.as_ref()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+    let mut outputs = failure.script_system_outputs.clone().unwrap_or_default();
+    outputs.insert("errorType".into(), failure.kind.as_str().into());
+    outputs.insert("errorMessage".into(), failure.message.clone().into());
+    let mut write_outputs = |pool: &mut ora_application::WorkflowVariablePool| {
+        pool.values.retain(|selector, _| {
+            pool.catalog
+                .get(selector)
+                .is_none_or(|definition| definition.writer != node_id)
+        });
+        for (name, value) in std::mem::take(&mut outputs) {
+            write_pool_variable(pool, &format!("{node_id}.{name}"), &node_id, value)?;
+        }
+        Ok::<_, crate::DatabaseError>(())
+    };
+    if is_root {
+        let mut state: WorkflowRunPayload = serde_json::from_str(&state)?;
+        write_outputs(&mut state.variable_pool)?;
+        transaction.execute(
+            "UPDATE workflow_runs SET payload = ?2 WHERE id = ?1",
+            params![run_id, serde_json::to_string(&state)?],
+        )?;
+    } else {
+        let mut state: LoopRoundExecutionState = serde_json::from_str(&state)?;
+        write_outputs(&mut state.variable_pool)?;
+        transaction.execute(
+            "UPDATE workflow_execution_scopes SET state = ?2, updated_at = ?3 WHERE id = ?1",
+            params![scope_id, serde_json::to_string(&state)?, now],
+        )?;
+    }
+    transaction.execute(
+        "UPDATE workflow_node_runs SET status = ?2, output = NULL WHERE id = ?1",
+        params![
+            node_run_id.as_ref(),
+            WorkflowNodeStatus::FailedHandled.database_value()
+        ],
+    )?;
+    Ok(())
 }
 
 /// The child result fields consumed while updating one round's isolated state.

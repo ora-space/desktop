@@ -155,6 +155,7 @@ fn map_node_status(status: WorkflowNodeStatus) -> ContractNodeStatus {
         WorkflowNodeStatus::Succeeded => ContractNodeStatus::Succeeded,
         WorkflowNodeStatus::Failed => ContractNodeStatus::Failed,
         WorkflowNodeStatus::Cancelled => ContractNodeStatus::Cancelled,
+        WorkflowNodeStatus::FailedHandled => ContractNodeStatus::FailedHandled,
     }
 }
 

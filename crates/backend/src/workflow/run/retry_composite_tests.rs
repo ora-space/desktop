@@ -61,6 +61,44 @@ fn iteration_run(graph: &str) -> Harness {
     h
 }
 
+/// The member's failure is handled within its item, and debug admission still finds its owner.
+#[test]
+fn fail_branch_recovers_foreach_items_and_retains_v3_debug_evidence() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("fail", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["fallback", "output"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source":"fix", "target":"fallback", "sourceHandle":"fail",
+    }));
+    let h = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    let owner = h.running("iter").id;
+    for item in 0..3 {
+        let fix = h.running("fix");
+        h.fail(&fix.id, NodeFailureKind::Session, 100 + 2 * item);
+        let fallback = h.running("fallback");
+        let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+        let (container, saw_failure): (String, bool) = db.query_row(
+                "SELECT container_attempt, EXISTS(SELECT 1 FROM json_each(entry_state, '$.completedAttempts') WHERE value=?2)
+                 FROM workflow_debug_attempts WHERE node_run_id=?1",
+                [fallback.id.as_ref(), fix.id.as_ref()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((container.as_str(), saw_failure), (owner.as_ref(), true));
+        h.complete(&fallback.id, "fallback", 101 + 2 * item);
+    }
+    let run = h.run();
+    assert_eq!(run.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(run.output.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        output,
+        json!({"collected":["fallback","fallback","fallback"],"failedCount":0})
+    );
+}
+
 /// A Loop (at most three rounds, until `writer` answers `done`) whose body is `entry → writer`,
 /// optionally next to an outer agent `a`.
 pub(super) fn loop_graph(writer: Value, sibling: Option<Value>) -> String {

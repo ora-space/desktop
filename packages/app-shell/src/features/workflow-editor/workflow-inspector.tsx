@@ -235,6 +235,26 @@ function WorkflowNodeInspector({
       data-workflow-inspector=""
       className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden border-l border-border bg-background"
     >
+      {(node.data.kind === "agent" || node.data.kind === "script") && (
+        <label className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-xs">
+          <input
+            type="checkbox"
+            checked={node.data.failureStrategy === "failBranch"}
+            onChange={(event) =>
+              onUpdate({
+                ...node,
+                data: {
+                  ...node.data,
+                  failureStrategy: event.currentTarget.checked
+                    ? "failBranch"
+                    : undefined,
+                },
+              })
+            }
+          />
+          {t("settings.workflow.field.failureRoute")}
+        </label>
+      )}
       {usesFlatLayout ? (
         <>
           <WorkflowNodeDetailsHeader

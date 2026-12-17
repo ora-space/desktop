@@ -41,6 +41,11 @@ pub trait NodeRuntime: Send + Sync {
     /// lowest rank present in the run. A new terminal node type decides its own precedence by
     /// declaring a rank, without editing any scheduling-layer code.
     fn run_output_rank(&self) -> Option<u32>;
+
+    /// Whether this runtime can settle an eligible execution failure onto a failure edge.
+    fn supports_failure_route(&self) -> bool {
+        false
+    }
 }
 
 /// A runtime that completes its nodes synchronously inside a scheduling wave.
@@ -223,6 +228,11 @@ pub enum RegisteredNodeRuntime {
 }
 
 impl RegisteredNodeRuntime {
+    /// Only an asynchronous executor can report a routed failure after dispatch.
+    pub(super) fn supports_failure_route(&self) -> bool {
+        matches!(self, Self::Async(runtime) if runtime.supports_failure_route())
+    }
+
     /// The run-output precedence rank of the registered runtime's node type.
     fn run_output_rank(&self) -> Option<u32> {
         match self {
@@ -393,6 +403,11 @@ where
     fn run_output_rank(&self) -> Option<u32> {
         Some(1)
     }
+
+    /// Agent attempt failures can use the registered failure port.
+    fn supports_failure_route(&self) -> bool {
+        NodeType::Agent.supports_failure_route()
+    }
 }
 
 impl<E> AsyncNodeRuntime for AgentNodeRuntime<E>
@@ -455,6 +470,11 @@ where
     /// A completed Script node contributes run output at the same fallback rank as Agent.
     fn run_output_rank(&self) -> Option<u32> {
         Some(1)
+    }
+
+    /// Script process failures can use the registered failure port.
+    fn supports_failure_route(&self) -> bool {
+        NodeType::Script.supports_failure_route()
     }
 }
 

@@ -357,7 +357,9 @@ where
         if self.schedule_retry(run_id, &node_run, &failure, now) {
             return Ok(());
         }
-        let propagation = if failure.kind == super::failure::NodeFailureKind::ScriptOriginBlocked {
+        let propagation = if failure.kind.can_route() && self.routes_failure(run_id, &node_run)? {
+            FailurePropagation::FailureRoute
+        } else if failure.kind == super::failure::NodeFailureKind::ScriptOriginBlocked {
             FailurePropagation::Run
         } else {
             self.failure_propagation(run_id, &node_run)?
@@ -369,7 +371,7 @@ where
             self.run_events.publish_run_invalidated(run_id);
             // An absorbed failure never ends the run, so only a `Run` propagation can report one.
             self.report_failed_advance(run_id, result, ending(&node_run), now);
-            if propagation == FailurePropagation::Composite {
+            if propagation != FailurePropagation::Run {
                 // The absorbing runtime must settle the failed round and advance.
                 self.run_schedule(run_id)?;
             }
@@ -584,6 +586,7 @@ where
                             !matches!(
                                 projection.state(&n.id),
                                 super::branch_projection::ProjectedNodeState::Succeeded
+                                    | super::branch_projection::ProjectedNodeState::FailedHandled
                                     | super::branch_projection::ProjectedNodeState::Inactive
                             )
                         })

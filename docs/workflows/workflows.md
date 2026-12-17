@@ -50,6 +50,19 @@ a reachable node whose configuration the parser rejects fails publish with
 `workflow_run_graph_parse` and creates no snapshot, while spare nodes off that path may stay
 incomplete. Run creation parses the frozen snapshot again.
 
+### Failure branches and compatibility
+
+Enable **Route execution failures to a failure branch** on an Agent or Script node, then connect its
+failure port. A successful attempt follows the normal output. An execution failure follows the
+failure port after any applicable automatic retries. The failed node is shown as **Failure handled**.
+Cancellation, restart interruption, and errors detected before execution keep their existing behavior.
+The failure path can use `errorType`, `errorMessage`, and any collected Script system outputs.
+
+Saving a graph with a failure branch uses the v3 document wrapper. To return to an older build,
+restore a compatible backup or remove the routes, save and activate compatible versions, and
+delete the remaining v3 versions and their runs in the newer build. A database with a live v3 draft,
+published version, or run snapshot blocks downgrade before the older build can open the graph.
+
 ### Loading in the editor
 
 Every load path (draft hydration, version preview, export and the run view) parses through one

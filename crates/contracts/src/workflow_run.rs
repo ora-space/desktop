@@ -35,6 +35,7 @@ pub enum WorkflowNodeStatus {
     Succeeded,
     Failed,
     Cancelled,
+    FailedHandled,
 }
 
 /// Public workflow run payload without persistence audit metadata.

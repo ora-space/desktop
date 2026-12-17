@@ -55,6 +55,39 @@ fn exhaust(h: &Harness, node_id: &str, mut now: i64) -> (Vec<(u32, u32, u32, u32
     }
 }
 
+/// A waiting retry has no selected route; exhausting it makes the fallback runnable.
+#[test]
+fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {
+    let mut graph: Value = serde_json::from_str(&linear(retry(true, 1, 10))).unwrap();
+    graph["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = graph["nodes"][1].clone();
+    fallback["id"] = json!("fallback");
+    fallback["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("failureStrategy");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source": "a", "target": "fallback", "sourceHandle": "fail",
+    }));
+    let document = json!({"schemaVersion":3, "graph":graph}).to_string();
+    let harness = Harness::start(&document);
+    harness.fail(&harness.running("a").id, NodeFailureKind::Session, 1_000);
+    let waiting = harness.running("a");
+    assert!(Harness::wait_of(&waiting).is_some());
+    assert!(harness.rows_of("fallback").is_empty());
+    harness.wake(&waiting.id, 11_000);
+    harness.fail(&waiting.id, NodeFailureKind::Session, 12_000);
+    assert_eq!(
+        harness.rows_of("a")[0].status,
+        WorkflowNodeStatus::FailedHandled
+    );
+    assert!(harness.rows_of("out").is_empty());
+    harness.complete(&harness.running("fallback").id, "recovered", 13_000);
+    assert_eq!(harness.run().status, WorkflowRunStatus::Succeeded);
+    assert_eq!(harness.run().output.as_deref(), Some("recovered"));
+}
+
 /// Records the level of every logging event, to prove a path logs no warning or error.
 #[derive(Clone, Default)]
 struct LevelRecorder(Arc<Mutex<Vec<Level>>>);

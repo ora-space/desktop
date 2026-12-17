@@ -281,6 +281,10 @@ impl WorkflowVariablePool {
 /// nodes, Start inputs, and structured-output objects. Iteration and aggregator nodes declare
 /// nothing here; their exposed variables derive from these declarations in a second pass.
 fn declare_base_node_variables(pool: &mut WorkflowVariablePool, node: &WorkflowGraphNode) {
+    if node.routes_failures {
+        pool.declare(&format!("{}.errorType", node.id), "string", &node.id);
+        pool.declare(&format!("{}.errorMessage", node.id), "string", &node.id);
+    }
     if !matches!(
         node.node_type,
         NodeType::Start | NodeType::Condition | NodeType::Iteration | NodeType::Aggregator
