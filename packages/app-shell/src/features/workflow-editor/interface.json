@@ -24,14 +24,15 @@
     "./workflow-transfer": {
       "exports": [
         "collectWorkflowDependencies",
+        "workflowDependencyKey",
         "WorkflowDependency",
         "WorkflowDependencyFix"
       ],
       "purpose": "Settings resolves the plugin dependencies of the workflows an imported package carries with the same rules the editor's import preview uses, so both import entries agree."
     },
-    "./workflow-transfer-dependencies": {
-      "exports": ["WorkflowTransferDependencies"],
-      "purpose": "Settings renders an imported package's workflow dependencies with the same list, statuses, node usage, and install entries as the editor import preview."
+    "./imported-workflow-dependencies": {
+      "exports": ["ImportedWorkflowDependencies"],
+      "purpose": "Settings renders an imported package's workflow dependencies with the same list, statuses, node usage, and install entries as the editor import preview, and lets the editor-owned rules replace a missing local Skill."
     },
     "./translations": {
       "exports": ["workflowEditorTranslations"],

@@ -320,6 +320,7 @@ export function PluginsSettings({
         setManagerFilter({ kind: "locate", pluginId: dependency.id });
         setManaging(true);
         return;
+      case "importSkill":
       case "reviewSkill":
         openSettingsAt("skills");
         return;

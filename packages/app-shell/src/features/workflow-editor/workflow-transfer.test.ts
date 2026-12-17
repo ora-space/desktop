@@ -549,3 +549,52 @@ it("exports a selection-free document from a draft whose node and note are selec
   // Export shaping never mutates the live editor graph.
   expect(workflow).toEqual(before);
 });
+
+it("reports a missing local Skill once, with plugin Skills only as replacements", () => {
+  const workflow = createMockWorkflow("en-US");
+  const agents = workflow.nodes.filter((node) => node.data.kind === "agent");
+  for (const node of agents) {
+    node.data.agentConfig!.mcps = [];
+    node.data.agentConfig!.skills = [];
+  }
+  agents[0]!.data.agentConfig!.skills = [
+    { skillId: "local:review", enabled: false },
+    { skillId: "local:notes", enabled: true },
+  ];
+  agents[1]!.data.agentConfig!.skills = [
+    { skillId: "local:Review", enabled: true },
+  ];
+  const plugin: Skill = {
+    id: "plugin:official/pack:review",
+    namespace: "official/pack",
+    name: "review",
+    description: "",
+    availability: "available",
+    source: {
+      kind: "plugin",
+      pluginId: "official/pack",
+      origin: { kind: "official" },
+    },
+  };
+  expect(collectWorkflowDependencies(workflow.nodes, [], [plugin])).toEqual([
+    {
+      kind: "skill",
+      id: "local:review",
+      label: "review",
+      status: "missing",
+      fix: null,
+      replacements: [plugin],
+      enabled: true,
+      nodeTitles: [agents[0]!.data.title, agents[1]!.data.title],
+    },
+    {
+      kind: "skill",
+      id: "local:notes",
+      label: "notes",
+      status: "missing",
+      fix: "importSkill",
+      enabled: true,
+      nodeTitles: [agents[0]!.data.title],
+    },
+  ]);
+});

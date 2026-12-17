@@ -7,6 +7,7 @@ import type {
 import { parseWorkflowGraph } from "@ora/workflow-runtime";
 import {
   collectWorkflowDependencies,
+  workflowDependencyKey,
   type WorkflowDependency,
 } from "../workflow-editor/workflow-transfer";
 import type { MarketplaceImportTrigger } from "./plugin-install-feedback";
@@ -242,7 +243,7 @@ export function buildWorkflowImportReport(input: {
     );
     for (const dependency of dependencies) {
       if (dependency.enabled)
-        counted.set(`${dependency.kind}:${dependency.id}`, dependency.status);
+        counted.set(workflowDependencyKey(dependency), dependency.status);
     }
     workflows.push({
       workflowId: outcome.workflowId,

@@ -3,7 +3,7 @@ import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AvailablePlugin,
   ContractsClient,
@@ -12,6 +12,7 @@ import type {
   PackInstallationStatus,
   PluginLogo,
   PluginConfigurationDetails,
+  Skill,
 } from "@ora/contracts";
 import { toast } from "@ora/ui";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -4909,6 +4910,7 @@ it.each(["closed", "saved", "failed"] as const)(
               delete: unsupported,
               openImport: unsupported,
               exportFile: unsupported,
+              rewriteDraft: unsupported,
               leave: unsupported,
             },
       );
@@ -5488,4 +5490,164 @@ it("notifies and stays on the marketplace when the source plugin is neither avai
   expect(
     screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
   ).toBeNull();
+});
+
+describe("replacing a missing local Skill after import", () => {
+  const pluginReview: Skill = {
+    id: "plugin:official/review:review",
+    namespace: "official/review",
+    name: "review",
+    description: "",
+    source: {
+      kind: "plugin",
+      pluginId: "official/review",
+      origin: { kind: "official" },
+    },
+    availability: "available",
+  };
+
+  /** Opens the report of an import whose one workflow needs the local Skill `review`. */
+  async function openReport(
+    configure: (
+      state: ReturnType<typeof clientWithWorkflowPackage>["state"],
+    ) => void = () => undefined,
+  ) {
+    const user = userEvent.setup();
+    const { state, client } = clientWithWorkflowPackage();
+    state.importTarget = weatherInstalled();
+    state.importedWorkflows = [
+      {
+        state: "imported",
+        sourceFile: "workflow.json",
+        workflowId: "wf-local",
+        name: "本地依赖",
+        version: "1.0.0",
+      },
+    ];
+    state.skills.skills = [pluginReview];
+    const graph = agentGraph({ skills: ["local:review"] });
+    seedImportedWorkflow(state, "wf-local", "本地依赖", graph, graph);
+    configure(state);
+    renderSettings(client, platformPickingWorkflowPackage());
+    const report = await openImportReport(user);
+    await within(report).findByRole("region", { name: "本地依赖" });
+    const record = state.workflows.workflows.find(
+      (item) => item.workflow.id === "wf-local",
+    )!;
+    /** Reads the Skill references a stored snapshot carries. */
+    const references = (snapshot: { graph: string }) =>
+      JSON.parse(snapshot.graph).nodes[0].data.agentConfig.skills.map(
+        (binding: { skillId: string }) => binding.skillId,
+      );
+    return { user, client, state, report, record, references };
+  }
+
+  it("writes the preselected plugin Skill to the draft and a new version", async () => {
+    const { user, report, record, references } = await openReport();
+    expect(
+      within(report).getByRole("combobox", {
+        name: /本地没有 Skill「review」/,
+      }),
+    ).toHaveValue(pluginReview.id);
+    expect(references(record.draft)).toEqual(["local:review"]);
+
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published.map(references)).toEqual(
+      expect.arrayContaining([["local:review"], [pluginReview.id]]),
+    );
+    expect(record.published).toHaveLength(2);
+    await waitFor(() =>
+      expect(within(report).queryByRole("combobox")).toBeNull(),
+    );
+  });
+
+  it("asks for a choice between several plugins and publishes nothing before it", async () => {
+    const other: Skill = {
+      ...pluginReview,
+      id: "plugin:official/other:review",
+      namespace: "official/other",
+      source: {
+        kind: "plugin",
+        pluginId: "official/other",
+        origin: { kind: "official" },
+      },
+    };
+    const { user, report, record, references } = await openReport((state) => {
+      state.skills.skills = [pluginReview, other];
+    });
+    const choice = within(report).getByRole("combobox");
+    expect(choice).toHaveValue("");
+    expect(
+      within(report).queryByRole("button", { name: "替换并发布新版本" }),
+    ).toBeNull();
+
+    await user.selectOptions(choice, other.id);
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([other.id]);
+  });
+
+  it("leaves unpublished edits alone and points to the editor", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const edited = JSON.parse(record.draft.graph);
+      edited.nodes[0].data.title = "未完成的改动";
+      record.draft.graph = JSON.stringify(edited);
+    });
+    const before = record.draft.graph;
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "有未发布的改动，没有自动替换",
+    );
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    expect(
+      within(report).getByRole("button", { name: "去编辑器处理" }),
+    ).toBeVisible();
+  });
+
+  it("writes nothing when the plugin Skill disappeared before confirming", async () => {
+    const { user, state, report, record } = await openReport();
+    const before = record.draft.graph;
+    state.skills.skills = [];
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "可用的 Skill 已经变化",
+    );
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    // With no candidate left, the way out is importing the local Skill.
+    expect(
+      await within(report).findByRole("button", { name: "去导入 Skill" }),
+    ).toBeVisible();
+  });
+
+  it("keeps the rewritten draft and says so when publishing fails", async () => {
+    const { user, client, report, record, references } = await openReport();
+    vi.spyOn(client.workflow, "publish").mockRejectedValue(
+      new Error("disk full"),
+    );
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "草稿已替换，但发布失败",
+    );
+    expect(within(report).queryByText(/已替换，并发布版本/)).toBeNull();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published).toHaveLength(1);
+  });
 });

@@ -14,6 +14,15 @@ export interface WorkflowEditorLibraryActions {
   openImport: () => void;
   /** Selects the workflow (flushing the open draft) and opens its export dialog. */
   exportFile: (workflowId: string) => Promise<void>;
+  /**
+   * Runs a write to a workflow's persisted draft from outside the editor. When that workflow is
+   * open, its pending edits are saved first and the written draft is loaded afterwards. Returns
+   * `null` without running the write when the pending edits could not be saved.
+   */
+  rewriteDraft: <T>(
+    workflowId: string,
+    write: () => Promise<T>,
+  ) => Promise<T | null>;
   leave: () => Promise<void>;
 }
 

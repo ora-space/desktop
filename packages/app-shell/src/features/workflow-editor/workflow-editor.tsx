@@ -1,8 +1,16 @@
 import {
+  localSkillReferenceName,
   resolveWorkflowSkill,
   unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
 } from "./workflow-skill-reference";
+import {
+  bindsLocalSkill,
+  localSkillReplacementCandidates,
+  localSkillReplacementsStillValid,
+  replaceLocalSkills,
+  type LocalSkillReplacement,
+} from "./workflow-skill-replacement";
 import type { WorkflowContainerInsertion } from "./workflow-container-insertion";
 import { insertOnCanvasEdge } from "./workflow-canvas-graph";
 import { insertLoopMember } from "./workflow-loop-graph";
@@ -1781,6 +1789,71 @@ function WorkflowEditorContent({
     );
   }
 
+  /**
+   * Rereads the Skill catalog before a replacement is written. A candidate can be uninstalled
+   * while its choice is on screen; the refreshed catalog then updates the choices shown.
+   */
+  async function confirmSkillCandidates(
+    replacements: readonly LocalSkillReplacement[],
+  ): Promise<boolean> {
+    if (replacements.length === 0) return true;
+    const catalog = await skillsQuery.refetch();
+    if (catalog.error !== null) throw catalog.error;
+    return localSkillReplacementsStillValid(
+      replacements,
+      catalog.data?.skills ?? [],
+      catalog.data?.retiredSkillIds ?? [],
+    );
+  }
+
+  /** Replaces a missing local Skill on every node of the draft as one undoable edit. */
+  async function replaceMissingSkill(
+    replacement: LocalSkillReplacement,
+  ): Promise<void> {
+    const workflowId = workflow?.id;
+    try {
+      if (!(await confirmSkillCandidates([replacement]))) {
+        toast.error(t("settings.workflow.replacement.stale"));
+        return;
+      }
+    } catch (cause) {
+      toast.error(
+        t("settings.workflow.replacement.failed", {
+          reason: localizeContractError(cause, t),
+        }),
+      );
+      return;
+    }
+    const current = workflowRef.current;
+    // The catalog read is asynchronous, so the user may have opened another workflow meanwhile.
+    if (current === null || current.id !== workflowId) return;
+    const affected = current.nodes.filter((node) =>
+      bindsLocalSkill(node, replacement.reference),
+    );
+    if (affected.length === 0) return;
+    updateWorkflow(
+      (latest) => ({
+        ...latest,
+        nodes: replaceLocalSkills(latest.nodes, [replacement]),
+      }),
+      {
+        history: {
+          event: "node.edit",
+          meta: {
+            nodeIds: affected.map((node) => node.id),
+            subject: historySubjectForNodes(affected),
+          },
+        },
+      },
+    );
+    toast.success(
+      t("settings.workflow.replacement.applied", {
+        name: localSkillReferenceName(replacement.reference),
+        total: affected.length,
+      }),
+    );
+  }
+
   /** Persists the previewed workflow as a new library entry, optionally publishing it. */
   async function confirmImport(choices: WorkflowImportChoices): Promise<void> {
     if (importState?.stage !== "preview") {
@@ -1790,6 +1863,10 @@ function WorkflowEditorContent({
     setImportBusy(true);
     setImportError(null);
     try {
+      if (!(await confirmSkillCandidates(choices.replacements))) {
+        setImportError(t("settings.workflow.replacement.stale"));
+        return;
+      }
       const saved = await autosave.flush({ force: true });
       if (!saved) {
         setImportError(
@@ -1804,7 +1881,7 @@ function WorkflowEditorContent({
         description: imported.description,
         updatedAt: imported.updatedAt,
         viewport: imported.viewport,
-        nodes: imported.nodes,
+        nodes: replaceLocalSkills(imported.nodes, choices.replacements),
         edges: imported.edges,
         globalVariables: normalizeWorkflowGlobalVariables(
           imported.globalVariables,
@@ -2979,6 +3056,22 @@ function WorkflowEditorContent({
     );
   }
 
+  /** Lets another surface rewrite the open draft without this editor saving over it. */
+  async function rewriteDraft<T>(
+    workflowId: string,
+    write: () => Promise<T>,
+  ): Promise<T | null> {
+    if (workflowId !== resolvedWorkflowId) return write();
+    // Only pending edits are saved: a forced save could rewrite an untouched draft and make it
+    // look different from the published version.
+    if (!(await autosave.flush())) return null;
+    const result = await write();
+    autosave.cancel();
+    setPreviewedVersion(null);
+    setHydratedWorkflowId(null);
+    return result;
+  }
+
   /** Flushes the open draft, then returns to the parked workspace surface. */
   async function leaveEditor(): Promise<void> {
     const saved = await autosave.flush({ force: true });
@@ -3002,6 +3095,7 @@ function WorkflowEditorContent({
       delete: deleteWorkflow,
       openImport: openImportDialog,
       exportFile: exportLibraryWorkflow,
+      rewriteDraft,
       leave: leaveEditor,
     };
   });
@@ -3022,6 +3116,8 @@ function WorkflowEditorContent({
       openImport: () => libraryActionsRef.current?.openImport(),
       exportFile: (workflowId) =>
         libraryActionsRef.current?.exportFile(workflowId) ?? Promise.resolve(),
+      rewriteDraft: (workflowId, write) =>
+        libraryActionsRef.current?.rewriteDraft(workflowId, write) ?? write(),
       leave: () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
     });
     return () => {
@@ -3464,6 +3560,19 @@ function WorkflowEditorContent({
                     },
                   )
                 }
+                skillReplacement={{
+                  candidates: (reference) =>
+                    localSkillReplacementCandidates(
+                      reference,
+                      skillsQuery.data ?? [],
+                      skillsQuery.retiredSkillIds,
+                    ),
+                  nodeCount: (reference) =>
+                    (workflow?.nodes ?? []).filter((node) =>
+                      bindsLocalSkill(node, reference),
+                    ).length,
+                  onReplace: replaceMissingSkill,
+                }}
                 onDelete={(nodeId) => {
                   void deleteElements({ nodes: [{ id: nodeId }] });
                 }}
