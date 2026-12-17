@@ -223,7 +223,8 @@ export interface WorkflowAgentCompletion {
 /** Transport-neutral execution contract for an Agent node. */
 export interface WorkflowAgentConfig {
   /** Shape version; declaring `completion` or `completionSignal` requires version 4. */
-  schemaVersion: 3 | 4;
+  schemaVersion: 3 | 4 | 5;
+  failureBlock?: { criteria: string } | null;
   executor: {
     agentCli: string;
     modelId: string;
@@ -406,7 +407,8 @@ export type GraphWorkflowNodeStatus =
   | "succeeded"
   | "failed"
   | "cancelled"
-  | "awaiting_input";
+  | "awaiting_input"
+  | "task_blocked";
 
 /** HITL timeout policy; MVP mock always waits (`wait`) until submit. */
 export type HitlTimeoutPolicy = "fail" | "skip" | "wait";
@@ -436,6 +438,8 @@ export type WorkflowNodeCompletionBlockerKind =
   | "turn_unconfirmed"
   | "agent_signal_pending"
   | "agent_confirmation_pending"
+  | "task_verdict_failed"
+  | "task_verdict_missing"
   | "structured_invalid"
   | "output_missing"
   | "file_missing"
@@ -645,7 +649,16 @@ export interface WorkflowNodeAttemptFailure {
   beforeRestart?: boolean;
 }
 
+export interface WorkflowTaskVerdict {
+  status: "passed" | "failed" | "missing";
+  criteria: string;
+  reason?: string;
+  unmetCriteria: string[];
+  candidateValid: boolean;
+}
+
 export interface GraphWorkflowNodeState {
+  taskVerdict?: WorkflowTaskVerdict;
   /** Index currently bound by a running foreach container, including before member dispatch. */
   boundItemIndex?: number;
   /** Persisted attempt represented by this state, when backed by a real run. */

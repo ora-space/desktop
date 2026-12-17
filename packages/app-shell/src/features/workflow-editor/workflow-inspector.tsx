@@ -1,3 +1,4 @@
+import { WorkflowAgentFailureBlockField } from "./workflow-agent-failure-block-field";
 import { WorkflowMcpFields } from "./workflow-mcp-fields";
 import { WorkflowAgentRetryFields } from "./workflow-agent-retry-fields";
 import { WorkflowAgentCompletionFields } from "./workflow-agent-completion-fields";
@@ -46,6 +47,7 @@ import {
   type WorkflowVariableCatalogEntry,
   type WorkflowGlobalVariable,
   normalizeWorkflowAgentConfig,
+  workflowAgentConfigVersion,
   workflowAgentRetryApplies,
 } from "@ora/workflow-mock";
 import type { Node } from "@xyflow/react";
@@ -271,6 +273,9 @@ function WorkflowNodeInspector({
                 executionNodes={executionNodes}
                 skillReplacement={skillReplacement}
                 iterationMember={node.parentId !== undefined}
+                failureBlockUnavailable={
+                  node.parentId != null || node.data.containerId != null
+                }
                 onChange={(config) =>
                   onUpdate({
                     ...node,
@@ -469,6 +474,7 @@ function AgentConfigurationFields({
   catalogsError,
   onRetryCatalogs,
   iterationMember,
+  failureBlockUnavailable,
   executionNodes = [],
   skillReplacement,
   onChange,
@@ -489,6 +495,7 @@ function AgentConfigurationFields({
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
   skillReplacement?: WorkflowSkillReplacementActions;
   iterationMember: boolean;
+  failureBlockUnavailable: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
   const { t } = useTranslation();
@@ -832,11 +839,16 @@ function AgentConfigurationFields({
                     ? {
                         ...config,
                         interactive,
+                        failureBlock: undefined,
+                        schemaVersion: workflowAgentConfigVersion({
+                          ...config,
+                          failureBlock: undefined,
+                          completionSignal: config.completionSignal ?? "agent",
+                        }),
                         // New interactive nodes start on the explicit signal; an explicit
                         // `end_turn` choice already on the config stays as the user saved it.
                         ...(config.completionSignal == null
                           ? {
-                              schemaVersion: 4,
                               completionSignal: "agent" as const,
                             }
                           : {}),
@@ -879,6 +891,11 @@ function AgentConfigurationFields({
           )}
         </div>
       </InspectorField>
+      <WorkflowAgentFailureBlockField
+        config={config}
+        inContainer={failureBlockUnavailable}
+        onChange={onChange}
+      />
       <WorkflowAgentInactivityField config={config} onChange={onChange} />
       {config.interactive === true && (
         <WorkflowAgentCompletionField config={config} onChange={onChange} />

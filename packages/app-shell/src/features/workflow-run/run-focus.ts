@@ -12,6 +12,7 @@ import {
 const ACTIVE_STATUSES: ReadonlySet<GraphWorkflowNodeStatus> = new Set([
   "running",
   "awaiting_input",
+  "task_blocked",
   "retry_waiting",
 ]);
 
@@ -102,7 +103,9 @@ function pickPrimaryAmongActive(
   }
 
   const awaiting = activeIds.filter(
-    (nodeId) => run.nodeStates[nodeId]?.status === "awaiting_input",
+    (nodeId) =>
+      run.nodeStates[nodeId]?.status === "awaiting_input" ||
+      run.nodeStates[nodeId]?.status === "task_blocked",
   );
   const pool = awaiting.length > 0 ? awaiting : activeIds;
 

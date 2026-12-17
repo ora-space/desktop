@@ -1093,6 +1093,8 @@ const ABNORMAL_BLOCKER_REASON_KEYS: Record<
     "workflowRun.stepCard.abnormalReason.agent_signal_pending",
   agent_confirmation_pending:
     "workflowRun.stepCard.abnormalReason.agent_confirmation_pending",
+  task_verdict_failed: "workflowRun.taskVerdict.failed",
+  task_verdict_missing: "workflowRun.taskVerdict.missing",
   structured_invalid: "workflowRun.stepCard.abnormalReason.structured_invalid",
   output_missing: "workflowRun.stepCard.abnormalReason.output_missing",
   file_missing: "workflowRun.stepCard.abnormalReason.file_missing",

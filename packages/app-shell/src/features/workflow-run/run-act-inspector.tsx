@@ -18,6 +18,7 @@ import {
 } from "../workflow-node-chrome";
 import { resolveAgentRetryDisplay } from "./agent-config-display";
 import { RunActAgentConfig } from "./run-act-agent-config";
+import { RunTaskVerdict } from "./run-task-verdict";
 import { RunActArtifacts } from "./run-act-artifacts";
 import { RunActFailedAttempts } from "./run-act-failed-attempts";
 import { RunDebugAttempt } from "./run-debug-attempt";
@@ -505,6 +506,16 @@ function RunActInspectorPanel({
         <InspectorSection>
           {nodeType.configFields.includes("agent") && agentConfig != null && (
             <RunActAgentConfig config={agentConfig} />
+          )}
+          {state.taskVerdict && (
+            <RunTaskVerdict
+              key={state.nodeRunId}
+              runId={inspectedRunId ?? runId ?? undefined}
+              nodeId={nodeId}
+              nodeRunId={state.nodeRunId}
+              verdict={state.taskVerdict}
+              blocked={state.status === "task_blocked"}
+            />
           )}
           {data.inputVariables !== undefined &&
             data.inputVariables.length > 0 &&

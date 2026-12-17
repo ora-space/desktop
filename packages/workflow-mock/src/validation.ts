@@ -47,7 +47,11 @@ export function isDemoWorkflow(value: unknown): value is DemoWorkflow {
         typeof node.data.title === "string" &&
         typeof node.data.description === "string" &&
         (node.data.kind !== "agent" ||
-          isWorkflowAgentConfig(node.data.agentConfig)),
+          (isWorkflowAgentConfig(node.data.agentConfig) &&
+            workflowAgentFailureBlockIssue(
+              node.data.agentConfig,
+              node.parentId != null || node.data.containerId != null,
+            ) === null)),
     ) &&
     candidate.edges.every(
       (edge) =>
@@ -142,6 +146,50 @@ export function agentConfigNeedsSchemaVersion4(
   );
 }
 
+/** Validates the task gate on saved and imported execution graphs. */
+export function workflowAgentFailureBlockIssue(
+  config: {
+    schemaVersion?: unknown;
+    failureBlock?: unknown;
+    interactive?: unknown;
+  },
+  inContainer: boolean,
+): string | null {
+  const block = config.failureBlock;
+  if (block == null) return null;
+  if (config.schemaVersion !== 5)
+    return "agentConfig.failureBlock requires agentConfig.schemaVersion 5";
+  if (config.interactive === true || inContainer) {
+    return "agentConfig.failureBlock is only available for automatic Agents outside containers";
+  }
+  if (
+    typeof block !== "object" ||
+    Array.isArray(block) ||
+    !("criteria" in block) ||
+    Object.keys(block).length !== 1 ||
+    typeof block.criteria !== "string" ||
+    block.criteria.trim().length === 0 ||
+    Array.from(block.criteria.trim()).length > 4000
+  ) {
+    return "agentConfig.failureBlock.criteria must contain 1 to 4000 characters";
+  }
+  return null;
+}
+
+/** Chooses the lowest supported schema that preserves the editor's declared behavior. */
+export function workflowAgentConfigVersion(
+  config: Pick<
+    WorkflowAgentConfig,
+    | "completion"
+    | "completionSignal"
+    | "autoAcceptAgentCompletion"
+    | "failureBlock"
+  >,
+): WorkflowAgentConfig["schemaVersion"] {
+  if (config.failureBlock != null) return 5;
+  return agentConfigNeedsSchemaVersion4(config) ? 4 : 3;
+}
+
 /** Validates the serialized Agent contract before a definition can be edited or run. */
 function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
   if (typeof value !== "object" || value === null) {
@@ -150,9 +198,11 @@ function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
   const config = value as Partial<WorkflowAgentConfig>;
   const completionIssues = workflowAgentCompletionIssues(config.completion);
   return (
-    (config.schemaVersion === 3 || config.schemaVersion === 4) &&
+    (config.schemaVersion === 3 ||
+      config.schemaVersion === 4 ||
+      config.schemaVersion === 5) &&
     // Version 3 forbids every field that belongs to the version-4 shape.
-    (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion === 4) &&
+    (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion !== 3) &&
     (config.completionSignal === undefined ||
       config.completionSignal === null ||
       config.completionSignal === "agent" ||

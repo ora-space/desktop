@@ -603,6 +603,18 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.prompt_template": "提示词模板无法渲染",
     "workflowRun.errorHint.prompt_template": "修正模板中引用的变量后发布新版本",
     "workflowRun.errorKind.structured_output": "结构化输出不合格",
+    "workflowRun.errorKind.task_verdict_failed": "任务未达标",
+    "workflowRun.errorKind.task_verdict_missing": "未收到任务判定",
+    "workflowRun.status.task_blocked": "任务阻塞",
+    "workflowRun.taskVerdict.passed": "判定已通过",
+    "workflowRun.taskVerdict.failed": "任务未达标",
+    "workflowRun.taskVerdict.missing": "Agent 未提交任务判定",
+    "workflowRun.taskVerdict.additionalPrompt": "补充提示词（可选）",
+    "workflowRun.taskVerdict.retry": "重试节点",
+    "workflowRun.taskVerdict.force": "强制放行",
+    "workflowRun.taskVerdict.forceDescription":
+      "放行将把本次产出交给下游，并在运行记录中保留这次操作。",
+    "workflowRun.taskVerdict.cannotForce": "产出不符合输出契约，请重试节点。",
     "workflowRun.errorHint.structured_output":
       "智能体的回复不符合输出结构；可直接续跑让它带着失败信息重试，或调整提示词/输出结构后发布新版本",
     "workflowRun.errorHintWithoutInjection.structured_output":
@@ -1372,6 +1384,20 @@ export const workflowRunTranslations = {
     "workflowRun.errorHint.prompt_template":
       "Fix the variables referenced by the template and publish a new version",
     "workflowRun.errorKind.structured_output": "Structured output invalid",
+    "workflowRun.errorKind.task_verdict_failed": "Task criteria not met",
+    "workflowRun.errorKind.task_verdict_missing": "Task verdict missing",
+    "workflowRun.status.task_blocked": "Task blocked",
+    "workflowRun.taskVerdict.passed": "Task criteria met",
+    "workflowRun.taskVerdict.failed": "Task criteria not met",
+    "workflowRun.taskVerdict.missing":
+      "The Agent did not report a task verdict",
+    "workflowRun.taskVerdict.additionalPrompt": "Additional prompt (optional)",
+    "workflowRun.taskVerdict.retry": "Retry node",
+    "workflowRun.taskVerdict.force": "Continue anyway",
+    "workflowRun.taskVerdict.forceDescription":
+      "The workflow will use this attempt’s output and record your decision in the run history.",
+    "workflowRun.taskVerdict.cannotForce":
+      "The output fails its contract. Retry the node to continue.",
     "workflowRun.errorHint.structured_output":
       "The agent's reply did not match the output schema; resume to let it retry with the failure context, or adjust the prompt/schema and publish a new version",
     "workflowRun.errorHintWithoutInjection.structured_output":

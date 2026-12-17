@@ -5,7 +5,7 @@ import { Button, Input, Switch } from "@ora/ui";
 import {
   WORKFLOW_AGENT_COMPLETION_MAX_FILES,
   WORKFLOW_AGENT_COMPLETION_MAX_PATH_BYTES,
-  agentConfigNeedsSchemaVersion4,
+  workflowAgentConfigVersion,
   workflowAgentCompletionPathIssue,
   type WorkflowAgentCompletionFile,
   type WorkflowAgentConfig,
@@ -51,9 +51,7 @@ export function WorkflowAgentCompletionFields({
     onChange({
       ...config,
       // Removing the last file may not downgrade a node that still carries the completion policy.
-      schemaVersion: agentConfigNeedsSchemaVersion4({ ...config, completion })
-        ? 4
-        : 3,
+      schemaVersion: workflowAgentConfigVersion({ ...config, completion }),
       completion,
     });
   }

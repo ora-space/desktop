@@ -39,6 +39,14 @@ export function runStatusTone(
           "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200",
         labelKey: "workflowRun.status.awaiting_input",
       };
+    case "task_blocked":
+      return {
+        dot: "bg-amber-500",
+        ring: "border-amber-500/50 ring-amber-500/20",
+        badge:
+          "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200",
+        labelKey: "workflowRun.status.task_blocked",
+      };
     case "retry_waiting":
       // Orange sits between amber (“needs you”) and rose (failed): an attempt failed and the
       // engine will run the node again by itself, so no action is expected from the user.

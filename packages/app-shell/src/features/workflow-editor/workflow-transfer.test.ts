@@ -294,8 +294,8 @@ describe("completion declaration transfer", () => {
     },
     {
       name: "an unsupported version",
-      config: { schemaVersion: 5 },
-      detail: "unsupported agentConfig.schemaVersion 5",
+      config: { schemaVersion: 6 },
+      detail: "unsupported agentConfig.schemaVersion 6",
     },
     {
       name: "an unsupported completion field",

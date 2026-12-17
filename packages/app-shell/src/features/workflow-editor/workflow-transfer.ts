@@ -11,6 +11,7 @@ import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
   workflowAgentCompletionIssues,
+  workflowAgentFailureBlockIssue,
   type DemoWorkflow,
 } from "@ora/workflow-mock";
 
@@ -115,7 +116,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * still import, while an unsupported version, a version-3 completion, or an unknown declaration
  * field is refused here instead of being silently dropped on the way to the backend.
  */
-function agentConfigImportIssue(config: unknown): string | null {
+function agentConfigImportIssue(
+  config: unknown,
+  inContainer: boolean,
+): string | null {
   if (!isRecord(config)) {
     return null;
   }
@@ -123,17 +127,22 @@ function agentConfigImportIssue(config: unknown): string | null {
     return "unsupported agentConfig.promptInactivity";
   }
   const version = config.schemaVersion;
-  if (version !== undefined && version !== 3 && version !== 4) {
-    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 and 4`;
+  if (
+    version !== undefined &&
+    version !== 3 &&
+    version !== 4 &&
+    version !== 5
+  ) {
+    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 5`;
   }
   const completionIssues = workflowAgentCompletionIssues(config.completion);
   if (completionIssues.length > 0) {
     return completionIssues[0]!;
   }
-  if (config.completion != null && version !== 4) {
+  if (config.completion != null && version !== 4 && version !== 5) {
     return "agentConfig.completion requires agentConfig.schemaVersion 4";
   }
-  return null;
+  return workflowAgentFailureBlockIssue(config, inContainer);
 }
 
 /**
@@ -202,7 +211,10 @@ export function parseWorkflowImportFile(
       };
     }
     if (kind === "agent") {
-      const detail = agentConfigImportIssue(data?.agentConfig);
+      const detail = agentConfigImportIssue(
+        data?.agentConfig,
+        (isRecord(node) && node.parentId != null) || data?.containerId != null,
+      );
       if (detail !== null) {
         return {
           ok: false,
