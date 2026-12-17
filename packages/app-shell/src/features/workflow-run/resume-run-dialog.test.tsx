@@ -312,6 +312,46 @@ describe("ResumeRunDialog", () => {
     },
   );
 
+  it.each([
+    {
+      locale: "zh-CN",
+      message:
+        "节点 lint 在本次运行中通过失败分支处理了错误。新版本已关闭该分支，你可以用原版本续跑。",
+      resumeLabel: "从失败处继续",
+    },
+    {
+      locale: "en-US",
+      message:
+        "Node lint handled a failure through its failure branch in this run. The new version disables that branch. You can resume with the original version.",
+      resumeLabel: "Resume from failure",
+    },
+  ])(
+    "explains a removed failure branch in $locale and allows resuming the original version",
+    async ({ locale, message, resumeLabel }) => {
+      await appI18n.changeLanguage(locale);
+      const user = userEvent.setup();
+      const { resumeFromFailure, runtime } = renderDialog({
+        ...PREVIEW,
+        publishedSnapshotId: "snap-2",
+        publishedSnapshotVersion: "v2",
+        publishedSnapshotIncompatibleReason: "failure_route_removed:lint",
+      });
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      const checkbox = screen.getByRole("checkbox");
+      expect(checkbox).toHaveAttribute("aria-disabled", "true");
+      await user.click(checkbox);
+      expect(checkbox).not.toBeChecked();
+      await user.click(screen.getByRole("button", { name: resumeLabel }));
+      await waitFor(() => {
+        expect(resumeFromFailure).toHaveBeenCalledWith({
+          runId: "run-1",
+          rollback: "keep",
+        });
+      });
+      runtime.dispose();
+    },
+  );
+
   it("submits snapshotId when the published-version checkbox is checked", async () => {
     const user = userEvent.setup();
     const { resumeFromFailure, runtime } = renderDialog({
@@ -468,39 +508,50 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
-  it("surfaces workflow_snapshot_incompatible_with_resume and keeps the dialog open", async () => {
-    const user = userEvent.setup();
-    const { onOpenChange, runtime } = renderDialog(
-      {
-        ...PREVIEW,
-        publishedSnapshotId: "snap-2",
-        publishedSnapshotVersion: "v2",
-        publishedSnapshotSwitchable: true,
-      },
-      vi.fn(async () => {
-        throw new RemoteContractError(
-          {
-            code: "workflow_snapshot_incompatible_with_resume",
-            params: { reason: "node_missing:b" },
-            requestId: "550e8400-e29b-41d4-a716-446655440001",
-          },
-          null,
-        );
-      }),
-    );
-    await screen.findByText("改用当前发布版本 v2 续跑（当前运行用的是 v1）");
-    await user.click(screen.getByRole("checkbox"));
-    const dialog = screen.getByRole("alertdialog");
-    await user.click(
-      within(dialog).getByRole("button", { name: "从失败处继续" }),
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "新版本与本次运行不兼容，无法换版本续跑：node_missing:b",
-    );
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    runtime.dispose();
-  });
+  it.each([
+    {
+      reason: "node_missing:b",
+      message: "新版本与本次运行不兼容，无法换版本续跑：node_missing:b",
+    },
+    {
+      reason: "failure_route_removed:lint",
+      message:
+        "节点 lint 在本次运行中通过失败分支处理了错误。新版本已关闭该分支，你可以用原版本续跑。",
+    },
+  ])(
+    "surfaces an incompatible snapshot ($reason) and keeps the dialog open",
+    async ({ reason, message }) => {
+      const user = userEvent.setup();
+      const { onOpenChange, runtime } = renderDialog(
+        {
+          ...PREVIEW,
+          publishedSnapshotId: "snap-2",
+          publishedSnapshotVersion: "v2",
+          publishedSnapshotSwitchable: true,
+        },
+        vi.fn(async () => {
+          throw new RemoteContractError(
+            {
+              code: "workflow_snapshot_incompatible_with_resume",
+              params: { reason },
+              requestId: "550e8400-e29b-41d4-a716-446655440001",
+            },
+            null,
+          );
+        }),
+      );
+      await screen.findByText("改用当前发布版本 v2 续跑（当前运行用的是 v1）");
+      await user.click(screen.getByRole("checkbox"));
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "从失败处继续" }),
+      );
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      runtime.dispose();
+    },
+  );
 
   it("surfaces workflow_script_interpreter_not_found with node and runtime details and keeps the dialog open", async () => {
     const user = userEvent.setup();
