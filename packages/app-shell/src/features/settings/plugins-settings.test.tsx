@@ -5671,10 +5671,11 @@ describe("replacing a missing local Skill after import", () => {
       }),
     );
     const updateDraft = client.workflow.updateDraft;
-    let rewritingDuringWrite: string | null = null;
+    let rewritingDuringWrite: string[] = [];
     vi.spyOn(client.workflow, "updateDraft").mockImplementation((input) => {
-      rewritingDuringWrite =
-        useWorkflowEditorStore.getState().rewritingWorkflowId;
+      rewritingDuringWrite = [
+        ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
+      ];
       return updateDraft(input);
     });
     await user.click(
@@ -5682,8 +5683,8 @@ describe("replacing a missing local Skill after import", () => {
     );
     expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
     expect(saveDraft).toHaveBeenCalledWith("wf-local");
-    expect(rewritingDuringWrite).toBe("wf-local");
-    expect(useWorkflowEditorStore.getState().rewritingWorkflowId).toBeNull();
+    expect(rewritingDuringWrite).toEqual(["wf-local"]);
+    expect(useWorkflowEditorStore.getState().rewritingWorkflowIds.size).toBe(0);
     expect(record.published).toHaveLength(2);
     act(() => useWorkflowEditorStore.getState().registerActions(null));
   });

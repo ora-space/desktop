@@ -4853,7 +4853,7 @@ describe("WorkflowEditor", () => {
       });
       expect(record.draft.graph).not.toContain("审查 Agent");
 
-      act(() => editor.setRewritingWorkflowId(record.workflow.id));
+      act(() => editor.setDraftRewriting(record.workflow.id, true));
       expect(screen.queryByLabelText(/^Agent节点:/)).toBeNull();
       expect(screen.queryByLabelText("工作流名称")).toBeNull();
 
@@ -4866,7 +4866,15 @@ describe("WorkflowEditor", () => {
         await queryClient.invalidateQueries({
           queryKey: workflowKeys.draft(record.workflow.id),
         });
-        editor.setRewritingWorkflowId(null);
+        // Another import finishing first must not release this draft early.
+        editor.setDraftRewriting("another-import", true);
+        editor.setDraftRewriting("another-import", false);
+        expect(
+          useWorkflowEditorStore
+            .getState()
+            .rewritingWorkflowIds.has(record.workflow.id),
+        ).toBe(true);
+        editor.setDraftRewriting(record.workflow.id, false);
       });
       expect(
         await screen.findByLabelText("Agent节点: 改写后的标题"),
@@ -4880,10 +4888,12 @@ describe("WorkflowEditor", () => {
       const name = await screen.findByLabelText("工作流名称");
       const other = state.workflows[1]!.workflow.id;
       act(() =>
-        useWorkflowEditorStore.getState().setRewritingWorkflowId(other),
+        useWorkflowEditorStore.getState().setDraftRewriting(other, true),
       );
       fireEvent.change(name, { target: { value: "继续编辑" } });
-      act(() => useWorkflowEditorStore.getState().setRewritingWorkflowId(null));
+      act(() =>
+        useWorkflowEditorStore.getState().setDraftRewriting(other, false),
+      );
       expect(screen.getByLabelText("工作流名称")).toHaveValue("继续编辑");
       await waitFor(
         () => expect(state.workflows[0]!.workflow.name).toBe("继续编辑"),

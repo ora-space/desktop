@@ -27,10 +27,11 @@ interface WorkflowEditorState {
   managerError: string | null;
   actions: WorkflowEditorLibraryActions | null;
   /**
-   * Workflow whose stored draft another surface is rewriting. The editor unloads it meanwhile, so
-   * no edit can start from, or be saved over, the draft that is being replaced.
+   * Workflows whose stored drafts other surfaces are rewriting, several at a time when one import
+   * brought several. The editor unloads them meanwhile, so no edit can start from, or be saved over,
+   * a draft that is being replaced.
    */
-  rewritingWorkflowId: string | null;
+  rewritingWorkflowIds: ReadonlySet<string>;
   /** Only a failed, unmounted editor can switch without flushing its draft. */
   renderRecovery: {
     status: "ready" | "failed" | "recovering";
@@ -41,7 +42,7 @@ interface WorkflowEditorState {
   markImported: (workflowId: string) => void;
   setSelectedWorkflowId: (selectedWorkflowId: string | null) => void;
   setManagerError: (managerError: string | null) => void;
-  setRewritingWorkflowId: (rewritingWorkflowId: string | null) => void;
+  setDraftRewriting: (workflowId: string, rewriting: boolean) => void;
   registerActions: (actions: WorkflowEditorLibraryActions | null) => void;
   reportRenderFailure: () => void;
   selectAfterRenderFailure: (workflowId: string) => void;
@@ -55,7 +56,7 @@ export const useWorkflowEditorStore = create<WorkflowEditorState>((set) => ({
   selectedWorkflowId: null,
   managerError: null,
   actions: null,
-  rewritingWorkflowId: null,
+  rewritingWorkflowIds: new Set(),
   renderRecovery: { status: "ready", revision: 0 },
   importedWorkflowIds: [],
   markImported: (workflowId) =>
@@ -66,7 +67,13 @@ export const useWorkflowEditorStore = create<WorkflowEditorState>((set) => ({
     })),
   setSelectedWorkflowId: (selectedWorkflowId) => set({ selectedWorkflowId }),
   setManagerError: (managerError) => set({ managerError }),
-  setRewritingWorkflowId: (rewritingWorkflowId) => set({ rewritingWorkflowId }),
+  setDraftRewriting: (workflowId, rewriting) =>
+    set((state) => {
+      const rewritingWorkflowIds = new Set(state.rewritingWorkflowIds);
+      if (rewriting) rewritingWorkflowIds.add(workflowId);
+      else rewritingWorkflowIds.delete(workflowId);
+      return { rewritingWorkflowIds };
+    }),
   registerActions: (actions) =>
     set((state) => ({
       actions,

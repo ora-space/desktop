@@ -66,8 +66,8 @@ export function useReplaceImportedSkills(workflowId: string) {
   async function rewriteAndPublish(
     replacements: readonly LocalSkillReplacement[],
   ): Promise<ReplaceImportedSkillsResult> {
-    const { setRewritingWorkflowId } = useWorkflowEditorStore.getState();
-    setRewritingWorkflowId(workflowId);
+    const { setDraftRewriting } = useWorkflowEditorStore.getState();
+    setDraftRewriting(workflowId, true);
     let draftUpdated = false;
     try {
       // Read again: the editor could still save between the first check and the unload.
@@ -89,7 +89,7 @@ export function useReplaceImportedSkills(workflowId: string) {
       await queryClient.invalidateQueries({
         queryKey: workflowKeys.draft(workflowId),
       });
-      setRewritingWorkflowId(null);
+      setDraftRewriting(workflowId, false);
     }
   }
 

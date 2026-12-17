@@ -544,9 +544,11 @@ function WorkflowEditorContent({
     selectedWorkflowId,
     library.data,
   );
-  const draftRewriting =
-    useWorkflowEditorStore((state) => state.rewritingWorkflowId) ===
-      resolvedWorkflowId && resolvedWorkflowId !== null;
+  const draftRewriting = useWorkflowEditorStore(
+    (state) =>
+      resolvedWorkflowId !== null &&
+      state.rewritingWorkflowIds.has(resolvedWorkflowId),
+  );
   const draftQuery = useWorkflowDraft(resolvedWorkflowId);
   const versionsQuery = useWorkflowVersions(resolvedWorkflowId);
   const createWorkflowMutation = useCreateWorkflow();
