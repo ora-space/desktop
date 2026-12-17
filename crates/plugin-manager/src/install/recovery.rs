@@ -3,7 +3,7 @@
 use super::{InstallError, package::read_installed_manifest};
 use ora_domain::PluginNamespace;
 use ora_logging::ora_warn;
-use ora_plugin_manifest::{ManifestError, PluginKind, PluginManifest};
+use ora_plugin_manifest::{ManifestError, PluginManifest};
 use ora_utils::path::{check_directory_without_symlinks, create_directories_without_symlinks};
 use semver::Version;
 use std::fs;
@@ -20,7 +20,7 @@ pub(super) fn reuse_target(
     match check_directory_without_symlinks(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(source) => return Err(at_path(path, source)),
+        Err(source) => return Err(read_error(path, source)),
     }
     if is_corrupt(
         path,
@@ -84,15 +84,19 @@ fn inspect_versions(
     namespace: &PluginNamespace,
     manifest: &PluginManifest,
 ) -> Result<(Vec<PathBuf>, bool, bool), InstallError> {
-    let parent = destination
-        .parent()
-        .expect("version directory has a plugin root");
-    check_directory_without_symlinks(parent).map_err(|source| at_path(parent, source))?;
+    let parent = destination.parent().ok_or_else(|| InstallError::Io {
+        path: destination.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "version directory has no plugin root",
+        ),
+    })?;
+    check_directory_without_symlinks(parent).map_err(|source| read_error(parent, source))?;
     let mut corrupt = Vec::new();
     let mut target_exists = false;
     let mut valid_higher = false;
-    for entry in fs::read_dir(parent).map_err(|source| at_path(parent, source))? {
-        let entry = entry.map_err(|source| at_path(parent, source))?;
+    for entry in fs::read_dir(parent).map_err(|source| read_error(parent, source))? {
+        let entry = entry.map_err(|source| read_error(parent, source))?;
         let Some(version) = entry
             .file_name()
             .to_str()
@@ -105,7 +109,9 @@ fn inspect_versions(
         if !target && &version < manifest.version() {
             continue;
         }
-        let kind = entry.file_type().map_err(|source| at_path(&path, source))?;
+        let kind = entry
+            .file_type()
+            .map_err(|source| read_error(&path, source))?;
         if !kind.is_dir() || kind.is_symlink() {
             if target {
                 return Err(at_path(
@@ -118,7 +124,7 @@ fn inspect_versions(
             }
             continue;
         }
-        check_directory_without_symlinks(&path).map_err(|source| at_path(&path, source))?;
+        check_directory_without_symlinks(&path).map_err(|source| read_error(&path, source))?;
         if is_corrupt(&path, namespace, manifest.name().as_str(), &version)? {
             corrupt.push(path);
         } else if target {
@@ -169,6 +175,12 @@ fn is_corrupt(
             | InstallError::InvalidManifest(_)
             | InstallError::InvalidPackage { .. },
         ) => return Ok(true),
+        Err(InstallError::Io { path, source }) => {
+            return Err(InstallError::InstalledPackageUnreadable {
+                path,
+                reason: source.to_string(),
+            });
+        }
         Err(error) => return Err(error),
     };
     if manifest.name().as_str() != expected_name || manifest.version() != expected_version {
@@ -176,16 +188,13 @@ fn is_corrupt(
     }
     match crate::validation::validate(path, &manifest, namespace, /*logo*/ None) {
         Ok(_) => Ok(false),
-        Err(error)
-            if manifest.kind() == PluginKind::Skill
-                && error.field_path() == "skill"
-                && error.access_error().is_none() =>
-        {
-            Ok(true)
+        Err(error) if error.access_error().is_some() => {
+            Err(InstallError::InstalledPackageUnreadable {
+                path: path.to_path_buf(),
+                reason: error.to_string(),
+            })
         }
-        // Other contribution validators still collapse some access failures into validation
-        // errors; such a failure is insufficient evidence to move an installed package.
-        Err(error) => Err(InstallError::invalid_package(error)),
+        Err(_) => Ok(true),
     }
 }
 
@@ -235,5 +244,13 @@ fn at_path(path: &Path, source: io::Error) -> InstallError {
     InstallError::Io {
         path: PathBuf::from(path),
         source,
+    }
+}
+
+/// Records that the on-disk version could not be classified safely.
+fn read_error(path: &Path, source: io::Error) -> InstallError {
+    InstallError::InstalledPackageUnreadable {
+        path: path.to_path_buf(),
+        reason: source.to_string(),
     }
 }

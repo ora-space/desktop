@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use base64::Engine;
@@ -178,7 +178,7 @@ struct Inner<S: ProcessSpawner, E: ChildProcessEnvironmentProvider> {
     next_id: AtomicU64,
     tracked: StdMutex<HashMap<String, Tracked<S::Process>>>,
     admission: tokio::sync::Mutex<bool>,
-    cleanup_failed: AtomicBool,
+    unbound: StdMutex<HashMap<String, Arc<S::Process>>>,
     /// Filled in once by [`PluginProcessHost::attach_runtime`] after the plugin connection this
     /// handler serves becomes ready; see the module docs for why this cannot be known upfront.
     runtime: watch::Sender<Option<ProcessPluginRuntime>>,
@@ -241,7 +241,7 @@ where
             next_id: AtomicU64::new(1),
             tracked: StdMutex::new(HashMap::new()),
             admission: tokio::sync::Mutex::new(true),
-            cleanup_failed: AtomicBool::new(false),
+            unbound: StdMutex::new(HashMap::new()),
             runtime,
             _runtime_rx: runtime_rx,
         }))
@@ -259,29 +259,51 @@ where
     /// Closes spawn admission before taking the complete cleanup set, then reports kill/wait
     /// failures to the runtime owner. Sending a signal alone is not exit confirmation.
     pub async fn kill_all(&self) -> io::Result<()> {
-        *self.0.admission.lock().await = false;
-        let processes: Vec<Arc<S::Process>> = self
+        let mut admission = self.0.admission.lock().await;
+        *admission = false;
+        let mut processes: Vec<_> = self
             .0
             .tracked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .map(|tracked| Arc::clone(&tracked.process))
+            .iter()
+            .map(|(id, tracked)| (id.clone(), Arc::clone(&tracked.process)))
             .collect();
-        for process in &processes {
-            if process.kill().await.is_err() {
-                self.0.cleanup_failed.store(true, Ordering::Release);
+        processes.extend(
+            self.0
+                .unbound
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|(id, process)| (id.clone(), Arc::clone(process))),
+        );
+        let mut failure = None;
+        for (id, process) in processes {
+            let result = async {
+                process.kill().await?;
+                process.wait().await?;
+                Ok::<(), io::Error>(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    self.0
+                        .tracked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                    self.0
+                        .unbound
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                }
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
         }
-        for process in processes {
-            if process.wait().await.is_err() {
-                self.0.cleanup_failed.store(true, Ordering::Release);
-            }
-        }
-        if self.0.cleanup_failed.load(Ordering::Acquire) {
-            return Err(io::Error::other("host child cleanup unconfirmed"));
-        }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// Pushes one notification to the plugin, waiting for `attach_runtime` if it has not run yet.
@@ -359,6 +381,7 @@ where
         let request = parse_spawn_params(&params)?;
         let program = self.resolve_program(request.program)?;
         let mut spec = ProcessSpec::new(program)
+            .kill_tree_on_exit()
             .args(request.args)
             .remove_env_prefix("ORA_SKILL_")
             .stdin(ProcessStdio::Piped)
@@ -420,12 +443,20 @@ where
             process.take_stdout(),
             process.take_stderr(),
         );
+        let process_id = self.0.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let (Some(stdin), Some(stdout), Some(stderr)) = stdio else {
-            if process.kill().await.is_err() {
-                self.0.cleanup_failed.store(true, Ordering::Release);
-            }
-            if process.wait().await.is_err() {
-                self.0.cleanup_failed.store(true, Ordering::Release);
+            let process = Arc::new(process);
+            self.0
+                .unbound
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(process_id.clone(), Arc::clone(&process));
+            if process.kill().await.is_ok() && process.wait().await.is_ok() {
+                self.0
+                    .unbound
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&process_id);
             }
             return Err(ChildProcessError::new(
                 ChildProcessErrorKind::Io,
@@ -434,7 +465,6 @@ where
             .into());
         };
 
-        let process_id = self.0.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let (stdin_tx, stdin_rx) = mpsc::channel(32);
         tokio::spawn(run_stdin_writer(stdin, stdin_rx));
 
@@ -622,8 +652,15 @@ async fn watch_exit<S, E>(
     E: ChildProcessEnvironmentProvider,
 {
     let status = process.wait().await;
-    if status.is_err() {
-        host.0.cleanup_failed.store(true, Ordering::Release);
+    if let Err(error) = &status {
+        ora_warn!(plugin_id = %host.0.plugin_id, %error, "failed to wait for a host-managed child process");
+        return;
+    }
+    // If termination is already underway, the cleanup owner retains this handle until its
+    // tree-wide termination request and wait have both succeeded.
+    let admission = host.0.admission.lock().await;
+    if !*admission {
+        return;
     }
     let tracked = host
         .0
@@ -631,6 +668,7 @@ async fn watch_exit<S, E>(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&process_id);
+    drop(admission);
     // Drain whatever stdout/stderr the pumps already read before announcing exit, so the plugin
     // never sees the exit notification arrive ahead of the process's last output.
     if let Some(tracked) = tracked {

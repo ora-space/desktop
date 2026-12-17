@@ -21,7 +21,7 @@ use ora_contracts::{
     EmptyErrorParams, InstallOutcome, InstallPluginRequest, PackInstallFailure,
     PackInstallationStatus, PackMemberParams, PackMemberReconciliationState, PackMemberStatus,
     PackUninstallPlan as PackUninstallPlanDto, PackUninstallPreservation,
-    PackUninstallPreservationReason, PluginDataDisposition, PublicError, UninstallPluginRequest,
+    PackUninstallPreservationReason, PublicError,
 };
 use ora_db::{PackInstallationMemberRecord, PackInstallationRecord, PackMemberOwnership};
 use ora_domain::{PluginId, PluginNamespace};
@@ -160,6 +160,21 @@ fn member_status(
                 current_version: current_version.clone(),
             },
         },
+        PackMemberReconciliation::Undetermined {
+            resolver_unsupported,
+            ..
+        } => PackMemberStatus {
+            member_id: member_member_id(member).to_owned(),
+            version_at_install: journal_member
+                .map(|journal| journal.version_at_install.clone())
+                .unwrap_or_default(),
+            ownership,
+            state: if *resolver_unsupported {
+                PackMemberReconciliationState::ResolverUnsupported
+            } else {
+                PackMemberReconciliationState::Unreadable
+            },
+        },
         PackMemberReconciliation::Missing { .. } => PackMemberStatus {
             member_id: member_member_id(member).to_owned(),
             version_at_install: journal_member
@@ -186,6 +201,7 @@ fn member_member_id(member: &PackMemberReconciliation) -> &str {
     match member {
         PackMemberReconciliation::ExpectedAndPresent { member_id, .. }
         | PackMemberReconciliation::VersionChanged { member_id, .. }
+        | PackMemberReconciliation::Undetermined { member_id, .. }
         | PackMemberReconciliation::Missing { member_id, .. } => member_id,
     }
 }
@@ -466,6 +482,7 @@ impl PluginApi {
         let mut skipped = preflight.already_installed;
         // The ledger records what this run actually did, for the durable ownership journal.
         let mut ledger = PackRunLedger::default();
+        let mut created = Vec::new();
         for (index, member) in preflight.applicable.into_iter().enumerate() {
             // Re-checked at install time: a concurrent install between preflight and this member's
             // turn makes it a skip rather than a duplicate directory (invariant 5).
@@ -473,7 +490,6 @@ impl PluginApi {
                 skipped.push(member.plugin_id.canonical());
                 continue;
             }
-            let member_version = member.manifest.version().to_string();
             let member_progress: Option<ProgressCallback> = progress.as_ref().map(|progress| {
                 let progress = Arc::clone(progress);
                 Arc::new(move |inner: Progress| {
@@ -487,109 +503,66 @@ impl PluginApi {
                     });
                 }) as ProgressCallback
             });
-            let install_result = installer
-                .install_package(
-                    &member.manifest,
-                    namespace,
-                    member.release,
-                    &self.home_directory,
-                    member_progress,
-                )
-                .await;
-            let reused = matches!(
-                &install_result,
-                Ok(ora_plugin_manager::PackageInstallOutcome::Reused(_))
-            );
-            if let Err(error) = install_result {
-                let mapped = map_install_error("failed to install pack member", error);
-                ora_info!(
-                    plugin_id = %member.plugin_id.canonical(),
-                    error = %mapped,
-                    "pack member installation failed; remaining members are not attempted"
-                );
-                // Transactional rollback (D3-D): undo the members this run created, in reverse
-                // creation order, before reporting the failure. The rollback reuses the
-                // ordinary single-plugin uninstall chain and never touches skipped members.
-                let created = std::mem::take(&mut ledger.installed);
-                let (residual, rollback_failures) = self.rollback_created_members(created).await;
-                ledger.rollback_failed = residual
-                    .iter()
-                    .map(|(member_id, _version)| member_id.clone())
-                    .collect();
-                // A failed run must not mint new PreExisting relationships, so the journal
-                // ledger's skip list is emptied; the outcome still reports the real skips.
-                ledger.skipped = Vec::new();
-                // The residual members are the durable recovery evidence: the journal keeps
-                // them as pack-managed (D3-D).
-                ledger.installed = residual.clone();
-                let members = residual
-                    .iter()
-                    .map(|(member_id, _version)| member_id.clone())
-                    .collect::<Vec<_>>();
-                return Ok((
-                    InstallOutcome::PackInstalled {
-                        members,
-                        skipped,
-                        failed: Some(PackInstallFailure {
-                            plugin_id: member.plugin_id.canonical(),
-                            error_code: mapped.public_error().code().to_owned(),
-                            rollback_failures,
-                        }),
-                    },
-                    ledger,
-                ));
+            let member_id = member.plugin_id.canonical();
+            let result = async {
+                let installed = installer
+                    .install_package(
+                        &member.manifest,
+                        namespace,
+                        member.release,
+                        &self.home_directory,
+                        member_progress,
+                    )
+                    .await
+                    .map_err(|error| map_install_error("failed to install pack member", error))?;
+                let reused = match installed {
+                    ora_plugin_manager::PackageInstallOutcome::Installed(receipt) => {
+                        created.push(receipt);
+                        false
+                    }
+                    ora_plugin_manager::PackageInstallOutcome::Reused(_) => true,
+                };
+                self.finalize_new_install(&member_id).await?;
+                Ok::<bool, BackendError>(reused)
             }
-            // Finalize exactly like a single-plugin install so Skills, the installed snapshot,
-            // and MCP desired state see the member immediately; a finalization failure is that
-            // member's failure and stops the run on the same terms as a download failure.
-            // Finalization only lands the package: a member's Hook lifecycle commands wait for the
-            // user to authorize that Hook's own initialization.
-            if let Err(error) = self
-                .finalize_new_install(&member.plugin_id.canonical())
-                .await
-            {
-                let created = std::mem::take(&mut ledger.installed);
-                let (residual, rollback_failures) = self.rollback_created_members(created).await;
-                ledger.rollback_failed = residual
-                    .iter()
-                    .map(|(member_id, _version)| member_id.clone())
-                    .collect();
-                // A failed run must not mint new PreExisting relationships, so the journal
-                // ledger's skip list is emptied; the outcome still reports the real skips.
-                ledger.skipped = Vec::new();
-                // The residual members are the durable recovery evidence: the journal
-                // keeps them as pack-managed (D3-D).
-                ledger.installed = residual.clone();
-                let members = residual
-                    .iter()
-                    .map(|(member_id, _version)| member_id.clone())
-                    .collect::<Vec<_>>();
-                return Ok((
-                    InstallOutcome::PackInstalled {
-                        members,
-                        skipped,
-                        failed: Some(PackInstallFailure {
-                            plugin_id: member.plugin_id.canonical(),
-                            error_code: error.public_error().code().to_owned(),
-                            rollback_failures,
-                        }),
-                    },
-                    ledger,
-                ));
+            .await;
+            match result {
+                Ok(true) => skipped.push(member_id),
+                Ok(false) => members.push(member_id),
+                Err(error) => {
+                    ora_info!(plugin_id = %member_id, %error, "pack member install failed; rolling back committed versions");
+                    let (residual, rollback_failures) =
+                        self.rollback_created_members(created).await;
+                    ledger.rollback_failed = rollback_failures
+                        .iter()
+                        .map(|failure| failure.plugin_id.clone())
+                        .collect();
+                    let members = residual.iter().map(|(id, _)| id.clone()).collect();
+                    ledger.installed = residual;
+                    return Ok((
+                        InstallOutcome::PackInstalled {
+                            members,
+                            skipped,
+                            failed: Some(PackInstallFailure {
+                                plugin_id: member_id,
+                                error_code: error.public_error().code().to_owned(),
+                                rollback_failures,
+                            }),
+                        },
+                        ledger,
+                    ));
+                }
             }
-            if reused {
-                // The package became discoverable again without a new commit. It remains
-                // pre-existing to this run and is never included in its rollback ledger.
-                skipped.push(member.plugin_id.canonical());
-                continue;
-            }
-            // This run created the member, so the durable relationship records it as
-            // pack-managed (D3-A).
-            ledger
-                .installed
-                .push((member.plugin_id.canonical(), member_version));
-            members.push(member.plugin_id.canonical());
         }
+        ledger.installed = created
+            .iter()
+            .map(|receipt| {
+                (
+                    receipt.plugin_id().canonical(),
+                    receipt.version().to_string(),
+                )
+            })
+            .collect();
         ledger.skipped = skipped.clone();
         Ok((
             InstallOutcome::PackInstalled {
@@ -609,7 +582,7 @@ impl PluginApi {
     /// Pre-existing members are never passed here, so a rollback can never touch user assets.
     async fn rollback_created_members(
         &self,
-        created: Vec<(String, String)>,
+        created: Vec<ora_plugin_manager::CommittedPluginVersion>,
     ) -> (
         Vec<(String, String)>,
         Vec<ora_contracts::PackRollbackFailure>,
@@ -619,28 +592,34 @@ impl PluginApi {
         let mut pending = created;
         let mut residual = Vec::new();
         let mut failures = Vec::new();
-        while let Some((member_id, version)) = pending.pop() {
-            let result = self
-                .uninstall(UninstallPluginRequest {
-                    hook_execution_acknowledged: false,
-                    plugin_id: member_id.clone(),
-                    data_disposition: PluginDataDisposition::Delete,
-                })
-                .await;
-            if let Err(error) = result {
+        while let Some(receipt) = pending.pop() {
+            if let Err(error) = self.retract_install(&receipt).await {
+                let member_id = receipt.plugin_id().canonical();
                 ora_warn!(
                     plugin_id = %member_id,
-                    error = %error,
+                    %error,
                     "pack member rollback failed; earlier members stay installed as residual"
                 );
                 failures.push(ora_contracts::PackRollbackFailure {
-                    plugin_id: member_id.clone(),
+                    plugin_id: member_id,
                     error_code: error.public_error().code().to_owned(),
                 });
-                // The failed member and every member the rollback did not reach remain
-                // installed: they are the residual state the journal must record.
-                residual.push((member_id, version));
-                residual.append(&mut pending);
+                pending.push(receipt);
+                residual.extend(
+                    pending
+                        .into_iter()
+                        .rev()
+                        .filter(|receipt| {
+                            !std::fs::symlink_metadata(receipt.package_dir())
+                                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                        })
+                        .map(|receipt| {
+                            (
+                                receipt.plugin_id().canonical(),
+                                receipt.version().to_string(),
+                            )
+                        }),
+                );
                 break;
             }
         }

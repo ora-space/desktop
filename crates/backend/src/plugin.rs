@@ -625,8 +625,8 @@ impl PluginApi {
         let installer = self.installer.clone();
         let home_directory = self.home_directory.clone();
         let host_target = ora_plugin_registry::current_host_target();
-        let package = tokio::task::spawn_blocking(move || {
-            installer.install_local(
+        let (package, receipt) = tokio::task::spawn_blocking(move || {
+            installer.install_local_with_outcome(
                 &archive_path,
                 &home_directory,
                 ora_plugin_manager::HostTarget::from_option(host_target.as_ref()),
@@ -641,12 +641,17 @@ impl PluginApi {
             marketplace::map_install_error("failed to import plugin archive", error)
         })?;
         let plugin_id = package.id.canonical();
-        self.finalize_new_install(&plugin_id).await?;
         let outcome = InstallOutcome::Installed;
         // Read after the snapshot refresh, because the documents are located through the
         // discovered contribution rather than guessed from the package layout.
-        let workflow_documents =
-            workflow_documents::read_workflow_documents(&self.home_directory, &plugin_id)?;
+        let result = async {
+            let documents =
+                workflow_documents::read_workflow_documents(&self.home_directory, &plugin_id)?;
+            self.finalize_new_install(&plugin_id).await?;
+            Ok(documents)
+        }
+        .await;
+        let workflow_documents = self.finalize_or_retract(receipt.as_ref(), result).await?;
         ora_info!(
             plugin_id = %plugin_id,
             outcome = ?outcome,
@@ -660,6 +665,45 @@ impl PluginApi {
         })
     }
 
+    /// Rolls back a newly committed version and restores the surviving catalog projection.
+    async fn retract_install(
+        &self,
+        receipt: &ora_plugin_manager::CommittedPluginVersion,
+    ) -> Result<(), BackendError> {
+        let projection = self
+            .lifecycle
+            .rollback_version(receipt, |survivor| {
+                if let Some(plugin) = survivor {
+                    self.persist_discovered_plugin_skills(plugin)
+                } else {
+                    self.remove_skill_projection(receipt.plugin_id())
+                }
+            })
+            .await?;
+        self.notify_mcp_desired_changed();
+        projection
+    }
+
+    /// Preserves the original installation failure and records a failed rollback alongside it.
+    async fn finalize_or_retract<T>(
+        &self,
+        receipt: Option<&ora_plugin_manager::CommittedPluginVersion>,
+        result: Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        match (result, receipt) {
+            (Err(error), Some(receipt)) => match self.retract_install(receipt).await {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(BackendError::with_source(
+                    error.classification(),
+                    error.public_error().clone(),
+                    "plugin installation failed and its version could not be fully rolled back",
+                    std::io::Error::other(format!("{error}; rollback: {rollback}")),
+                )),
+            },
+            (result, _) => result,
+        }
+    }
+
     /// Refreshes the installed-plugin snapshot after a new package lands.
     ///
     /// Installing a Hook package performs no execution: a Hook's lifecycle commands run only on
@@ -667,11 +711,16 @@ impl PluginApi {
     /// package.
     async fn finalize_new_install(&self, plugin_id: &str) -> Result<(), BackendError> {
         self.sync_plugin_skills(plugin_id)?;
+        self.refresh_plugin_snapshot(plugin_id).await;
+        Ok(())
+    }
+
+    /// Reconciles the snapshot even if a non-retractable update's catalog projection failed.
+    async fn refresh_plugin_snapshot(&self, plugin_id: &str) {
         if let Err(error) = self.lifecycle.scan_plugins(ScanPluginsRequest {}).await {
             ora_warn!(plugin_id = %plugin_id, %error, "installed the package but failed to refresh the installed-plugin snapshot");
         }
         self.notify_mcp_desired_changed();
-        Ok(())
     }
 
     /// Reads the workflow documents every plugin in `plugin_ids` currently contributes.

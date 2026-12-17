@@ -8,7 +8,8 @@
 
 use super::PluginApi;
 use super::pack_reconcile::PackMemberReconciliation;
-use crate::error::BackendError;
+use crate::error::{BackendError, ErrorClassification};
+use ora_contracts::{PackMemberParams, PublicError};
 use ora_contracts::{PluginDataDisposition, UninstallPluginRequest, UninstallPluginResponse};
 use ora_db::PackMemberOwnership;
 use ora_domain::PluginId;
@@ -72,6 +73,32 @@ impl PluginApi {
                 PackMemberReconciliation::VersionChanged { member_id, .. } => plan
                     .preserve
                     .push((member_id.clone(), PackPreserveReason::VersionChanged)),
+                PackMemberReconciliation::Undetermined {
+                    member_id,
+                    ownership: PackMemberOwnership::ManagedByPack,
+                    resolver_unsupported,
+                } => {
+                    let params = PackMemberParams {
+                        plugin_id: member_id.clone(),
+                    };
+                    let error = if *resolver_unsupported {
+                        PublicError::PackMemberResolverUnsupported(params)
+                    } else {
+                        PublicError::PackMemberUnreadable(params)
+                    };
+                    return Err(BackendError::new(
+                        ErrorClassification::Conflict,
+                        error,
+                        format!("cannot reconcile pack member {member_id}"),
+                    ));
+                }
+                PackMemberReconciliation::Undetermined {
+                    member_id,
+                    ownership: PackMemberOwnership::PreExisting,
+                    ..
+                } => plan
+                    .preserve
+                    .push((member_id.clone(), PackPreserveReason::PreExisting)),
                 PackMemberReconciliation::Missing {
                     member_id,
                     ownership: PackMemberOwnership::ManagedByPack,

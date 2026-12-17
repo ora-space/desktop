@@ -87,6 +87,10 @@ pub enum PackMemberReconciliationState {
     VersionChanged { current_version: String },
     /// Not installed: deleted externally or lost to a failed operation.
     Missing,
+    /// The installed package cannot currently be read.
+    Unreadable,
+    /// This host does not support the installed package's resolver.
+    ResolverUnsupported,
 }
 
 /// Requests the ownership-aware uninstall plan for one pack id.

@@ -2,7 +2,7 @@
 //! is the compiled MCP Configuration from `assets/config.json`.
 
 use crate::validation::{
-    CONFIGURATION_FILE, INSTALLED_ENTRYPOINT, ManifestValidationError, invalid,
+    CONFIGURATION_FILE, INSTALLED_ENTRYPOINT, ManifestValidationError, access_error, invalid,
 };
 use ora_plugin_config::{
     CompileConfigurationFileError, CompiledConfigurationFile, CompiledMcpConfiguration,
@@ -34,7 +34,17 @@ pub(crate) fn validate_mcp(
 ) -> Result<InstalledMcpDescriptor, ManifestValidationError> {
     // Same policy as webview: an entrypoint would suggest a process the host never starts and
     // would be a silent way to smuggle code into a config-only kind.
-    if package_root.join(INSTALLED_ENTRYPOINT).exists() {
+    if package_root
+        .join(INSTALLED_ENTRYPOINT)
+        .try_exists()
+        .map_err(|error| {
+            access_error(
+                "kind",
+                format!("cannot inspect the package entrypoint: {error}"),
+                &error,
+            )
+        })?
+    {
         return Err(invalid(
             "kind",
             format!("an mcp plugin must not ship `{INSTALLED_ENTRYPOINT}`"),
@@ -92,29 +102,39 @@ fn validate_command_containment(
 ) -> Result<(), ManifestValidationError> {
     let command = stdio.command.as_str();
     let root = CanonicalPathRoot::new(package_root).map_err(|error| {
-        invalid(
+        access_error(
             "transport.command",
             format!("plugin package root is unavailable: {error}"),
+            &error,
         )
     })?;
     let resolved = root.resolve_existing(&stdio.command).map_err(|error| {
-        invalid(
+        access_error(
             "transport.command",
             format!("command `{command}` must exist inside the plugin package: {error}"),
+            &error,
         )
     })?;
     // The canonical check covers the current symlink target only; is_file remains path-based and
     // cannot prevent a caller-controlled replacement between validation and later use.
-    if !resolved.is_file() {
+    let metadata = resolved.metadata().map_err(|error| {
+        access_error(
+            "transport.command",
+            format!("cannot inspect {}: {error}", resolved.display()),
+            &error,
+        )
+    })?;
+    if !metadata.is_file() {
         return Err(invalid(
             "transport.command",
             format!("command `{command}` must be a regular package file"),
         ));
     }
     root.relative_path(&resolved).map_err(|error| {
-        invalid(
+        access_error(
             "transport.command",
             format!("command must resolve inside the plugin package: {error}"),
+            &error,
         )
     })?;
     // Windows decides executability by extension and ACLs at spawn time, so only Unix has a
@@ -125,9 +145,10 @@ fn validate_command_containment(
         let mode = resolved
             .metadata()
             .map_err(|error| {
-                invalid(
+                access_error(
                     "transport.command",
                     format!("command `{command}` metadata is unavailable: {error}"),
+                    &error,
                 )
             })?
             .permissions()

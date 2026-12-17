@@ -128,6 +128,43 @@ fn stage_uninstall_with_file_system<FileSystem>(
 where
     FileSystem: UninstallFileSystem,
 {
+    stage_package(
+        data_directory,
+        plugin_id,
+        PackageRemoval::All,
+        data_disposition,
+        file_system,
+    )
+}
+
+enum PackageRemoval<'a> {
+    All,
+    Version(&'a ora_plugin_manager::CommittedPluginVersion),
+}
+
+/// Stages one committed version using the same filesystem transaction as explicit uninstall.
+pub(crate) fn stage_version_rollback(
+    data_directory: &Path,
+    receipt: &ora_plugin_manager::CommittedPluginVersion,
+    data_disposition: PluginDataDisposition,
+) -> Result<StagedUninstall, PluginLifecycleError> {
+    stage_package(
+        data_directory,
+        receipt.plugin_id(),
+        PackageRemoval::Version(receipt),
+        data_disposition,
+        StandardUninstallFileSystem,
+    )
+}
+
+/// Stages the intended package path and the selected private trees.
+fn stage_package<FileSystem: UninstallFileSystem>(
+    data_directory: &Path,
+    plugin_id: &PluginId,
+    removal: PackageRemoval<'_>,
+    data_disposition: PluginDataDisposition,
+    file_system: FileSystem,
+) -> Result<StagedUninstall<FileSystem>, PluginLifecycleError> {
     let data_directory = &std::fs::canonicalize(data_directory).map_err(|source| {
         PluginLifecycleError::UninstallStaging {
             path: data_directory.to_path_buf(),
@@ -138,12 +175,16 @@ where
     let package_name_root = installed_root(data_directory)
         .join(plugin_id.namespace())
         .join(plugin_id.name());
-    let package_exists = match check_directory_without_symlinks(&package_name_root) {
+    let package_root = match removal {
+        PackageRemoval::All => package_name_root,
+        PackageRemoval::Version(receipt) => package_name_root.join(receipt.version().to_string()),
+    };
+    let package_exists = match check_directory_without_symlinks(&package_root) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(source) => {
             return Err(PluginLifecycleError::UninstallStaging {
-                path: package_name_root,
+                path: package_root,
                 source,
             });
         }
@@ -186,7 +227,7 @@ where
     };
     if package_exists {
         let staged_installation = staging_root.join("installation");
-        if let Err(source) = file_system.rename(&package_name_root, &staged_installation) {
+        if let Err(source) = file_system.rename(&package_root, &staged_installation) {
             if let Err(cleanup_error) = file_system.remove_dir_all(&staging_root) {
                 ora_warn!(
                     staging_root = %staging_root.display(),
@@ -196,13 +237,11 @@ where
                 );
             }
             return Err(PluginLifecycleError::UninstallStaging {
-                path: package_name_root.to_path_buf(),
+                path: package_root.to_path_buf(),
                 source,
             });
         }
-        staged
-            .moved
-            .push((package_name_root.to_path_buf(), staged_installation));
+        staged.moved.push((package_root, staged_installation));
     }
 
     if matches!(data_disposition, PluginDataDisposition::Delete) {

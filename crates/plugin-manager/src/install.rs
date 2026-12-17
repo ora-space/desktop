@@ -24,7 +24,7 @@ use thiserror::Error;
 
 /// Records whether installation committed a new version or unblocked a version already on disk.
 pub enum PackageInstallOutcome {
-    Installed(PathBuf),
+    Installed(CommittedPluginVersion),
     Reused(PathBuf),
 }
 
@@ -32,8 +32,63 @@ impl PackageInstallOutcome {
     /// Returns the installed package directory regardless of who originally created it.
     pub fn into_path(self) -> PathBuf {
         match self {
-            Self::Installed(path) | Self::Reused(path) => path,
+            Self::Installed(commit) => commit.package_dir,
+            Self::Reused(path) => path,
         }
+    }
+}
+
+/// Identifies the exact version a successful installation may roll back.
+pub struct CommittedPluginVersion {
+    package_dir: PathBuf,
+    plugin_id: PluginId,
+    version: Version,
+    started_without_data: bool,
+}
+
+impl CommittedPluginVersion {
+    /// Captures ownership before installation can create package, data, or log directories.
+    fn capture(
+        data_dir: &Path,
+        package_dir: PathBuf,
+        plugin_id: PluginId,
+        version: Version,
+    ) -> Self {
+        let started_without_data = ["installed", "data", "logs"].into_iter().all(|kind| {
+            let path = data_dir
+                .join("plugins")
+                .join(kind)
+                .join(plugin_id.namespace())
+                .join(plugin_id.name());
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        });
+        Self {
+            package_dir,
+            plugin_id,
+            version,
+            started_without_data,
+        }
+    }
+
+    /// Returns the canonical identity owning this installation.
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
+    /// Returns the exact committed version.
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// Indicates that rollback may remove newly created data if no versions survive.
+    pub fn started_without_data(&self) -> bool {
+        self.started_without_data
+    }
+
+    /// Returns the version directory committed by this installation.
+    pub fn package_dir(&self) -> &Path {
+        &self.package_dir
     }
 }
 
@@ -92,6 +147,9 @@ pub enum InstallError {
         name: String,
         version: String,
     },
+    /// An existing package could not be classified because a filesystem read failed.
+    #[error("installed package at {path} could not be read: {reason}")]
+    InstalledPackageUnreadable { path: PathBuf, reason: String },
     /// A prerequisite directory could not be prepared.
     #[error("failed to prepare {path}: {source}")]
     Io {
@@ -379,6 +437,12 @@ where
         if recovery::reuse_target(&package_dir, data_dir, namespace, manifest)? {
             return Ok(PackageInstallOutcome::Reused(package_dir));
         }
+        let receipt = CommittedPluginVersion::capture(
+            data_dir,
+            package_dir.clone(),
+            installed_id(namespace, name.as_str()),
+            manifest.version().clone(),
+        );
         let archive_path =
             cache::release_archive_path(data_dir, namespace, name.as_str(), &version);
         if let Err(error) = self
@@ -402,7 +466,7 @@ where
         );
         cache::discard_downloaded_archive(&archive_path);
         match outcome {
-            Ok(()) => Ok(PackageInstallOutcome::Installed(package_dir)),
+            Ok(()) => Ok(PackageInstallOutcome::Installed(receipt)),
             Err(error) => {
                 cache::remove_empty_directory(&package_parent);
                 Err(error)
@@ -497,7 +561,10 @@ where
             .install_package(manifest, namespace, source, data_dir, progress)
             .await?
             .into_path();
-        retire_stale_versions(&id.canonical(), &plugin_root, &package_dir)?;
+        if let Err(error) = retire_stale_versions(&id.canonical(), &plugin_root, manifest.version())
+        {
+            ora_logging::ora_warn!(plugin_id = %id, %error, "updated plugin; old release cleanup failed");
+        }
         Ok(InstalledPackage { package_dir, id })
     }
 
@@ -520,6 +587,17 @@ where
         data_dir: &Path,
         host_target: HostTarget<'_>,
     ) -> Result<InstalledPackage, InstallError> {
+        self.install_local_with_outcome(archive_path, data_dir, host_target)
+            .map(|(package, _)| package)
+    }
+
+    /// Imports a local package and records a rollback receipt only for a newly committed version.
+    pub fn install_local_with_outcome(
+        &self,
+        archive_path: &Path,
+        data_dir: &Path,
+        host_target: HostTarget<'_>,
+    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
         let plugins_dir = data_dir.join("plugins");
         // Importing may target a profile that never synced the marketplace, so the plugins
         // root is created here; a missing `plugins/` directory would otherwise fail the
@@ -594,6 +672,13 @@ where
         } else if matches!(manifest.kind(), PluginKind::Hook) {
             return Err(InstallError::MissingArtifactTarget);
         }
+        let id = installed_id(&namespace, name.as_str());
+        let receipt = CommittedPluginVersion::capture(
+            data_dir,
+            destination.clone(),
+            id.clone(),
+            manifest.version().clone(),
+        );
         if let Some(parent) = destination.parent() {
             ora_utils::path::create_directories_without_symlinks(parent).map_err(|source| {
                 InstallError::Io {
@@ -604,18 +689,25 @@ where
         }
         // The staged tree is fully materialized and validated, so one rename commits the package
         // atomically; the disposable staging root is cleaned up when it drops afterwards.
-        recovery::commit(
-            staging.path(),
-            &destination,
-            data_dir,
-            &namespace,
-            &manifest,
-        )?;
-
-        Ok(InstalledPackage {
-            package_dir: destination,
-            id: installed_id(&namespace, name.as_str()),
-        })
+        let receipt = if recovery::reuse_target(&destination, data_dir, &namespace, &manifest)? {
+            None
+        } else {
+            recovery::commit(
+                staging.path(),
+                &destination,
+                data_dir,
+                &namespace,
+                &manifest,
+            )?;
+            Some(receipt)
+        };
+        Ok((
+            InstalledPackage {
+                package_dir: destination,
+                id,
+            },
+            receipt,
+        ))
     }
 
     /// Fetches and verifies one release archive into `archive_path`.
@@ -685,7 +777,11 @@ fn latest_installed_version(plugin_root: &Path) -> std::io::Result<Option<Versio
 /// the exact path the installer just committed, so only sibling version directories can be
 /// touched. A removal failure is reported after the new version is already committed; the caller
 /// keeps the installed plugin usable and can retry cleanup independently.
-fn retire_stale_versions(id: &str, plugin_root: &Path, retain: &Path) -> Result<(), UpdateError> {
+fn retire_stale_versions(
+    id: &str,
+    plugin_root: &Path,
+    target: &Version,
+) -> Result<(), UpdateError> {
     for entry in std::fs::read_dir(plugin_root).map_err(|source| UpdateError::Retire {
         id: id.to_owned(),
         path: plugin_root.to_path_buf(),
@@ -696,7 +792,20 @@ fn retire_stale_versions(id: &str, plugin_root: &Path, retain: &Path) -> Result<
             path: plugin_root.to_path_buf(),
             source,
         })?;
-        if entry.path() == retain {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Version::parse(name).ok())
+            .is_none_or(|version| &version >= target)
+            || !entry
+                .file_type()
+                .map_err(|source| UpdateError::Retire {
+                    id: id.to_owned(),
+                    path: entry.path(),
+                    source,
+                })?
+                .is_dir()
+        {
             continue;
         }
         std::fs::remove_dir_all(entry.path()).map_err(|source| UpdateError::Retire {

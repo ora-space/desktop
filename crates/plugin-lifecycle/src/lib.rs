@@ -9,6 +9,7 @@ mod permissions;
 mod ports;
 mod redactions;
 mod registration;
+mod rollback;
 mod runtime;
 mod scan;
 mod state;
@@ -146,6 +147,7 @@ where
     scan_lock: AsyncMutex<()>,
     operation_locks: Mutex<BTreeMap<PluginId, Arc<AsyncMutex<()>>>>,
     pending_uninstall_cleanup: Mutex<Vec<StagedUninstall>>,
+    pending_runtime_stops: tokio::sync::Mutex<Vec<(PluginId, RuntimeLauncher::Runtime)>>,
     pub(crate) launcher: RuntimeLauncher,
     pub(crate) publisher: StatusPublisher,
     pub(crate) sink: NotificationSink,
@@ -208,6 +210,7 @@ where
                 scan_lock: AsyncMutex::new(()),
                 operation_locks: Mutex::new(BTreeMap::new()),
                 pending_uninstall_cleanup: Mutex::new(Vec::new()),
+                pending_runtime_stops: tokio::sync::Mutex::new(Vec::new()),
                 launcher,
                 publisher,
                 sink,
@@ -482,6 +485,7 @@ where
     ) -> Result<(UninstallPluginResponse, T), PluginLifecycleError> {
         let plugin_id = parse_request_id(&request.plugin_id)?;
         let _operation = self.acquire_operation(&plugin_id).await;
+        self.retry_pending_runtime_stops(Some(&plugin_id)).await?;
 
         // Surfaces close before the process stops and before the package disappears, all under
         // the same operation lock, so "uninstall while open" needs no extra coordination.
@@ -537,7 +541,7 @@ where
                 source,
             });
         }
-        let projection = self.finish_uninstall(&plugin_id, reconcile);
+        let projection = self.finish_removal(&plugin_id, /*survivor*/ None, reconcile);
 
         if let Err(error) = staged.cleanup() {
             ora_warn!(
@@ -586,26 +590,21 @@ where
         reconcile: impl FnOnce(&PluginId) -> T,
     ) -> Result<T, PluginLifecycleError> {
         let _operation = self.acquire_operation(plugin_id).await;
-        let name_root = ora_plugin_manager::installed_root(&self.inner.config.data_directory)
-            .join(plugin_id.namespace())
-            .join(plugin_id.name());
-        let empty = ora_utils::path::check_directory_without_symlinks(&name_root)
-            .and_then(|()| std::fs::read_dir(&name_root))
-            .and_then(|mut entries| entries.next().transpose().map(|entry| entry.is_none()));
-        match empty {
-            Ok(true) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            outcome => {
-                return Err(PluginLifecycleError::UninstallStaging {
-                    path: name_root,
-                    source: outcome.err().unwrap_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::DirectoryNotEmpty,
-                            "package is not confirmed absent",
-                        )
-                    }),
-                });
-            }
+        self.retry_pending_runtime_stops(Some(plugin_id)).await?;
+        let data_dir = &self.inner.config.data_directory;
+        let discovery = ora_plugin_manager::PluginManager::discover(data_dir);
+        if discovery.package_blocker(data_dir, plugin_id).is_some()
+            || discovery
+                .installed_plugins()
+                .iter()
+                .any(|plugin| &plugin.id == plugin_id)
+        {
+            return Err(PluginLifecycleError::UninstallStaging {
+                path: ora_plugin_manager::installed_root(data_dir)
+                    .join(plugin_id.namespace())
+                    .join(plugin_id.name()),
+                source: std::io::Error::other("package is no longer confirmed missing or invalid"),
+            });
         }
         self.inner.surface_closer.close_all(plugin_id).await;
         if let Some((_, runtime)) = self.running_runtime(plugin_id) {
@@ -617,13 +616,14 @@ where
                     source,
                 })?;
         }
-        Ok(self.finish_uninstall(plugin_id, reconcile))
+        Ok(self.finish_removal(plugin_id, /*survivor*/ None, reconcile))
     }
 
     /// Clears the cached package and publishes its invalidation after contribution reconciliation.
-    fn finish_uninstall<T>(
+    fn finish_removal<T>(
         &self,
         plugin_id: &PluginId,
+        survivor: Option<DiscoveredPlugin>,
         reconcile: impl FnOnce(&PluginId) -> T,
     ) -> T {
         let attempt = {
@@ -637,6 +637,12 @@ where
             };
             state.installed.retain(|plugin| &plugin.id != plugin_id);
             state.remove_managed(plugin_id);
+            if let Some(survivor) = survivor {
+                state.installed.push(survivor);
+                state
+                    .installed
+                    .sort_by(|left, right| left.id.cmp(&right.id));
+            }
             attempt
         };
         if let Some(attempt) = attempt {

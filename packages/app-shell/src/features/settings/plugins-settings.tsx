@@ -818,7 +818,10 @@ function InstalledPacksSection({
                       ].join(" · ")}
                       className="text-muted-foreground"
                     />
-                    <PackMemberStateBadge state={member.state} />
+                    <PackMemberStateBadge
+                      state={member.state}
+                      versionAtInstall={member.versionAtInstall}
+                    />
                   </li>
                 ))}
               </ul>
@@ -833,8 +836,10 @@ function InstalledPacksSection({
 /** Presents one reconciled pack member state as a restrained badge. */
 function PackMemberStateBadge({
   state,
+  versionAtInstall,
 }: {
   state: PackMemberReconciliationState;
+  versionAtInstall: string;
 }) {
   const { t } = useTranslation();
   const label =
@@ -844,7 +849,15 @@ function PackMemberStateBadge({
         ? t("settings.plugins.packMemberVersionChanged", {
             version: state.currentVersion,
           })
-        : t("settings.plugins.packMemberMissing");
+        : state.state === "resolver_unsupported"
+          ? t("settings.plugins.packMemberResolverUnsupported", {
+              version: versionAtInstall,
+            })
+          : state.state === "unreadable"
+            ? t("settings.plugins.packMemberUnreadable", {
+                version: versionAtInstall,
+              })
+            : t("settings.plugins.packMemberMissing");
   const destructive =
     state.state === "missing" || state.state === "version_changed";
   return (

@@ -155,32 +155,29 @@ impl PluginApi {
             release_source.download(),
             ReleaseAction::Install,
         );
-        match progress {
-            Some(progress) => {
-                installer
-                    .install_with_progress(
-                        &manifest,
-                        &namespace,
-                        release_source,
-                        &self.home_directory,
-                        progress,
-                    )
-                    .await
-            }
-            None => {
-                installer
-                    .install(&manifest, &namespace, release_source, &self.home_directory)
-                    .await
-            }
+        let package = installer
+            .install_package(
+                &manifest,
+                &namespace,
+                release_source,
+                &self.home_directory,
+                progress,
+            )
+            .await
+            .map_err(|error| map_install_error("failed to install plugin", error))?;
+        let receipt = match &package {
+            ora_plugin_manager::PackageInstallOutcome::Installed(receipt) => Some(receipt),
+            ora_plugin_manager::PackageInstallOutcome::Reused(_) => None,
+        };
+        let result = async {
+            let documents =
+                self.contributed_workflow_documents(std::slice::from_ref(&request.plugin_id))?;
+            self.finalize_new_install(&request.plugin_id).await?;
+            Ok(documents)
         }
-        .map_err(|error| map_install_error("failed to install plugin", error))?;
-        self.finalize_new_install(&request.plugin_id).await?;
+        .await;
+        let workflow_documents = self.finalize_or_retract(receipt, result).await?;
         ora_info!(plugin_id = %request.plugin_id, "installed marketplace plugin");
-        // Read after the snapshot refresh: the documents are located through the discovered
-        // contribution rather than guessed from the package layout. A package that carries none
-        // reports an empty list, which is what an ordinary plugin install produces.
-        let workflow_documents =
-            self.contributed_workflow_documents(std::slice::from_ref(&request.plugin_id))?;
         Ok(InstalledPackage {
             plugin_id: request.plugin_id,
             outcome: InstallOutcome::Installed,
@@ -303,7 +300,9 @@ impl PluginApi {
             }
         }
         .map_err(|error| self.map_update_error("failed to update plugin", error))?;
-        self.finalize_new_install(&request.plugin_id).await?;
+        let projection = self.sync_plugin_skills(&request.plugin_id);
+        self.refresh_plugin_snapshot(&request.plugin_id).await;
+        projection?;
         ora_info!(plugin_id = %request.plugin_id, "updated marketplace plugin");
         // The new version's documents are read after the snapshot refresh, so the upgrade imports
         // exactly what the version it just landed carries and nothing it removed.
@@ -451,6 +450,15 @@ pub(super) fn map_install_error(context: &'static str, error: InstallError) -> B
             format!("the package does not contain {MANIFEST_FILE_NAME} at its root"),
         )),
         // A TOML syntax error concerns the document as a whole, so the manifest file is the field.
+        InstallError::InvalidManifest(ManifestError::UnsupportedResolver { .. }) => {
+            Some(PublicError::PluginResolverUnsupported(EmptyErrorParams {}))
+        }
+        InstallError::InstalledPackageUnreadable { .. } => {
+            Some(PublicError::PluginPackageUnreadable(EmptyErrorParams {}))
+        }
+        InstallError::AlreadyInstalled { .. } => Some(PublicError::PluginVersionAlreadyInstalled(
+            EmptyErrorParams {},
+        )),
         InstallError::InvalidManifest(source) => Some(package_invalid(
             source
                 .field_path()
@@ -494,9 +502,7 @@ pub(super) fn map_install_error(context: &'static str, error: InstallError) -> B
         },
         // A corrupt archive has no single field to blame, and the archive error family already
         // names what broke; the remaining failures are host-side, not package content.
-        InstallError::Extract { .. }
-        | InstallError::AlreadyInstalled { .. }
-        | InstallError::Io { .. } => None,
+        InstallError::Extract { .. } | InstallError::Io { .. } => None,
     };
     match public_error {
         Some(public_error) => BackendError::new(

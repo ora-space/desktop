@@ -191,6 +191,10 @@ and emit `PluginStatusChanged`.
 
 If the package directory has already been removed, an explicit uninstall still clears its installed entry and contributed Skills. The selected data disposition also applies to any remaining private data and logs.
 
+The collection list keeps members it cannot classify and shows whether their files are unreadable or their resolver needs a compatible Desktop version. A managed member in either state blocks collection removal. A missing or confirmed invalid member has its catalog entries reconciled before its journal entry is released; a cleanup failure leaves that entry available for retry.
+
+If a newly committed version fails installation finalization, rollback removes that version and restores any surviving version's catalog entries. Plugin operations return a retryable busy error when another install, update, import, uninstall, or Hook initialization is in progress.
+
 Reinstall can recover when a corrupt manifest or Skill package blocks the target version. Ora isolates confirmed corrupt versions after checking the replacement, and leaves packages it cannot safely classify in place. When a corrupt newer version hides a valid target already on disk, reinstall reuses that target.
 
 ## Configuration

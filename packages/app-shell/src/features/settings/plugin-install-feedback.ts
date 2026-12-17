@@ -291,6 +291,15 @@ function packInstallDescription(
         pluginId: outcome.failed.pluginId,
       }),
     );
+    const code = outcome.failed.errorCode;
+    if (
+      code === "plugin_package_unreadable" ||
+      code === "plugin_resolver_unsupported" ||
+      code === "plugin_version_already_installed" ||
+      code === "plugin_operation_busy"
+    ) {
+      parts.push(t(`errors.${code}`));
+    }
     for (const rollbackFailure of outcome.failed.rollbackFailures) {
       parts.push(
         t("settings.plugins.packRollbackFailedMember", {

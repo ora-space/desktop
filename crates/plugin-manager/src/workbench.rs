@@ -1,4 +1,4 @@
-use crate::validation::{ManifestValidationError, invalid, validate_entrypoint};
+use crate::validation::{ManifestValidationError, access_error, invalid, validate_entrypoint};
 use ora_plugin_manifest::{MethodName, PluginWorkbench};
 use ora_utils::path::{CanonicalPathRoot, PortableRelativePath};
 use std::path::{Path, PathBuf};
@@ -44,18 +44,27 @@ pub(crate) fn validate_workbench(
             )
         })?;
     let package = CanonicalPathRoot::new(package_root).map_err(|error| {
-        invalid(
+        access_error(
             "workbench",
             format!("plugin package root is unavailable: {error}"),
+            &error,
         )
     })?;
     let asset_root = package.resolve_existing(&asset_relative).map_err(|error| {
-        invalid(
+        access_error(
             "workbench",
             format!("workbench package must ship an `{WORKBENCH_ASSET_DIRECTORY}/` directory inside the package: {error}"),
+        &error,
+)
+    })?;
+    let metadata = asset_root.metadata().map_err(|error| {
+        access_error(
+            "workbench",
+            format!("cannot inspect {}: {error}", asset_root.display()),
+            &error,
         )
     })?;
-    if !asset_root.is_dir() {
+    if !metadata.is_dir() {
         return Err(invalid(
             "workbench",
             format!("`{WORKBENCH_ASSET_DIRECTORY}` must be a directory"),
@@ -69,20 +78,29 @@ pub(crate) fn validate_workbench(
         )
     })?;
     let assets = CanonicalPathRoot::new(&asset_root).map_err(|error| {
-        invalid(
+        access_error(
             "workbench",
             format!("workbench asset directory is unavailable: {error}"),
+            &error,
         )
     })?;
     let page = assets.resolve_existing(&page_entry).map_err(|error| {
-        invalid(
+        access_error(
             "workbench",
             format!("workbench package must ship `{WORKBENCH_ASSET_DIRECTORY}/{WORKBENCH_PAGE_ENTRY}` inside the package: {error}"),
-        )
+        &error,
+)
     })?;
     // The canonical check covers the current symlink target only; is_file remains path-based
     // and cannot prevent a replacement between validation and serving.
-    if !page.is_file() {
+    let metadata = page.metadata().map_err(|error| {
+        access_error(
+            "workbench",
+            format!("cannot inspect {}: {error}", page.display()),
+            &error,
+        )
+    })?;
+    if !metadata.is_file() {
         return Err(invalid(
             "workbench",
             format!("`{WORKBENCH_ASSET_DIRECTORY}/{WORKBENCH_PAGE_ENTRY}` must be a regular file"),

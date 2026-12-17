@@ -703,7 +703,9 @@ export type PackMemberOwnership = "managed_by_pack" | "pre_existing";
 export type PackMemberReconciliationState =
   | { "state": "expected_and_present" }
   | { "state": "version_changed"; currentVersion: string }
-  | { "state": "missing" };
+  | { "state": "missing" }
+  | { "state": "unreadable" }
+  | { "state": "resolver_unsupported" };
 
 /**
  * One journaled pack member with its reconciled state.

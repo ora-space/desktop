@@ -10,6 +10,10 @@ export const selectedSkillUnavailableParamsSchema = z.object({
     position: z.number()
 });
 
+export const packMemberParamsSchema = z.object({
+    pluginId: z.string()
+});
+
 export const pluginLogLevelsFileParamsSchema = z.object({
     path: z.string()
 });
@@ -17,10 +21,6 @@ export const pluginLogLevelsFileParamsSchema = z.object({
 export const pluginPackageInvalidParamsSchema = z.object({
     field: z.string(),
     message: z.string()
-});
-
-export const packMemberParamsSchema = z.object({
-    pluginId: z.string()
 });
 
 export const marketplaceArtifactRetrievalFieldInvalidParamsSchema = z.object({
@@ -261,6 +261,24 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("plugin_not_found"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_operation_busy"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_package_unreadable"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_resolver_unsupported"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_version_already_installed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("pack_member_unreadable"),
+        "params": packMemberParamsSchema
+    }), z.object({
+        "code": z.literal("pack_member_resolver_unsupported"),
+        "params": packMemberParamsSchema
     }), z.object({
         "code": z.literal("plugin_log_levels_read_only"),
         "params": pluginLogLevelsFileParamsSchema
@@ -742,6 +760,24 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("plugin_not_found"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_operation_busy"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_package_unreadable"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_resolver_unsupported"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_version_already_installed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("pack_member_unreadable"),
+        "params": packMemberParamsSchema
+    }), z.object({
+        "code": z.literal("pack_member_resolver_unsupported"),
+        "params": packMemberParamsSchema
     }), z.object({
         "code": z.literal("plugin_log_levels_read_only"),
         "params": pluginLogLevelsFileParamsSchema

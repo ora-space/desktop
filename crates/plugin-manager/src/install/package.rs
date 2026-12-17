@@ -40,9 +40,13 @@ pub(super) fn materialize_package(
     selected_target: Option<&HookTarget>,
     expected_agent_declaration: Option<&ExpectedAgentDeclaration>,
 ) -> Result<(), InstallError> {
-    let package_parent = package_dir
-        .parent()
-        .expect("version directory has a plugin root");
+    let package_parent = package_dir.parent().ok_or_else(|| InstallError::Io {
+        path: package_dir.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "version directory has no plugin root",
+        ),
+    })?;
     ora_utils::path::create_directories_without_symlinks(package_parent).map_err(|source| {
         InstallError::Io {
             path: package_parent.to_path_buf(),
