@@ -237,17 +237,16 @@ function WorkflowNodeInspector({
     >
       {(node.data.kind === "agent" || node.data.kind === "script") && (
         <label className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-xs">
-          <input
-            type="checkbox"
+          <Switch
+            size="sm"
+            aria-label={t("settings.workflow.field.failureRoute")}
             checked={node.data.failureStrategy === "failBranch"}
-            onChange={(event) =>
+            onCheckedChange={(enabled) =>
               onUpdate({
                 ...node,
                 data: {
                   ...node.data,
-                  failureStrategy: event.currentTarget.checked
-                    ? "failBranch"
-                    : undefined,
+                  failureStrategy: enabled ? "failBranch" : undefined,
                 },
               })
             }

@@ -355,7 +355,7 @@ fn iteration_item_type(source_type: &str) -> &str {
 /// Validates one iteration config against the working catalog and declares its five variables:
 /// `item`, `index`, `output`, `entries`, and `failed_count` (ADR "iteration composite runtime"
 /// D3). Called in topological order so a later iteration may iterate an earlier one's arrays.
-fn declare_one_iteration(
+fn declare_iteration_input(
     pool: &mut WorkflowVariablePool,
     graph: &WorkflowGraph,
     node_id: &str,
@@ -406,6 +406,22 @@ fn declare_one_iteration(
         });
     }
 
+    pool.declare(
+        &format!("{node_id}.item"),
+        iteration_item_type(&source_type),
+        node_id,
+    );
+    pool.declare(&format!("{node_id}.index"), "number", node_id);
+    Ok(())
+}
+
+/// Declares results after the region's derived producers have been typed.
+fn declare_iteration_output(
+    pool: &mut WorkflowVariablePool,
+    graph: &WorkflowGraph,
+    node_id: &str,
+    config: &IterationConfig,
+) -> Result<(), IterationDeclarationError> {
     // The collect target must be a region member that declares the collected variable; its
     // declared type T fixes `{iter}.output` as `array[T]` for every error strategy.
     let collect_selector = config.collect_selector.qualified();
@@ -425,9 +441,6 @@ fn declare_one_iteration(
             selector: collect_selector,
         })?;
 
-    let item_type = iteration_item_type(&source_type);
-    pool.declare(&format!("{node_id}.item"), item_type, node_id);
-    pool.declare(&format!("{node_id}.index"), "number", node_id);
     pool.declare(
         &format!("{node_id}.output"),
         &format!("array[{collect_type}]"),
@@ -450,11 +463,32 @@ fn declare_derived_variables(
 ) -> Result<(), (String, DerivedDeclarationError)> {
     for node in graph.nodes_in_topological_order() {
         let failure = if let Some(config) = node.iteration_config.as_ref() {
-            declare_one_iteration(pool, graph, &node.id, config)
+            let iteration_error =
+                |error| (node.id.clone(), DerivedDeclarationError::Iteration(error));
+            declare_iteration_input(pool, graph, &node.id, config).map_err(iteration_error)?;
+            for member in graph
+                .nodes_in_topological_order()
+                .into_iter()
+                .filter(|member| graph.region_owner(&member.id) == Some(node.id.as_str()))
+            {
+                if let Some(config) = &member.aggregator_config {
+                    declare_one_aggregator(pool, graph, &member.id, config).map_err(|error| {
+                        (
+                            member.id.clone(),
+                            DerivedDeclarationError::Aggregator(error),
+                        )
+                    })?;
+                }
+            }
+            declare_iteration_output(pool, graph, &node.id, config)
                 .map_err(DerivedDeclarationError::Iteration)
         } else if let Some(config) = node.aggregator_config.as_ref() {
-            declare_one_aggregator(pool, graph, &node.id, config)
-                .map_err(DerivedDeclarationError::Aggregator)
+            if graph.region_owner(&node.id).is_none() {
+                declare_one_aggregator(pool, graph, &node.id, config)
+                    .map_err(DerivedDeclarationError::Aggregator)
+            } else {
+                Ok(())
+            }
         } else {
             Ok(())
         };

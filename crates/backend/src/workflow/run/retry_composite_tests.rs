@@ -61,6 +61,65 @@ fn iteration_run(graph: &str) -> Harness {
     h
 }
 
+#[test]
+fn fail_branch_missing_foreach_value_respects_the_container_policy() {
+    for (strategy, expected) in [
+        ("continue", WorkflowRunStatus::Succeeded),
+        ("fail", WorkflowRunStatus::Failed),
+    ] {
+        let mut graph: Value =
+            serde_json::from_str(&iteration_graph(strategy, retry(false, 1, 10), None)).unwrap();
+        graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+        let mut fallback = agent("fallback", json!({}));
+        fallback["parentId"] = json!("iter");
+        graph["nodes"].as_array_mut().unwrap().push(fallback);
+        graph["edges"].as_array_mut().unwrap().push(json!({
+            "source":"fix","target":"fallback","sourceHandle":"fail"
+        }));
+        let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+        run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+        run.complete(&run.running("fallback").id, "no collect value", 101);
+        if strategy == "continue" {
+            run.complete(&run.running("fix").id, "second", 102);
+            run.complete(&run.running("fix").id, "third", 103);
+            let output: Value = serde_json::from_str(run.run().output.as_deref().unwrap()).unwrap();
+            assert_eq!(output["failedCount"], 1);
+        }
+        assert_eq!(run.run().status, expected);
+    }
+}
+
+#[test]
+fn fail_branch_collects_mixed_foreach_results_without_stale_errors() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("continue", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["agg", "output"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    graph["nodes"].as_array_mut().unwrap().push(json!({
+        "id":"agg", "parentId":"iter", "data":{"kind":"aggregator",
+            "aggregatorConfig":{"variables":[["fix","errorMessage"],["fix","output"]]}}
+    }));
+    graph["edges"].as_array_mut().unwrap().extend([
+        json!({"source":"fix","target":"agg"}),
+        json!({"source":"fix","target":"agg","sourceHandle":"fail"}),
+    ]);
+    let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+    run.complete(&run.running("fix").id, "second", 101);
+    run.complete(&run.running("fix").id, "third", 102);
+    let result = run.run();
+    assert_eq!(result.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(result.output.as_deref().unwrap()).unwrap();
+    assert!(
+        output["collected"][0]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert_eq!(output["collected"][1], "second");
+    assert_eq!(output["collected"][2], "third");
+    assert_eq!(output["failedCount"], 0);
+}
+
 /// The member's failure is handled within its item, and debug admission still finds its owner.
 #[test]
 fn fail_branch_recovers_foreach_items_and_retains_v3_debug_evidence() {

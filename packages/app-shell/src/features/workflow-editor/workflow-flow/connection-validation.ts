@@ -72,7 +72,11 @@ export function isValidWorkflowConnection({
 
   const duplicate = edges.find(
     (edge) =>
-      edge.source === connection.source && edge.target === connection.target,
+      edge.source === connection.source &&
+      edge.target === connection.target &&
+      (source?.data.failureStrategy !== "failBranch" ||
+        (edge.sourceHandle === "fail") ===
+          (connection.sourceHandle === "fail")),
   );
   return duplicate === undefined || duplicate.id === reconnectingEdgeId;
 }

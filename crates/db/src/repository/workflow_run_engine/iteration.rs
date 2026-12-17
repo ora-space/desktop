@@ -211,6 +211,32 @@ pub(super) fn update_run_execution_state(
         return Ok(());
     };
     let mut payload: WorkflowRunPayload = serde_json::from_str(serialized_payload)?;
+    let mut cleared = false;
+    if let Some(round) = iteration {
+        let had_handled_failure: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow_node_runs
+             WHERE run_id=?1 AND node_id=?2 AND iteration<?3 AND status=?4 AND is_deleted=0)",
+            params![
+                run_id,
+                node_id,
+                round,
+                WorkflowNodeStatus::FailedHandled.database_value()
+            ],
+            |row| row.get(0),
+        )?;
+        if had_handled_failure {
+            for name in ["errorType", "errorMessage"] {
+                cleared |= payload
+                    .variable_pool
+                    .values
+                    .remove(&format!("{node_id}.{name}"))
+                    .is_some();
+            }
+            if cleared {
+                payload.variable_pool.revision = payload.variable_pool.revision.saturating_add(1);
+            }
+        }
+    }
     let mut changed = if !matches!(node_type, "condition" | "aggregator")
         && let Some(output) = output
     {
@@ -289,7 +315,7 @@ pub(super) fn update_run_execution_state(
         }
         _ => {}
     }
-    if changed {
+    if changed || cleared {
         persist_run_payload(transaction, run_id, &payload)?;
     }
     Ok(())

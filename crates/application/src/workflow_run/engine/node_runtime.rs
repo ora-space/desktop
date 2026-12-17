@@ -23,6 +23,9 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+pub(super) const AGENT_SUPPORTS_FAILURE_ROUTE: bool = true;
+pub(super) const SCRIPT_SUPPORTS_FAILURE_ROUTE: bool = true;
+
 /// Base capability shared by every node runtime regardless of execution form.
 ///
 /// A runtime owns one node type's execution policy: how a node-run of that type is started and
@@ -406,7 +409,7 @@ where
 
     /// Agent attempt failures can use the registered failure port.
     fn supports_failure_route(&self) -> bool {
-        NodeType::Agent.supports_failure_route()
+        AGENT_SUPPORTS_FAILURE_ROUTE
     }
 }
 
@@ -474,7 +477,7 @@ where
 
     /// Script process failures can use the registered failure port.
     fn supports_failure_route(&self) -> bool {
-        NodeType::Script.supports_failure_route()
+        SCRIPT_SUPPORTS_FAILURE_ROUTE
     }
 }
 

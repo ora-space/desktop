@@ -357,7 +357,12 @@ where
         if self.schedule_retry(run_id, &node_run, &failure, now) {
             return Ok(());
         }
-        let propagation = if failure.kind.can_route() && self.routes_failure(run_id, &node_run)? {
+        let propagation = if failure.kind.can_route()
+            && self.routes_failure(run_id, &node_run).unwrap_or_else(|error| {
+                ora_logging::ora_warn!(%error, %node_run_id, "could not resolve the failure route");
+                false
+            })
+        {
             FailurePropagation::FailureRoute
         } else if failure.kind == super::failure::NodeFailureKind::ScriptOriginBlocked {
             FailurePropagation::Run
