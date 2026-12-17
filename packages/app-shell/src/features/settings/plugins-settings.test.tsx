@@ -34,6 +34,8 @@ import { createSkillMemory, skillHandlers } from "../../test/memory/skills";
 import { PluginOperationEventBridge } from "./plugin-operation-event-bridge";
 import { PluginsSettings } from "./plugins-settings";
 import { useUiStore } from "../../state/stores/ui-store";
+import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
+import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
 import { usePluginLogLevel } from "../../state/hooks/use-plugin-log-level";
 
 function OtherPluginLogProtection() {
@@ -4955,16 +4957,23 @@ function renderSettingsWithDetail(
     const [detailId, setDetailId] = useState<string | null>(
       initialDetailPluginId,
     );
+    const installed = useInstalledPlugins();
+    const available = useAvailablePlugins();
     return (
-      <PluginsSettings
-        detailPluginId={detailId}
-        onDetailClose={() => {
-          onDetailClose();
-          if (clearOnDetailClose) {
-            setDetailId(null);
-          }
-        }}
-      />
+      <>
+        <PluginsSettings
+          detailPluginId={detailId}
+          onDetailClose={() => {
+            onDetailClose();
+            if (clearOnDetailClose) {
+              setDetailId(null);
+            }
+          }}
+        />
+        <output data-testid="source-plugin-query-status">
+          {installed.status}/{available.status}
+        </output>
+      </>
     );
   }
   render(
@@ -5036,12 +5045,14 @@ it("waits for the marketplace catalog before deciding whether to fall back to Pl
     "official/weather",
   );
 
-  // Installed plugins have loaded, but the marketplace list is still pending: stay off the manager.
   await waitFor(() =>
-    expect(
-      screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
-    ).toBeNull(),
+    expect(screen.getByTestId("source-plugin-query-status")).toHaveTextContent(
+      /^success\/pending$/,
+    ),
   );
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
 
   await act(async () => resolveAvailable());
@@ -5314,19 +5325,17 @@ it("resolves a missing workflow dependency to the marketplace search when import
   ).toHaveValue("release-notes");
 });
 
-it.each(["listInstalledPlugins", "listAvailablePlugins"] as const)(
+it.each([
+  ["listInstalledPlugins", /^error\/success$/],
+  ["listAvailablePlugins", /^success\/error$/],
+] as const)(
   "does not toast not-found or drop the jump when %s fails",
-  async (failingMethod) => {
+  async (failingMethod, queryStatus) => {
     const infoSpy = vi.spyOn(toast, "info");
     const { handlers } = clientWithWeather();
-    let settled!: () => void;
-    const failureSettled = new Promise<void>((resolve) => {
-      settled = resolve;
-    });
     const client = createTestClient({
       ...handlers,
       [failingMethod]: async () => {
-        settled();
         throw new Error(`${failingMethod} failed`);
       },
     });
@@ -5335,12 +5344,14 @@ it.each(["listInstalledPlugins", "listAvailablePlugins"] as const)(
       "official/missing-plugin",
     );
 
-    await failureSettled;
     await waitFor(() =>
       expect(
-        screen.getByRole("heading", { name: /^插件$|^Plugins$/ }),
-      ).toBeVisible(),
+        screen.getByTestId("source-plugin-query-status"),
+      ).toHaveTextContent(queryStatus),
     );
+    expect(
+      screen.getByRole("heading", { name: /^插件$|^Plugins$/ }),
+    ).toBeVisible();
     expect(onDetailClose).not.toHaveBeenCalled();
     expect(infoSpy).not.toHaveBeenCalledWith(
       expect.stringMatching(/未找到来源插件|Source plugin not found/),

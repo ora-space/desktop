@@ -364,11 +364,7 @@ export function PluginsSettings({
     handedOffDetailPluginId !== detailInstalledFallbackId
   ) {
     setHandedOffDetailPluginId(detailInstalledFallbackId);
-    setImportReport(null);
-    setConfigurationPlugin(null);
-    setManagingSources(false);
-    setManagerFilter({ kind: "locate", pluginId: detailInstalledFallbackId });
-    setManaging(true);
+    openInstalledPlugin(detailInstalledFallbackId);
   }
   if (detailPluginId === null && handedOffDetailPluginId !== null) {
     setHandedOffDetailPluginId(null);
