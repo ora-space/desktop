@@ -1,5 +1,6 @@
 import {
   resolveWorkflowSkill,
+  unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
 } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
@@ -50,7 +51,8 @@ export function WorkflowNodeParameterSummary({
       if (resolved.status === "missing" || resolved.status === "ambiguous") {
         return [
           binding.skillId,
-          `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`,
+          unresolvedWorkflowSkillLabel(binding.skillId, resolved.status, t)
+            .label,
         ];
       }
       return [

@@ -326,8 +326,14 @@ export const pluginTranslations = {
       "{{count}} 份已有副本，保持不动",
     "settings.plugins.workflowDocumentsDeleted":
       "{{count}} 份副本已删除，卸载后重装可恢复",
+    "settings.plugins.workflowDocumentsSkippedMemberDeleted":
+      "{{count}} 份已跳过成员的副本已删除，如需恢复请先卸载对应成员再重装",
     "settings.plugins.workflowDocumentDeletedCopy":
       "副本已删除，卸载后重装可恢复",
+    "settings.plugins.workflowDocumentSkippedMemberDeletedCopy":
+      "副本已删除，如需恢复请先卸载对应成员再重装",
+    "settings.plugins.packSkippedMemberWorkflowDeleted":
+      "已跳过成员的工作流副本已被删除，如需恢复请先卸载对应成员再重装",
     "settings.plugins.workflowDocumentsConflicts":
       "{{count}} 份因同名冲突未导入，可在插件卡片重试",
     "settings.plugins.workflowDocumentsKnownConflicts":
@@ -836,8 +842,14 @@ export const pluginTranslations = {
       "{{count}} already have a copy and stay unchanged",
     "settings.plugins.workflowDocumentsDeleted":
       "{{count}} copy(ies) deleted; uninstall and reinstall to restore",
+    "settings.plugins.workflowDocumentsSkippedMemberDeleted":
+      "{{count}} skipped member copy(ies) deleted; uninstall and reinstall the corresponding member to restore",
     "settings.plugins.workflowDocumentDeletedCopy":
       "The copy was deleted; uninstall and reinstall to restore it",
+    "settings.plugins.workflowDocumentSkippedMemberDeletedCopy":
+      "The copy was deleted; uninstall and reinstall the corresponding member to restore it",
+    "settings.plugins.packSkippedMemberWorkflowDeleted":
+      "Workflow copies of skipped members were deleted; uninstall and reinstall the corresponding members to restore them",
     "settings.plugins.workflowDocumentsConflicts":
       "{{count}} not imported because of a name conflict; retry from the plugin card",
     "settings.plugins.workflowDocumentsKnownConflicts":

@@ -1,3 +1,4 @@
+import type { Skill } from "@ora/contracts";
 import {
   act,
   fireEvent,
@@ -66,6 +67,7 @@ import {
 import { WorkflowEditor } from "./workflow-editor";
 import { WorkflowEditorList } from "./workflow-editor-list";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
+import { workflowKeys } from "../../state/data/workflows";
 import { AGENT_REF } from "../../test/agent-identity";
 import { pluginKeys } from "../../state/data/plugins";
 import { usePluginMutations } from "../../state/hooks/use-plugin-mutations";
@@ -4487,7 +4489,9 @@ describe("WorkflowEditor", () => {
       expect(
         within(list).getAllByText("openspec-archive-change").length,
       ).toBeGreaterThan(0);
-      expect(dialog).toHaveTextContent('"skillId": "openspec-archive-change"');
+      expect(dialog).toHaveTextContent(
+        '"skillId": "local:openspec-archive-change"',
+      );
       expect(dialog).not.toHaveTextContent("uuid-archive-change");
     };
     await waitFor(assertConverted);
@@ -4550,7 +4554,7 @@ describe("WorkflowEditor", () => {
         expect(dialog).toHaveTextContent(
           `"title": "${source === "draft" ? "Draft file" : "Published file"}"`,
         );
-        expect(dialog).toHaveTextContent('"skillId": "deleted-review"');
+        expect(dialog).toHaveTextContent('"skillId": "local:deleted-review"');
         expect(dialog).not.toHaveTextContent("deleted-local-uuid");
       });
       await user.click(within(dialog).getByRole("button", { name: "导出…" }));
@@ -4566,8 +4570,8 @@ describe("WorkflowEditor", () => {
           (binding: { skillId: string }) => binding.skillId,
         ),
       ).toEqual([
-        "openspec-archive-change",
-        "deleted-review",
+        "local:openspec-archive-change",
+        "local:deleted-review",
         "plugin:official/review:review",
       ]);
       expect(saveTextFile.mock.calls[0]![0].content).not.toMatch(
@@ -4746,6 +4750,276 @@ describe("WorkflowEditor", () => {
     expect(
       within(dialog).getByRole("button", { name: "仍然导入" }),
     ).toBeVisible();
+  });
+
+  describe("missing local Skills", () => {
+    const pluginReview: Skill = {
+      id: "plugin:official/review:review",
+      namespace: "official/review",
+      name: "review",
+      description: "",
+      source: {
+        kind: "plugin",
+        pluginId: "official/review",
+        origin: { kind: "official" },
+      },
+      availability: "available",
+    };
+
+    /** Collects the Skill references of a stored draft in node order. */
+    function storedReferences(graph: string): string[] {
+      return JSON.parse(graph).nodes.flatMap(
+        (node: { data: WorkflowNodeData }) =>
+          (node.data.agentConfig?.skills ?? []).map(
+            (binding) => binding.skillId,
+          ),
+      );
+    }
+
+    it("imports the workflow with the preselected plugin Skill on every node", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      renderEditor(undefined, state, () => {
+        state.skills = [pluginReview];
+      });
+      await screen.findByLabelText("工作流画布");
+      const imported = createMockWorkflow("zh-CN");
+      const agents = imported.nodes.filter((node) => node.data.agentConfig);
+      for (const node of agents) {
+        node.data.agentConfig!.skills = [];
+        node.data.agentConfig!.mcps = [];
+      }
+      agents[0]!.data.agentConfig!.skills = [
+        { skillId: "local:review", enabled: true },
+      ];
+      agents[1]!.data.agentConfig!.skills = [
+        { skillId: "local:Review", enabled: true },
+      ];
+      fireEvent.click(screen.getByRole("button", { name: "新建或导入工作流" }));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "导入工作流…" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      await user.upload(
+        within(dialog).getByLabelText("拖入文件，或点击选择"),
+        new File([JSON.stringify(imported)], "local-skill.json", {
+          type: "application/json",
+        }),
+      );
+      const choice = await within(dialog).findByRole("combobox", {
+        name: "本地没有 Skill「review」，选择替换",
+      });
+      expect(choice).toHaveValue(pluginReview.id);
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        "1 个本地 Skill 将改用插件版",
+      );
+      // Declining keeps the Skill missing, so the preview goes back to warning about it.
+      await user.selectOptions(choice, "");
+      expect(
+        within(dialog).getByRole("button", { name: "仍然导入" }),
+      ).toBeVisible();
+      await user.selectOptions(choice, pluginReview.id);
+      const known = new Set(state.workflows.map((item) => item.workflow.id));
+      await user.click(within(dialog).getByRole("button", { name: "导入" }));
+
+      await waitFor(() => {
+        const created = state.workflows.find(
+          (item) => !known.has(item.workflow.id),
+        );
+        expect(created?.published).toHaveLength(1);
+        expect(storedReferences(created!.draft.graph)).toEqual([
+          pluginReview.id,
+          pluginReview.id,
+        ]);
+      });
+    });
+
+    it("takes no edits while another surface rewrites the draft, then loads the result", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const queryClient = createTestQueryClient();
+      renderEditor(undefined, state, undefined, true, queryClient);
+      const agent = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      await user.click(screen.getByRole("button", { name: "删除节点" }));
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Agent节点: 审查 Agent")).toBeNull(),
+      );
+      const record = state.workflows[0]!;
+      const editor = useWorkflowEditorStore.getState();
+
+      await act(async () => {
+        expect(await editor.actions!.saveDraft(record.workflow.id)).toBe(true);
+      });
+      expect(record.draft.graph).not.toContain("审查 Agent");
+
+      act(() => editor.setDraftRewriting(record.workflow.id, true));
+      expect(screen.queryByLabelText(/^Agent节点:/)).toBeNull();
+      expect(screen.queryByLabelText("工作流名称")).toBeNull();
+
+      const graph = JSON.parse(record.draft.graph);
+      graph.nodes.find(
+        (node: { data: WorkflowNodeData }) => node.data.kind === "agent",
+      ).data.title = "改写后的标题";
+      record.draft = { ...record.draft, graph: JSON.stringify(graph) };
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: workflowKeys.draft(record.workflow.id),
+        });
+        // Another import finishing first must not release this draft early.
+        editor.setDraftRewriting("another-import", true);
+        editor.setDraftRewriting("another-import", false);
+        expect(
+          useWorkflowEditorStore
+            .getState()
+            .rewritingWorkflowIds.has(record.workflow.id),
+        ).toBe(true);
+        editor.setDraftRewriting(record.workflow.id, false);
+      });
+      expect(
+        await screen.findByLabelText("Agent节点: 改写后的标题"),
+      ).toBeVisible();
+      expect(record.draft.graph).toContain("改写后的标题");
+    });
+
+    it("keeps the open workflow editable while a different draft is rewritten", async () => {
+      const state = createFixtureState();
+      renderEditor(undefined, state);
+      const name = await screen.findByLabelText("工作流名称");
+      const other = state.workflows[1]!.workflow.id;
+      act(() =>
+        useWorkflowEditorStore.getState().setDraftRewriting(other, true),
+      );
+      fireEvent.change(name, { target: { value: "继续编辑" } });
+      act(() =>
+        useWorkflowEditorStore.getState().setDraftRewriting(other, false),
+      );
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("继续编辑");
+      await waitFor(
+        () => expect(state.workflows[0]!.workflow.name).toBe("继续编辑"),
+        { timeout: 3_000 },
+      );
+    });
+
+    it("leads to importing a missing local Skill that no plugin can replace", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      renderEditor(undefined, state, () => {
+        const draft = state.workflows[0]!.draft;
+        const graph = JSON.parse(draft.graph);
+        const agent = graph.nodes.find(
+          (node: { data: WorkflowNodeData }) =>
+            node.data.title === "审查 Agent",
+        );
+        agent.data.agentConfig.skills = [
+          { skillId: "local:only-mine", enabled: true },
+        ];
+        draft.graph = JSON.stringify(graph);
+      });
+      const agent = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      await user.click(
+        await screen.findByRole("button", { name: "去导入 Skill" }),
+      );
+      expect(useUiStore.getState()).toMatchObject({
+        settingsOpen: true,
+        settingsCategory: "skills",
+      });
+      act(() => useUiStore.setState({ settingsOpen: false }));
+    });
+
+    it("leaves the draft alone when a version preview opens during the recheck", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const recheck = deferred();
+      let holdCatalog = false;
+      renderEditor(undefined, state, (handlers) => {
+        const listSkills = handlers.listSkills!;
+        handlers.listSkills = async (...args) => {
+          if (holdCatalog) await recheck.promise;
+          return listSkills(...args);
+        };
+        state.skills = [pluginReview];
+        const draft = state.workflows[0]!.draft;
+        const graph = JSON.parse(draft.graph);
+        const agent = graph.nodes.find(
+          (node: { data: WorkflowNodeData }) =>
+            node.data.title === "审查 Agent",
+        );
+        agent.data.agentConfig.skills = [
+          { skillId: "local:review", enabled: true },
+        ];
+        draft.graph = JSON.stringify(graph);
+      });
+      const agent = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      const replace = await screen.findByRole("button", { name: /^替换 / });
+      holdCatalog = true;
+      await user.click(replace);
+      await user.click(screen.getByLabelText("版本历史"));
+      await user.click(
+        screen.getAllByRole("button", {
+          name: /2026-08-01T09:30:00\.000/,
+        })[0]!,
+      );
+      await screen.findByText(/预览 .* · 只读/);
+      await act(async () => recheck.resolve());
+
+      await user.click(screen.getByRole("button", { name: "返回草稿" }));
+      const returned = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(returned.closest(".react-flow__node") ?? returned);
+      // The draft still binds the local Skill, so the replacement is offered again.
+      expect(
+        await screen.findByRole("button", { name: /^替换 / }),
+      ).toBeEnabled();
+    });
+
+    it("replaces the Skill on every node from one inspector as one undo step", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      renderEditor(undefined, state, () => {
+        state.skills = [pluginReview];
+        const draft = state.workflows[0]!.draft;
+        const graph = JSON.parse(draft.graph);
+        const agents = graph.nodes.filter(
+          (node: { data: WorkflowNodeData }) => node.data.agentConfig,
+        );
+        for (const node of agents) node.data.agentConfig.skills = [];
+        agents[0].data.agentConfig.skills = [
+          { skillId: "local:review", enabled: true },
+        ];
+        agents.at(-1).data.title = "最后一个 Agent";
+        agents.at(-1).data.agentConfig.skills = [
+          { skillId: "local:review", enabled: false },
+        ];
+        draft.graph = JSON.stringify(graph);
+      });
+      const agent = await screen.findByLabelText("Agent节点: 最后一个 Agent");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      await user.click(
+        await screen.findByRole("button", { name: "替换 2 个节点" }),
+      );
+      await waitFor(
+        () =>
+          expect(storedReferences(state.workflows[0]!.draft.graph)).toEqual([
+            pluginReview.id,
+            pluginReview.id,
+          ]),
+        { timeout: 3_000 },
+      );
+      expect(screen.queryByRole("button", { name: /^替换 / })).toBeNull();
+
+      await user.click(screen.getByRole("button", { name: "撤销" }));
+      await waitFor(
+        () =>
+          expect(storedReferences(state.workflows[0]!.draft.graph)).toEqual([
+            "local:review",
+            "local:review",
+          ]),
+        { timeout: 3_000 },
+      );
+      expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+    });
   });
 
   /** Stubs the blank pane so middle-drag panning works under jsdom's missing layout. */

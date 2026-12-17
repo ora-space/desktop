@@ -4,6 +4,7 @@ import type { Skill } from "@ora/contracts";
 import { appI18n } from "../../i18n/i18n-instance";
 import {
   resolveWorkflowSkill,
+  unresolvedWorkflowSkillLabel,
   workflowSkillInstallQuery,
   workflowSkillLabel,
 } from "./workflow-skill-reference";
@@ -92,6 +93,18 @@ describe("workflow Skill references (shared with launch preflight)", () => {
 });
 
 describe("workflow Skill labels", () => {
+  it("names an unresolved local Skill and its source instead of the stored reference", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    expect(
+      unresolvedWorkflowSkillLabel("local:review", "missing", appI18n.t),
+    ).toEqual({
+      label: "review · 本地 · 未安装",
+      parts: { name: "review", source: ["本地"], status: "未安装" },
+    });
+    expect(
+      unresolvedWorkflowSkillLabel("local:a/b", "missing", appI18n.t),
+    ).toEqual({ label: "local:a/b · 未安装" });
+  });
   it("names the plugin and its marketplace without exposing the namespace", async () => {
     await appI18n.changeLanguage("zh-CN");
     const skill: Skill = {

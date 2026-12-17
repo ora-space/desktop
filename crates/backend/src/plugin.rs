@@ -211,6 +211,11 @@ pub(crate) struct InstalledPackage {
     pub outcome: InstallOutcome,
     /// Documents contributed by the newly installed package, or by the members a pack installed.
     pub workflow_documents: Vec<ContributedWorkflowDocument>,
+    /// Documents carried by a successful pack run's skipped marketplace workflow members.
+    ///
+    /// The caller judges these inside the skipped members' running install cycle (`Retry`), never
+    /// as a new install, so a copy the user deleted stays deleted.
+    pub skipped_member_workflow_documents: Vec<ContributedWorkflowDocument>,
 }
 
 /// Carries one updated package and the workflow documents its new version contributed.

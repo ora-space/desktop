@@ -8,7 +8,7 @@ use ora_application::{
     WorkflowSkillReceipt,
 };
 use ora_db::{RepositoryPool, SqliteAgentDefinitionRepository, SqliteSkillRepository};
-use ora_domain::{AgentDefinitionId, Namespace, Skill, SkillId};
+use ora_domain::{AgentDefinitionId, Namespace, Skill, SkillId, SkillOrigin};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -263,8 +263,10 @@ pub(super) fn resolve_exact_catalog_skill_entry(
 /// Resolves a graph-declared skill reference or legacy binding lacking `catalog_skill_id`.
 ///
 /// Exact catalog `id` matches (including soft-deleted rows) and `plugin:` canonical IDs never fall
-/// back to matching another skill by name. Plugin IDs resolve only their own namespace; portable
-/// bare names and historical non-plugin `ns:name` suffixes match active catalog rows by name.
+/// back to matching another skill by name. `local:<name>` is how an exported workflow names a local
+/// skill, so it matches only this machine's local library and never a same-named plugin skill.
+/// Plugin IDs resolve only their own namespace; portable bare names and historical non-plugin
+/// `ns:name` suffixes match active catalog rows by name.
 pub(super) fn resolve_graph_ref_skill_entry(
     skills_root: &Path,
     skill_repository: &SqliteSkillRepository,
@@ -284,10 +286,22 @@ pub(super) fn resolve_graph_ref_skill_entry(
         return Ok(None);
     }
 
-    let candidate = skill_id.rsplit(':').next().unwrap_or(skill_id);
     let skills = skill_repository
         .list_skills()
         .map_err(StartPrerequisitesError::Repository)?;
+    if let Some(local_name) = skill_id.strip_prefix("local:") {
+        // Active local names are unique ignoring ASCII case, so at most one row matches. A name
+        // the catalog could never store (empty, or containing `/` or `:`) simply matches nothing.
+        return match skills.iter().find(|skill| {
+            matches!(skill.origin, SkillOrigin::Local)
+                && skill.name.eq_ignore_ascii_case(local_name)
+        }) {
+            Some(skill) => usable_entry(resolve_cataloged_skill(skills_root, skill.clone())),
+            None => Ok(None),
+        };
+    }
+
+    let candidate = skill_id.rsplit(':').next().unwrap_or(skill_id);
     let plugin_reference = !skill_id.contains(':') && skill_id.matches('/').count() == 1;
     let mut matching: Vec<&Skill> = skills
         .iter()

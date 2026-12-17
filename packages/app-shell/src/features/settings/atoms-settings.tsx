@@ -210,8 +210,13 @@ export function SkillsSettings({
     null,
   );
   const skills = skillsQuery.data ?? EMPTY_SKILLS;
-  const unavailableCount = skills.filter(
-    (skill) => skill.availability === "unavailable",
+  const unavailableLocalCount = skills.filter(
+    (skill) =>
+      skill.availability === "unavailable" && skill.source.kind === "local",
+  ).length;
+  const unavailablePluginCount = skills.filter(
+    (skill) =>
+      skill.availability === "unavailable" && skill.source.kind === "plugin",
   ).length;
   const unknownCount = skills.filter(
     (skill) => skill.availability === "unknown",
@@ -266,13 +271,22 @@ export function SkillsSettings({
         presentation="grid"
         notice={
           <>
-            {unavailableCount > 0 && (
+            {(unavailableLocalCount > 0 || unavailablePluginCount > 0) && (
               <Alert>
                 <IconAlertTriangle />
                 <AlertDescription>
-                  {t("settings.skills.unavailableBanner", {
-                    count: unavailableCount,
-                  })}
+                  {unavailableLocalCount > 0 && unavailablePluginCount > 0
+                    ? t("settings.skills.unavailableMixedBanner", {
+                        localCount: unavailableLocalCount,
+                        pluginCount: unavailablePluginCount,
+                      })
+                    : unavailablePluginCount > 0
+                      ? t("settings.skills.unavailablePluginBanner", {
+                          count: unavailablePluginCount,
+                        })
+                      : t("settings.skills.unavailableBanner", {
+                          count: unavailableLocalCount,
+                        })}
                 </AlertDescription>
               </Alert>
             )}
@@ -300,9 +314,7 @@ export function SkillsSettings({
           </>
         }
         isItemUnavailable={(item) =>
-          "availability" in item &&
-          item.availability === "unavailable" &&
-          item.source.kind === "local"
+          "availability" in item && item.availability === "unavailable"
         }
         isItemUnknown={(item) =>
           "availability" in item && item.availability === "unknown"
@@ -357,6 +369,7 @@ export function SkillsSettings({
       />
       <UnavailableSkillDialog
         target={recoverTarget}
+        pluginSourceName={pluginSourceName}
         onOpenChange={(open) => !open && setRecoverTarget(null)}
         onDelete={(skill) => {
           setRecoverTarget(null);
@@ -366,6 +379,18 @@ export function SkillsSettings({
           setRestoreName(recoverTarget?.name ?? null);
           setRecoverTarget(null);
           setImportOpen(true);
+        }}
+        onOpenPlugin={
+          onOpenPlugin
+            ? (pluginId) => {
+                setRecoverTarget(null);
+                onOpenPlugin(pluginId);
+              }
+            : undefined
+        }
+        onUninstallPlugin={(pluginId) => {
+          setRecoverTarget(null);
+          setPluginDeleteTarget(pluginId);
         }}
       />
       <DeleteAtomDialog
@@ -708,6 +733,20 @@ function AtomManager({
                     </div>
                   </div>
                   <div className="flex items-start justify-end gap-1">
+                    {unavailable && !unknown && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground"
+                        aria-label={t(`${tPrefix}.unavailableAction`)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onActivateUnavailable?.(item);
+                        }}
+                      >
+                        <IconAlertTriangle />
+                      </Button>
+                    )}
                     {getItemActions?.(item)}
                     {unknown && (
                       <Button
@@ -725,27 +764,18 @@ function AtomManager({
                     )}
                     {!readOnly && (
                       <>
-                        {!unknown && (
+                        {!unknown && !unavailable && (
                           <Button
                             variant="ghost"
                             size="icon-sm"
                             className="text-muted-foreground"
-                            aria-label={
-                              unavailable
-                                ? t(`${tPrefix}.unavailableAction`)
-                                : t("common.edit")
-                            }
+                            aria-label={t("common.edit")}
                             onClick={(event) => {
                               event.stopPropagation();
-                              if (unavailable) onActivateUnavailable?.(item);
-                              else setEditing({ item });
+                              setEditing({ item });
                             }}
                           >
-                            {unavailable ? (
-                              <IconAlertTriangle />
-                            ) : (
-                              <IconPencil />
-                            )}
+                            <IconPencil />
                           </Button>
                         )}
                         <Button
@@ -1609,19 +1639,27 @@ export function SkillImportDialog({
   );
 }
 
-/** Offers delete or same-name re-upload when a previously visible skill lost its package. */
+/** Offers source-appropriate recovery when a previously visible skill lost its package. */
 function UnavailableSkillDialog({
   target,
+  pluginSourceName,
   onOpenChange,
   onDelete,
   onRestore,
+  onOpenPlugin,
+  onUninstallPlugin,
 }: {
   target: Skill | null;
+  pluginSourceName: (pluginId: string) => string;
   onOpenChange: (open: boolean) => void;
   onDelete: (target: Skill) => void;
   onRestore: () => void;
+  onOpenPlugin?: (pluginId: string) => void;
+  onUninstallPlugin: (pluginId: string) => void;
 }) {
   const { t } = useTranslation();
+  const pluginId =
+    target?.source.kind === "plugin" ? target.source.pluginId : null;
 
   return (
     <Dialog open={target !== null} onOpenChange={onOpenChange}>
@@ -1633,24 +1671,47 @@ function UnavailableSkillDialog({
             })}
           </DialogTitle>
           <DialogDescription>
-            {t("settings.skills.unavailableDescription")}
+            {pluginId !== null
+              ? t("settings.skills.unavailablePluginDescription", {
+                  plugin: pluginSourceName(pluginId),
+                })
+              : t("settings.skills.unavailableDescription")}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             {t("common.cancel")}
           </Button>
-          <Button
-            variant="destructive"
-            onClick={() => target && onDelete(target)}
-          >
-            <IconTrash />
-            {t("common.delete")}
-          </Button>
-          <Button onClick={onRestore}>
-            <IconUpload />
-            {t("settings.skills.unavailableRestore")}
-          </Button>
+          {pluginId !== null ? (
+            <>
+              <Button
+                variant="destructive"
+                onClick={() => onUninstallPlugin(pluginId)}
+              >
+                <IconTrash />
+                {t("settings.skills.unavailablePluginUninstall")}
+              </Button>
+              {onOpenPlugin && (
+                <Button onClick={() => onOpenPlugin(pluginId)}>
+                  {t("settings.skills.unavailablePluginOpen")}
+                </Button>
+              )}
+            </>
+          ) : (
+            <>
+              <Button
+                variant="destructive"
+                onClick={() => target && onDelete(target)}
+              >
+                <IconTrash />
+                {t("common.delete")}
+              </Button>
+              <Button onClick={onRestore}>
+                <IconUpload />
+                {t("settings.skills.unavailableRestore")}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

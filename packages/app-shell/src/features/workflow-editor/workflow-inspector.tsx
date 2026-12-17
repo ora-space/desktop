@@ -8,6 +8,10 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { WorkflowSkillName } from "./workflow-skill-name";
 import {
+  WorkflowSkillNodeReplacement,
+  type WorkflowSkillReplacementActions,
+} from "./workflow-skill-node-replacement";
+import {
   IconChevronDown,
   IconPlus,
   IconSettings,
@@ -88,6 +92,7 @@ interface WorkflowInspectorProps {
   /** Active local workspaces available for single-node script dry-run. */
   workflowId?: string;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
+  skillReplacement?: WorkflowSkillReplacementActions;
 }
 
 /** Right-rail editor for the selected workflow node (definition only). */
@@ -119,6 +124,7 @@ export function WorkflowInspector(props: WorkflowInspectorProps) {
       workflowOrigin={props.workflowOrigin}
       workflowId={props.workflowId}
       workspaces={props.workspaces}
+      skillReplacement={props.skillReplacement}
     />
   );
 }
@@ -175,6 +181,7 @@ function WorkflowNodeInspector({
   workflowOrigin,
   workflowId,
   workspaces,
+  skillReplacement,
 }: {
   node: Node<WorkflowNodeData, "workflow">;
   capabilities: WorkflowCapabilities;
@@ -200,6 +207,7 @@ function WorkflowNodeInspector({
   workflowOrigin?: string;
   workflowId?: string;
   workspaces?: readonly ScriptDryRunWorkspaceOption[];
+  skillReplacement?: WorkflowSkillReplacementActions;
 }) {
   const { t } = useTranslation();
   const nodeType = capabilities.nodeTypes.find(
@@ -280,6 +288,7 @@ function WorkflowNodeInspector({
                 catalogsError={agentCatalogsError}
                 onRetryCatalogs={onRetryAgentCatalogs}
                 executionNodes={executionNodes}
+                skillReplacement={skillReplacement}
                 iterationMember={node.parentId !== undefined}
                 onChange={(config) =>
                   onUpdate({
@@ -480,6 +489,7 @@ function AgentConfigurationFields({
   onRetryCatalogs,
   iterationMember,
   executionNodes = [],
+  skillReplacement,
   onChange,
 }: {
   config: WorkflowAgentConfig;
@@ -496,6 +506,7 @@ function AgentConfigurationFields({
   catalogsError: boolean;
   onRetryCatalogs?: () => void;
   executionNodes?: Node<WorkflowNodeData, "workflow">[];
+  skillReplacement?: WorkflowSkillReplacementActions;
   iterationMember: boolean;
   onChange: (config: WorkflowAgentConfig) => void;
 }) {
@@ -794,6 +805,12 @@ function AgentConfigurationFields({
                 >
                   <IconTrash />
                 </Button>
+                {skillReplacement !== undefined && (
+                  <WorkflowSkillNodeReplacement
+                    reference={configuredSkill.skillId}
+                    actions={skillReplacement}
+                  />
+                )}
               </div>
             );
           })}

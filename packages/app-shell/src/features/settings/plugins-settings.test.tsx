@@ -3,7 +3,7 @@ import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AvailablePlugin,
   ContractsClient,
@@ -12,6 +12,7 @@ import type {
   PackInstallationStatus,
   PluginLogo,
   PluginConfigurationDetails,
+  Skill,
 } from "@ora/contracts";
 import { toast } from "@ora/ui";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -4527,6 +4528,235 @@ it("attributes Pack workflow conflicts to each member and navigates to its insta
 });
 
 /**
+ * A Pack reinstall revisits its skipped members inside their running cycle: a surviving copy is
+ * the normal answer there, so it stays out of the document summary, the warning Toast, and the
+ * report instead of making a plain success look like document news.
+ */
+it("keeps a Pack reinstall silent when a skipped member's surviving copy is unchanged", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const errorToast = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  expect(successToast.mock.calls[0]?.[0]).toMatch(/集合包安装完成/);
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toMatch(/跳过 1 个已存在成员/);
+  expect(description).not.toMatch(/已有副本|already have a copy/);
+  expect(warningToast).not.toHaveBeenCalled();
+  expect(errorToast).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+/**
+ * A skipped member's unrecorded document imports on a Pack reinstall: it joins the ordinary
+ * install summary and dependency report, while a surviving copy beside it stays silent.
+ */
+it("imports a skipped member's unrecorded document on a Pack reinstall and opens its report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+    {
+      state: "imported",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/3.0.0.json",
+      workflowId: "workflow-legacy",
+      name: "遗留流程",
+      version: "3.0.0",
+    },
+  ];
+  seedImportedWorkflow(
+    state,
+    "workflow-legacy",
+    "遗留流程",
+    agentGraph({ skills: [] }),
+  );
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toMatch(/导入 1 个工作流文档/);
+  expect(description).not.toMatch(/已有副本|already have a copy/);
+  expect(warningToast).not.toHaveBeenCalled();
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("遗留流程")).toBeVisible();
+});
+
+/**
+ * A skipped member whose conflict still blocks its document is news on a Pack install even when
+ * the conflict was already known: it follows the install trigger's warning Toast and report, not
+ * an upgrade's neutral summary.
+ */
+it("reports a skipped member's remaining name conflict through the Pack install warning and report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: true,
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(warningToast).toHaveBeenCalled());
+  expect(successToast).not.toHaveBeenCalled();
+  expect(warningToast.mock.calls[0]?.[0]).toMatch(
+    /集合包已安装，但工作流未导入/,
+  );
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("1 份未导入")).toBeVisible();
+  expect(within(report).getByText(CORE_MEMBER_ID)).toBeVisible();
+  expect(
+    within(report).getByText(/与现有工作流「发布流程」同名（仍未解决）/),
+  ).toBeVisible();
+});
+
+/**
+ * A deleted copy of a skipped member is not revived by retrying the Pack. When nothing new was
+ * imported and only such deleted copies remain, the success Toast names the working recovery:
+ * uninstall the member itself and reinstall it, not a vague pack success or a card retry.
+ */
+it("explains that a skipped Pack member's deleted copy needs that member uninstalled and reinstalled", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+    {
+      state: "skipped_deleted_copy",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/deleted.json",
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toContain(
+    "已跳过成员的工作流副本已被删除，如需恢复请先卸载对应成员再重装",
+  );
+  expect(description).not.toMatch(/卸载后重装可恢复/);
+  expect(warningToast).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+/**
+ * When the report opens for another reason, a skipped member's deleted copy is still listed with
+ * the member reinstall recovery rather than the ordinary package reinstall hint.
+ */
+it("uses the member reinstall guidance for a skipped member's deleted copy when the Pack report opens", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: true,
+    },
+    {
+      state: "skipped_deleted_copy",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/deleted.json",
+    },
+  ];
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("2 份未导入")).toBeVisible();
+  expect(
+    within(report).getByText("副本已删除，如需恢复请先卸载对应成员再重装"),
+  ).toBeVisible();
+  expect(within(report).queryByText("副本已删除，卸载后重装可恢复")).toBeNull();
+  expect(warningToast.mock.calls[0]?.[1]?.description).toContain(
+    "1 份已跳过成员的副本已删除，如需恢复请先卸载对应成员再重装",
+  );
+});
+
+/**
  * A Pack has no InstalledPlugin, so its detail page stays on the install branch after the
  * install; the report and its member navigation must render there too, not only on the
  * installed branches a single plugin reaches.
@@ -4909,6 +5139,7 @@ it.each(["closed", "saved", "failed"] as const)(
               delete: unsupported,
               openImport: unsupported,
               exportFile: unsupported,
+              saveDraft: unsupported,
               leave: unsupported,
             },
       );
@@ -5488,4 +5719,253 @@ it("notifies and stays on the marketplace when the source plugin is neither avai
   expect(
     screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
   ).toBeNull();
+});
+
+describe("replacing a missing local Skill after import", () => {
+  const pluginReview: Skill = {
+    id: "plugin:official/review:review",
+    namespace: "official/review",
+    name: "review",
+    description: "",
+    source: {
+      kind: "plugin",
+      pluginId: "official/review",
+      origin: { kind: "official" },
+    },
+    availability: "available",
+  };
+
+  /** Opens the report of an import whose one workflow needs the local Skill `review`. */
+  async function openReport(
+    configure: (
+      state: ReturnType<typeof clientWithWorkflowPackage>["state"],
+    ) => void = () => undefined,
+  ) {
+    const user = userEvent.setup();
+    const { state, client } = clientWithWorkflowPackage();
+    state.importTarget = weatherInstalled();
+    state.importedWorkflows = [
+      {
+        state: "imported",
+        sourceFile: "workflow.json",
+        workflowId: "wf-local",
+        name: "本地依赖",
+        version: "1.0.0",
+      },
+    ];
+    state.skills.skills = [pluginReview];
+    const graph = agentGraph({ skills: ["local:review"] });
+    seedImportedWorkflow(state, "wf-local", "本地依赖", graph, graph);
+    configure(state);
+    renderSettings(client, platformPickingWorkflowPackage());
+    const report = await openImportReport(user);
+    await within(report).findByRole("region", { name: "本地依赖" });
+    const record = state.workflows.workflows.find(
+      (item) => item.workflow.id === "wf-local",
+    )!;
+    /** Reads the Skill references a stored snapshot carries. */
+    const references = (snapshot: { graph: string }) =>
+      JSON.parse(snapshot.graph).nodes[0].data.agentConfig.skills.map(
+        (binding: { skillId: string }) => binding.skillId,
+      );
+    return { user, client, state, report, record, references };
+  }
+
+  it("writes the preselected plugin Skill to the draft and a new version", async () => {
+    const { user, report, record, references } = await openReport();
+    expect(
+      within(report).getByRole("combobox", {
+        name: /本地没有 Skill「review」/,
+      }),
+    ).toHaveValue(pluginReview.id);
+    expect(references(record.draft)).toEqual(["local:review"]);
+
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published.map(references)).toEqual(
+      expect.arrayContaining([["local:review"], [pluginReview.id]]),
+    );
+    expect(record.published).toHaveLength(2);
+    await waitFor(() =>
+      expect(within(report).queryByRole("combobox")).toBeNull(),
+    );
+  });
+
+  it("keeps numbers beyond the JavaScript range in the draft and the new version", async () => {
+    const { user, report, record, references } = await openReport((state) => {
+      const { draft, published } = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      for (const snapshot of [draft, published[0]!]) {
+        snapshot.graph = snapshot.graph.replace(
+          /^\{/,
+          '{"global":{"metadata":{"recordId":9007199254740993}},',
+        );
+      }
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(record.published).toHaveLength(2);
+    for (const snapshot of [record.draft, ...record.published]) {
+      expect(snapshot.graph).toContain('"recordId":9007199254740993');
+    }
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+  });
+
+  it("asks for a choice between several plugins and publishes nothing before it", async () => {
+    const other: Skill = {
+      ...pluginReview,
+      id: "plugin:official/other:review",
+      namespace: "official/other",
+      source: {
+        kind: "plugin",
+        pluginId: "official/other",
+        origin: { kind: "official" },
+      },
+    };
+    const { user, report, record, references } = await openReport((state) => {
+      state.skills.skills = [pluginReview, other];
+    });
+    const choice = within(report).getByRole("combobox");
+    expect(choice).toHaveValue("");
+    expect(
+      within(report).queryByRole("button", { name: "替换并发布新版本" }),
+    ).toBeNull();
+
+    await user.selectOptions(choice, other.id);
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([other.id]);
+  });
+
+  it("leaves unpublished edits alone and points to the editor", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const edited = JSON.parse(record.draft.graph);
+      edited.nodes[0].data.title = "未完成的改动";
+      record.draft.graph = JSON.stringify(edited);
+    });
+    const before = record.draft.graph;
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "有未发布的改动，没有自动替换",
+    );
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    expect(
+      within(report).getByRole("button", { name: "去编辑器处理" }),
+    ).toBeVisible();
+  });
+
+  it("writes nothing when the plugin Skill disappeared before confirming", async () => {
+    const { user, state, report, record } = await openReport();
+    const before = record.draft.graph;
+    state.skills.skills = [];
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "可用的 Skill 已经变化",
+    );
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    // With no candidate left, the way out is importing the local Skill.
+    expect(
+      await within(report).findByRole("button", { name: "去导入 Skill" }),
+    ).toBeVisible();
+  });
+
+  it("keeps the rewritten draft and says so when publishing fails", async () => {
+    const { user, client, report, record, references } = await openReport();
+    vi.spyOn(client.workflow, "publish").mockRejectedValue(
+      new Error("disk full"),
+    );
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "草稿已替换，但发布失败",
+    );
+    expect(within(report).queryByText(/已替换，并发布版本/)).toBeNull();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published).toHaveLength(1);
+  });
+
+  it("keeps the draft unloaded in the editor exactly while it is rewritten", async () => {
+    const { user, client, report, record } = await openReport();
+    const saveDraft = vi.fn(async () => true);
+    const unexpected = () => {
+      throw new Error("Unexpected editor operation");
+    };
+    act(() =>
+      useWorkflowEditorStore.getState().registerActions({
+        select: unexpected,
+        create: unexpected,
+        copy: unexpected,
+        rename: unexpected,
+        delete: unexpected,
+        openImport: unexpected,
+        exportFile: unexpected,
+        saveDraft,
+        leave: unexpected,
+      }),
+    );
+    const updateDraft = client.workflow.updateDraft;
+    let rewritingDuringWrite: string[] = [];
+    vi.spyOn(client.workflow, "updateDraft").mockImplementation((input) => {
+      rewritingDuringWrite = [
+        ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
+      ];
+      return updateDraft(input);
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(saveDraft).toHaveBeenCalledWith("wf-local");
+    expect(rewritingDuringWrite).toEqual(["wf-local"]);
+    expect(useWorkflowEditorStore.getState().rewritingWorkflowIds.size).toBe(0);
+    expect(record.published).toHaveLength(2);
+    act(() => useWorkflowEditorStore.getState().registerActions(null));
+  });
+
+  it("writes nothing when the open editor cannot save its edits", async () => {
+    const { user, report, record } = await openReport();
+    const unexpected = () => {
+      throw new Error("Unexpected editor operation");
+    };
+    act(() =>
+      useWorkflowEditorStore.getState().registerActions({
+        select: unexpected,
+        create: unexpected,
+        copy: unexpected,
+        rename: unexpected,
+        delete: unexpected,
+        openImport: unexpected,
+        exportFile: unexpected,
+        saveDraft: async () => false,
+        leave: unexpected,
+      }),
+    );
+    const before = record.draft.graph;
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toBeVisible();
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    act(() => useWorkflowEditorStore.getState().registerActions(null));
+  });
 });

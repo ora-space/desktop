@@ -84,8 +84,15 @@ operation itself.
 ### Marketplace install and upgrade
 
 A marketplace install of a Workflow package imports the documents it carries, so the package is
-usable as soon as it lands; a pack imports what each newly installed workflow member carries (members
-already installed before the pack run are skipped and do not enter a new install cycle). The copy
+usable as soon as it lands; a pack imports what each newly installed workflow member carries, and
+only those members enter a new install cycle. A pack run that completed without a failed member
+also revisits its skipped marketplace workflow members inside their running cycle: unrecorded
+paths and `conflict_skipped` paths are re-judged and can import, surviving copies answer
+`skipped_processed`, and a copy the user deleted stays deleted with `skipped_deleted_copy` — the
+pack run never revives it. Local `.orax` packages under the reserved `local` namespace are never
+part of this retry, and a failed pack run performs no skipped-member retry at all. A genuine IO
+error while re-reading one of those documents fails the pack response, exactly as it does for a
+newly installed member. The copy
 that results is the user's data, so the marketplace keeps a durable record per source path
 (`(source namespace, plugin identifier, document path)`) and evaluates each path against its current
 record, copy liveness, and the operation (`install`, `update`, or card `retry`), as specified in the
@@ -124,7 +131,14 @@ record, copy liveness, and the operation (`install`, `update`, or card `retry`),
   upgrade report opens for another reason, deleted copies stay out of the "not imported" list. When
   nothing is imported and there is a failure, a first conflict, or an install/retry conflict, the
   toast stops using plain success styling. "Not imported" entries do not participate in MCP / Skill
-  dependency checks.
+  dependency checks. On a pack install, a skipped member's `skipped_processed` stays silent — no
+  summary line, no report, no warning toast — while its `imported`, `skipped_conflict`, and
+  `failed` outcomes follow the same install rules as newly installed members. A skipped member's
+  `skipped_deleted_copy` does not open the report or change the success styling on its own: when
+  nothing new was imported and only such deleted copies remain, the success toast explains that
+  the skipped members' workflow copies were deleted and that restoring one means uninstalling and
+  reinstalling the corresponding member; when the report opens for another reason, that entry
+  carries the same member recovery hint instead of the ordinary package reinstall hint.
 
 Local `.orax` import is unchanged: it imports every document it carries and reports a name conflict
 as that document's failure.
@@ -148,9 +162,11 @@ MCP and Skill it references with its state (`installed`, `unavailable`, `unknown
 Agent nodes that use it, and the same install, configure, or review entry the editor's own import
 preview offers. A Skill whose package cannot be read is reported as `unknown` (read failed) rather
 than `unavailable`, so its recovery points to retrying the read instead of rebuilding or re-uploading
-the package. A document the import refused is listed with its package path and the backend's reason.
+the package. A missing local Skill can be replaced there with a same-named plugin Skill; see
+[Agent node configuration](../workflows/workflows.md#agent-node-configuration). A document the import
+refused is listed with its package path and the backend's reason.
 
-The check is presentation only: it never blocks the import or installs anything on its own, and a
+The check never blocks the import, and never installs or replaces anything on its own; a
 missing reference simply fails the run at the node that uses it. Both import entries resolve
 dependencies with the same rules, so the same package reports the same readiness whether it is
 imported from the plugin manager or from the editor's workflow import.

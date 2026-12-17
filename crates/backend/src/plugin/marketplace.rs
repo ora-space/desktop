@@ -185,6 +185,7 @@ impl PluginApi {
             plugin_id: request.plugin_id,
             outcome: InstallOutcome::Installed,
             workflow_documents,
+            skipped_member_workflow_documents: Vec::new(),
         })
     }
 

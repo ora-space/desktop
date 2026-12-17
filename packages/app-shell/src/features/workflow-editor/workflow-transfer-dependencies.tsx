@@ -1,4 +1,13 @@
-import { workflowSkillInstallQuery } from "./workflow-skill-reference";
+import {
+  localSkillReferenceName,
+  workflowSkillInstallQuery,
+  workflowSkillReferenceKey,
+} from "./workflow-skill-reference";
+import {
+  chosenLocalSkillReplacement,
+  type LocalSkillChoices,
+} from "./workflow-skill-replacement";
+import { WorkflowSkillReplacementField } from "./workflow-skill-replacement-field";
 import { useTranslation } from "react-i18next";
 import { cn } from "@ora/ui";
 import { useUiStore } from "../../state/stores/ui-store";
@@ -7,9 +16,11 @@ import type {
   WorkflowDependencyFix,
   WorkflowDependencyStatus,
 } from "./workflow-transfer";
+import { workflowDependencyKey } from "./workflow-transfer";
 
 const FIX_LABELS: Record<WorkflowDependencyFix, string> = {
   install: "settings.workflow.transfer.goInstall",
+  importSkill: "settings.workflow.transfer.goImportSkill",
   configureMcp: "settings.workflow.transfer.goConfigure",
   manageMcp: "settings.workflow.transfer.goReview",
   reviewSkill: "settings.workflow.transfer.goReview",
@@ -53,6 +64,13 @@ export function WorkflowTransferPill({
   );
 }
 
+/** Choice state owned by the surface that also applies the confirmed replacements. */
+export interface WorkflowSkillReplacementControl {
+  choices: LocalSkillChoices;
+  disabled: boolean;
+  onChange: (choices: LocalSkillChoices) => void;
+}
+
 interface WorkflowTransferDependenciesProps {
   title: string;
   dependencies: readonly WorkflowDependency[];
@@ -71,6 +89,8 @@ interface WorkflowTransferDependenciesProps {
     dependency: WorkflowDependency,
     fix: WorkflowDependencyFix,
   ) => void;
+  /** Offers plugin Skills for missing local ones; omitted where nothing can be rewritten. */
+  replacement?: WorkflowSkillReplacementControl;
 }
 
 /** Lists the plugin references a workflow file carries. */
@@ -80,6 +100,7 @@ export function WorkflowTransferDependencies({
   variant,
   onResolve,
   onChooseSkillSource,
+  replacement,
 }: WorkflowTransferDependenciesProps) {
   const { t } = useTranslation();
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
@@ -112,6 +133,7 @@ export function WorkflowTransferDependencies({
       case "manageMcp":
         openPluginSettings({ kind: "manage" });
         return;
+      case "importSkill":
       case "reviewSkill":
         openSettingsAt("skills");
         return;
@@ -153,7 +175,7 @@ export function WorkflowTransferDependencies({
         <ul className="max-h-56 divide-y divide-border overflow-y-auto">
           {dependencies.map((dependency) => (
             <li
-              key={`${dependency.kind}:${dependency.id}`}
+              key={workflowDependencyKey(dependency)}
               className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 px-3 py-2"
             >
               <span className="w-10 rounded-[5px] bg-muted py-0.5 text-center text-[10px] font-semibold tracking-[0.05em] text-muted-foreground uppercase">
@@ -161,9 +183,16 @@ export function WorkflowTransferDependencies({
               </span>
               <div className="min-w-0">
                 <p className="text-[13px] font-medium">{dependency.label}</p>
-                <p className="font-mono text-[11px] break-all text-muted-foreground">
-                  {dependency.id}
-                </p>
+                {dependency.kind === "skill" &&
+                localSkillReferenceName(dependency.id) !== null ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("settings.workflow.skillLocal")}
+                  </p>
+                ) : (
+                  <p className="font-mono text-[11px] break-all text-muted-foreground">
+                    {dependency.id}
+                  </p>
+                )}
                 {variant === "import" && (
                   <p className="text-[11px] text-muted-foreground">
                     {t("settings.workflow.transfer.usedBy", {
@@ -232,6 +261,27 @@ export function WorkflowTransferDependencies({
                     : t("settings.workflow.transfer.bindingDisabled")}
                 </WorkflowTransferPill>
               )}
+              {replacement !== undefined &&
+                dependency.replacements !== undefined && (
+                  <div className="col-start-2 col-end-4">
+                    <WorkflowSkillReplacementField
+                      name={dependency.label}
+                      candidates={dependency.replacements}
+                      value={chosenLocalSkillReplacement(
+                        dependency.id,
+                        dependency.replacements,
+                        replacement.choices,
+                      )}
+                      disabled={replacement.disabled}
+                      onChange={(catalogId) =>
+                        replacement.onChange({
+                          ...replacement.choices,
+                          [workflowSkillReferenceKey(dependency.id)]: catalogId,
+                        })
+                      }
+                    />
+                  </div>
+                )}
             </li>
           ))}
         </ul>

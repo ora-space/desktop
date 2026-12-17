@@ -354,6 +354,11 @@ fn uninstalled_plugin_or_deleted_id_never_falls_back_to_same_named_skill() {
         resolve_graph_ref_skill_entry(&skills_root, &repo, "uuid-local-review").unwrap(),
         None
     );
+    // A portable local reference ignores the soft-deleted row without switching to the plugin.
+    assert_eq!(
+        resolve_graph_ref_skill_entry(&skills_root, &repo, "local:review").unwrap(),
+        None
+    );
 }
 
 /// Covers D8 item 6: two distinct skills that normalize to the same `/invocation` within one run
