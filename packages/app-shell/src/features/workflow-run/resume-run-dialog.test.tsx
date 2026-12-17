@@ -343,10 +343,11 @@ describe("ResumeRunDialog", () => {
       expect(checkbox).not.toBeChecked();
       await user.click(screen.getByRole("button", { name: resumeLabel }));
       await waitFor(() => {
-        expect(resumeFromFailure).toHaveBeenCalledWith({
-          runId: "run-1",
-          rollback: "keep",
-        });
+        expect(resumeFromFailure).toHaveBeenCalledTimes(1);
+      });
+      expect(resumeFromFailure.mock.calls[0]?.[0]).toEqual({
+        runId: "run-1",
+        rollback: "keep",
       });
       runtime.dispose();
     },
