@@ -57,6 +57,7 @@ pub enum IterationRoundContinuation {
         round: u32,
         item: serde_json::Value,
         node_runs: Vec<NodeRunToStart>,
+        member_ids: Vec<String>,
     },
     /// Complete the composite node, writing the ledger-derived exposed variables.
     Complete {

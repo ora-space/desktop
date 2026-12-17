@@ -95,26 +95,27 @@ fn fail_branch_collects_mixed_foreach_results_without_stale_errors() {
         serde_json::from_str(&iteration_graph("continue", retry(false, 1, 10), None)).unwrap();
     graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["agg", "output"]);
     graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
     graph["nodes"].as_array_mut().unwrap().push(json!({
         "id":"agg", "parentId":"iter", "data":{"kind":"aggregator",
-            "aggregatorConfig":{"variables":[["fix","errorMessage"],["fix","output"]]}}
+            "aggregatorConfig":{"variables":[["fallback","output"],["fix","output"]]}}
     }));
     graph["edges"].as_array_mut().unwrap().extend([
         json!({"source":"fix","target":"agg"}),
-        json!({"source":"fix","target":"agg","sourceHandle":"fail"}),
+        json!({"source":"fix","target":"fallback","sourceHandle":"fail"}),
+        json!({"source":"fallback","target":"agg"}),
     ]);
     let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
     run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
-    run.complete(&run.running("fix").id, "second", 101);
-    run.complete(&run.running("fix").id, "third", 102);
+    run.complete(&run.running("fallback").id, "first fallback", 101);
+    run.complete(&run.running("fix").id, "second", 102);
+    run.complete(&run.running("fix").id, "third", 103);
     let result = run.run();
     assert_eq!(result.status, WorkflowRunStatus::Succeeded);
     let output: Value = serde_json::from_str(result.output.as_deref().unwrap()).unwrap();
-    assert!(
-        output["collected"][0]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    );
+    assert_eq!(output["collected"][0], "first fallback");
     assert_eq!(output["collected"][1], "second");
     assert_eq!(output["collected"][2], "third");
     assert_eq!(output["failedCount"], 0);
