@@ -2114,25 +2114,31 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it.each(["pending", "cancelled"] as const)(
+  it.each([
+    ["pending", "startWorkflowRun", "start", /启动|Start/],
+    [
+      "cancelled",
+      "restartWorkflowRun",
+      "restart",
+      /从头重新运行|Run again from start/,
+    ],
+  ] as const)(
     "confirms scripts before retrying a %s run",
-    async (status) => {
+    async (status, operation, intent, actionLabel) => {
       const state = seedRun();
       state.workflowRuns[0].status = status;
       const handlers = createFixtureHandlers(state);
-      const operation =
-        status === "pending" ? "startWorkflowRun" : "restartWorkflowRun";
       const attempt = vi
         .fn(handlers[operation]!)
         .mockRejectedValueOnce(scriptConfirmationRequired());
+      const previewScripts = vi.fn<
+        NonNullable<TestHandlers["previewWorkflowRunScriptConfirmation"]>
+      >(async ({ runId }) => ({ ...PREVIEW_WITH_SCRIPTS, runId }));
       const confirmScripts = vi.fn(async () => ({ confirmedCount: 2 }));
       const client = createTestClient({
         ...handlers,
         [operation]: attempt,
-        previewWorkflowRunScriptConfirmation: async ({ runId }) => ({
-          ...PREVIEW_WITH_SCRIPTS,
-          runId,
-        }),
+        previewWorkflowRunScriptConfirmation: previewScripts,
         confirmWorkflowRunScripts: confirmScripts,
       });
       const runtime = createMemoryWorkflowRuntime();
@@ -2152,12 +2158,7 @@ describe("WorkflowRunWorkspace", () => {
       );
 
       await user.click(
-        await screen.findByRole("button", {
-          name:
-            status === "pending"
-              ? /启动|Start/
-              : /从头重新运行|Run again from start/,
-        }),
+        await screen.findByRole("button", { name: actionLabel }),
       );
       const start = await screen.findByRole("dialog");
       await user.click(
@@ -2169,9 +2170,14 @@ describe("WorkflowRunWorkspace", () => {
         }),
       );
       await waitFor(() => expect(attempt).toHaveBeenCalledTimes(2));
+      expect(previewScripts).toHaveBeenCalledExactlyOnceWith(
+        { runId: "run-1", intent },
+        undefined,
+      );
       expect(confirmScripts).toHaveBeenCalledExactlyOnceWith(
         {
           runId: "run-1",
+          intent,
           confirmations: [
             { nodeId: "s1", fingerprint: "fp-s1-abc" },
             { nodeId: "s2", fingerprint: "fp-s2-def" },
