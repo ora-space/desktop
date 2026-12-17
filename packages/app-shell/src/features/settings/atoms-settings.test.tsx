@@ -1104,7 +1104,7 @@ describe("atom settings content", () => {
     );
     const confirm = screen.getByRole("button", { name: "确认导入" });
 
-    expect(screen.getByText("2 个技能与本地技能同名")).toBeInTheDocument();
+    expect(screen.getByText("本地同名冲突：已处理 0 / 2")).toBeInTheDocument();
     expect(confirm).toBeDisabled();
 
     await user.click(screen.getByRole("button", { name: "全部跳过" }));
@@ -1189,22 +1189,107 @@ describe("atom settings content", () => {
     expect(
       screen.queryByRole("button", { name: "全部覆盖" }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/与本地技能同名/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/本地同名冲突/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("marks the bulk choice that matches every single decision", async () => {
+    const user = userEvent.setup();
+    renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict"]),
+    );
+    const pressedStates = () =>
+      ["全部跳过", "全部覆盖", "跳过", "覆盖"].map((name) =>
+        screen
+          .getAllByRole("button", { name })
+          .map((button) => button.getAttribute("aria-pressed") === "true"),
+      );
+    const choose = (name: string, index: number) =>
+      user.click(screen.getAllByRole("button", { name })[index]);
+
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [false, false],
+      [false, false],
+    ]);
+
+    await choose("跳过", 0);
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [true, false],
+      [false, false],
+    ]);
+
+    await choose("跳过", 1);
+    expect(pressedStates()).toEqual([
+      [true],
+      [false],
+      [true, true],
+      [false, false],
+    ]);
+
+    await choose("全部覆盖", 0);
+    expect(pressedStates()).toEqual([
+      [false],
+      [true],
+      [false, false],
+      [true, true],
+    ]);
+
+    await choose("跳过", 1);
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [false, true],
+      [true, false],
+    ]);
+  });
+
+  it("tracks how many conflicts are decided", async () => {
+    const user = userEvent.setup();
+    renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict", "invalid"]),
+    );
+    const progress = screen.getByRole("progressbar");
+    const confirm = screen.getByRole("button", { name: "确认导入" });
+
+    expect(progress).toHaveAttribute("aria-valuemax", "2");
+    expect(progress).toHaveAttribute("aria-valuenow", "0");
+
+    await user.click(screen.getAllByRole("button", { name: "覆盖" })[0]);
+    expect(progress).toHaveAttribute("aria-valuenow", "1");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "本地同名冲突：已处理 1 / 2",
+    );
+    expect(confirm).toBeDisabled();
+
+    await user.click(screen.getAllByRole("button", { name: "跳过" })[1]);
+    expect(progress).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "本地同名冲突已处理好",
+    );
+    expect(confirm).toBeEnabled();
   });
 
   it("shows the bulk decisions in English", async () => {
+    const user = userEvent.setup();
     await act(async () => {
       await appI18n.changeLanguage("en-US");
     });
     try {
       renderSkillImportDialog(skillImportSession(["conflict", "conflict"]));
 
-      expect(screen.getByText("2 local name conflicts")).toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Skip all" }),
+        screen.getByText("0 / 2 local conflicts resolved"),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: "Overwrite all" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Skip all" }));
+      expect(
+        screen.getByText("All local conflicts resolved"),
       ).toBeInTheDocument();
     } finally {
       await act(async () => {

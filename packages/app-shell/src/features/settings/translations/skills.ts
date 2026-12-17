@@ -77,7 +77,9 @@ export const skillTranslations = {
     "settings.skills.importExisting": "现有描述：{{description}}",
     "settings.skills.importSkip": "跳过",
     "settings.skills.importOverwrite": "覆盖",
-    "settings.skills.importLocalConflicts": "{{count}} 个技能与本地技能同名",
+    "settings.skills.importConflictProgress":
+      "本地同名冲突：已处理 {{resolved}} / {{total}}",
+    "settings.skills.importConflictsResolved": "本地同名冲突已处理好",
     "settings.skills.importSkipAll": "全部跳过",
     "settings.skills.importOverwriteAll": "全部覆盖",
     "settings.skills.importCommit": "确认导入",
@@ -230,7 +232,9 @@ export const skillTranslations = {
     "settings.skills.importExisting": "Existing description: {{description}}",
     "settings.skills.importSkip": "Skip",
     "settings.skills.importOverwrite": "Overwrite",
-    "settings.skills.importLocalConflicts": "{{count}} local name conflicts",
+    "settings.skills.importConflictProgress":
+      "{{resolved}} / {{total}} local conflicts resolved",
+    "settings.skills.importConflictsResolved": "All local conflicts resolved",
     "settings.skills.importSkipAll": "Skip all",
     "settings.skills.importOverwriteAll": "Overwrite all",
     "settings.skills.importCommit": "Confirm import",
