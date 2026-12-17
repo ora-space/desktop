@@ -36,6 +36,7 @@ import { PluginsSettings } from "./plugins-settings";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
+import { pluginKeys } from "../../state/data/plugins";
 import { usePluginLogLevel } from "../../state/hooks/use-plugin-log-level";
 
 function OtherPluginLogProtection() {
@@ -4946,13 +4947,16 @@ function renderSettingsWithDetail(
     onDetailClose?: ReturnType<typeof vi.fn<() => void>>;
     platform?: PlatformAdapter;
     clearOnDetailClose?: boolean;
+    queryClient?: QueryClient;
   },
 ) {
   const onDetailClose = options?.onDetailClose ?? vi.fn<() => void>();
   const clearOnDetailClose = options?.clearOnDetailClose ?? true;
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient =
+    options?.queryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
   function Harness() {
     const [detailId, setDetailId] = useState<string | null>(
       initialDetailPluginId,
@@ -4972,6 +4976,9 @@ function renderSettingsWithDetail(
         />
         <output data-testid="source-plugin-query-status">
           {installed.status}/{available.status}
+        </output>
+        <output data-testid="source-plugin-fetch-status">
+          {installed.fetchStatus}/{available.fetchStatus}
         </output>
       </>
     );
@@ -5064,6 +5071,110 @@ it("waits for the marketplace catalog before deciding whether to fall back to Pl
     screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
   ).toBeNull();
   expect(onDetailClose).not.toHaveBeenCalled();
+});
+
+it("waits for a cached marketplace refetch before falling back to PluginManager", async () => {
+  const { state, handlers } = clientWithWeather();
+  state.installedPlugins = [weatherInstalled()];
+  const originalListAvailable = handlers.listAvailablePlugins!;
+  let resolveAvailable!: () => void;
+  const availableGate = new Promise<void>((resolve) => {
+    resolveAvailable = resolve;
+  });
+  const client = createTestClient({
+    ...handlers,
+    listAvailablePlugins: async (request, options) => {
+      await availableGate;
+      return originalListAvailable(request, options);
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(pluginKeys.availablePlugins, {
+    updatedAt: 0n,
+    plugins: [],
+    failedSources: [],
+  });
+
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/weather",
+    { queryClient },
+  );
+
+  await waitFor(() => {
+    expect(screen.getByTestId("source-plugin-query-status")).toHaveTextContent(
+      /^success\/success$/,
+    );
+    expect(screen.getByTestId("source-plugin-fetch-status")).toHaveTextContent(
+      /^idle\/fetching$/,
+    );
+  });
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+
+  await act(async () => resolveAvailable());
+
+  expect(
+    await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+});
+
+it("waits for a cached installed-plugin refetch before reporting a source plugin as missing", async () => {
+  const infoSpy = vi.spyOn(toast, "info");
+  const { state, handlers } = clientWithWeather();
+  const localPlugin = localSkillInstalled();
+  state.installedPlugins = [localPlugin];
+  const originalListInstalled = handlers.listInstalledPlugins!;
+  let resolveInstalled!: () => void;
+  const installedGate = new Promise<void>((resolve) => {
+    resolveInstalled = resolve;
+  });
+  const client = createTestClient({
+    ...handlers,
+    listInstalledPlugins: async (request, options) => {
+      await installedGate;
+      return originalListInstalled(request, options);
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(pluginKeys.installedPlugins, []);
+
+  const { onDetailClose } = renderSettingsWithDetail(client, localPlugin.id, {
+    queryClient,
+  });
+
+  await waitFor(() => {
+    expect(screen.getByTestId("source-plugin-query-status")).toHaveTextContent(
+      /^success\/success$/,
+    );
+    expect(screen.getByTestId("source-plugin-fetch-status")).toHaveTextContent(
+      /^fetching\/idle$/,
+    );
+  });
+  expect(onDetailClose).not.toHaveBeenCalled();
+  expect(infoSpy).not.toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+
+  await act(async () => resolveInstalled());
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  expect(screen.getByText(localPlugin.displayName)).toBeVisible();
+  expect(infoSpy).not.toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
 });
 
 it.each<{ scenario: string; plugin: InstalledPlugin }>([

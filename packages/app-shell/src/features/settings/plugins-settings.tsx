@@ -340,7 +340,11 @@ export function PluginsSettings({
   // installed-manager state once both queries settle so every manager action (search, configure,
   // import, in-place uninstall) behaves identically to opening the manager directly.
   const detailResolved =
-    detailPluginId !== null && !available.isPending && !installed.isPending;
+    detailPluginId !== null &&
+    !available.isPending &&
+    !installed.isPending &&
+    !available.isFetching &&
+    !installed.isFetching;
   const detailInstalledFallbackId =
     detailResolved &&
     !availableById.has(detailPluginId) &&
