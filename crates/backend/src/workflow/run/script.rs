@@ -206,6 +206,16 @@ impl ScriptExecutionFailure {
         });
         let mut failure = NodeFailure::new(self.kind, self.message);
         failure.output = Some(snapshot.to_string());
+        if self.exit_code.is_some() || self.kind == NodeFailureKind::ScriptTimeout {
+            let mut outputs = serde_json::Map::from_iter([
+                ("stdout".into(), snapshot["stdout"].clone()),
+                ("stderr".into(), snapshot["stderr"].clone()),
+            ]);
+            if let Some(exit_code) = self.exit_code {
+                outputs.insert("exitCode".into(), json!(exit_code));
+            }
+            failure.script_system_outputs = Some(outputs);
+        }
         failure
     }
 }

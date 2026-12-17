@@ -393,11 +393,13 @@ fn node_status_label(status: WorkflowNodeStatus, locale: WorkflowRunLocale) -> &
         (WorkflowRunLocale::ZhCn, WorkflowNodeStatus::Succeeded) => "已成功",
         (WorkflowRunLocale::ZhCn, WorkflowNodeStatus::Failed) => "已失败",
         (WorkflowRunLocale::ZhCn, WorkflowNodeStatus::Cancelled) => "已取消",
+        (WorkflowRunLocale::ZhCn, WorkflowNodeStatus::FailedHandled) => "失败已处理",
         (WorkflowRunLocale::EnUs, WorkflowNodeStatus::Pending) => "awaiting_input",
         (WorkflowRunLocale::EnUs, WorkflowNodeStatus::Running) => "running",
         (WorkflowRunLocale::EnUs, WorkflowNodeStatus::Succeeded) => "succeeded",
         (WorkflowRunLocale::EnUs, WorkflowNodeStatus::Failed) => "failed",
         (WorkflowRunLocale::EnUs, WorkflowNodeStatus::Cancelled) => "cancelled",
+        (WorkflowRunLocale::EnUs, WorkflowNodeStatus::FailedHandled) => "failure handled",
     }
 }
 
@@ -749,6 +751,7 @@ mod tests {
         let node = WorkflowGraphNode {
             id: "review".to_string(),
             node_type: NodeType::Agent,
+            routes_failures: false,
             title: "Review".to_string(),
             description: "Check the evidence.".to_string(),
             instruction: None,
@@ -858,6 +861,7 @@ mod tests {
         let node = WorkflowGraphNode {
             id: "review".to_string(),
             node_type: NodeType::Agent,
+            routes_failures: false,
             title: "Review".to_string(),
             description: String::new(),
             instruction: None,
@@ -961,6 +965,7 @@ mod tests {
         let node = WorkflowGraphNode {
             id: "review".to_string(),
             node_type: NodeType::Agent,
+            routes_failures: false,
             title: "Review".to_string(),
             description: String::new(),
             instruction: None,
@@ -1045,6 +1050,7 @@ mod tests {
         let node = WorkflowGraphNode {
             id: "review".to_string(),
             node_type: NodeType::Agent,
+            routes_failures: false,
             title: "Review".to_string(),
             description: String::new(),
             instruction: None,

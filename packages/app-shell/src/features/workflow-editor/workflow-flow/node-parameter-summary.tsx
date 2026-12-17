@@ -224,7 +224,12 @@ function configuredParameters(
     appendParameter(
       parameters,
       t("settings.workflow.field.failureStrategy"),
-      junctionFailureStrategyLabel(data.failureStrategy, t),
+      junctionFailureStrategyLabel(
+        data.failureStrategy === "failBranch"
+          ? undefined
+          : data.failureStrategy,
+        t,
+      ),
     );
     return parameters;
   }

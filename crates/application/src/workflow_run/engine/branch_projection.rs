@@ -23,6 +23,7 @@ pub enum ProjectedNodeState {
     AwaitingInput,
     Succeeded,
     Failed,
+    FailedHandled,
     Cancelled,
 }
 
@@ -87,6 +88,7 @@ impl<'a> BranchProjection<'a> {
             let state = match status {
                 WorkflowNodeStatus::Succeeded => ProjectedNodeState::Succeeded,
                 WorkflowNodeStatus::Failed => ProjectedNodeState::Failed,
+                WorkflowNodeStatus::FailedHandled => ProjectedNodeState::FailedHandled,
                 WorkflowNodeStatus::Cancelled => ProjectedNodeState::Cancelled,
                 WorkflowNodeStatus::Running => ProjectedNodeState::Running,
                 WorkflowNodeStatus::Pending => ProjectedNodeState::AwaitingInput,
@@ -123,6 +125,7 @@ impl<'a> BranchProjection<'a> {
             let state = match node_run.status {
                 WorkflowNodeStatus::Succeeded => ProjectedNodeState::Succeeded,
                 WorkflowNodeStatus::Failed => ProjectedNodeState::Failed,
+                WorkflowNodeStatus::FailedHandled => ProjectedNodeState::FailedHandled,
                 WorkflowNodeStatus::Cancelled => ProjectedNodeState::Cancelled,
                 WorkflowNodeStatus::Running => ProjectedNodeState::Running,
                 WorkflowNodeStatus::Pending => ProjectedNodeState::AwaitingInput,
@@ -249,6 +252,8 @@ impl<'a> BranchProjection<'a> {
                     } else {
                         EdgeState::Inactive
                     }
+                } else if source.routes_failures && edge.is_failure_route() {
+                    EdgeState::Inactive
                 } else {
                     EdgeState::Active
                 }
@@ -257,6 +262,13 @@ impl<'a> BranchProjection<'a> {
                 EdgeState::Inactive
             }
             Some(ProjectedNodeState::Failed) => EdgeState::Failed,
+            Some(ProjectedNodeState::FailedHandled) => {
+                if edge.is_failure_route() {
+                    EdgeState::Active
+                } else {
+                    EdgeState::Inactive
+                }
+            }
             _ => EdgeState::Pending,
         }
     }
@@ -280,6 +292,60 @@ mod tests {
     use super::*;
     use crate::workflow_run::engine::condition::ELSE_BRANCH_ID;
     use pretty_assertions::assert_eq;
+
+    /// Both ordinary and handled terminal outcomes resolve exactly one side of the fork.
+    #[test]
+    fn fail_branch_uses_the_persisted_outcome_after_reconstruction() {
+        let graph = WorkflowGraph::parse(
+            r#"{"schemaVersion":3,"graph":{
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"worker","data":{"kind":"agent","failureStrategy":"failBranch"}},
+                {"id":"success","data":{"kind":"agent"}},
+                {"id":"fallback","data":{"kind":"agent"}}
+            ],
+            "edges": [
+                {"source":"start","target":"worker"},
+                {"source":"worker","target":"success"},
+                {"source":"worker","target":"fallback","sourceHandle":"fail"}
+            ]
+        }}"#,
+        )
+        .unwrap();
+        let decisions = BTreeMap::new();
+        let state = |status, target| {
+            BranchProjection::from_outer_statuses(
+                &graph,
+                [("start", WorkflowNodeStatus::Succeeded), ("worker", status)],
+                &decisions,
+            )
+            .state(target)
+        };
+        assert_eq!(
+            state(WorkflowNodeStatus::Succeeded, "success"),
+            ProjectedNodeState::Ready
+        );
+        assert_eq!(
+            state(WorkflowNodeStatus::Succeeded, "fallback"),
+            ProjectedNodeState::Inactive
+        );
+        assert_eq!(
+            state(WorkflowNodeStatus::FailedHandled, "fallback"),
+            ProjectedNodeState::Ready
+        );
+        assert_eq!(
+            state(WorkflowNodeStatus::FailedHandled, "success"),
+            ProjectedNodeState::Inactive
+        );
+        assert_eq!(
+            state(WorkflowNodeStatus::Running, "fallback"),
+            ProjectedNodeState::NotReached
+        );
+        assert_ne!(
+            state(WorkflowNodeStatus::Failed, "fallback"),
+            ProjectedNodeState::Ready
+        );
+    }
 
     /// start → condition → (approved → ok-output, else → no-output).
     fn branching_graph() -> &'static str {

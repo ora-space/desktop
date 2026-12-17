@@ -182,6 +182,7 @@ import {
   importPublishVersion,
   parseWorkflowImportFile,
   workflowExportDocument,
+  serializeWorkflowExport,
 } from "./workflow-transfer";
 import { useWorkflowDraftAutosave } from "./use-workflow-draft-autosave";
 import { useWorkflowHistory } from "./use-workflow-history";
@@ -2018,7 +2019,7 @@ function WorkflowEditorContent({
       );
       const written = await platform.saveTextFile({
         defaultFileName: fileName,
-        content: `${JSON.stringify(exported, null, 2)}\n`,
+        content: serializeWorkflowExport(exported),
       });
       if (written) {
         toast.success(
@@ -3557,6 +3558,18 @@ function WorkflowEditorContent({
                       nodes: current.nodes.map((node) =>
                         node.id === updatedNode.id ? updatedNode : node,
                       ),
+                      edges:
+                        current.nodes.some(
+                          (node) =>
+                            node.id === updatedNode.id &&
+                            node.data.failureStrategy === "failBranch",
+                        ) && updatedNode.data.failureStrategy !== "failBranch"
+                          ? current.edges.filter(
+                              (edge) =>
+                                edge.source !== updatedNode.id ||
+                                edge.sourceHandle !== "fail",
+                            )
+                          : current.edges,
                     }),
                     {
                       history: {

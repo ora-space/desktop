@@ -203,6 +203,10 @@ export function deriveWorkflowVariableCatalog(
     } else if (node.data.kind !== "condition") {
       entries.push(nodeVariable(node, "output", "string"));
     }
+    if (node.data.failureStrategy === "failBranch") {
+      entries.push(nodeVariable(node, "errorType", "string"));
+      entries.push(nodeVariable(node, "errorMessage", "string"));
+    }
     switch (node.data.kind) {
       case "agent": {
         const contract = node.data.agentConfig?.outputContract;

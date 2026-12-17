@@ -1,6 +1,6 @@
 import { resolveWorkflowSkill } from "../workflow-editor/workflow-skill-reference";
 import type { InstalledPlugin, Skill, WorkflowSummary } from "@ora/contracts";
-import { parseWorkflowGraph } from "@ora/workflow-runtime";
+import { parseWorkflowGraph, workflowGraphRecord } from "@ora/workflow-runtime";
 import { collectWorkflowDependencies } from "../workflow-editor/workflow-transfer";
 
 /**
@@ -120,7 +120,12 @@ export function uninstallDependencyTargets(
 function isReadableGraph(graph: string): boolean {
   try {
     const value: unknown = JSON.parse(graph);
-    return typeof value === "object" && value !== null && !Array.isArray(value);
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value) &&
+      workflowGraphRecord(value as Record<string, unknown>) !== null
+    );
   } catch {
     return false;
   }
