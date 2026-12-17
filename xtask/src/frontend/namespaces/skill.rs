@@ -30,6 +30,14 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "digestLocalSkills",
+        namespace: NAMESPACE,
+        member_name: "digestLocal",
+        request_type: "DigestLocalSkillsRequest",
+        response_type: "DigestLocalSkillsResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "updateSkill",
         namespace: NAMESPACE,
         member_name: "update",

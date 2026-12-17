@@ -43,6 +43,7 @@ desktop_command_registry! {
     commands::workflow::delete_workflow_snapshot,
     commands::files::delete_workspace_entry,
     commands::workflow_run::diagnose_workflow_node_failure,
+    commands::skill::digest_local_skills,
     commands::agent_runtime::discover_agent,
     diagnostic_logs::download_plugin_log,
     commands::scheduled_task::download_scheduled_run_artifact,
