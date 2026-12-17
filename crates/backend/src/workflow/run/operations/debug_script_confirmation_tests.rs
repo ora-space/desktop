@@ -170,6 +170,7 @@ impl ScriptDebugFixture {
             .runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: self.run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -183,6 +184,7 @@ impl ScriptDebugFixture {
             .runs
             .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: self.run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -521,9 +523,9 @@ async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
 }
 
 /// Editing a script node's source in a non-local workflow requires confirming the candidate
-/// configuration bound to `preview_id`, then dispatches and executes the revised script.
+/// configuration bound to `preview_id`, then dispatches and retries using only the revised configuration.
 #[test]
-fn script_node_debug_edit_confirms_candidate_and_executes_revised_code() {
+fn script_node_debug_edit_dispatches_and_retries_the_confirmed_revision() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -552,17 +554,32 @@ fn script_node_debug_edit_confirms_candidate_and_executes_revised_code() {
             .expect("load script debug context");
         assert_eq!(ctx.base_revision, 0);
 
-        let revised_code = "function main() { return { val: 'revised-99' }; }";
+        let original = fixture.runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+            run_id: fixture.run_id.clone(), intent: None, snapshot_id: None, preview_id: None,
+        }).unwrap();
+        let original_fingerprint = original.scripts[0].fingerprint.as_deref().unwrap();
+        let revised_code = r#"const fs = require("fs");
+function main() {
+    const marker = ".retry-revised-script";
+    if (!fs.existsSync(marker)) { fs.writeFileSync(marker, "1"); process.exit(1); }
+    return { val: 'revised-99' };
+} "#;
         let preview = fixture
             .runs
             .debug_preview(PreviewWorkflowDebugRequest {
                 run_id: fixture.run_id.clone(),
                 selection: WorkflowDebugSelection::NodeRunId(script_node.id),
                 base_revision: 0,
-                patch: vec![WorkflowDebugPatch::Replace {
-                    path: "/scriptConfig/source".to_string(),
-                    value: json!({ "kind": "inline", "code": revised_code }),
-                }],
+                patch: vec![
+                    WorkflowDebugPatch::Replace {
+                        path: "/scriptConfig/source".into(),
+                        value: json!({"kind":"inline","code":revised_code}),
+                    },
+                    WorkflowDebugPatch::Replace {
+                        path: "/scriptConfig/retry".into(),
+                        value: json!({"enabled":true,"maxRetries":1,"initialDelaySeconds":1}),
+                    },
+                ],
             })
             .expect("preview script source edit");
 
@@ -584,6 +601,7 @@ fn script_node_debug_edit_confirms_candidate_and_executes_revised_code() {
             .runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: fixture.run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: Some(preview.preview_id.clone()),
             })
@@ -601,6 +619,7 @@ fn script_node_debug_edit_confirms_candidate_and_executes_revised_code() {
             .runs
             .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: fixture.run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: Some(preview.preview_id.clone()),
                 confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -610,6 +629,12 @@ fn script_node_debug_edit_confirms_candidate_and_executes_revised_code() {
             })
             .expect("confirm candidate script");
         assert_eq!(confirmed.confirmed_count, 1);
+        let db = rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
+            assert_eq!(db.execute(
+                "DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='s1' AND fingerprint=?2",
+                rusqlite::params![original.workflow_id, original_fingerprint],
+            ).unwrap(), 1);
+        drop(db);
 
         let accepted = fixture
             .runs
@@ -631,8 +656,8 @@ fn script_node_debug_edit_confirms_candidate_and_executes_revised_code() {
         let revised_attempt = updated
             .nodes
             .into_iter()
-            .find(|node| node.node_id == "s1")
-            .expect("revised s1 attempt exists");
+            .find(|node| node.node_id == "s1" && node.output.as_deref().is_some_and(|out| out.contains("revised-99")))
+            .expect("the revised script succeeds on its retry");
         assert!(
             revised_attempt
                 .output

@@ -18,7 +18,7 @@ use ora_application::{
 use ora_contracts::{
     ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
     PreviewWorkflowRunScriptConfirmationRequest, PreviewWorkflowRunScriptConfirmationResponse,
-    WorkflowScriptConfirmationItem,
+    WorkflowRunScriptConfirmationIntent, WorkflowScriptConfirmationItem,
 };
 use ora_db::workflow_debug::{EffectiveScriptEntry, WorkflowDebugStore};
 use ora_db::{
@@ -415,12 +415,13 @@ pub(crate) fn ensure_run_scripts_confirmed(
 /// Resolves the effective script entries for a preview/confirm request:
 /// - `preview_id`: candidate recompute scope (D2), verifying preview validity;
 /// - `snapshot_id`: target snapshot switch scope (D4);
-/// - neither: active run's effective recovery or restart scope (D4).
+/// - otherwise, the operation's effective recovery or restart scope (D4).
 fn resolve_request_script_entries(
     pool: &RepositoryPool,
     context: &ExecutionContext,
     snapshot_id: Option<&str>,
     preview_id: Option<&str>,
+    intent: Option<WorkflowRunScriptConfirmationIntent>,
 ) -> Result<Vec<EffectiveScriptEntry>, BackendError> {
     let store = WorkflowDebugStore::new(pool.clone());
     if let Some(preview_id) = preview_id {
@@ -440,7 +441,15 @@ fn resolve_request_script_entries(
             })
             .collect());
     }
-    if context.run.status == WorkflowRunStatus::Succeeded {
+    let restart = match intent {
+        Some(WorkflowRunScriptConfirmationIntent::Restart) => true,
+        Some(
+            WorkflowRunScriptConfirmationIntent::Start
+            | WorkflowRunScriptConfirmationIntent::Resume,
+        ) => false,
+        None => context.run.status == WorkflowRunStatus::Succeeded,
+    };
+    if restart {
         store
             .effective_scripts_for_restart(context.run.id.as_ref())
             .map_err(BackendError::from_debug_store)
@@ -464,6 +473,7 @@ pub(crate) fn preview_script_confirmation(
         &context,
         request.snapshot_id.as_deref(),
         request.preview_id.as_deref(),
+        request.intent,
     )?;
     if context.workflow_origin.is_local() || entries.is_empty() {
         return Ok(PreviewWorkflowRunScriptConfirmationResponse {
@@ -535,6 +545,7 @@ pub(crate) fn confirm_script_execution(
         &context,
         request.snapshot_id.as_deref(),
         request.preview_id.as_deref(),
+        request.intent,
     )?;
     if context.workflow_origin.is_local() || entries.is_empty() {
         return Ok(ConfirmWorkflowRunScriptsResponse { confirmed_count: 0 });

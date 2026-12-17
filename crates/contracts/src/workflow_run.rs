@@ -504,13 +504,26 @@ pub struct PreviewWorkflowRunResumeResponse {
     pub published_snapshot_incompatible_reason: Option<String>,
 }
 
-/// Requests a preview of every script node in a workflow run that may require explicit user
-/// confirmation before execution.
+/// Operation being retried after reviewing the effective script configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub enum WorkflowRunScriptConfirmationIntent {
+    Start,
+    Resume,
+    Restart,
+}
+
+/// Requests a preview of script nodes that may require confirmation before execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workflow-run.ts")]
 pub struct PreviewWorkflowRunScriptConfirmationRequest {
     pub run_id: String,
+    /// Operation blocked by the script gate. Older callers may omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub intent: Option<WorkflowRunScriptConfirmationIntent>,
     /// Optional target published snapshot when previewing a resume with snapshot switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -602,6 +615,10 @@ pub struct WorkflowScriptNodeConfirmation {
 #[ts(export_to = "workflow-run.ts")]
 pub struct ConfirmWorkflowRunScriptsRequest {
     pub run_id: String,
+    /// Operation blocked by the script gate. Older callers may omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub intent: Option<WorkflowRunScriptConfirmationIntent>,
     /// Optional target published snapshot when confirming before a resume with snapshot switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -778,6 +795,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     WorkflowFileChange::export(config)?;
     ResumeFailedNodePreview::export(config)?;
     PreviewWorkflowRunResumeResponse::export(config)?;
+    WorkflowRunScriptConfirmationIntent::export(config)?;
     PreviewWorkflowRunScriptConfirmationRequest::export(config)?;
     WorkflowScriptInputEntry::export(config)?;
     WorkflowScriptRetry::export(config)?;

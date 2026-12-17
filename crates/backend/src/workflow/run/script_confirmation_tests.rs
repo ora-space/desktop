@@ -17,8 +17,8 @@ use ora_contracts::{
     DeleteWorkflowRequest, DeleteWorkflowRunRequest, GetWorkflowRunRequest,
     PreviewWorkflowRunScriptConfirmationRequest, PublicError, PublishWorkflowRequest,
     RestartWorkflowRunRequest, ResumeWorkflowRunRequest, ScriptInvalidConfigParams,
-    StartWorkflowRunRequest, UpdateDraftRequest, WorkflowRunLocale, WorkflowRunStatus,
-    WorkflowScriptNodeConfirmation,
+    StartWorkflowRunRequest, UpdateDraftRequest, WorkflowRunLocale,
+    WorkflowRunScriptConfirmationIntent, WorkflowRunStatus, WorkflowScriptNodeConfirmation,
 };
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowScriptConfirmationRepository};
 use ora_domain::{WorkflowId, WorkflowOrigin, WorkflowRunId};
@@ -193,6 +193,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
@@ -211,6 +212,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
             let confirmed = runs
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                     confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -229,6 +231,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
             let preview_after = runs2
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
@@ -291,6 +294,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
         let base_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: base_run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -302,6 +306,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
 
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: base_run_id.clone(),
+            intent: None,
             snapshot_id: None,
             preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -340,6 +345,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
         let unchanged_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: unchanged_run_id,
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -463,6 +469,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
@@ -487,6 +494,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             let stale_err = runs
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                     run_id,
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                     confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -537,6 +545,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: copy_run.id,
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -666,6 +675,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         let missing_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -705,6 +715,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         let present_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -723,6 +734,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
 
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
+            intent: None,
             snapshot_id: None,
             preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -790,6 +802,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         let large = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -799,6 +812,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         assert!(
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -814,6 +828,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         let v2_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -822,6 +837,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         let v2_fp = v2_preview.scripts[0].fingerprint.clone().expect("v2 fp");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
+            intent: None,
             snapshot_id: None,
             preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -838,6 +854,186 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             wait_for_run_terminal(&backend, &run_id).await,
             WorkflowRunStatus::Succeeded
         );
+    });
+}
+
+/// Restart rechecks the settled prefix after failure or cancellation. Resume preserves it.
+#[test]
+fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix() {
+    run_test(async {
+        use WorkflowRunScriptConfirmationIntent::{Restart, Resume, Start};
+        for terminal in [WorkflowRunStatus::Failed, WorkflowRunStatus::Cancelled] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let mut graph: Value =
+                serde_json::from_str(&workspace_file_script_graph("scripts/a.js", &[])).unwrap();
+            let mut second = graph["nodes"][1].clone();
+            second["id"] = json!("s2");
+            second["data"]["scriptConfig"]["source"]["path"] = json!("scripts/b.js");
+            graph["nodes"].as_array_mut().unwrap().push(second);
+            graph["edges"][1]["target"] = json!("s2");
+            graph["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"source":"s2","target":"out"}));
+            let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph.to_string());
+            set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+            let scripts = temp.path().join("fixture-project").join("scripts");
+            std::fs::create_dir_all(&scripts).unwrap();
+            let success = r#"require("fs").writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({ val: "ok" }));"#;
+            std::fs::write(scripts.join("a.js"), success).unwrap();
+            let second_script = if terminal == WorkflowRunStatus::Cancelled {
+                "setInterval(() => {}, 1000);"
+            } else {
+                "process.exit(1);"
+            };
+            std::fs::write(scripts.join("b.js"), second_script).unwrap();
+            let run_id = runs
+                .create(CreateWorkflowRunRequest {
+                    workspace_id: seeded.workspace_id,
+                    workflow_id: seeded.workflow_id,
+                    locale: WorkflowRunLocale::EnUs,
+                    snapshot_id: None,
+                    kickoff_input: None,
+                    name: None,
+                    inject_last_failure: None,
+                })
+                .unwrap()
+                .run
+                .id;
+            let preview = |intent| {
+                runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    intent: Some(intent),
+                    snapshot_id: None,
+                    preview_id: None,
+                })
+                .unwrap()
+            };
+            let confirm =
+                |intent, materials: ora_contracts::PreviewWorkflowRunScriptConfirmationResponse| {
+                    runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                        run_id: run_id.clone(),
+                        intent: Some(intent),
+                        snapshot_id: None,
+                        preview_id: None,
+                        confirmations: materials
+                            .scripts
+                            .into_iter()
+                            .map(|item| WorkflowScriptNodeConfirmation {
+                                node_id: item.node_id,
+                                fingerprint: item.fingerprint.unwrap(),
+                            })
+                            .collect(),
+                    })
+                };
+            confirm(Start, preview(Start)).unwrap();
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+            if terminal == WorkflowRunStatus::Cancelled {
+                let repo = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone());
+                let started = Instant::now();
+                loop {
+                    let nodes = repo.list_node_runs(&WorkflowRunId::new(&run_id)).unwrap();
+                    if nodes.iter().any(|node| {
+                        node.node_id == "s2"
+                            && node.status == ora_domain::WorkflowNodeStatus::Running
+                    }) {
+                        break;
+                    }
+                    assert!(
+                        started.elapsed() < Duration::from_secs(10),
+                        "second script was never dispatched"
+                    );
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                runs.cancel(ora_contracts::CancelWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .await
+                .unwrap();
+            }
+            assert_eq!(wait_for_run_terminal(&backend, &run_id).await, terminal);
+
+            std::fs::write(
+                scripts.join("a.js"),
+                format!("// Changed after success\n{success}"),
+            )
+            .unwrap();
+            std::fs::write(scripts.join("b.js"), success).unwrap();
+            let restart = || {
+                runs.restart(RestartWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+            };
+            assert_eq!(
+                restart().unwrap_err().public_error().code(),
+                "workflow_script_origin_blocked"
+            );
+            if terminal == WorkflowRunStatus::Failed {
+                let context = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
+                    .find_execution_context(&WorkflowRunId::new(&run_id))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone())
+                        .check_run_wave(
+                            &context,
+                            &WorkflowGraph::parse(&graph.to_string()).unwrap()
+                        )
+                        .unwrap(),
+                    None,
+                );
+                let store =
+                    ora_db::workflow_debug::WorkflowDebugStore::new(runs.pool_for_test().clone());
+                assert_eq!(
+                    store
+                        .effective_scripts_for_run_wave(&run_id)
+                        .unwrap()
+                        .into_iter()
+                        .map(|entry| entry.node.id)
+                        .collect::<Vec<_>>(),
+                    vec!["s2"],
+                );
+                let resume_preview = preview(Resume);
+                assert_eq!(
+                    resume_preview
+                        .scripts
+                        .iter()
+                        .map(|item| item.node_id.as_str())
+                        .collect::<Vec<_>>(),
+                    vec!["s2"]
+                );
+                assert_eq!(
+                    confirm(Restart, resume_preview)
+                        .unwrap_err()
+                        .public_error()
+                        .code(),
+                    "workflow_script_origin_blocked"
+                );
+            }
+            let restart_preview = preview(Restart);
+            assert_eq!(
+                restart_preview
+                    .scripts
+                    .iter()
+                    .map(|item| item.node_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["s1", "s2"]
+            );
+            assert_eq!(
+                confirm(Restart, restart_preview).unwrap().confirmed_count,
+                2
+            );
+            restart().unwrap();
+            assert_eq!(
+                wait_for_run_terminal(&backend, &run_id).await,
+                WorkflowRunStatus::Succeeded
+            );
+        }
     });
 }
 
@@ -876,12 +1072,14 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
         let p1 = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
             .expect("preview failing script");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
+            intent: None,
             snapshot_id: None,
             preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -923,12 +1121,14 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
         let p2 = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
             .expect("preview fixed script");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
+            intent: None,
             snapshot_id: None,
             preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -984,6 +1184,7 @@ fn external_imported_workflows_without_script_nodes_pass_gate_without_confirmati
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
@@ -1077,6 +1278,7 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
@@ -1085,6 +1287,7 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
             let confirm = runs
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                     confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -1216,6 +1419,7 @@ fn deleting_workflow_removes_script_confirmations() {
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -1223,6 +1427,7 @@ fn deleting_workflow_removes_script_confirmations() {
         let fingerprint = preview.scripts[0].fingerprint.clone().unwrap();
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
+            intent: None,
             snapshot_id: None,
             preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -1404,6 +1609,7 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
             })
@@ -1416,6 +1622,7 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
         assert_eq!(
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -1552,12 +1759,14 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
                 .unwrap();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
@@ -1628,12 +1837,14 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
+                    intent: None,
                     snapshot_id: None,
                     preview_id: None,
                 })
                 .unwrap();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
+                intent: None,
                 snapshot_id: None,
                 preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
   RemoteContractError,
+  type WorkflowRunScriptConfirmationIntent,
   type WorkflowScriptConfirmationItem,
 } from "@ora/contracts";
 import {
@@ -25,6 +26,7 @@ import {
 interface ScriptConfirmationDialogProps {
   open: boolean;
   runId: string;
+  intent?: WorkflowRunScriptConfirmationIntent;
   snapshotId?: string;
   previewId?: string;
   onOpenChange: (open: boolean) => void;
@@ -53,6 +55,7 @@ function formatOriginLabel(origin: string, t: TFunction): string {
 export function ScriptConfirmationDialog({
   open,
   runId,
+  intent,
   snapshotId,
   previewId,
   onOpenChange,
@@ -66,7 +69,7 @@ export function ScriptConfirmationDialog({
   const [seedKey, setSeedKey] = useState<string | null>(null);
 
   const nextSeedKey = open
-    ? `${runId}:${snapshotId ?? ""}:${previewId ?? ""}`
+    ? `${runId}:${intent ?? ""}:${snapshotId ?? ""}:${previewId ?? ""}`
     : null;
   if (nextSeedKey !== null && nextSeedKey !== seedKey) {
     setSeedKey(nextSeedKey);
@@ -86,10 +89,11 @@ export function ScriptConfirmationDialog({
     previewReset();
     previewMutate({
       runId,
+      ...(intent ? { intent } : {}),
       ...(snapshotId ? { snapshotId } : {}),
       ...(previewId ? { previewId } : {}),
     });
-  }, [open, runId, snapshotId, previewId, previewMutate, previewReset]);
+  }, [open, runId, intent, snapshotId, previewId, previewMutate, previewReset]);
 
   const data = preview.data;
   const scripts = data?.scripts ?? [];
@@ -106,6 +110,7 @@ export function ScriptConfirmationDialog({
     try {
       await confirmScripts.mutateAsync({
         runId,
+        ...(intent ? { intent } : {}),
         ...(snapshotId ? { snapshotId } : {}),
         ...(previewId ? { previewId } : {}),
         confirmations: scripts.map((item) => ({
