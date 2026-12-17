@@ -14,7 +14,7 @@ pub(super) fn parse_workflow_run_payload(
 }
 
 /// Maps normal ACP settlement reasons to the persisted completion vocabulary.
-pub(super) fn completion_stop_reason(stop_reason: &StopReason) -> Option<&'static str> {
+pub(super) fn completion_stop_reason(stop_reason: StopReason) -> Option<&'static str> {
     match stop_reason {
         StopReason::EndTurn => Some("end_turn"),
         StopReason::MaxTokens => Some("max_tokens"),
@@ -66,7 +66,7 @@ pub(super) fn report_outcome(
         // An interactive node parked at `Pending` reports nothing; the human drives completion.
         return;
     };
-    if let Some(reason) = completion_stop_reason(&stop_reason) {
+    if let Some(reason) = completion_stop_reason(stop_reason) {
         callback.complete_node(
             run_id,
             node_run_id,

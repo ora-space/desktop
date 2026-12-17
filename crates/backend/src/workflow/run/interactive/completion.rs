@@ -12,15 +12,14 @@ use super::super::completion_snapshot::{
     unknown_completion_snapshot, with_file_check_warning,
 };
 use super::super::executor::apply_output_contract;
-use super::super::worktree::{
-    compute_file_changes, load_worktree_baseline, worktree_baseline_available,
-};
+use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
+use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
 use super::completion_files::declared_file_blockers;
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    ApplicationError, BlockedTaskOutcome, BlockedTaskVerdict, Clock, FileChange, WorkflowGraph,
+    ApplicationError, BlockedTaskVerdict, Clock, FileChange, WorkflowGraph,
     WorkflowRunEngineRepository,
 };
 use ora_contracts::{
@@ -795,105 +794,6 @@ fn to_contract_turn_key(key: super::super::completion_snapshot::TurnKey) -> Work
     }
 }
 
-/// Computes the node's own file changes from its persisted baseline and the live worktree.
-///
-/// A missing baseline means the node's changes cannot be attributed; reporting an empty diff is
-/// safer than claiming the whole tree changed (ADR D9/E5).
-pub(crate) fn completion_file_changes(
-    baselines_root: &Path,
-    node_run_id: &WorkflowNodeRunId,
-    worktree_root: &Path,
-    completion: Option<&ora_application::AgentCompletion>,
-) -> Vec<FileChange> {
-    match load_worktree_baseline(baselines_root, node_run_id) {
-        Some(baseline) => {
-            // New baselines recorded declared ignored files, so the current side must add them
-            // too or an unchanged deliverable would look deleted. A legacy text-only baseline
-            // never observed ignored files at all; adding them now would instead turn a
-            // pre-existing ignored file into a fabricated addition. Keep the old Git-visible
-            // current set for legacy baselines. A current snapshot that exceeded its budget still
-            // yields no display diff rather than reporting the whole baseline as deleted.
-            let current = crate::workflow::run::worktree::capture_worktree_snapshot(worktree_root)
-                .map(|mut snapshot| {
-                    if !baseline.legacy
-                        && let Some(completion) = completion
-                    {
-                        snapshot.extend(
-                            crate::workflow::run::worktree::capture_declared_worktree_files(
-                                worktree_root,
-                                completion,
-                            ),
-                        );
-                    }
-                    snapshot
-                });
-            compute_file_changes(Some(&baseline), current.as_ref())
-        }
-        None => {
-            ora_warn!(
-                node_run_id = %node_run_id,
-                "completing interactive node without a persisted worktree baseline; reporting no file changes"
-            );
-            Vec::new()
-        }
-    }
-}
-
-/// A blocked automatic node requires a live, valid candidate and explicit human force.
-fn prepare_blocked_completion(
-    node_run: ora_domain::WorkflowNodeRun,
-    approval: CompletionApproval,
-    verdict: BlockedTaskVerdict,
-) -> Result<PreparedCompletion, BackendError> {
-    let kind = match verdict {
-        BlockedTaskVerdict::Failed => WorkflowNodeCompletionBlockerKind::TaskVerdictFailed,
-        BlockedTaskVerdict::Missing => WorkflowNodeCompletionBlockerKind::TaskVerdictMissing,
-    };
-    let blocker = WorkflowNodeCompletionBlocker {
-        kind,
-        message: None,
-        params: None,
-    };
-    let rejected = || {
-        completion_rejected(PublicError::WorkflowNodeIncomplete(
-            WorkflowNodeIncompleteParams {
-                node_id: node_run.node_id.clone(),
-                blockers: vec![blocker.clone()],
-            },
-        ))
-    };
-    if !approval.force {
-        return Err(rejected());
-    }
-    let outcome = BlockedTaskOutcome::from_payload(node_run.payload.as_deref())
-        .filter(|outcome| outcome.output_contract_satisfied)
-        .ok_or_else(rejected)?;
-    Ok(PreparedCompletion {
-        node_run_id: node_run.id,
-        output: outcome.output,
-        structured_output: outcome.structured_output,
-        stop_reason: Some(outcome.stop_reason),
-        session_id: None,
-        payload_patch: Some(serde_json::json!({
-            "completion_forced": { "by": "human", "blockers": [blocker], "output_source": "blocked_outcome" }
-        })),
-        completion: None,
-        confirmation: None,
-        requester: NodeCompletionRequester::Human,
-        parked_file_changes: Some(outcome.file_changes),
-    })
-}
-
-/// Keeps verdict recovery out of a run with an active debug confirmation.
-fn ensure_debug_inactive(
-    pool: &RepositoryPool,
-    run_id: &WorkflowRunId,
-) -> Result<(), BackendError> {
-    ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone())
-        .ensure_debug_operation_inactive(run_id.as_ref())
-        .map_err(super::super::debug::store_error)
-}
-
 /// Maps a workflow engine repository failure onto the public backend error.
 fn repository_error(source: ora_application::RepositoryError) -> BackendError {
     BackendError::from(ApplicationError::WorkflowRunRepository { source })
@@ -913,7 +813,7 @@ fn incomplete(node_id: &str, blockers: &[CompletionBlocker]) -> BackendError {
 }
 
 /// Rejects a completion whose snapshot no longer supports it, without exposing history details.
-fn completion_rejected(public: PublicError) -> BackendError {
+pub(super) fn completion_rejected(public: PublicError) -> BackendError {
     BackendError::new(
         ErrorClassification::Conflict,
         public,

@@ -50,7 +50,10 @@ impl TaskVerdictStore {
     /// Registers one executor-owned attempt, which is retired even if its task is dropped.
     pub(crate) fn begin(self: &Arc<Self>) -> TaskVerdictAttempt {
         let id = Uuid::new_v4();
-        self.attempts.lock().unwrap().insert(id, Attempt::default());
+        self.attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, Attempt::default());
         TaskVerdictAttempt {
             store: self.clone(),
             id,
@@ -72,7 +75,10 @@ impl TaskVerdictStore {
             return Err("unmetCriteria accepts at most 20 entries of up to 500 characters");
         }
 
-        let mut attempts = self.attempts.lock().unwrap();
+        let mut attempts = self
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let attempt = attempts
             .values_mut()
             .find(|attempt| attempt.token == Some(report.attempt_token))
@@ -94,15 +100,20 @@ impl TaskVerdictAttempt {
     pub(crate) fn instruction(&self, criteria: String) -> AttemptInstruction {
         let store = self.store.clone();
         let id = self.id;
+        let criteria = serde_json::Value::String(criteria).to_string();
         Box::new(move || {
             let token = Uuid::new_v4();
-            if let Some(attempt) = store.attempts.lock().unwrap().get_mut(&id) {
+            if let Some(attempt) = store
+                .attempts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(&id)
+            {
                 *attempt = Attempt {
                     token: Some(token),
                     verdict: None,
                 };
             }
-            let criteria = serde_json::to_string(&criteria).expect("criteria is a JSON string");
             ContentBlock::Text(TextContent::new(format!(
                 "After completing the task, assess its result against these success criteria \
                  (JSON string): {criteria}\nCall {TOOL_NAME} with passed, reason, any \
@@ -116,7 +127,7 @@ impl TaskVerdictAttempt {
         self.store
             .attempts
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.id)?
             .verdict
     }
@@ -124,7 +135,11 @@ impl TaskVerdictAttempt {
 
 impl Drop for TaskVerdictAttempt {
     fn drop(&mut self) {
-        self.store.attempts.lock().unwrap().remove(&self.id);
+        self.store
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
     }
 }
 

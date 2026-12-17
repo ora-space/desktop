@@ -109,6 +109,7 @@ pub trait WorkflowRunCallback: Send + Sync {
     /// incremental file changes.
     ///
     /// `structured_output` is the parsed, schema-validated object of a structured-output contract.
+    #[allow(clippy::too_many_arguments)]
     fn complete_node(
         &self,
         run_id: &WorkflowRunId,

@@ -1,6 +1,6 @@
 use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
 use super::completion_snapshot::StopCause;
-use super::interactive::AgentSignalStore;
+use super::interactive::{AgentSignalStore, TaskVerdictAttempt};
 use super::last_failure::previous_failure_for_injection;
 #[cfg(feature = "test-support")]
 use super::owner_stream_drop::{OwnerStreamDropControl, OwnerStreamDropWaiter};
@@ -9,16 +9,15 @@ use super::prompt::{
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
-use crate::error::BackendError;
 use agent_client_protocol_schema::v1::SessionConfigKind;
 use agent_client_protocol_schema::v1::StopReason;
 use first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use ora_agent_runtime::RuntimeError;
 use ora_application::{
     AgentConfig, AgentDefinitionRepository, AgentSkill, BindWorkflowNodeSessionResult, Clock,
-    ExecutionContext, FileChange, NodeExecutor, NodeFailure, NodeFailureKind, RepositoryError,
-    StartPrerequisitesError, StructuredOutputError, VariableTemplateError, WorkflowGraphNode,
-    WorkflowRunCallback, WorkflowRunEngineRepository, WorkflowRunPayload, render_variable_template,
+    ExecutionContext, FileChange, NodeExecutor, RepositoryError, StartPrerequisitesError,
+    WorkflowGraphNode, WorkflowRunCallback, WorkflowRunEngineRepository, WorkflowRunPayload,
+    render_variable_template,
 };
 use ora_contracts::{
     AgentRef as ContractAgentRef, PromptSessionEvent, PromptSessionRequest, StartSessionRequest,
@@ -41,11 +40,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
-use thiserror::Error;
 
 #[cfg(test)]
 mod completion_baseline_tests;
+mod error;
 mod first_turn_park;
+pub use error::NodeExecutionError;
 #[cfg(test)]
 mod inactivity_tests;
 mod loop_exit;
@@ -304,99 +304,6 @@ pub(super) enum AgentNodeOutcome {
     },
     /// A node parked while awaiting user action.
     AwaitingInput,
-}
-
-/// Failures raised while driving one agent node's session.
-#[derive(Debug, Error)]
-pub enum NodeExecutionError {
-    #[error("agent node names no agent")]
-    MissingAgentRef,
-    #[error("model {model_id} is not advertised by agent {agent_ref}")]
-    WorkflowModelNotFound { agent_ref: String, model_id: String },
-    #[error("agent node {node_id} has no agent configuration")]
-    MissingAgentConfig { node_id: String },
-    #[error("workflow run has invalid frozen execution metadata")]
-    InvalidRunPayload,
-    #[error("agent node {node_id} prompt template cannot be rendered: {source}")]
-    PromptTemplate {
-        node_id: String,
-        #[source]
-        source: VariableTemplateError,
-    },
-    #[error("agent node {node_id} structured output failed: {source}")]
-    StructuredOutput {
-        node_id: String,
-        #[source]
-        source: StructuredOutputError,
-        /// Retained so a schema failure does not erase the Agent's auditable final response.
-        output: Option<String>,
-    },
-    #[error("node {node_id} is missing required skill {skill_id}")]
-    MissingRequiredSkill { node_id: String, skill_id: String },
-    #[error("prompt session ended without a stop reason")]
-    SessionEndedWithoutStopReason,
-    #[error("workflow node stopped before its session became visible")]
-    SessionBindingRejected,
-    #[error("failed to persist worktree baseline for node {node_id}: {source}")]
-    BaselinePersist {
-        node_id: String,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("workflow run repository operation failed")]
-    Repository(#[from] RepositoryError),
-    #[error("session failed: {0}")]
-    Session(#[from] BackendError),
-}
-
-impl From<RuntimeError> for NodeExecutionError {
-    /// Runtime failures reach a node exactly as the Desktop session API reports them.
-    fn from(error: RuntimeError) -> Self {
-        Self::Session(error.into())
-    }
-}
-
-impl NodeExecutionError {
-    /// Classifies a terminal failure into the structured report persisted on the node run.
-    fn into_failure_report(self) -> NodeFailure {
-        let mut source_chain = Vec::new();
-        let mut current = std::error::Error::source(&self);
-        while let Some(source) = current {
-            source_chain.push(source.to_string());
-            current = source.source();
-        }
-        let kind = match &self {
-            Self::MissingAgentRef => NodeFailureKind::MissingAgentRef,
-            Self::WorkflowModelNotFound { .. } => NodeFailureKind::WorkflowModelNotFound,
-            Self::MissingAgentConfig { .. } => NodeFailureKind::MissingAgentConfig,
-            Self::InvalidRunPayload => NodeFailureKind::InvalidRunPayload,
-            Self::PromptTemplate { .. } => NodeFailureKind::PromptTemplate,
-            Self::StructuredOutput { .. } => NodeFailureKind::StructuredOutput,
-            Self::MissingRequiredSkill { .. } => NodeFailureKind::MissingRequiredSkill,
-            Self::SessionEndedWithoutStopReason => NodeFailureKind::SessionEndedWithoutStopReason,
-            Self::SessionBindingRejected => NodeFailureKind::SessionBindingRejected,
-            Self::BaselinePersist { .. } => NodeFailureKind::BaselinePersist,
-            Self::Repository(_) => NodeFailureKind::Repository,
-            Self::Session(_) => NodeFailureKind::Session,
-        };
-        let output = match &self {
-            Self::StructuredOutput { output, .. } => output.clone(),
-            Self::MissingAgentRef
-            | Self::WorkflowModelNotFound { .. }
-            | Self::MissingAgentConfig { .. }
-            | Self::InvalidRunPayload
-            | Self::PromptTemplate { .. }
-            | Self::MissingRequiredSkill { .. }
-            | Self::SessionEndedWithoutStopReason
-            | Self::SessionBindingRejected
-            | Self::BaselinePersist { .. }
-            | Self::Repository(_)
-            | Self::Session(_) => None,
-        };
-        NodeFailure::new(kind, self.to_string())
-            .with_output(output)
-            .with_source_chain(source_chain)
-    }
 }
 
 /// Captures the baseline for one Agent node.
@@ -676,7 +583,7 @@ async fn drive_agent_node(
             }
         }
         // Seal immediately after the terminal event, before stopping the provider or diffing files.
-        let verdict = verdict_attempt.and_then(|attempt| attempt.seal());
+        let verdict = verdict_attempt.and_then(TaskVerdictAttempt::seal);
         let stop_reason = stop_reason.ok_or(NodeExecutionError::SessionEndedWithoutStopReason)?;
 
         // An interactive node's first turn parks the node instead of completing it: the session
@@ -739,7 +646,7 @@ async fn drive_agent_node(
         let parsed = apply_output_contract(config.output_contract.as_ref(), output.clone(), &node.id);
         let mut payload_patch = None;
         if let Some(criteria) = &config.failure_block_criteria
-            && let Some(reason) = payload::completion_stop_reason(&stop_reason)
+            && let Some(reason) = payload::completion_stop_reason(stop_reason)
         {
             let verdict = payload::task_verdict_snapshot(criteria, verdict.as_ref(), clock.now_timestamp_millis());
             if verdict["status"] != "passed" {
@@ -900,9 +807,9 @@ fn resolve_required_skills(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ora_application::AgentOutputContract;
     use ora_application::SkillRepository as _;
     use ora_application::StructuredTextExposure;
+    use ora_application::{AgentOutputContract, NodeFailureKind};
     use ora_contracts::WorkflowRunLocale;
     use ora_db::{DatabaseBootstrapper, DatabaseLocation, default_migration_catalog};
     use ora_domain::{AuditFields, Namespace, Skill, SkillId};

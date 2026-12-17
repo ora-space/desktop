@@ -12,7 +12,9 @@ fn start_task(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mut graph = completion_graph(prompt, "end_turn", false);
     let config = &mut graph["nodes"][1]["data"]["agentConfig"];
-    let fields = config.as_object_mut().unwrap();
+    let fields = config
+        .as_object_mut()
+        .ok_or("missing Agent fixture config")?;
     fields.remove("completionSignal");
     fields.remove("autoAcceptAgentCompletion");
     config["schemaVersion"] = json!(5);
@@ -48,7 +50,7 @@ fn task_verdict_retries_current_node_and_then_runs_downstream() -> TestResult {
             .nodes
             .iter()
             .find(|node| node.node_id == "start")
-            .unwrap();
+            .ok_or("missing upstream Start attempt")?;
         assert_eq!(
             payload(&parked)["taskVerdict"]["unmetCriteria"],
             json!(["All checks pass"])
@@ -77,14 +79,22 @@ fn task_verdict_retries_current_node_and_then_runs_downstream() -> TestResult {
             .nodes
             .iter()
             .find(|node| node.id == next.node_run_id)
-            .unwrap();
+            .ok_or("missing replacement Agent attempt")?;
         assert_eq!(payload(agent)["taskVerdict"]["status"], "passed");
         assert!(
             finished.nodes.iter().any(
                 |node| node.node_id == "output" && node.status == WorkflowNodeStatus::Succeeded
             )
         );
-        assert_eq!(finished.failed_attempts.unwrap()[0].node_run_id, parked.id);
+        assert_eq!(
+            finished
+                .failed_attempts
+                .as_deref()
+                .and_then(|attempts| attempts.first())
+                .ok_or("missing historical failure")?
+                .node_run_id,
+            parked.id,
+        );
         Ok(())
     })
 }
@@ -121,11 +131,9 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
             confirm_agent_completion: None,
             requester: None,
         };
-        let error = backend
-            .workflow_runs()
-            .complete_node(request.clone())
-            .await
-            .unwrap_err();
+        let Err(error) = backend.workflow_runs().complete_node(request.clone()).await else {
+            return Err("ordinary completion accepted a missing verdict".into());
+        };
         assert!(
             matches!(error.public_error(), PublicError::WorkflowNodeIncomplete(params)
             if params.blockers[0].kind == WorkflowNodeCompletionBlockerKind::TaskVerdictMissing)
@@ -143,7 +151,7 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
             .nodes
             .iter()
             .find(|node| node.node_id == "agent")
-            .unwrap();
+            .ok_or("missing completed Agent attempt")?;
         assert_eq!(
             payload(agent)["completion_forced"]["blockers"][0]["kind"],
             "task_verdict_missing"

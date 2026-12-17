@@ -106,14 +106,13 @@ use connection::{ConnectionStatus, ConnectionSupervisor, ConnectionSupervisors};
 use ora_contracts::{
     CancelSessionPromptRequest, CancelSessionPromptResponse, DeleteSessionResponse,
     LoadSessionEvent, LoadSessionRequest, PromptSessionEvent, PromptSessionRequest,
-    RespondToPermissionRequest, RespondToPermissionResponse, StartSessionRequest,
-    StartSessionResponse, StopSessionRequest, StopSessionResponse, SwitchSessionAgentRequest,
-    SwitchSessionAgentResponse,
+    RespondToPermissionRequest, RespondToPermissionResponse, StopSessionRequest,
+    StopSessionResponse, SwitchSessionAgentRequest, SwitchSessionAgentResponse,
 };
 use ora_contracts::{EmptyErrorParams, PublicError};
 use ora_domain::{
-    AgentRef, HistoryState, PromptInactivityPolicy, Session, SessionId, SessionMcpSelection,
-    SessionStatus, SessionTitle, WorkspaceId,
+    AgentRef, HistoryState, PromptInactivityPolicy, Session, SessionId, SessionStatus,
+    SessionTitle, WorkspaceId,
 };
 use ora_history::{HandoffReason, read_session_history};
 use ora_logging::{ora_debug, ora_warn};
@@ -251,56 +250,6 @@ pub struct AgentRuntimeSetup<H: AgentRuntimeHost> {
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
-    /// Creates, configures, persists, and binds one session on first use.
-    pub async fn start_session(
-        &self,
-        request: StartSessionRequest,
-    ) -> Result<StartSessionResponse, RuntimeError> {
-        self.start_session_with_visibility(
-            SessionId::new(uuid::Uuid::new_v4().to_string()),
-            request,
-            SessionVisibility::Published,
-            // Ordinary sessions never receive workflow-only host capabilities.
-            self.inner
-                .session_mcp
-                .with_selection(SessionMcpSelection::Automatic),
-            ora_domain::SessionHostCapabilities::None,
-        )
-        .await
-    }
-
-    /// Starts a workflow-owned session while keeping it out of ordinary list snapshots.
-    ///
-    /// `host_capabilities` decides whether the session may carry host-only tools; the caller
-    /// derives it from the frozen node so a node without the completion policy cannot acquire
-    /// the capability through a session-level default.
-    pub async fn start_workflow_node_session(
-        &self,
-        request: StartSessionRequest,
-        selection: SessionMcpSelection,
-        host_capabilities: ora_domain::SessionHostCapabilities,
-    ) -> Result<StartSessionResponse, RuntimeError> {
-        let session_mcp = self
-            .inner
-            .session_mcp
-            .view_for_session(selection, host_capabilities);
-        if host_capabilities == ora_domain::SessionHostCapabilities::WorkflowTaskVerdict
-            && session_mcp.host_mcp_servers().is_empty()
-        {
-            return Err(crate::support::runtime_unavailable_because(
-                "workflow task verdict MCP server is unavailable",
-            ));
-        }
-        self.start_session_with_visibility(
-            SessionId::new(uuid::Uuid::new_v4().to_string()),
-            request,
-            SessionVisibility::UnpublishedWorkflow,
-            session_mcp,
-            host_capabilities,
-        )
-        .await
-    }
-
     /// Reconciles supervised agent connections with the currently installed plugin set.
     ///
     /// Every plugin operation that changes which packages exist calls this, so installs and

@@ -8,16 +8,61 @@ use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, FILE_CHECK_UNAVAILABLE,
 };
 use super::super::worktree::{
-    WorktreeFile, capture_declared_worktree_files, capture_worktree_snapshot,
+    WorktreeFile, capture_declared_worktree_files, capture_worktree_snapshot, compute_file_changes,
     load_worktree_baseline,
 };
-use ora_application::AgentCompletion;
+use ora_application::{AgentCompletion, FileChange};
 use ora_domain::WorkflowNodeRunId;
+use ora_logging::ora_warn;
 use ora_utils::path::{CanonicalPathRoot, PortableRelativePath};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
+
+/// Computes the node's own file changes from its persisted baseline and the live worktree.
+///
+/// A missing baseline means the node's changes cannot be attributed; reporting an empty diff is
+/// safer than claiming the whole tree changed (ADR D9/E5).
+pub(crate) fn completion_file_changes(
+    baselines_root: &Path,
+    node_run_id: &WorkflowNodeRunId,
+    worktree_root: &Path,
+    completion: Option<&ora_application::AgentCompletion>,
+) -> Vec<FileChange> {
+    match load_worktree_baseline(baselines_root, node_run_id) {
+        Some(baseline) => {
+            // New baselines recorded declared ignored files, so the current side must add them
+            // too or an unchanged deliverable would look deleted. A legacy text-only baseline
+            // never observed ignored files at all; adding them now would instead turn a
+            // pre-existing ignored file into a fabricated addition. Keep the old Git-visible
+            // current set for legacy baselines. A current snapshot that exceeded its budget still
+            // yields no display diff rather than reporting the whole baseline as deleted.
+            let current = crate::workflow::run::worktree::capture_worktree_snapshot(worktree_root)
+                .map(|mut snapshot| {
+                    if !baseline.legacy
+                        && let Some(completion) = completion
+                    {
+                        snapshot.extend(
+                            crate::workflow::run::worktree::capture_declared_worktree_files(
+                                worktree_root,
+                                completion,
+                            ),
+                        );
+                    }
+                    snapshot
+                });
+            compute_file_changes(Some(&baseline), current.as_ref())
+        }
+        None => {
+            ora_warn!(
+                node_run_id = %node_run_id,
+                "completing interactive node without a persisted worktree baseline; reporting no file changes"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// The result of one live completion-file check.
 pub(crate) struct CompletionFileCheck {
