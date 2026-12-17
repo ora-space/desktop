@@ -4540,10 +4540,14 @@ describe("WorkflowEditor", () => {
             node.data.title =
               snapshot === record.draft ? "Draft file" : "Published file";
             node.data.agentConfig.skills = [
-              "uuid-archive-change",
-              "deleted-local-uuid",
-              "plugin:official/review:review",
-            ].map((skillId) => ({ skillId, enabled: true }));
+              // An imported graph may hold a disabled binding that names no Skill.
+              { enabled: false },
+              ...[
+                "uuid-archive-change",
+                "deleted-local-uuid",
+                "plugin:official/review:review",
+              ].map((skillId) => ({ skillId, enabled: true })),
+            ];
             snapshot.graph = JSON.stringify(graph);
           }
         },
@@ -4573,6 +4577,8 @@ describe("WorkflowEditor", () => {
           (binding: { skillId: string }) => binding.skillId,
         ),
       ).toEqual([
+        // The editor drops such a binding when it opens a draft; a version is exported as stored.
+        ...(source === "published" ? [undefined] : []),
         "local:openspec-archive-change",
         "local:deleted-review",
         "plugin:official/review:review",
@@ -5066,6 +5072,37 @@ describe("WorkflowEditor", () => {
       expect(
         await screen.findByRole("button", { name: /^替换 / }),
       ).toBeEnabled();
+    });
+
+    it("previews a version whose disabled binding names no Skill", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      renderEditor(undefined, state, () => {
+        state.skills = [pluginReview];
+        for (const snapshot of state.workflows[0]!.published) {
+          const graph = JSON.parse(snapshot.graph);
+          const agent = graph.nodes.find(
+            (node: { data: WorkflowNodeData }) => node.data.agentConfig,
+          );
+          agent.data.title = "历史 Agent";
+          agent.data.agentConfig.skills = [
+            { enabled: false },
+            { skillId: "local:review", enabled: true },
+          ];
+          snapshot.graph = JSON.stringify(graph);
+        }
+      });
+      await screen.findByLabelText("工作流画布");
+      await user.click(screen.getByLabelText("版本历史"));
+      await user.click(
+        screen.getAllByRole("button", {
+          name: /2026-08-01T09:30:00\.000/,
+        })[0]!,
+      );
+      await screen.findByText(/预览 .* · 只读/);
+      expect(
+        await screen.findByLabelText("Agent节点: 历史 Agent"),
+      ).toHaveTextContent("review · 本地");
     });
 
     it("replaces the Skill on every node from one inspector as one undo step", async () => {

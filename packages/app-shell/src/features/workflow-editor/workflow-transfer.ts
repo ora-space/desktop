@@ -363,6 +363,9 @@ export function collectWorkflowDependencies(
       });
     }
     for (const binding of config.skills ?? []) {
+      // The backend accepts a disabled binding without a `skillId`. It names nothing to install or
+      // replace, so it is no dependency, and it stays in the graph untouched.
+      if (typeof binding.skillId !== "string") continue;
       add("skill", binding.skillId, node.data.title, binding.enabled, () => {
         const resolved = resolveWorkflowSkill(
           binding.skillId,
