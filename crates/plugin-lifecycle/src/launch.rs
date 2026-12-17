@@ -11,7 +11,7 @@ use crate::ports::{
 };
 use crate::registration::validate_registration;
 use crate::state::ManagedPluginState;
-use crate::{PluginLifecycleInner, PluginNotificationSink};
+use crate::{PluginLifecycle, PluginLifecycleInner, PluginNotificationSink};
 use ora_domain::PluginId;
 use ora_plugin_manager::{InstalledPlugin as DiscoveredPlugin, PluginContribution};
 use ora_plugin_runtime::{PluginLogSetup, PluginNotification};
@@ -160,10 +160,17 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
         notifications,
     ));
     tokio::spawn(async move {
-        match runtime.wait_for_exit().await {
-            PluginRuntimeExit::Stopped => transition_to_stopped(inner, plugin_id, attempt),
+        let exit = runtime.wait_for_exit().await;
+        let lifecycle = PluginLifecycle { inner };
+        // An uninstall or rollback publishes after staging and contribution reconciliation.
+        // The background observer must not publish the same generation's exit first.
+        let _operation = lifecycle.acquire_operation(&plugin_id).await;
+        match exit {
+            PluginRuntimeExit::Stopped => {
+                transition_to_stopped(lifecycle.inner, plugin_id, attempt)
+            }
             PluginRuntimeExit::Failed(failure) => {
-                transition_to_failed(inner, plugin_id, attempt, failure);
+                transition_to_failed(lifecycle.inner, plugin_id, attempt, failure);
             }
         }
     });
@@ -195,8 +202,10 @@ async fn pump_notifications<RuntimeLauncher, StatusPublisher, NotificationSink>(
         .await
         .is_err()
     {
+        let lifecycle = PluginLifecycle { inner };
+        let _operation = lifecycle.acquire_operation(&plugin_id).await;
         transition_to_failed(
-            inner,
+            lifecycle.inner,
             plugin_id,
             attempt,
             PluginRuntimeFailure::new("plugin notification channel closed"),

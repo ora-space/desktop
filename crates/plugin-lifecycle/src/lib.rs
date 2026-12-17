@@ -490,7 +490,7 @@ where
         // Surfaces close before the process stops and before the package disappears, all under
         // the same operation lock, so "uninstall while open" needs no extra coordination.
         self.inner.surface_closer.close_all(&plugin_id).await;
-        if let Some((attempt, runtime)) = self.running_runtime(&plugin_id) {
+        let stopped_attempt = if let Some((attempt, runtime)) = self.running_runtime(&plugin_id) {
             runtime
                 .stop()
                 .await
@@ -498,49 +498,60 @@ where
                     plugin_id: request.plugin_id.clone(),
                     source,
                 })?;
-            transition_to_stopped(Arc::clone(&self.inner), plugin_id.clone(), attempt);
-        }
+            Some(attempt)
+        } else {
+            None
+        };
 
-        // The stop above returned only after the generation's log teardown, but a writer that
-        // missed its deadline is still running and still holds the file. Deleting data moves the
-        // log directory, so that writer must be proven gone first; otherwise the uninstall would
-        // report success while lines keep landing in a moved (soon deleted) directory.
-        if matches!(request.data_disposition, PluginDataDisposition::Delete) {
-            self.inner
-                .log_directories
-                .confirm_writer_released(&plugin_id)
-                .map_err(|source| PluginLifecycleError::LogWriterActive {
+        let staged = (|| {
+            // The stop above returned only after the generation's log teardown, but a writer that
+            // missed its deadline is still running and still holds the file. Deleting data moves the
+            // log directory, so that writer must be proven gone first; otherwise the uninstall would
+            // report success while lines keep landing in a moved (soon deleted) directory.
+            if matches!(request.data_disposition, PluginDataDisposition::Delete) {
+                self.inner
+                    .log_directories
+                    .confirm_writer_released(&plugin_id)
+                    .map_err(|source| PluginLifecycleError::LogWriterActive {
+                        plugin_id: request.plugin_id.clone(),
+                        source,
+                    })?;
+            }
+
+            let staged = stage_uninstall(
+                &self.inner.config.data_directory,
+                &plugin_id,
+                request.data_disposition,
+            )?;
+            // The log level follows the data disposition: deleting data means the identity starts
+            // over on reinstall. It is cleared while the trees are still only staged, so a failed
+            // clear rolls package, data, and logs back to their exact paths and the setting stays;
+            // nothing is then reported as cleaned up.
+            if matches!(request.data_disposition, PluginDataDisposition::Delete)
+                && let Err(source) = self.inner.log_levels.clear(&plugin_id)
+            {
+                if let Err(rollback_error) = staged.rollback() {
+                    ora_warn!(
+                        plugin_id = %request.plugin_id,
+                        %source,
+                        %rollback_error,
+                        "plugin log level clear failed and the staged uninstall could not be rolled back"
+                    );
+                    return Err(rollback_error);
+                }
+                return Err(PluginLifecycleError::LogLevelPersistence {
                     plugin_id: request.plugin_id.clone(),
                     source,
-                })?;
-        }
-
-        let staged = stage_uninstall(
-            &self.inner.config.data_directory,
-            &plugin_id,
-            request.data_disposition,
-        )?;
-        // The log level follows the data disposition: deleting data means the identity starts
-        // over on reinstall. It is cleared while the trees are still only staged, so a failed
-        // clear rolls package, data, and logs back to their exact paths and the setting stays;
-        // nothing is then reported as cleaned up.
-        if matches!(request.data_disposition, PluginDataDisposition::Delete)
-            && let Err(source) = self.inner.log_levels.clear(&plugin_id)
-        {
-            if let Err(rollback_error) = staged.rollback() {
-                ora_warn!(
-                    plugin_id = %request.plugin_id,
-                    %source,
-                    %rollback_error,
-                    "plugin log level clear failed and the staged uninstall could not be rolled back"
-                );
-                return Err(rollback_error);
+                });
             }
-            return Err(PluginLifecycleError::LogLevelPersistence {
-                plugin_id: request.plugin_id,
-                source,
-            });
-        }
+            Ok(staged)
+        })()
+        .inspect_err(|_| {
+            // A failed filesystem operation leaves the package available with its runtime stopped.
+            if let Some(attempt) = stopped_attempt {
+                transition_to_stopped(Arc::clone(&self.inner), plugin_id.clone(), attempt);
+            }
+        })?;
         let projection = self.finish_removal(&plugin_id, /*survivor*/ None, reconcile);
 
         if let Err(error) = staged.cleanup() {

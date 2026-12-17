@@ -989,23 +989,37 @@ async fn uninstalls_running_plugin_after_stopping_it() {
 
     let uninstall_lifecycle = lifecycle.clone();
     let uninstall_task = tokio::spawn(async move {
-        uninstall_lifecycle
-            .uninstall_plugin(UninstallPluginRequest {
-                plugin_id: "official/ora.example".to_string(),
-                data_disposition: PluginDataDisposition::Delete,
-                // This crate removes packages; it never runs a package program, so nothing here
-                // can be authorized by the flag.
-                hook_execution_acknowledged: false,
-            })
+        let (response, ()) = uninstall_lifecycle
+            .uninstall_plugin_with(
+                UninstallPluginRequest {
+                    plugin_id: "official/ora.example".to_string(),
+                    data_disposition: PluginDataDisposition::Delete,
+                    hook_execution_acknowledged: false,
+                },
+                |_| {
+                    assert!(
+                        events.try_recv().is_err(),
+                        "uninstall notified before reconciliation"
+                    );
+                    assert!(
+                        uninstall_lifecycle
+                            .list_installed_plugins()
+                            .plugins
+                            .is_empty()
+                    );
+                },
+            )
             .await
+            .expect("uninstall plugin");
+        let id = PluginId::parse("official/ora.example").expect("plugin id");
+        assert_eq!(events.try_recv(), Ok(id));
+        assert!(events.try_recv().is_err(), "uninstall notified twice");
+        response
     });
     assert_eq!(stop_started.recv().await, Some(()));
     assert_eq!(package_root.is_dir(), true);
     release_stop.send(()).expect("release runtime stop");
-    let response = uninstall_task
-        .await
-        .expect("join uninstall task")
-        .expect("uninstall plugin");
+    let response = uninstall_task.await.expect("join uninstall task");
 
     assert_eq!(
         (
