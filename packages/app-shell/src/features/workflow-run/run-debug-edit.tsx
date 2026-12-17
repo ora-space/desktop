@@ -45,6 +45,8 @@ function formData(context: GetWorkflowDebugContextResponse) {
     effective = { kind: data.kind, config: data.loopConfig };
   else if (data.kind === "iteration" && data.iterationConfig)
     effective = { kind: data.kind, config: data.iterationConfig };
+  else if (data.kind === "script" && data.scriptConfig)
+    effective = { kind: data.kind, config: data.scriptConfig };
   else return;
   const globals = normalizeWorkflowGlobalVariables(globalVariables);
   const variables = deriveWorkflowVariableCatalog(
@@ -249,6 +251,7 @@ export function RunDebugEdit({
       <ScriptConfirmationDialog
         open={scriptConfirmOpen}
         runId={target.runId}
+        previewId={ticket?.preview.previewId}
         onOpenChange={setScriptConfirmOpen}
         onConfirmed={confirm}
       />

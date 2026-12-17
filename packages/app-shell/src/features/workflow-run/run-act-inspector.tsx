@@ -202,7 +202,7 @@ function Inspector({
     nodeId &&
     data &&
     effectiveState &&
-    ["agent", "condition", "loop", "iteration"].includes(data.kind)
+    ["agent", "condition", "loop", "iteration", "script"].includes(data.kind)
       ? effectiveState.nodeRunId
         ? { runId, nodeRunId: effectiveState.nodeRunId }
         : pendingPosition && { runId, pendingTarget: pendingPosition }

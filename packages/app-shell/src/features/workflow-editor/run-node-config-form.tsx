@@ -26,6 +26,12 @@ import {
   SelectorField,
   InspectorField,
 } from "./workflow-node-details";
+import { RunScriptConfigFields } from "./run-script-config-fields";
+import {
+  invalidScriptField,
+  normalizeScriptConfig,
+  type EditableScriptConfig,
+} from "./run-script-config-model";
 
 interface EditableConfig {
   agent: Pick<WorkflowAgentConfig, "executor" | "prompt">;
@@ -37,6 +43,7 @@ interface EditableConfig {
     "iteratorSelector" | "collectSelector"
   > &
     Partial<Pick<WorkflowIterationConfig, "errorStrategy">>;
+  script: EditableScriptConfig;
 }
 export type RunNodeConfig = {
   [K in keyof EditableConfig]: { kind: K; config: EditableConfig[K] };
@@ -51,7 +58,14 @@ type PatchPath =
   | "/loopConfig/until"
   | "/iterationConfig/iteratorSelector"
   | "/iterationConfig/collectSelector"
-  | "/iterationConfig/errorStrategy";
+  | "/iterationConfig/errorStrategy"
+  | "/scriptConfig/runtime"
+  | "/scriptConfig/source"
+  | "/scriptConfig/inputs"
+  | "/scriptConfig/workingDir"
+  | "/scriptConfig/timeoutMs"
+  | "/scriptConfig/retry"
+  | "/scriptConfig/env";
 
 // Preserve both arms of the generated preview request when removing the form-owned fields.
 type PreviewTarget<Request = PreviewWorkflowDebugRequest> =
@@ -295,6 +309,17 @@ function Draft({
       );
       break;
     }
+    case "script": {
+      invalidField = invalidScriptField(draft.config, variables, t);
+      fields = (
+        <RunScriptConfigFields
+          config={draft.config}
+          variables={variables}
+          onChange={(next) => setDraft({ kind: "script", config: next })}
+        />
+      );
+      break;
+    }
   }
   const patch = configPatch(effective, draft);
   return (
@@ -394,6 +419,16 @@ function configPatch(
         }
       });
     });
+  } else if (base.kind === "script" && draft.kind === "script") {
+    const prev = normalizeScriptConfig(base.config);
+    const next = normalizeScriptConfig(draft.config);
+    replace("/scriptConfig/runtime", prev.runtime, next.runtime);
+    replace("/scriptConfig/source", prev.source, next.source);
+    replace("/scriptConfig/inputs", prev.inputs, next.inputs);
+    replace("/scriptConfig/workingDir", prev.workingDir, next.workingDir);
+    replace("/scriptConfig/timeoutMs", prev.timeoutMs, next.timeoutMs);
+    replace("/scriptConfig/retry", prev.retry, next.retry);
+    replace("/scriptConfig/env", prev.env, next.env);
   }
   return patch;
 }

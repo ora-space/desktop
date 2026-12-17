@@ -851,3 +851,59 @@ it("submits the selected undispatched logical position from the preview contract
     ],
   ]);
 });
+
+it("edits whitelisted script fields, shows env history notice, and clears workingDir to null", async () => {
+  const input = props({
+    kind: "script",
+    config: {
+      runtime: "javascript",
+      source: { kind: "inline", code: "function main() { return {}; }" },
+      inputs: [],
+      workingDir: "sub/dir",
+      timeoutMs: 60_000,
+      env: {},
+      retry: { enabled: false, maxRetries: 2, initialDelaySeconds: 5 },
+    },
+  });
+  render(<RunNodeConfigForm {...input} />);
+  expect(
+    screen.getByText(
+      appI18n.t("settings.workflow.script.debugEnvHistoryNotice"),
+    ),
+  ).toBeInTheDocument();
+  expect(submit()).toBeDisabled();
+
+  const user = userEvent.setup();
+  const code = screen.getByLabelText(appI18n.t("settings.workflow.script.code"));
+  await user.clear(code);
+  await user.click(code);
+  await user.paste("function main() { return { ok: true }; }");
+
+  const workingDir = screen.getByLabelText(
+    appI18n.t("settings.workflow.script.workingDir"),
+  );
+  await user.clear(workingDir);
+
+  await user.click(submit());
+  expect(input.onSubmit).toHaveBeenCalledTimes(1);
+  expect(input.onSubmit.mock.calls[0]?.[0]).toEqual({
+    runId: "run-7",
+    nodeRunId: "attempt-3",
+    baseRevision: 2,
+    patch: [
+      {
+        op: "replace",
+        path: "/scriptConfig/source",
+        value: {
+          kind: "inline",
+          code: "function main() { return { ok: true }; }",
+        },
+      },
+      {
+        op: "replace",
+        path: "/scriptConfig/workingDir",
+        value: null,
+      },
+    ],
+  });
+});
