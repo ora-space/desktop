@@ -195,7 +195,8 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   `skillDigests`, keyed by its `local:<name>` reference. When the recipient's local Skill has another
   digest, the import preview and the import result say that its content differs from the author's. It
   is only a reminder: the Skill stays `installed` and launch is unaffected. A Skill that cannot be
-  digested is left out, and the editor does not keep the field once it saves the draft. The digest
+  digested is left out, the whole field is left out when it would push the file over the 5 MB import
+  limit, and the editor does not keep the field once it saves the draft. The digest
   covers the whole Skill directory; its rules live in `ora_utils::directory::digest_directory_content`
   and must not change, or unchanged Skills would look different from older exports.
 - **MCP bindings**: `mcps: [{ mcpId, enabled }]`, where `mcpId` is the installed plugin id. Only

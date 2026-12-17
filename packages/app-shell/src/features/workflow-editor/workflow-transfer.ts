@@ -8,6 +8,7 @@ import {
 } from "./workflow-skill-reference";
 import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
 import {
+  withSkillDigests,
   workflowSkillDigests,
   type LocalSkillDigests,
 } from "./workflow-skill-digest";
@@ -20,6 +21,23 @@ import {
 
 /** Largest workflow file accepted for preview; larger files are rejected before parsing. */
 export const MAX_WORKFLOW_IMPORT_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Writes an export document as the text of its file.
+ *
+ * Import checks the size before it parses anything, so digests that would push the file over the
+ * limit are left out: a reminder must not make the workflow impossible to import.
+ */
+export function workflowExportJson(
+  document: object,
+  skillDigests: Readonly<Record<string, string>>,
+): string {
+  const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
+  const complete = write(withSkillDigests(document, skillDigests));
+  return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES
+    ? write(document)
+    : complete;
+}
 
 /** One source line shown around a JSON syntax error. */
 export interface WorkflowJsonExcerptLine {

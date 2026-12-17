@@ -4521,7 +4521,7 @@ describe("WorkflowEditor", () => {
         state,
         (handlers) => {
           state.localDigests = {
-            "openspec-archive-change": "sha256:archive",
+            "openspec-archive-change": `sha256:${"c".repeat(64)}`,
           };
           handlers.listSkills = async () => ({
             skills: [...state.skills],
@@ -4582,7 +4582,7 @@ describe("WorkflowEditor", () => {
       );
       // The deleted Skill has no package left to digest, which does not hold the export back.
       expect(saved.skillDigests).toEqual({
-        "local:openspec-archive-change": "sha256:archive",
+        "local:openspec-archive-change": `sha256:${"c".repeat(64)}`,
       });
       expect(
         state.skills.some((skill) => skill.id === "deleted-local-uuid"),
@@ -4842,8 +4842,8 @@ describe("WorkflowEditor", () => {
     });
 
     it.each([
-      ["differs", "sha256:other", true],
-      ["is the same", "sha256:author", false],
+      ["differs", `sha256:${"b".repeat(64)}`, true],
+      ["is the same", `sha256:${"a".repeat(64)}`, false],
       ["cannot be read", undefined, false],
     ])(
       "compares the local Skill with the author's when it %s",
@@ -4893,7 +4893,7 @@ describe("WorkflowEditor", () => {
             [
               JSON.stringify({
                 ...imported,
-                skillDigests: { "local:review": "sha256:author" },
+                skillDigests: { "local:review": `sha256:${"a".repeat(64)}` },
               }),
             ],
             "digest.json",

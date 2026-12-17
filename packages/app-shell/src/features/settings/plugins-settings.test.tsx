@@ -5752,13 +5752,13 @@ describe("replacing a missing local Skill after import", () => {
           availability: "available",
         },
       ];
-      state.skills.localDigests = { review: "sha256:mine" };
+      state.skills.localDigests = { review: `sha256:${"b".repeat(64)}` };
       const record = state.workflows.workflows.find(
         (item) => item.workflow.id === "wf-local",
       )!;
       record.draft.graph = JSON.stringify({
         ...JSON.parse(record.draft.graph),
-        skillDigests: { "local:review": "sha256:author" },
+        skillDigests: { "local:review": `sha256:${"a".repeat(64)}` },
       });
     });
     expect(

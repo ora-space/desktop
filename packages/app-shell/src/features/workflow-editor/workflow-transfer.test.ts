@@ -9,6 +9,8 @@ import {
   serializeWorkflowGraph,
 } from "@ora/workflow-runtime";
 import {
+  MAX_WORKFLOW_IMPORT_BYTES,
+  workflowExportJson,
   collectWorkflowDependencies,
   importPublishVersion,
   parseWorkflowImportFile,
@@ -610,4 +612,28 @@ it("reports a missing local Skill once, with plugin Skills only as replacements"
       nodeTitles: [agents[0]!.data.title],
     },
   ]);
+});
+
+describe("workflowExportJson", () => {
+  const digests = { review: `sha256:${"a".repeat(64)}` };
+
+  it("leaves digests out when they would make the file too large to import", () => {
+    const empty = workflowExportJson({ description: "" }, {}).length;
+    // Multi-byte text, because the limit counts bytes and not characters.
+    const description = "é".repeat(
+      (MAX_WORKFLOW_IMPORT_BYTES - empty) / 2 - 10,
+    );
+    const text = workflowExportJson({ description }, digests);
+    expect(JSON.parse(text)).toEqual({ description });
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(
+      MAX_WORKFLOW_IMPORT_BYTES,
+    );
+  });
+
+  it("writes digests otherwise", () => {
+    expect(JSON.parse(workflowExportJson({ nodes: [] }, digests))).toEqual({
+      nodes: [],
+      skillDigests: { "local:review": digests.review },
+    });
+  });
 });

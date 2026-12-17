@@ -182,9 +182,10 @@ import {
   importPublishVersion,
   parseWorkflowImportFile,
   workflowExportDocument,
+  workflowExportJson,
 } from "./workflow-transfer";
 import { useLocalSkillDigests } from "./use-local-skill-digests";
-import { localSkillNames, withSkillDigests } from "./workflow-skill-digest";
+import { localSkillNames } from "./workflow-skill-digest";
 import { useWorkflowDraftAutosave } from "./use-workflow-draft-autosave";
 import { useWorkflowHistory } from "./use-workflow-history";
 import {
@@ -933,11 +934,7 @@ function WorkflowEditorContent({
     () =>
       exportDocument === null
         ? null
-        : JSON.stringify(
-            withSkillDigests(exportDocument, exportSkillDigests),
-            null,
-            2,
-          ),
+        : workflowExportJson(exportDocument, exportSkillDigests),
     [exportDocument, exportSkillDigests],
   );
   /** Plugin references of the previewed import file. */
@@ -2041,7 +2038,7 @@ function WorkflowEditorContent({
         .catch(() => ({ digests: {} }));
       const written = await platform.saveTextFile({
         defaultFileName: fileName,
-        content: `${JSON.stringify(withSkillDigests(exported, digests), null, 2)}\n`,
+        content: workflowExportJson(exported, digests),
       });
       if (written) {
         toast.success(

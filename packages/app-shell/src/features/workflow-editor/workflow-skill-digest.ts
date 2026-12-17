@@ -13,8 +13,8 @@ import {
  */
 export type LocalSkillDigests = Readonly<Record<string, string>>;
 
-/** Only digests written with this algorithm can be compared with the ones computed here. */
-const DIGEST_PREFIX = "sha256:";
+/** Only complete digests of this algorithm can be compared with the ones computed here. */
+const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 /** Reads the digests an exported document carries, ignoring anything this version cannot compare. */
 export function workflowSkillDigests(document: unknown): LocalSkillDigests {
@@ -24,7 +24,7 @@ export function workflowSkillDigests(document: unknown): LocalSkillDigests {
     Object.entries(digests).flatMap(([reference, digest]) =>
       localSkillReferenceName(reference) !== null &&
       typeof digest === "string" &&
-      digest.startsWith(DIGEST_PREFIX)
+      SHA256_DIGEST.test(digest)
         ? [[workflowSkillReferenceKey(reference), digest]]
         : [],
     ),

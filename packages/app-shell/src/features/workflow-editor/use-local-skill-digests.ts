@@ -33,7 +33,8 @@ export function useLocalSkillDigests(
     staleTime: 0,
     gcTime: 0,
   });
-  return query.data ?? NO_DIGESTS;
+  // After a failed refresh the query still holds the previous digests, which may no longer be true.
+  return query.isError ? NO_DIGESTS : (query.data ?? NO_DIGESTS);
 }
 
 /** Compares installed local Skills with the copies the author of an imported document had. */
