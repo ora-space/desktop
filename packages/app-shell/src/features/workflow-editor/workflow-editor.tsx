@@ -1838,8 +1838,15 @@ function WorkflowEditorContent({
       return;
     }
     const current = workflowRef.current;
-    // The catalog read is asynchronous, so the user may have opened another workflow meanwhile.
-    if (current === null || current.id !== workflowId) return;
+    // The catalog read is asynchronous, so the user may have opened another workflow or a version
+    // preview meanwhile. A preview does not save, so a replacement made now would be lost.
+    if (
+      current === null ||
+      current.id !== workflowId ||
+      previewedVersionRef.current !== null
+    ) {
+      return;
+    }
     const affected = current.nodes.filter((node) =>
       bindsLocalSkill(node, replacement.reference),
     );

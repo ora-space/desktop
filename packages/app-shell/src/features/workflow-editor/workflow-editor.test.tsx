@@ -4928,6 +4928,52 @@ describe("WorkflowEditor", () => {
       act(() => useUiStore.setState({ settingsOpen: false }));
     });
 
+    it("leaves the draft alone when a version preview opens during the recheck", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      const recheck = deferred();
+      let holdCatalog = false;
+      renderEditor(undefined, state, (handlers) => {
+        const listSkills = handlers.listSkills!;
+        handlers.listSkills = async (...args) => {
+          if (holdCatalog) await recheck.promise;
+          return listSkills(...args);
+        };
+        state.skills = [pluginReview];
+        const draft = state.workflows[0]!.draft;
+        const graph = JSON.parse(draft.graph);
+        const agent = graph.nodes.find(
+          (node: { data: WorkflowNodeData }) =>
+            node.data.title === "审查 Agent",
+        );
+        agent.data.agentConfig.skills = [
+          { skillId: "local:review", enabled: true },
+        ];
+        draft.graph = JSON.stringify(graph);
+      });
+      const agent = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      const replace = await screen.findByRole("button", { name: /^替换 / });
+      holdCatalog = true;
+      await user.click(replace);
+      await user.click(screen.getByLabelText("版本历史"));
+      await user.click(
+        screen.getAllByRole("button", {
+          name: /2026-08-01T09:30:00\.000/,
+        })[0]!,
+      );
+      await screen.findByText(/预览 .* · 只读/);
+      await act(async () => recheck.resolve());
+
+      await user.click(screen.getByRole("button", { name: "返回草稿" }));
+      const returned = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(returned.closest(".react-flow__node") ?? returned);
+      // The draft still binds the local Skill, so the replacement is offered again.
+      expect(
+        await screen.findByRole("button", { name: /^替换 / }),
+      ).toBeEnabled();
+    });
+
     it("replaces the Skill on every node from one inspector as one undo step", async () => {
       const user = userEvent.setup();
       const state = createFixtureState();
