@@ -1260,6 +1260,7 @@ describe("atom settings content", () => {
 
     await user.click(screen.getAllByRole("button", { name: "覆盖" })[0]);
     expect(progress).toHaveAttribute("aria-valuenow", "1");
+    expect(progress).toHaveAttribute("aria-valuetext", "1 / 2");
     expect(screen.getByRole("status")).toHaveTextContent(
       "本地同名冲突：已处理 1 / 2",
     );

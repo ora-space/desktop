@@ -1377,7 +1377,7 @@ export function SkillImportDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => nextOpen || close()}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{t("settings.skills.importTitle")}</DialogTitle>
           <DialogDescription>
@@ -1409,7 +1409,7 @@ export function SkillImportDialog({
           </div>
         )}
         {session !== null && (
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             {isPrepared && (
               <p className="text-sm text-muted-foreground">
                 {t("settings.skills.importDiscovered", {
@@ -1461,6 +1461,9 @@ export function SkillImportDialog({
                   aria-label={conflictProgressText}
                   value={decidedConflictCount}
                   max={conflictCandidates.length}
+                  getAriaValueText={() =>
+                    `${decidedConflictCount} / ${conflictCandidates.length}`
+                  }
                 />
               </div>
             )}
@@ -1479,18 +1482,21 @@ export function SkillImportDialog({
                     : candidate.status === "invalid"
                       ? localizeSkillImportReason(candidate.errorCode, t)
                       : null;
+                const offersDecision =
+                  isPrepared && candidate.status === "conflict";
                 return (
                   <div
                     key={candidate.candidateId}
                     className="space-y-1 border-b pb-2 last:border-0 last:pb-0"
                   >
                     <div className="flex items-center justify-between gap-3">
-                      <span className="font-medium">
-                        {candidate.name || candidate.sourcePath}
-                      </span>
+                      <OverflowText
+                        text={candidate.name || candidate.sourcePath}
+                        className="font-medium"
+                      />
                       <span
                         className={cn(
-                          "text-xs",
+                          "shrink-0 text-xs",
                           reason !== null || candidate.status === "invalid"
                             ? "text-destructive"
                             : "text-muted-foreground",
@@ -1499,45 +1505,53 @@ export function SkillImportDialog({
                         {localizeSkillImportStatus(status, t)}
                       </span>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {candidate.sourcePath} · {candidate.fileCount}{" "}
-                      {t("settings.skills.importFiles")}
-                    </p>
+                    <div className="flex items-center gap-2 text-xs">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <OverflowText
+                          text={`${candidate.sourcePath} · ${candidate.fileCount} ${t("settings.skills.importFiles")}`}
+                          className="text-muted-foreground"
+                        />
+                        {offersDecision && (
+                          <OverflowText
+                            text={t("settings.skills.importExisting", {
+                              description: candidate.existingSkill?.description,
+                            })}
+                          />
+                        )}
+                      </div>
+                      {offersDecision && (
+                        <>
+                          <ImportDecisionButton
+                            selected={
+                              decisions[candidate.candidateId] === "skip"
+                            }
+                            onSelect={() =>
+                              setDecisions((current) => ({
+                                ...current,
+                                [candidate.candidateId]: "skip",
+                              }))
+                            }
+                          >
+                            {t("settings.skills.importSkip")}
+                          </ImportDecisionButton>
+                          <ImportDecisionButton
+                            selected={
+                              decisions[candidate.candidateId] === "overwrite"
+                            }
+                            onSelect={() =>
+                              setDecisions((current) => ({
+                                ...current,
+                                [candidate.candidateId]: "overwrite",
+                              }))
+                            }
+                          >
+                            {t("settings.skills.importOverwrite")}
+                          </ImportDecisionButton>
+                        </>
+                      )}
+                    </div>
                     {reason !== null && (
                       <p className="text-xs text-destructive">{reason}</p>
-                    )}
-                    {isPrepared && candidate.status === "conflict" && (
-                      <div className="flex items-center gap-2 text-xs">
-                        <span>
-                          {t("settings.skills.importExisting", {
-                            description: candidate.existingSkill?.description,
-                          })}
-                        </span>
-                        <ImportDecisionButton
-                          selected={decisions[candidate.candidateId] === "skip"}
-                          onSelect={() =>
-                            setDecisions((current) => ({
-                              ...current,
-                              [candidate.candidateId]: "skip",
-                            }))
-                          }
-                        >
-                          {t("settings.skills.importSkip")}
-                        </ImportDecisionButton>
-                        <ImportDecisionButton
-                          selected={
-                            decisions[candidate.candidateId] === "overwrite"
-                          }
-                          onSelect={() =>
-                            setDecisions((current) => ({
-                              ...current,
-                              [candidate.candidateId]: "overwrite",
-                            }))
-                          }
-                        >
-                          {t("settings.skills.importOverwrite")}
-                        </ImportDecisionButton>
-                      </div>
                     )}
                   </div>
                 );
