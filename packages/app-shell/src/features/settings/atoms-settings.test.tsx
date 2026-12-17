@@ -1268,6 +1268,7 @@ describe("atom settings content", () => {
 
     await user.click(screen.getAllByRole("button", { name: "跳过" })[1]);
     expect(progress).toHaveAttribute("aria-valuenow", "2");
+    expect(progress).toHaveAttribute("aria-valuetext", "2 / 2");
     expect(screen.getByRole("status")).toHaveTextContent(
       "本地同名冲突已处理好",
     );
