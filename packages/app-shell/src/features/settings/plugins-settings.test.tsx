@@ -5566,6 +5566,29 @@ describe("replacing a missing local Skill after import", () => {
     );
   });
 
+  it("keeps numbers beyond the JavaScript range in the draft and the new version", async () => {
+    const { user, report, record, references } = await openReport((state) => {
+      const { draft, published } = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      for (const snapshot of [draft, published[0]!]) {
+        snapshot.graph = snapshot.graph.replace(
+          /^\{/,
+          '{"global":{"metadata":{"recordId":9007199254740993}},',
+        );
+      }
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(record.published).toHaveLength(2);
+    for (const snapshot of [record.draft, ...record.published]) {
+      expect(snapshot.graph).toContain('"recordId":9007199254740993');
+    }
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+  });
+
   it("asks for a choice between several plugins and publishes nothing before it", async () => {
     const other: Skill = {
       ...pluginReview,

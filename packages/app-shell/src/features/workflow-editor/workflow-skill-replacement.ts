@@ -1,4 +1,5 @@
 import type { Skill } from "@ora/contracts";
+import { rewriteJson } from "../../lib/exact-json";
 import {
   localSkillReferenceName,
   rebindWorkflowSkills,
@@ -152,9 +153,8 @@ export function replaceLocalSkillsInGraph(
   graph: string,
   replacements: readonly LocalSkillReplacement[],
 ): string {
-  const envelope = JSON.parse(graph) as { nodes: SkillBindingNode[] };
-  return JSON.stringify({
+  return rewriteJson<{ nodes: SkillBindingNode[] }>(graph, (envelope) => ({
     ...envelope,
     nodes: replaceLocalSkills(envelope.nodes, replacements),
-  });
+  }));
 }

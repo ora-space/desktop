@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useContractsClient } from "../../contracts-client-context";
+import { isSameJson } from "../../lib/exact-json";
 import { localizeContractError } from "../../i18n/contract-error";
 import {
   usePublishWorkflow,
@@ -27,14 +28,6 @@ export type ReplaceImportedSkillsResult =
   | { state: "publishFailed"; reason: string }
   | { state: "failed"; reason: string };
 
-/** Compares graphs by content, because storage may format the same document differently. */
-function isSameGraph(left: string, right: string): boolean {
-  return (
-    left === right ||
-    JSON.stringify(JSON.parse(left)) === JSON.stringify(JSON.parse(right))
-  );
-}
-
 /**
  * Replaces missing local Skills in a workflow an import already published.
  *
@@ -57,7 +50,8 @@ export function useReplaceImportedSkills(workflowId: string) {
   /** Returns the draft graph, or `null` when publishing it would release unpublished edits. */
   async function publishedDraftGraph(): Promise<string | null> {
     const { draft, published } = await client.workflow.get({ workflowId });
-    return published !== null && isSameGraph(draft.graph, published.graph)
+    // By content, because storage may format the same document differently.
+    return published !== null && isSameJson(draft.graph, published.graph)
       ? draft.graph
       : null;
   }
