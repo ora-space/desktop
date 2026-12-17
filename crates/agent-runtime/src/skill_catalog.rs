@@ -141,6 +141,53 @@ pub(crate) fn insert_catalog_block(
     blocks
 }
 
+/// Rewrites `$<skill>` in the handoff blocks ahead of `user_start_index` to `[skill: <skill>]`.
+///
+/// Codex loads its own skill of that name for every `$<name>` it is sent, so a transcript that
+/// merely mentions an Ora Skill would override the one the user picked for the new message. It does
+/// so inside code spans and fences too, so those are rewritten as well. Only names in this catalog
+/// are touched, which leaves other shell variables as written.
+pub(crate) fn quote_handoff_skill_mentions(
+    mut blocks: Vec<ContentBlock>,
+    entries: &[SkillCatalogEntry],
+    user_start_index: usize,
+) -> Vec<ContentBlock> {
+    for block in blocks.iter_mut().take(user_start_index) {
+        if let ContentBlock::Text(text) = block {
+            text.text = quote_skill_mentions(&text.text, entries);
+        }
+    }
+    blocks
+}
+
+fn quote_skill_mentions(text: &str, entries: &[SkillCatalogEntry]) -> String {
+    // Skill names are ASCII, so text in another script right after a mention ends the name.
+    let continues_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut pieces = text.split('$');
+    let mut quoted = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        // A name may contain a dot, so `review` also matches the start of `review.v2`.
+        let mentioned = entries
+            .iter()
+            .filter_map(|entry| {
+                let rest = piece.strip_prefix(entry.name.as_str())?;
+                (!entry.name.is_empty() && !rest.starts_with(continues_name))
+                    .then_some((&entry.name, rest))
+            })
+            .max_by_key(|(name, _)| name.len());
+        match mentioned {
+            Some((name, rest)) => {
+                let _ = write!(quoted, "[skill: {name}]{rest}");
+            }
+            None => {
+                quoted.push('$');
+                quoted.push_str(piece);
+            }
+        }
+    }
+    quoted
+}
+
 /// Lists the package directories of these Skills as session setup and discovery name them.
 fn skill_directories(entries: &[SkillCatalogEntry]) -> Vec<String> {
     let mut seen = BTreeSet::new();

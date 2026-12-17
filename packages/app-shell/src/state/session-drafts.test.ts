@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   dismissSessionDraft,
   reparkDraftComposerContent,
-  resetComposerSendAdoptionsForTests,
   resolveNewChatScope,
   selectBoundDraftSession,
   startSessionDraft,
@@ -14,7 +13,6 @@ import { useUiStore } from "./stores/ui-store";
 import { useWorkspaceSelectionStore } from "./stores/workspace-selection-store";
 
 beforeEach(() => {
-  resetComposerSendAdoptionsForTests();
   useDraftSessionsStore.getState().clear();
   useComposerInputStore.getState().reset();
   useComposerPluginSelectionStore.setState({ selectedIdsByConversation: {} });

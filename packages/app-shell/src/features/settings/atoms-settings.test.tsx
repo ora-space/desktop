@@ -668,6 +668,160 @@ describe("atom settings content", () => {
     );
   });
 
+  it("marks unavailable plugin skills and guides users to reinstall or uninstall the source plugin", async () => {
+    const user = userEvent.setup();
+    const pluginId = "official/review-pack";
+    const onOpenPlugin = vi.fn();
+    renderSettings(
+      "skill",
+      (handlers) => {
+        handlers.listSkills = async () => ({
+          skills: [
+            {
+              id: `plugin:${pluginId}:missing-review`,
+              namespace: pluginId,
+              name: "missing-review",
+              description: "Lost plugin skill",
+              source: {
+                kind: "plugin",
+                pluginId,
+                origin: { kind: "official" },
+              },
+              availability: "unavailable",
+            },
+            {
+              id: `plugin:${pluginId}:healthy-review`,
+              namespace: pluginId,
+              name: "healthy-review",
+              description: "Healthy plugin skill",
+              source: {
+                kind: "plugin",
+                pluginId,
+                origin: { kind: "official" },
+              },
+              availability: "available",
+            },
+          ],
+        });
+        handlers.listInstalledPlugins = async () => ({
+          plugins: [
+            {
+              id: pluginId,
+              namespace: "official",
+              name: "review-pack",
+              displayName: "Review Pack",
+              version: "1.0.0",
+              description: "Review skills",
+              homepage: null,
+              license: null,
+              origin: { kind: "official" },
+              kind: "skill",
+              logo: null,
+              installationValidity: { validity: "valid" },
+              configuration: { state: "not_declared" },
+              runtime: "stopped",
+            },
+          ],
+        });
+        handlers.listAvailablePlugins = async () => ({
+          updatedAt: 0n,
+          plugins: [],
+          failedSources: [],
+        });
+      },
+      onOpenPlugin,
+    );
+
+    const missingRow = (
+      await screen.findByText("missing-review")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    const healthyRow = screen
+      .getByText("healthy-review")
+      .closest<HTMLElement>('[role="listitem"]')!;
+
+    expect(within(missingRow).getByText("不可用")).toBeInTheDocument();
+    expect(within(healthyRow).queryByText("不可用")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("1 个插件技能的文件已丢失，请重装或卸载来源插件。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/本地文件已丢失/)).not.toBeInTheDocument();
+
+    await user.click(within(missingRow).getByRole("button", { name: "处理" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("“missing-review”的技能包已丢失");
+    expect(dialog).toHaveTextContent(
+      "这个插件技能还在列表里，但来源插件“Review Pack”的文件找不到了。请重装来源插件以恢复，或卸载该插件以清理残留技能。",
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "重新上传" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "查看来源插件" }),
+    );
+    expect(onOpenPlugin).toHaveBeenCalledWith(pluginId);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    await user.click(missingRow);
+    const reopenedDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(reopenedDialog).getByRole("button", { name: "卸载来源插件" }),
+    );
+    expect(
+      await screen.findByRole("alertdialog", {
+        name: `卸载“${pluginId}”？`,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a combined unavailable banner when both local and plugin skills are missing", async () => {
+    const pluginId = "official/review-pack";
+    renderSettings("skill", (handlers) => {
+      handlers.listSkills = async () => ({
+        skills: [
+          {
+            id: "skill-local-missing",
+            namespace: "local",
+            name: "local-missing",
+            description: "Lost local skill",
+            source: { kind: "local" },
+            availability: "unavailable",
+          },
+          {
+            id: `plugin:${pluginId}:plugin-missing`,
+            namespace: pluginId,
+            name: "plugin-missing",
+            description: "Lost plugin skill",
+            source: {
+              kind: "plugin",
+              pluginId,
+              origin: { kind: "official" },
+            },
+            availability: "unavailable",
+          },
+        ],
+      });
+      handlers.listInstalledPlugins = async () => ({ plugins: [] });
+    });
+
+    const localRow = (
+      await screen.findByText("local-missing")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    const pluginRow = screen
+      .getByText("plugin-missing")
+      .closest<HTMLElement>('[role="listitem"]')!;
+
+    expect(within(localRow).getByText("不可用")).toBeInTheDocument();
+    expect(within(pluginRow).getByText("不可用")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "1 个本地技能与 1 个插件技能的文件已丢失，请分别删除或重新上传本地技能，并重装或卸载来源插件。",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("offers retry instead of the unavailable flow when a skill package cannot be read", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
@@ -1104,7 +1258,7 @@ describe("atom settings content", () => {
     );
     const confirm = screen.getByRole("button", { name: "确认导入" });
 
-    expect(screen.getByText("2 个技能与本地技能同名")).toBeInTheDocument();
+    expect(screen.getByText("本地同名冲突：已处理 0 / 2")).toBeInTheDocument();
     expect(confirm).toBeDisabled();
 
     await user.click(screen.getByRole("button", { name: "全部跳过" }));
@@ -1189,22 +1343,138 @@ describe("atom settings content", () => {
     expect(
       screen.queryByRole("button", { name: "全部覆盖" }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/与本地技能同名/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/本地同名冲突/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("marks the bulk choice that matches every single decision", async () => {
+    const user = userEvent.setup();
+    renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict"]),
+    );
+    const pressedStates = () =>
+      ["全部跳过", "全部覆盖", "跳过", "覆盖"].map((name) =>
+        screen
+          .getAllByRole("button", { name })
+          .map((button) => button.getAttribute("aria-pressed") === "true"),
+      );
+    const choose = (name: string, index: number) =>
+      user.click(screen.getAllByRole("button", { name })[index]);
+
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [false, false],
+      [false, false],
+    ]);
+
+    await choose("跳过", 0);
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [true, false],
+      [false, false],
+    ]);
+
+    await choose("跳过", 1);
+    expect(pressedStates()).toEqual([
+      [true],
+      [false],
+      [true, true],
+      [false, false],
+    ]);
+
+    await choose("全部覆盖", 0);
+    expect(pressedStates()).toEqual([
+      [false],
+      [true],
+      [false, false],
+      [true, true],
+    ]);
+
+    await choose("跳过", 1);
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [false, true],
+      [true, false],
+    ]);
+  });
+
+  it("tracks how many conflicts are decided", async () => {
+    const user = userEvent.setup();
+    renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict", "invalid"]),
+    );
+    const progress = screen.getByRole("progressbar");
+    const confirm = screen.getByRole("button", { name: "确认导入" });
+
+    expect(progress).toHaveAttribute("aria-valuemax", "2");
+    expect(progress).toHaveAttribute("aria-valuenow", "0");
+
+    await user.click(screen.getAllByRole("button", { name: "覆盖" })[0]);
+    expect(progress).toHaveAttribute("aria-valuenow", "1");
+    expect(progress).toHaveAttribute("aria-valuetext", "1 / 2");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "本地同名冲突：已处理 1 / 2",
+    );
+    expect(confirm).toBeDisabled();
+
+    await user.click(screen.getAllByRole("button", { name: "跳过" })[1]);
+    expect(progress).toHaveAttribute("aria-valuenow", "2");
+    expect(progress).toHaveAttribute("aria-valuetext", "2 / 2");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "本地同名冲突已处理好",
+    );
+    expect(confirm).toBeEnabled();
+  });
+
+  it("shows a cut-off existing description in full from the keyboard", async () => {
+    const description = "Reviews the changes since a fixed point. ".repeat(5);
+    const session = skillImportSession(["conflict", "conflict"]);
+    session.candidates[0].existingSkill!.description = description.trim();
+    const fullText = `现有描述：${description.trim()}`;
+    // jsdom lays nothing out, so state which element the browser would have cut off.
+    const scrollWidth = vi
+      .spyOn(Element.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return this.textContent === fullText ? 900 : 0;
+      });
+    try {
+      const user = userEvent.setup();
+      renderSkillImportDialog(session);
+      const text = screen.getByText(fullText);
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "全部跳过" })).toHaveFocus(),
+      );
+      await user.tab();
+      await user.tab();
+
+      expect(text).toHaveFocus();
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(fullText);
+    } finally {
+      scrollWidth.mockRestore();
+    }
   });
 
   it("shows the bulk decisions in English", async () => {
+    const user = userEvent.setup();
     await act(async () => {
       await appI18n.changeLanguage("en-US");
     });
     try {
       renderSkillImportDialog(skillImportSession(["conflict", "conflict"]));
 
-      expect(screen.getByText("2 local name conflicts")).toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Skip all" }),
+        screen.getByText("0 / 2 local conflicts resolved"),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: "Overwrite all" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Skip all" }));
+      expect(
+        screen.getByText("All local conflicts resolved"),
       ).toBeInTheDocument();
     } finally {
       await act(async () => {

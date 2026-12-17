@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createComposerExtensions,
   documentPlainText,
+  documentSkillPicks,
 } from "@ora/editor/composer";
 import { PlatformProvider } from "@ora/app-shell/platform";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -547,6 +548,20 @@ describe("ComposerEditor", () => {
     expect(paragraph?.child(1).attrs.path).toBe("after-token.ts");
     expect(paragraph?.child(2).text).toBe(" ");
     editor.destroy();
+  });
+
+  it("keeps a picked Skill's identity through an HTML copy", () => {
+    const extensions = createComposerExtensions({ placeholder: "Type" });
+    const source = new Editor({ extensions });
+    source.commands.setSkillToken({ id: "plugin-review", name: "review" });
+
+    const pasted = new Editor({ extensions, content: source.getHTML() });
+
+    expect(documentSkillPicks(pasted.state.doc)?.skills).toEqual([
+      { skillId: "plugin-review", name: "review" },
+    ]);
+    source.destroy();
+    pasted.destroy();
   });
 
   it("restores documentPlainText as formatted nodes instead of leftover markers", () => {

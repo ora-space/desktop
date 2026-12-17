@@ -2773,6 +2773,43 @@ test("re-attaches and retries once when the route died before the prompt was acc
   );
 });
 
+test("sends the picked Skills with the prompt and again after a re-attach", async () => {
+  const requests: PromptSessionRequest[] = [];
+  const client: ChatSessionClient = {
+    load: () => events<LoadSessionEvent>([{ type: "completed" }]),
+    prompt: (request) => {
+      requests.push(request);
+      if (requests.length === 1) throw sessionStoppedError();
+      return events<PromptSessionEvent>([
+        { type: "completed", stopReason: "end_turn" },
+      ]);
+    },
+    respondToPermission: async () => ({}),
+    getOptions: async () => ({ configOptions: null }),
+    setConfig: async () => ({ configOptions: [] }),
+  };
+  const store = createChatStore(client);
+  const selectedSkills = [
+    { skillId: "plugin:official/pack:review", name: "review" },
+    { skillId: "local-review", name: "review" },
+  ];
+
+  await store.getState().sendMessage({
+    oraSessionId: "ora-1",
+    text: "$review $review",
+    agentText: "[skill 1: review] [skill 2: review]",
+    selectedSkills,
+  });
+
+  const expected: PromptSessionRequest = {
+    sessionId: "ora-1",
+    prompt: [{ type: "text", text: "[skill 1: review] [skill 2: review]" }],
+    recordPrompt: [{ type: "text", text: "$review $review" }],
+    selectedSkills,
+  };
+  assert.deepEqual(requests, [expected, expected]);
+});
+
 test("does not retry a stopped session once the prompt has streamed anything", async () => {
   let loads = 0;
   let prompts = 0;

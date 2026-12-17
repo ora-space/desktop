@@ -81,6 +81,8 @@ export const pluginTranslations = {
     "settings.plugins.installed": "已安装",
     "settings.plugins.noneInstalled": "尚未安装任何插件。",
     "settings.plugins.manageInstalled": "管理插件",
+    "settings.plugins.sourcePluginNotFound":
+      "未找到来源插件，可能已被卸载或移除。",
     "settings.plugins.manageActions": "插件管理操作",
     "settings.plugins.manageDescription": "配置或卸载已安装的插件。",
     "settings.plugins.configuration.configure": "配置",
@@ -324,8 +326,14 @@ export const pluginTranslations = {
       "{{count}} 份已有副本，保持不动",
     "settings.plugins.workflowDocumentsDeleted":
       "{{count}} 份副本已删除，卸载后重装可恢复",
+    "settings.plugins.workflowDocumentsSkippedMemberDeleted":
+      "{{count}} 份已跳过成员的副本已删除，如需恢复请先卸载对应成员再重装",
     "settings.plugins.workflowDocumentDeletedCopy":
       "副本已删除，卸载后重装可恢复",
+    "settings.plugins.workflowDocumentSkippedMemberDeletedCopy":
+      "副本已删除，如需恢复请先卸载对应成员再重装",
+    "settings.plugins.packSkippedMemberWorkflowDeleted":
+      "已跳过成员的工作流副本已被删除，如需恢复请先卸载对应成员再重装",
     "settings.plugins.workflowDocumentsConflicts":
       "{{count}} 份因同名冲突未导入，可在插件卡片重试",
     "settings.plugins.workflowDocumentsKnownConflicts":
@@ -550,6 +558,8 @@ export const pluginTranslations = {
     "settings.plugins.installed": "Installed",
     "settings.plugins.noneInstalled": "No plugins installed yet.",
     "settings.plugins.manageInstalled": "Manage plugins",
+    "settings.plugins.sourcePluginNotFound":
+      "Source plugin not found; it may have been uninstalled or removed.",
     "settings.plugins.manageActions": "Plugin management actions",
     "settings.plugins.manageDescription":
       "Configure or uninstall the plugins you have installed.",
@@ -832,8 +842,14 @@ export const pluginTranslations = {
       "{{count}} already have a copy and stay unchanged",
     "settings.plugins.workflowDocumentsDeleted":
       "{{count}} copy(ies) deleted; uninstall and reinstall to restore",
+    "settings.plugins.workflowDocumentsSkippedMemberDeleted":
+      "{{count}} skipped member copy(ies) deleted; uninstall and reinstall the corresponding member to restore",
     "settings.plugins.workflowDocumentDeletedCopy":
       "The copy was deleted; uninstall and reinstall to restore it",
+    "settings.plugins.workflowDocumentSkippedMemberDeletedCopy":
+      "The copy was deleted; uninstall and reinstall the corresponding member to restore it",
+    "settings.plugins.packSkippedMemberWorkflowDeleted":
+      "Workflow copies of skipped members were deleted; uninstall and reinstall the corresponding members to restore them",
     "settings.plugins.workflowDocumentsConflicts":
       "{{count}} not imported because of a name conflict; retry from the plugin card",
     "settings.plugins.workflowDocumentsKnownConflicts":

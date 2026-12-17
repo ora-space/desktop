@@ -40,6 +40,7 @@ export const workflowRunTranslations = {
     "errors.workflow_run_validation": "工作流运行校验失败。",
     "errors.workflow_run_input_invalid":
       "启动变量 {{variable}} 的输入无效：{{reason}}",
+    "workflowRun.localSkillName": "{{name}}（本地）",
     "errors.workflow_skill_not_found":
       "节点「{{nodeTitle}}」需要的技能 {{skillId}} 不可用，请安装或恢复该技能后重试。",
     "errors.workflow_skill_ambiguous":
@@ -404,6 +405,7 @@ export const workflowRunTranslations = {
     "workflowRun.status.running": "运行中",
     "workflowRun.status.awaiting_input": "等待参与",
     "workflowRun.status.retry_waiting": "等待重试",
+    "workflowRun.status.failed_handled": "失败已处理",
     "workflowRun.completeNode.action": "完成当前节点",
     "workflowRun.completeNode.disabledHint":
       "请等待节点回复完成后再完成当前节点。",
@@ -753,6 +755,7 @@ export const workflowRunTranslations = {
     "errors.workflow_run_validation": "Workflow run validation failed.",
     "errors.workflow_run_input_invalid":
       "Invalid input for start variable '{{variable}}': {{reason}}",
+    "workflowRun.localSkillName": "{{name}} (local)",
     "errors.workflow_skill_not_found":
       "The skill {{skillId}} required by node '{{nodeTitle}}' is unavailable. Install or restore the skill, then retry.",
     "errors.workflow_skill_ambiguous":
@@ -1149,6 +1152,7 @@ export const workflowRunTranslations = {
     "workflowRun.status.running": "Running",
     "workflowRun.status.awaiting_input": "Awaiting input",
     "workflowRun.status.retry_waiting": "Waiting to retry",
+    "workflowRun.status.failed_handled": "Failure handled",
     "workflowRun.completeNode.action": "Complete current node",
     "workflowRun.completeNode.disabledHint":
       "Wait for the node to finish replying before completing it.",

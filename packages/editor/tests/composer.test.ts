@@ -23,6 +23,7 @@ import {
   composerFileAttrsFromPlainText,
   markdownToComposerContent,
 } from "../src/composer/composer-markdown.ts";
+import { documentSkillPicks } from "../src/composer/composer-skill-picks.ts";
 import { parseFenceOpener } from "../src/composer/composer-code-fence.ts";
 import { highlightInputMatch } from "../src/composer/composer-highlight.ts";
 import { isComposerOpenableUrl } from "../src/composer/composer-link.ts";
@@ -1140,4 +1141,54 @@ test("arrow keys step the caret over a chip instead of node-selecting it", async
   editor.commands.setTextSelection({ from: 1, to: chipEnd });
   assert.equal(chipCaretStep(editor.state, 1), null);
   editor.destroy();
+});
+
+test("documentSkillPicks marks only picked mentions and lists them in order", () => {
+  const schema = new Schema({
+    nodes: {
+      doc: { content: "block+" },
+      paragraph: { content: "inline*", group: "block" },
+      blockquote: { content: "block+", group: "block" },
+      text: { group: "inline" },
+      promptToken: {
+        group: "inline",
+        inline: true,
+        atom: true,
+        attrs: {
+          kind: { default: "skill" },
+          name: { default: "" },
+          skillId: { default: "" },
+        },
+      },
+    },
+  });
+  const mention = (skillId: string) =>
+    schema.node("promptToken", { kind: "skill", name: "review", skillId });
+  const typedOnly = schema.node("paragraph", null, [
+    mention(""),
+    schema.text(" echo $review"),
+  ]);
+  const doc = schema.node("doc", null, [
+    typedOnly,
+    schema.node("paragraph", null, [mention("plugin-review")]),
+    schema.node("blockquote", null, [
+      schema.node("paragraph", null, [mention("local-review")]),
+    ]),
+  ]);
+
+  assert.deepEqual(documentSkillPicks(doc), {
+    skills: [
+      { skillId: "plugin-review", name: "review" },
+      { skillId: "local-review", name: "review" },
+    ],
+    agentText: "$review echo $review\n[skill 1: review]\n> [skill 2: review]",
+  });
+  assert.equal(
+    documentPlainText(doc),
+    "$review echo $review\n$review\n> $review",
+  );
+  assert.equal(
+    documentSkillPicks(schema.node("doc", null, [typedOnly])),
+    undefined,
+  );
 });

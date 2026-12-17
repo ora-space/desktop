@@ -480,12 +480,20 @@ impl Plugins {
     /// document that could not be imported must never turn a successful installation into a failed
     /// one, and a successful installation must never claim every document was imported. The
     /// installation is what opens a new cycle, so a copy the user deleted in an earlier cycle is
-    /// considered for recovery here rather than in the upgrade or retry responses.
+    /// considered for recovery here rather than in the upgrade or retry responses. A successful
+    /// pack run also revisits the marketplace workflow members it skipped inside their running
+    /// cycle, with the same retry rules as an installed member's card. Every outcome of the
+    /// install — newly installed members and skipped-member retries alike — is logged as one
+    /// install operation, so the skipped members' results are not missing from the host log.
     fn installed_package_response(&self, installed: InstalledPackage) -> InstallPluginResponse {
-        let workflows = self.marketplace_workflow_import.handle(
+        let mut workflows = self.marketplace_workflow_import.handle(
             MarketplaceImportOperation::Install,
             marketplace_documents(installed.workflow_documents),
         );
+        workflows.extend(self.marketplace_workflow_import.handle(
+            MarketplaceImportOperation::Retry,
+            marketplace_documents(installed.skipped_member_workflow_documents),
+        ));
         let response = InstallPluginResponse {
             plugin_id: installed.plugin_id,
             outcome: installed.outcome,

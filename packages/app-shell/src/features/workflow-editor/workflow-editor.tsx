@@ -1,7 +1,17 @@
 import {
+  localSkillReferenceName,
   resolveWorkflowSkill,
+  unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
 } from "./workflow-skill-reference";
+import {
+  isMissingLocalSkill,
+  bindsLocalSkill,
+  localSkillReplacementCandidates,
+  localSkillReplacementsStillValid,
+  replaceLocalSkills,
+  type LocalSkillReplacement,
+} from "./workflow-skill-replacement";
 import type { WorkflowContainerInsertion } from "./workflow-container-insertion";
 import { insertOnCanvasEdge } from "./workflow-canvas-graph";
 import { insertLoopMember } from "./workflow-loop-graph";
@@ -172,6 +182,7 @@ import {
   importPublishVersion,
   parseWorkflowImportFile,
   workflowExportDocument,
+  serializeWorkflowExport,
 } from "./workflow-transfer";
 import { useWorkflowDraftAutosave } from "./use-workflow-draft-autosave";
 import { useWorkflowHistory } from "./use-workflow-history";
@@ -462,7 +473,7 @@ function WorkflowEditorContent({
         if (resolved.status === "missing" || resolved.status === "ambiguous") {
           return {
             value: reference,
-            label: `${reference} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`,
+            ...unresolvedWorkflowSkillLabel(reference, resolved.status, t),
             status: resolved.status,
           };
         }
@@ -534,6 +545,11 @@ function WorkflowEditorContent({
   const resolvedWorkflowId = resolveSelectedWorkflowId(
     selectedWorkflowId,
     library.data,
+  );
+  const draftRewriting = useWorkflowEditorStore(
+    (state) =>
+      resolvedWorkflowId !== null &&
+      state.rewritingWorkflowIds.has(resolvedWorkflowId),
   );
   const draftQuery = useWorkflowDraft(resolvedWorkflowId);
   const versionsQuery = useWorkflowVersions(resolvedWorkflowId);
@@ -711,8 +727,15 @@ function WorkflowEditorContent({
   // Render-phase adjustments (the documented "adjust state when props change"
   // pattern): hydrate when the selected workflow identity changes. Autosave must
   // not remount the canvas, so timestamp-only draft updates are ignored here;
-  // activate clears hydratedWorkflowId to force a same-id reload.
-  if (
+  // activate clears hydratedWorkflowId to force a same-id reload. A draft another surface is
+  // rewriting stays unloaded until that write ends, then loads like a newly selected one.
+  if (draftRewriting) {
+    if (hydratedWorkflowId !== null) {
+      setWorkflow(null);
+      setPreviewedVersion(null);
+      setHydratedWorkflowId(null);
+    }
+  } else if (
     draftQuery.data !== undefined &&
     draftQuery.data.workflow.id === resolvedWorkflowId &&
     hydratedWorkflowId !== resolvedWorkflowId
@@ -1780,6 +1803,78 @@ function WorkflowEditorContent({
     );
   }
 
+  /**
+   * Rereads the Skill catalog before a replacement is written. A candidate can be uninstalled
+   * while its choice is on screen; the refreshed catalog then updates the choices shown.
+   */
+  async function confirmSkillCandidates(
+    replacements: readonly LocalSkillReplacement[],
+  ): Promise<boolean> {
+    if (replacements.length === 0) return true;
+    const catalog = await skillsQuery.refetch();
+    if (catalog.error !== null) throw catalog.error;
+    return localSkillReplacementsStillValid(
+      replacements,
+      catalog.data?.skills ?? [],
+      catalog.data?.retiredSkillIds ?? [],
+    );
+  }
+
+  /** Replaces a missing local Skill on every node of the draft as one undoable edit. */
+  async function replaceMissingSkill(
+    replacement: LocalSkillReplacement,
+  ): Promise<void> {
+    const workflowId = workflow?.id;
+    try {
+      if (!(await confirmSkillCandidates([replacement]))) {
+        toast.error(t("settings.workflow.replacement.stale"));
+        return;
+      }
+    } catch (cause) {
+      toast.error(
+        t("settings.workflow.replacement.failed", {
+          reason: localizeContractError(cause, t),
+        }),
+      );
+      return;
+    }
+    const current = workflowRef.current;
+    // The catalog read is asynchronous, so the user may have opened another workflow or a version
+    // preview meanwhile. A preview does not save, so a replacement made now would be lost.
+    if (
+      current === null ||
+      current.id !== workflowId ||
+      previewedVersionRef.current !== null
+    ) {
+      return;
+    }
+    const affected = current.nodes.filter((node) =>
+      bindsLocalSkill(node, replacement.reference),
+    );
+    if (affected.length === 0) return;
+    updateWorkflow(
+      (latest) => ({
+        ...latest,
+        nodes: replaceLocalSkills(latest.nodes, [replacement]),
+      }),
+      {
+        history: {
+          event: "node.edit",
+          meta: {
+            nodeIds: affected.map((node) => node.id),
+            subject: historySubjectForNodes(affected),
+          },
+        },
+      },
+    );
+    toast.success(
+      t("settings.workflow.replacement.applied", {
+        name: localSkillReferenceName(replacement.reference),
+        total: affected.length,
+      }),
+    );
+  }
+
   /** Persists the previewed workflow as a new library entry, optionally publishing it. */
   async function confirmImport(choices: WorkflowImportChoices): Promise<void> {
     if (importState?.stage !== "preview") {
@@ -1789,6 +1884,10 @@ function WorkflowEditorContent({
     setImportBusy(true);
     setImportError(null);
     try {
+      if (!(await confirmSkillCandidates(choices.replacements))) {
+        setImportError(t("settings.workflow.replacement.stale"));
+        return;
+      }
       const saved = await autosave.flush({ force: true });
       if (!saved) {
         setImportError(
@@ -1803,7 +1902,7 @@ function WorkflowEditorContent({
         description: imported.description,
         updatedAt: imported.updatedAt,
         viewport: imported.viewport,
-        nodes: imported.nodes,
+        nodes: replaceLocalSkills(imported.nodes, choices.replacements),
         edges: imported.edges,
         globalVariables: normalizeWorkflowGlobalVariables(
           imported.globalVariables,
@@ -1920,7 +2019,7 @@ function WorkflowEditorContent({
       );
       const written = await platform.saveTextFile({
         defaultFileName: fileName,
-        content: `${JSON.stringify(exported, null, 2)}\n`,
+        content: serializeWorkflowExport(exported),
       });
       if (written) {
         toast.success(
@@ -2978,6 +3077,13 @@ function WorkflowEditorContent({
     );
   }
 
+  /** Completes the stored draft before another surface reads and rewrites it. */
+  async function saveDraft(workflowId: string): Promise<boolean> {
+    // Only pending edits are saved: a forced save could rewrite an untouched draft and make it
+    // look different from the published version.
+    return workflowId !== resolvedWorkflowId || autosave.flush();
+  }
+
   /** Flushes the open draft, then returns to the parked workspace surface. */
   async function leaveEditor(): Promise<void> {
     const saved = await autosave.flush({ force: true });
@@ -3001,6 +3107,7 @@ function WorkflowEditorContent({
       delete: deleteWorkflow,
       openImport: openImportDialog,
       exportFile: exportLibraryWorkflow,
+      saveDraft,
       leave: leaveEditor,
     };
   });
@@ -3021,6 +3128,9 @@ function WorkflowEditorContent({
       openImport: () => libraryActionsRef.current?.openImport(),
       exportFile: (workflowId) =>
         libraryActionsRef.current?.exportFile(workflowId) ?? Promise.resolve(),
+      saveDraft: (workflowId) =>
+        libraryActionsRef.current?.saveDraft(workflowId) ??
+        Promise.resolve(true),
       leave: () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
     });
     return () => {
@@ -3448,6 +3558,18 @@ function WorkflowEditorContent({
                       nodes: current.nodes.map((node) =>
                         node.id === updatedNode.id ? updatedNode : node,
                       ),
+                      edges:
+                        current.nodes.some(
+                          (node) =>
+                            node.id === updatedNode.id &&
+                            node.data.failureStrategy === "failBranch",
+                        ) && updatedNode.data.failureStrategy !== "failBranch"
+                          ? current.edges.filter(
+                              (edge) =>
+                                edge.source !== updatedNode.id ||
+                                edge.sourceHandle !== "fail",
+                            )
+                          : current.edges,
                     }),
                     {
                       history: {
@@ -3463,6 +3585,26 @@ function WorkflowEditorContent({
                     },
                   )
                 }
+                skillReplacement={{
+                  isMissing: (reference) =>
+                    skillsQuery.data !== undefined &&
+                    isMissingLocalSkill(
+                      reference,
+                      skillsQuery.data,
+                      skillsQuery.retiredSkillIds,
+                    ),
+                  candidates: (reference) =>
+                    localSkillReplacementCandidates(
+                      reference,
+                      skillsQuery.data ?? [],
+                      skillsQuery.retiredSkillIds,
+                    ),
+                  nodeCount: (reference) =>
+                    (workflow?.nodes ?? []).filter((node) =>
+                      bindsLocalSkill(node, reference),
+                    ).length,
+                  onReplace: replaceMissingSkill,
+                }}
                 onDelete={(nodeId) => {
                   void deleteElements({ nodes: [{ id: nodeId }] });
                 }}

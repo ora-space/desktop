@@ -1,10 +1,11 @@
 #[cfg(test)]
 mod tests;
 
+use crate::skill_catalog::{ResolvedSkill, resolve_cataloged_skill, resolve_exact_skill};
 use ora_application::{
-    AgentDefinitionRepository, FilesystemSkillStorage, FrozenSkillBinding, NodeType,
-    RepositoryError, SkillRepository, StartPrerequisitesError, WorkflowGraph, WorkflowGraphNode,
-    WorkflowRunWorkspaceInitializer, WorkflowSkillReceipt, skill_package_is_usable,
+    AgentDefinitionRepository, FrozenSkillBinding, NodeType, RepositoryError, SkillRepository,
+    StartPrerequisitesError, WorkflowGraph, WorkflowGraphNode, WorkflowRunWorkspaceInitializer,
+    WorkflowSkillReceipt,
 };
 use ora_db::{RepositoryPool, SqliteAgentDefinitionRepository, SqliteSkillRepository};
 use ora_domain::{AgentDefinitionId, Namespace, Skill, SkillId, SkillOrigin};
@@ -252,27 +253,25 @@ pub(super) fn resolve_exact_catalog_skill_entry(
     skill_repository: &SqliteSkillRepository,
     catalog_skill_id: &str,
 ) -> Result<Option<ResolvedCatalogSkill>, StartPrerequisitesError> {
-    let storage = FilesystemSkillStorage::new(skills_root.to_path_buf());
-    let Some(exact) = skill_repository
-        .find_skill(&SkillId::new(catalog_skill_id))
-        .map_err(StartPrerequisitesError::Repository)?
-    else {
-        return Ok(None);
-    };
-    usable_entry(&storage, skills_root, &exact)
+    usable_entry(resolve_exact_skill(
+        skills_root,
+        skill_repository,
+        catalog_skill_id,
+    )?)
 }
 
 /// Resolves a graph-declared skill reference or legacy binding lacking `catalog_skill_id`.
 ///
 /// Exact catalog `id` matches (including soft-deleted rows) and `plugin:` canonical IDs never fall
-/// back to matching another skill by name. Plugin IDs resolve only their own namespace; portable
-/// bare names and historical non-plugin `ns:name` suffixes match active catalog rows by name.
+/// back to matching another skill by name. `local:<name>` is how an exported workflow names a local
+/// skill, so it matches only this machine's local library and never a same-named plugin skill.
+/// Plugin IDs resolve only their own namespace; portable bare names and historical non-plugin
+/// `ns:name` suffixes match active catalog rows by name.
 pub(super) fn resolve_graph_ref_skill_entry(
     skills_root: &Path,
     skill_repository: &SqliteSkillRepository,
     skill_id: &str,
 ) -> Result<Option<ResolvedCatalogSkill>, StartPrerequisitesError> {
-    let storage = FilesystemSkillStorage::new(skills_root.to_path_buf());
     if let Some(exact) = skill_repository
         .find_skill_including_deleted(&SkillId::new(skill_id))
         .map_err(StartPrerequisitesError::Repository)?
@@ -280,17 +279,29 @@ pub(super) fn resolve_graph_ref_skill_entry(
         if exact.audit_fields.is_deleted {
             return Ok(None);
         }
-        return usable_entry(&storage, skills_root, &exact);
+        return usable_entry(resolve_cataloged_skill(skills_root, exact));
     }
 
     if skill_id.starts_with("plugin:") {
         return Ok(None);
     }
 
-    let candidate = skill_id.rsplit(':').next().unwrap_or(skill_id);
     let skills = skill_repository
         .list_skills()
         .map_err(StartPrerequisitesError::Repository)?;
+    if let Some(local_name) = skill_id.strip_prefix("local:") {
+        // Active local names are unique ignoring ASCII case, so at most one row matches. A name
+        // the catalog could never store (empty, or containing `/` or `:`) simply matches nothing.
+        return match skills.iter().find(|skill| {
+            matches!(skill.origin, SkillOrigin::Local)
+                && skill.name.eq_ignore_ascii_case(local_name)
+        }) {
+            Some(skill) => usable_entry(resolve_cataloged_skill(skills_root, skill.clone())),
+            None => Ok(None),
+        };
+    }
+
+    let candidate = skill_id.rsplit(':').next().unwrap_or(skill_id);
     let plugin_reference = !skill_id.contains(':') && skill_id.matches('/').count() == 1;
     let mut matching: Vec<&Skill> = skills
         .iter()
@@ -316,40 +327,29 @@ pub(super) fn resolve_graph_ref_skill_entry(
         });
     }
     match matching.into_iter().next() {
-        Some(skill) => usable_entry(&storage, skills_root, skill),
+        Some(skill) => usable_entry(resolve_cataloged_skill(skills_root, skill.clone())),
         None => Ok(None),
     }
 }
 
+/// Reads a resolved Skill as a workflow dependency, where an unreadable package blocks the run.
 fn usable_entry(
-    storage: &FilesystemSkillStorage,
-    skills_root: &Path,
-    skill: &Skill,
+    resolved: ResolvedSkill,
 ) -> Result<Option<ResolvedCatalogSkill>, StartPrerequisitesError> {
-    let usable = skill_package_is_usable(storage, skill).map_err(|error| {
-        StartPrerequisitesError::SkillDependencyError {
+    match resolved {
+        ResolvedSkill::Usable {
+            skill,
+            skill_md_path,
+        } => Ok(Some(ResolvedCatalogSkill {
+            catalog_skill_id: skill.id.to_string(),
+            invocation_name: normalize_skill_name(&skill.name),
+            catalog_name: skill.name,
+            skill_md_path,
+        })),
+        ResolvedSkill::Unusable => Ok(None),
+        ResolvedSkill::Unreadable(error) => Err(StartPrerequisitesError::SkillDependencyError {
             message: error.to_string(),
-        }
-    })?;
-    if !usable {
-        return Ok(None);
-    }
-    Ok(Some(ResolvedCatalogSkill {
-        catalog_skill_id: skill.id.to_string(),
-        catalog_name: skill.name.clone(),
-        invocation_name: normalize_skill_name(&skill.name),
-        skill_md_path: storage_package_dir(skills_root, skill).join("SKILL.md"),
-    }))
-}
-
-fn storage_package_dir(skills_root: &Path, skill: &Skill) -> PathBuf {
-    match &skill.origin {
-        SkillOrigin::Local => {
-            ora_utils::path::strip_verbatim_prefix(&skills_root.join(&skill.name))
-        }
-        SkillOrigin::Plugin { package_root, .. } => {
-            ora_utils::path::strip_verbatim_prefix(package_root)
-        }
+        }),
     }
 }
 

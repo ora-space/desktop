@@ -72,6 +72,7 @@ fn text_prompt(session_id: &str, text: &str) -> PromptSessionRequest {
         session_id: session_id.to_string(),
         prompt: vec![ContentBlock::Text(TextContent::new(text))],
         record_prompt: None,
+        selected_skills: Vec::new(),
         model: None,
     }
 }

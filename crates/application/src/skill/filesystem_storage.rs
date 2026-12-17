@@ -54,10 +54,27 @@ impl FilesystemSkillStorage {
         self.skills_root.join(kind)
     }
 
-    /// Writes a journal marker with the current phase, ensuring the journal root exists.
+    /// Writes a journal marker with the current phase, ensuring the journal root is a real directory.
+    ///
+    /// Writing through a symlinked or junction journal root would hide the marker from startup
+    /// recovery while letting cleanup delete the only backup copy of a package.
     fn write_journal(&self, journal: &TransactionJournal) -> Result<(), SkillStorageError> {
-        if let Some(parent) = Path::new(&journal.file).parent() {
-            fs::create_dir_all(parent).map_err(map_storage_error)?;
+        let parent = Path::new(&journal.file).parent().ok_or_else(|| {
+            SkillStorageError::OperationFailed {
+                message: "skill transaction journal has no parent directory".to_string(),
+            }
+        })?;
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if is_real_directory_metadata(&metadata) => {}
+            Ok(_) => return Err(journal_root_not_real_directory(parent)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(parent).map_err(map_storage_error)?;
+                let metadata = fs::symlink_metadata(parent).map_err(map_storage_error)?;
+                if !is_real_directory_metadata(&metadata) {
+                    return Err(journal_root_not_real_directory(parent));
+                }
+            }
+            Err(error) => return Err(map_storage_error(error)),
         }
         let payload =
             serde_json::to_string(journal).map_err(|error| SkillStorageError::OperationFailed {
@@ -402,7 +419,7 @@ impl SkillStorage for FilesystemSkillStorage {
     }
 
     fn remove_temp(&self, path: &Path) -> Result<(), SkillStorageError> {
-        fs::remove_dir_all(path).map_err(map_storage_error)
+        remove_transaction_leftover(path).map_err(map_storage_error)
     }
 
     fn restore_backup(&self, backup: &Path, name: &str) -> Result<(), SkillStorageError> {
@@ -424,10 +441,17 @@ impl SkillStorage for FilesystemSkillStorage {
 
     fn list_journals(&self) -> Result<Vec<TransactionJournal>, SkillStorageError> {
         let root = self.reserved_root(JOURNAL_DIR_NAME);
-        let mut journals = Vec::new();
-        if !root.is_dir() {
-            return Ok(journals);
+        let metadata = match fs::symlink_metadata(&root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(map_storage_error(error)),
+        };
+        // A linked journal root must fail startup instead of looking like an empty journal set:
+        // cleanup would otherwise delete the backups those unread journals still own.
+        if !is_real_directory_metadata(&metadata) {
+            return Err(journal_root_not_real_directory(&root));
         }
+        let mut journals = Vec::new();
         for entry in fs::read_dir(&root).map_err(map_storage_error)? {
             let entry = entry.map_err(map_storage_error)?;
             if entry
@@ -460,7 +484,7 @@ fn new_transaction_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Removes one journal marker and one leftover transaction directory after a committed mutation.
+/// Removes one journal marker and one leftover transaction entry after a committed mutation.
 ///
 /// Post-commit cleanup must never turn a successful database-and-filesystem mutation into a
 /// user-visible failure; leftovers are reclaimed by startup reconciliation instead.
@@ -473,13 +497,76 @@ fn best_effort_cleanup(journal: &Path, leftover: &Path) {
         );
     }
     if leftover.exists()
-        && let Err(error) = fs::remove_dir_all(leftover)
+        && let Err(error) = remove_transaction_leftover(leftover)
     {
         ora_logging::ora_warn!(
             message = "failed to remove a skill transaction leftover after commit",
             leftover_path = %leftover.display(),
             error = %error,
         );
+    }
+}
+
+/// Returns whether `metadata` describes a real directory, rejecting links and Windows junctions.
+///
+/// Windows directory symlinks and junctions report `is_dir() == false` from `symlink_metadata`,
+/// while `is_symlink_dir` also rejects reparse-point metadata that would otherwise look ambiguous.
+fn is_real_directory_metadata(metadata: &fs::Metadata) -> bool {
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type) {
+        return false;
+    }
+    metadata.is_dir() && !file_type.is_symlink()
+}
+
+/// Builds the error reported when a transaction journal root is not a real directory.
+fn journal_root_not_real_directory(path: &Path) -> SkillStorageError {
+    SkillStorageError::OperationFailed {
+        message: format!(
+            "skill transaction journal root must be a real directory: {}",
+            path.display()
+        ),
+    }
+}
+
+/// Removes one reserved transaction entry, choosing the primitive by entry type.
+///
+/// A plain file can occupy a package path when the package directory is unavailable; delete
+/// renames that placeholder into the backup root just like a directory. `remove_dir_all` rejects
+/// files, so stale transaction cleanup would fail startup unless non-directory entries are
+/// unlinked individually. Real directories keep recursive removal, symbolic links to directories
+/// are unlinked as links (Windows directory links need `remove_dir`, which removes only the
+/// link), and every failure is left to the caller's error policy rather than swallowed here.
+///
+/// A linked or non-directory parent is refused so cleanup started from journal recovery or
+/// post-commit paths cannot follow a symlinked reserved root into an external directory.
+fn remove_transaction_leftover(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if !is_real_directory_metadata(&metadata) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing to remove a transaction leftover through a linked or non-directory root: {}",
+                        parent.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type) {
+        return fs::remove_dir(path);
+    }
+    if file_type.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     }
 }
 
@@ -573,11 +660,14 @@ fn map_promote_error(error: io::Error, name: &str) -> SkillStorageError {
 #[cfg(test)]
 mod tests {
     use super::{FilesystemSkillStorage, map_promote_error};
-    use crate::skill::{JOURNAL_DIR_NAME, SkillStorage, SkillStorageError};
+    use crate::skill::{
+        BACKUP_DIR_NAME, JOURNAL_DIR_NAME, STAGING_DIR_NAME, SkillStorage, SkillStorageError,
+    };
     use ora_domain::SkillId;
     use pretty_assertions::assert_eq;
     use std::fs;
     use std::io;
+    use std::path::Path;
     use tempfile::TempDir;
 
     /// Creates one storage root and its formal parent for transaction tests.
@@ -585,6 +675,28 @@ mod tests {
         let root = temp.path().join("skills");
         fs::create_dir_all(&root).unwrap();
         FilesystemSkillStorage::new(root)
+    }
+
+    /// Creates a directory link without following it; Windows junctions need no privilege.
+    #[cfg(unix)]
+    fn link_directory(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+    }
+
+    /// Creates a directory junction through mklink, which is a cmd builtin.
+    #[cfg(windows)]
+    fn link_directory(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -797,6 +909,154 @@ mod tests {
                 .unwrap()
                 .any(|entry| entry.is_ok())
         );
+    }
+
+    #[test]
+    fn finish_delete_removes_a_plain_file_placeholder_backup() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let formal = temp.path().join("skills").join("grilling");
+        fs::write(&formal, b"not a package").unwrap();
+
+        let handle = storage
+            .commit_delete("grilling", &SkillId::new("skill-1"))
+            .unwrap();
+        assert!(handle.backup.is_file());
+
+        storage.finish_delete(&handle).unwrap();
+
+        assert!(!formal.exists());
+        assert!(!handle.backup.exists());
+        assert!(!handle.journal.exists());
+        assert_eq!(
+            fs::read_dir(temp.path().join("skills").join(BACKUP_DIR_NAME))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn remove_temp_removes_a_plain_file_leftover_without_touching_siblings() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let backup_root = temp.path().join("skills").join(BACKUP_DIR_NAME);
+        let leftover = backup_root.join("txn");
+        let sibling = backup_root.join("other");
+        fs::create_dir_all(&backup_root).unwrap();
+        fs::write(&leftover, b"not a package").unwrap();
+        fs::write(&sibling, b"still here").unwrap();
+
+        storage.remove_temp(&leftover).unwrap();
+
+        assert!(!leftover.exists());
+        assert!(sibling.is_file());
+    }
+
+    #[test]
+    fn remove_temp_still_removes_a_directory_leftover_recursively() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let leftover = temp.path().join("skills").join(BACKUP_DIR_NAME).join("txn");
+        fs::create_dir_all(&leftover).unwrap();
+        fs::write(leftover.join("SKILL.md"), b"body").unwrap();
+
+        storage.remove_temp(&leftover).unwrap();
+
+        assert!(!leftover.exists());
+    }
+
+    #[test]
+    fn remove_temp_unlinks_a_directory_link_without_touching_its_target() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let target = temp.path().join("outside");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"keep").unwrap();
+        let link = temp
+            .path()
+            .join("skills")
+            .join(BACKUP_DIR_NAME)
+            .join("linked");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        link_directory(&target, &link);
+
+        storage.remove_temp(&link).unwrap();
+
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"keep");
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn remove_temp_refuses_a_linked_transaction_root_without_touching_external_files() {
+        for kind in [BACKUP_DIR_NAME, STAGING_DIR_NAME] {
+            let temp = TempDir::new().unwrap();
+            let storage = storage(&temp);
+            let outside = temp.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let sentinel = outside.join("txn");
+            fs::write(&sentinel, b"keep").unwrap();
+            let reserved_root = temp.path().join("skills").join(kind);
+            link_directory(&outside, &reserved_root);
+
+            let error = storage.remove_temp(&reserved_root.join("txn")).unwrap_err();
+
+            assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+            assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+            assert!(fs::symlink_metadata(&reserved_root).is_ok());
+        }
+    }
+
+    #[test]
+    fn list_journals_refuses_a_linked_journal_root() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let journal = storage.new_journal(
+            crate::skill::JournalOp::Delete,
+            &SkillId::new("skill-1"),
+            "grilling",
+            "grilling",
+            None,
+            None,
+        );
+        fs::write(
+            outside.join("txn.json"),
+            serde_json::to_string(&journal).unwrap(),
+        )
+        .unwrap();
+        let root = temp.path().join("skills").join(JOURNAL_DIR_NAME);
+        link_directory(&outside, &root);
+
+        let error = storage.list_journals().unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+        assert!(outside.join("txn.json").is_file());
+        assert!(fs::symlink_metadata(&root).is_ok());
+    }
+
+    #[test]
+    fn commit_delete_refuses_a_linked_journal_root() {
+        let temp = TempDir::new().unwrap();
+        let storage = storage(&temp);
+        let formal = temp.path().join("skills").join("grilling");
+        fs::create_dir(&formal).unwrap();
+        fs::write(formal.join("SKILL.md"), b"old").unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let journal_root = temp.path().join("skills").join(JOURNAL_DIR_NAME);
+        link_directory(&outside, &journal_root);
+
+        let error = storage
+            .commit_delete("grilling", &SkillId::new("skill-1"))
+            .unwrap_err();
+
+        assert!(matches!(error, SkillStorageError::OperationFailed { .. }));
+        assert_eq!(fs::read_to_string(formal.join("SKILL.md")).unwrap(), "old");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(fs::symlink_metadata(&journal_root).is_ok());
     }
 
     #[test]

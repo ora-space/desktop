@@ -76,6 +76,7 @@ export {
   parseWorkflowGraph,
   parseWorkflowGraphWithReport,
   serializeWorkflowGraph,
+  workflowGraphRecord,
   workflowTimestampToIso,
   type WorkflowGraphAnnotation,
   type WorkflowGraphEnvelope,

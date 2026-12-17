@@ -118,6 +118,30 @@ export const workflowEditorTranslations = {
     "settings.workflow.skillInvocationConflict":
       "不同 Skill 使用了相同调用名 /{{names}}，启动将被拒绝；请统一来源。",
     "settings.workflow.transfer.goInstall": "去安装",
+    "settings.workflow.transfer.goImportSkill": "去导入 Skill",
+    "settings.workflow.replacement.choose":
+      "本地没有 Skill「{{name}}」，选择替换",
+    "settings.workflow.replacement.keep": "不替换",
+    "settings.workflow.replacement.keepHint":
+      "作者用的是本地 Skill，你的本地库里没有。可以改用同名的插件版，内容可能不同。",
+    "settings.workflow.replacement.useHint":
+      "将改用插件版，内容可能与作者的不同。所有用到它的节点会一起改。",
+    "settings.workflow.replacement.stale":
+      "可用的 Skill 已经变化，没有替换。请重新选择。",
+    "settings.workflow.replacement.importReady":
+      "导入后，{{total}} 个本地 Skill 将改用插件版，其他依赖都已就绪。",
+    "settings.workflow.replacement.applyNodes": "替换 {{total}} 个节点",
+    "settings.workflow.replacement.applied":
+      "已在 {{total}} 个节点中替换「{{name}}」",
+    "settings.workflow.replacement.publish": "替换并发布新版本",
+    "settings.workflow.replacement.published":
+      "已替换，并发布版本 {{version}}。",
+    "settings.workflow.replacement.diverged":
+      "这个工作流有未发布的改动，没有自动替换。请在编辑器里替换后发布。",
+    "settings.workflow.replacement.publishFailed":
+      "草稿已替换，但发布失败：{{reason}}。请在编辑器里重新发布。",
+    "settings.workflow.replacement.failed": "替换失败：{{reason}}",
+    "settings.workflow.replacement.openEditor": "去编辑器处理",
     "settings.workflow.transfer.goConfigure": "去配置",
     "settings.workflow.transfer.goReview": "去查看",
     "settings.workflow.transfer.bindingEnabled": "已启用",
@@ -670,6 +694,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.outputContractSchemaPlaceholder":
       '如 {"type":"object","properties":{...}}',
     "settings.workflow.field.outputBindings": "输出结果",
+    "settings.workflow.field.failureRoute": "执行失败时走失败分支",
+    "settings.workflow.failurePort": "失败分支",
     "settings.workflow.field.outputBindingName": "结果名 {{index}}",
     "settings.workflow.field.outputBindingNamePlaceholder": "结果名",
     "settings.workflow.field.outputBindingSelector": "结果变量 {{index}}",
@@ -812,6 +838,30 @@ export const workflowEditorTranslations = {
     "settings.workflow.skillInvocationConflict":
       "Different Skills use the same invocation /{{names}}. Choose one source before starting.",
     "settings.workflow.transfer.goInstall": "Install",
+    "settings.workflow.transfer.goImportSkill": "Import Skill",
+    "settings.workflow.replacement.choose":
+      "Local Skill “{{name}}” is missing; choose a replacement",
+    "settings.workflow.replacement.keep": "Don’t replace",
+    "settings.workflow.replacement.keepHint":
+      "The author used a local Skill that your library doesn’t have. You can use the plugin version with the same name; its content may differ.",
+    "settings.workflow.replacement.useHint":
+      "The plugin version will be used; its content may differ from the author’s. Every node that uses this Skill changes together.",
+    "settings.workflow.replacement.stale":
+      "The available Skills changed, so nothing was replaced. Choose again.",
+    "settings.workflow.replacement.importReady":
+      "After import, {{total}} local Skills will use the plugin version. Every other dependency is ready.",
+    "settings.workflow.replacement.applyNodes": "Replace in {{total}} nodes",
+    "settings.workflow.replacement.applied":
+      "Replaced “{{name}}” in {{total}} nodes",
+    "settings.workflow.replacement.publish": "Replace and publish new version",
+    "settings.workflow.replacement.published":
+      "Replaced and published as version {{version}}.",
+    "settings.workflow.replacement.diverged":
+      "This workflow has unpublished changes, so nothing was replaced. Replace the Skill in the editor, then publish.",
+    "settings.workflow.replacement.publishFailed":
+      "The draft was updated, but publishing failed: {{reason}}. Publish it again from the editor.",
+    "settings.workflow.replacement.failed": "Replacement failed: {{reason}}",
+    "settings.workflow.replacement.openEditor": "Open in editor",
     "settings.workflow.transfer.goConfigure": "Configure",
     "settings.workflow.transfer.goReview": "Review",
     "settings.workflow.transfer.bindingEnabled": "Enabled",
@@ -1421,6 +1471,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.outputContractSchemaPlaceholder":
       'e.g. {"type":"object","properties":{...}}',
     "settings.workflow.field.outputBindings": "Output results",
+    "settings.workflow.field.failureRoute":
+      "Route execution failures to a failure branch",
+    "settings.workflow.failurePort": "Failure branch",
     "settings.workflow.field.outputBindingName": "Result name {{index}}",
     "settings.workflow.field.outputBindingNamePlaceholder": "Result name",
     "settings.workflow.field.outputBindingSelector":

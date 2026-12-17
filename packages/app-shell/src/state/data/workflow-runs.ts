@@ -793,7 +793,13 @@ function projectPersistedNodeStatus(
   }
   return projectNodeStatus(
     nodeRun as {
-      status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+      status:
+        | "pending"
+        | "running"
+        | "succeeded"
+        | "failed"
+        | "cancelled"
+        | "failedHandled";
     },
   );
 }

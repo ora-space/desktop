@@ -380,6 +380,7 @@ impl<L: SessionLedger> Conversation<'_, L> {
                         .collect(),
                     model: None,
                     record_prompt: None,
+                    selected_skills: Vec::new(),
                 },
                 MessageId::new(turn.turn_id.as_str()),
                 move || {

@@ -36,6 +36,11 @@ import {
   type WorkflowImportFailure,
 } from "./workflow-transfer";
 import { WorkflowTransferDependencies } from "./workflow-transfer-dependencies";
+import {
+  plannedLocalSkillReplacements,
+  type LocalSkillChoices,
+  type LocalSkillReplacement,
+} from "./workflow-skill-replacement";
 
 /** Name and size of the selected file, shown under the dialog title. */
 export interface WorkflowImportFileInfo {
@@ -67,6 +72,8 @@ export interface WorkflowImportChoices {
   /** `null` lets the backend mint a clock-derived version. */
   version: string | null;
   publish: boolean;
+  /** Plugin Skills confirmed in place of missing local ones, applied before creation. */
+  replacements: LocalSkillReplacement[];
 }
 
 interface WorkflowImportDialogProps {
@@ -471,9 +478,16 @@ function PreviewStage({
   const [name, setName] = useState(workflow.name.trim());
   const [version, setVersion] = useState(state.suggestedVersion ?? "");
   const [publish, setPublish] = useState(true);
+  const [skillChoices, setSkillChoices] = useState<LocalSkillChoices>({});
+  const replacements = plannedLocalSkillReplacements(
+    dependencies,
+    skillChoices,
+  );
+  const replacedIds = new Set(replacements.map((item) => item.reference));
   const blocked = dependencies.filter(
     (dependency) =>
       dependency.enabled &&
+      !replacedIds.has(dependency.id) &&
       (dependency.status === "missing" ||
         dependency.status === "ambiguous" ||
         (dependency.kind === "skill" &&
@@ -501,6 +515,7 @@ function PreviewStage({
       name: name.trim(),
       version: trimmedVersion === "" ? null : trimmedVersion,
       publish,
+      replacements,
     });
   }
 
@@ -589,6 +604,12 @@ function PreviewStage({
               total: unavailableMcps,
             })}
           </Banner>
+        ) : replacements.length > 0 ? (
+          <Banner tone="info" role="status">
+            {t("settings.workflow.replacement.importReady", {
+              total: replacements.length,
+            })}
+          </Banner>
         ) : dependencies.some((dependency) => dependency.enabled) ? (
           <Banner tone="ok" role="status">
             {t("settings.workflow.transfer.allInstalled")}
@@ -598,6 +619,11 @@ function PreviewStage({
           title={t("settings.workflow.transfer.dependencies")}
           dependencies={dependencies}
           variant="import"
+          replacement={{
+            choices: skillChoices,
+            disabled: busy,
+            onChange: setSkillChoices,
+          }}
         />
         <label className="flex cursor-pointer items-start gap-2 text-[13px]">
           <Checkbox

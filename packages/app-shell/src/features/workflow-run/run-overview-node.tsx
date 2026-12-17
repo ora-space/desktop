@@ -217,13 +217,25 @@ export const RunOverviewNode = memo(function RunOverviewNode({
       }
       sourceHandle={
         conditionSourceHandleIds === null ? (
-          <Handle
-            type="source"
-            position={Position.Right}
-            className="!size-2 !border-0 !bg-transparent"
-            style={{ top: WORKFLOW_NODE_ANCHOR_Y * 0.92 }}
-            isConnectable={false}
-          />
+          <>
+            <Handle
+              type="source"
+              position={Position.Right}
+              className="!size-2 !border-0 !bg-transparent"
+              style={{ top: WORKFLOW_NODE_ANCHOR_Y * 0.92 }}
+              isConnectable={false}
+            />
+            {data.failureStrategy === "failBranch" && (
+              <Handle
+                id="fail"
+                type="source"
+                position={Position.Right}
+                className="!size-2 !border-0 !bg-transparent"
+                style={{ top: WORKFLOW_NODE_ANCHOR_Y * 0.92 + 20 }}
+                isConnectable={false}
+              />
+            )}
+          </>
         ) : (
           <>
             {conditionSourceHandleIds.map((handleId, index) => (

@@ -492,7 +492,7 @@ describe("export and import file names", () => {
   });
 });
 
-it("exports local catalog IDs as names without changing the draft or losing plugin sources", () => {
+it("exports local catalog IDs as local references without changing the draft or losing plugin sources", () => {
   const workflow = createMockWorkflow("en-US");
   const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
   agent.data.agentConfig!.skills = [
@@ -502,26 +502,30 @@ it("exports local catalog IDs as names without changing the draft or losing plug
     "review",
     "ns:review",
     "official/review",
+    "local:review",
     "unknown-uuid",
-  ].map((skillId) => ({ skillId, enabled: true }));
+  ].map((skillId) => ({ skillId, enabled: skillId !== "local-uuid" }));
   const before = structuredClone(workflow);
   const exported = workflowExportDocument(workflow, null, {
     "local-uuid": "review",
     "deleted-uuid": "old-review",
   });
   expect(
-    exported.nodes
-      .find((node) => node.id === agent.id)
-      ?.data.agentConfig?.skills.map((binding) => binding.skillId),
-  ).toEqual([
-    "review",
-    "old-review",
-    "plugin:official/review:review",
-    "review",
-    "ns:review",
-    "official/review",
-    "unknown-uuid",
-  ]);
+    exported.nodes.find((node) => node.id === agent.id)?.data.agentConfig
+      ?.skills,
+  ).toEqual(
+    // The local ID and the `local:review` already in the graph are one Skill, so they export as
+    // one binding, enabled because one of them was.
+    [
+      "local:review",
+      "local:old-review",
+      "plugin:official/review:review",
+      "review",
+      "ns:review",
+      "official/review",
+      "unknown-uuid",
+    ].map((skillId) => ({ skillId, enabled: true })),
+  );
   expect(workflow).toEqual(before);
 });
 
@@ -548,4 +552,53 @@ it("exports a selection-free document from a draft whose node and note are selec
   );
   // Export shaping never mutates the live editor graph.
   expect(workflow).toEqual(before);
+});
+
+it("reports a missing local Skill once, with plugin Skills only as replacements", () => {
+  const workflow = createMockWorkflow("en-US");
+  const agents = workflow.nodes.filter((node) => node.data.kind === "agent");
+  for (const node of agents) {
+    node.data.agentConfig!.mcps = [];
+    node.data.agentConfig!.skills = [];
+  }
+  agents[0]!.data.agentConfig!.skills = [
+    { skillId: "local:review", enabled: false },
+    { skillId: "local:notes", enabled: true },
+  ];
+  agents[1]!.data.agentConfig!.skills = [
+    { skillId: "local:Review", enabled: true },
+  ];
+  const plugin: Skill = {
+    id: "plugin:official/pack:review",
+    namespace: "official/pack",
+    name: "review",
+    description: "",
+    availability: "available",
+    source: {
+      kind: "plugin",
+      pluginId: "official/pack",
+      origin: { kind: "official" },
+    },
+  };
+  expect(collectWorkflowDependencies(workflow.nodes, [], [plugin])).toEqual([
+    {
+      kind: "skill",
+      id: "local:review",
+      label: "review",
+      status: "missing",
+      fix: null,
+      replacements: [plugin],
+      enabled: true,
+      nodeTitles: [agents[0]!.data.title, agents[1]!.data.title],
+    },
+    {
+      kind: "skill",
+      id: "local:notes",
+      label: "notes",
+      status: "missing",
+      fix: "importSkill",
+      enabled: true,
+      nodeTitles: [agents[0]!.data.title],
+    },
+  ]);
 });

@@ -145,6 +145,7 @@ async fn send_human_prompt(
                 "carry on {marker}"
             )))],
             record_prompt: None,
+            selected_skills: Vec::new(),
             model: None,
         })
         .await?)

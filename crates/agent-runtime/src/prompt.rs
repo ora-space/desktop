@@ -112,6 +112,14 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         commit_admission: Option<Box<dyn FnOnce() -> Result<(), RuntimeError> + Send + Sync>>,
         attempt_instruction: Option<AttemptInstruction>,
     ) -> Result<SessionEventStream<PromptSessionEvent>, RuntimeError> {
+        // Resolving a pick takes the host's Skill catalog, so one that gets here would be lost.
+        if !request.selected_skills.is_empty() {
+            return Err(RuntimeError::new(
+                ErrorClassification::InvalidRequest,
+                PublicError::InvalidRequest(EmptyErrorParams {}),
+                "picked skills must be resolved before the prompt reaches the agent runtime",
+            ));
+        }
         let prompt = request.prompt;
         let record_prompt = RecordedTurn {
             blocks: request.record_prompt,

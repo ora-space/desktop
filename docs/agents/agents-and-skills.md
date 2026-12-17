@@ -108,6 +108,17 @@ into any Workspace:
   block) and resends it after cold `session/load`, reopened stopped sessions, or reported
   compaction. Mid-session installs, upgrades, renames, or uninstalls send only a `<available_skills_update>`
   path delta on the next prompt without interrupting turns or restarting agents.
+- A Skill picked from the composer's `/` menu keeps its catalog ID beside the `$name` in the text.
+  The send request carries these picks as `selectedSkills`, in mention order, and the backend
+  appends a `<selected_skills>` block with each one's current `SKILL.md` path to what the agent
+  receives, so same-named Skills stay apart. That copy writes a picked mention as `[skill 1: name]`,
+  because Codex expands `$name` from its own Skill folders first and would follow a namesake there.
+  For the same reason, the transcript sent after switching agents or rebuilding a session writes
+  catalog Skills as `[skill: name]`, including inside code, which Codex expands as well.
+  The recorded turn and the chat keep only the user's own text. If a picked Skill was uninstalled or
+  its package is broken, the whole message is refused with `selected_skill_unavailable` and returns
+  to the composer; Ora never falls back to a namesake. A hand-typed `$name` carries no pick and is
+  sent as plain text.
 - When an agent advertises `sessionCapabilities.additionalDirectories`, `session/new` and
   `session/load` also pass the two readable storage roots plus `_meta["ora/skillDirectories"]`.
 - A workflow Agent node's Skill bindings freeze only `{ node_id, skill_id, invocation_name }` and

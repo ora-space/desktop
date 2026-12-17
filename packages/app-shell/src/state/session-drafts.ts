@@ -21,36 +21,25 @@ export class DraftSendAbandonedError extends Error {
 }
 
 /**
- * Session id an in-flight first send adopted, keyed by the conversation
- * key at submit time (`draft:…`, `task:…`, or `__none__`). Composer hard-fail
- * restore uses this so a later navigate to an unrelated chat cannot receive
- * the failed message, while the adopted session (or a recovered draft) still can.
+ * Session a failed first send had already created, keyed by the error it rejects with.
+ *
+ * The composer puts the message back on that session, and the user may have left it by then. Keyed
+ * per failure rather than per landing page, because two first sends from one page can overlap.
  */
-const adoptedSessionBySendKey = new Map<string, string>();
+const sessionCreatedByFailedSend = new WeakMap<object, string>();
 
-/** Records which session a first send selected into. */
-export function noteComposerSendAdoptedSession(
-  sendKey: string,
-  sessionId: string,
-): void {
-  adoptedSessionBySendKey.set(sendKey, sessionId);
+/** Records which session the first send that failed with `error` had created. */
+export function noteFailedSendSession(error: unknown, sessionId: string): void {
+  if (typeof error === "object" && error !== null) {
+    sessionCreatedByFailedSend.set(error, sessionId);
+  }
 }
 
-/** Drops the adoption mark once the composer catch (or success) has settled. */
-export function clearComposerSendAdoption(sendKey: string): void {
-  adoptedSessionBySendKey.delete(sendKey);
-}
-
-/** Session id this send's open first send moved onto, if any. */
-export function composerSendAdoptedSession(
-  sendKey: string,
-): string | undefined {
-  return adoptedSessionBySendKey.get(sendKey);
-}
-
-/** Test helper so adoption marks cannot leak across cases. */
-export function resetComposerSendAdoptionsForTests(): void {
-  adoptedSessionBySendKey.clear();
+/** Session the failed first send had created, if it got that far. */
+export function failedSendSession(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null
+    ? sessionCreatedByFailedSend.get(error)
+    : undefined;
 }
 
 /** Returns decoded bytes for a base64 image without materializing another byte array. */

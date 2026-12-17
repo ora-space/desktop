@@ -186,7 +186,11 @@ fn load_applied_ops(
 /// Parses the snapshot JSON and expands editable defaults on every node once before replay.
 fn parse_and_normalize_graph(raw_graph: &str) -> Result<Value, DatabaseError> {
     let mut graph: Value = serde_json::from_str(raw_graph)?;
-    for node in graph["nodes"].as_array_mut().into_iter().flatten() {
+    for node in super::configuration::document_graph(&mut graph)?["nodes"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
         if let Some(node_data) = node.get_mut("data") {
             super::normalize::data(node_data);
         }
@@ -213,7 +217,7 @@ fn replay_in_memory(
         if !(container_match && index_match && round_match) {
             continue;
         }
-        let node_data = graph["nodes"]
+        let node_data = super::configuration::document_graph(&mut graph)?["nodes"]
             .as_array_mut()
             .and_then(|nodes| nodes.iter_mut().find(|n| n["id"] == op.node_id))
             .and_then(|n| n.get_mut("data"))
@@ -581,6 +585,43 @@ mod tests {
     use ora_application::ScriptSource;
     use pretty_assertions::assert_eq;
     use serde_json::json;
+
+    /// A revised Script config in a v3 snapshot is used by later confirmation checks.
+    #[test]
+    fn applies_recorded_script_edits_inside_v3_workflow_documents() {
+        let graph = json!({"schemaVersion":3,"name":"Imported","graph":{
+            "nodes":[
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"script","data":{"kind":"script","failureStrategy":"failBranch",
+                    "scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"return 1;"}}}},
+                {"id":"fail","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"script"},{"source":"script","target":"fail","sourceHandle":"fail"}]
+        }});
+        let base = parse_and_normalize_graph(&graph.to_string()).unwrap();
+        let op = RecordedOp {
+            node_type: "script".into(),
+            node_id: "script".into(),
+            container_node_run_id: None,
+            index: None,
+            round: None,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: "/scriptConfig/timeoutMs".into(),
+                value: json!(35_000),
+            }],
+        };
+        let edited = replay_in_memory(
+            &base,
+            &[op],
+            /*container_node_run_id*/ None,
+            /*index*/ None,
+            /*round*/ None,
+        )
+        .unwrap();
+        let script = edited.node("script").unwrap();
+        assert_eq!(script.script_config.as_ref().unwrap().timeout_ms, 35_000);
+        assert!(script.routes_failures);
+    }
 
     /// A new body at item three composes with an older timeout override from item four.
     #[test]

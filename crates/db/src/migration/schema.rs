@@ -33,6 +33,7 @@ mod schema_v0030;
 mod schema_v0031;
 mod schema_v0032;
 mod schema_v0033;
+mod schema_v0034;
 mod schema_v0035;
 
 /// Distribution-specific data initialization, separate from durable bootstrap bookkeeping.
@@ -75,6 +76,7 @@ pub(super) fn migrations() -> Vec<Migration> {
         schema_v0031::migration(),
         schema_v0032::migration(),
         schema_v0033::migration(),
+        schema_v0034::migration(),
         schema_v0035::migration(),
     ]
 }

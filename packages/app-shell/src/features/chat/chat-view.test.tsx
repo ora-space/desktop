@@ -1,3 +1,4 @@
+import { RemoteContractError } from "@ora/contracts";
 import { createElement, StrictMode, type ReactNode } from "react";
 import {
   act,
@@ -57,9 +58,8 @@ import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import {
   DraftSendAbandonedError,
-  noteComposerSendAdoptedSession,
+  noteFailedSendSession,
   reparkDraftComposerContent,
-  resetComposerSendAdoptionsForTests,
 } from "../../state/session-drafts";
 import { FILE_MENTION_DEBOUNCE_MS } from "./use-composer-file-mentions";
 
@@ -113,7 +113,6 @@ afterEach(() => {
   // A test that set fake timers and was aborted by its own timeout would
   // otherwise strand every later userEvent await on a clock nobody advances.
   vi.useRealTimers();
-  resetComposerSendAdoptionsForTests();
   useDraftSessionsStore.getState().clear();
   useComposerInputStore.getState().reset();
   resetComposerFileDeliveriesForTests();
@@ -615,6 +614,221 @@ describe("Composer", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       /archify.*Draws architecture.*diagrams · obsismc\/marketplace/,
     );
+  });
+
+  it("sends which namesake Skills were picked and keeps the picks when the send is refused", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn().mockRejectedValueOnce(new Error("refused"));
+    const pluginSkillId = "plugin:marketplace.22222222/arch:archify";
+    const skill = {
+      name: "archify",
+      description: "Draws architecture",
+      availability: "available",
+    } as const;
+    renderWithI18n(
+      <Composer
+        onSend={onSend}
+        isResponding={false}
+        availableCommands={null}
+        skills={[
+          {
+            ...skill,
+            id: "skill-1",
+            namespace: "local",
+            source: { kind: "local" },
+          },
+          {
+            ...skill,
+            id: pluginSkillId,
+            namespace: "marketplace.22222222/arch",
+            source: {
+              kind: "plugin",
+              pluginId: "marketplace.22222222/arch",
+              origin: {
+                kind: "marketplace",
+                sourceUrl: "https://github.com/obsismc/marketplace",
+                label: "obsismc/marketplace",
+              },
+            },
+          },
+        ]}
+      />,
+    );
+    const textarea = screen.getByRole("textbox");
+    for (const index of [1, 0]) {
+      await user.type(textarea, "/");
+      const options = await screen.findAllByRole("option", { name: "archify" });
+      await user.click(options[index]!);
+    }
+    const sent = [
+      "$archify $archify",
+      undefined,
+      {
+        skills: [
+          { skillId: pluginSkillId, name: "archify" },
+          { skillId: "skill-1", name: "archify" },
+        ],
+        agentText: "[skill 1: archify] [skill 2: archify]",
+      },
+    ];
+
+    await user.keyboard("{Enter}");
+    expect(onSend.mock.calls).toEqual([sent]);
+
+    await waitFor(() =>
+      expect(composerText(textarea)).toBe("$archify $archify "),
+    );
+    await user.click(textarea);
+    await user.keyboard("{Enter}");
+    expect(onSend.mock.calls).toEqual([sent, sent]);
+    await flushComposerEffects();
+  });
+
+  describe("when a picked Skill is refused after the user moved on", () => {
+    const pickedDoc = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "promptToken",
+              attrs: { kind: "skill", name: "review", skillId: "gone" },
+            },
+          ],
+        },
+      ],
+    };
+    const image = {
+      id: "image-1",
+      name: "shot.png",
+      size: 3,
+      content: { type: "image" as const, mimeType: "image/png", data: "AAAA" },
+    };
+    const select = (sessionId: string) =>
+      act(() =>
+        useWorkspaceSelectionStore
+          .getState()
+          .selectSession(sessionId, "task-1", "project-1"),
+      );
+    const parked = (key: string) => useComposerInputStore.getState().byKey[key];
+
+    /** Sends `$review` with an image from `sendKey` and returns how to refuse it later. */
+    async function sendPicked(sendKey: string, open: () => void) {
+      useComposerInputStore.getState().setInput(sendKey, {
+        text: "$review",
+        images: [image],
+        doc: pickedDoc,
+      });
+      select("elsewhere");
+      let refuse: (error: unknown) => void = () => undefined;
+      const sent = new Promise<void>((_resolve, reject) => {
+        refuse = reject;
+      });
+      const onSend = vi.fn(() => sent);
+      renderWithI18n(<Composer onSend={onSend} isResponding={false} />);
+      const textarea = screen.getByRole("textbox");
+      await flushComposerEffects();
+      open();
+      await flushComposerEffects();
+      await userEvent.click(textarea);
+      await userEvent.keyboard("{Enter}");
+      expect(onSend).toHaveBeenCalledOnce();
+      expect(parked(sendKey)).toBeUndefined();
+      return {
+        textarea,
+        refuse: (createdSession?: string) =>
+          act(async () => {
+            const error = new RemoteContractError(
+              {
+                code: "selected_skill_unavailable",
+                params: { skillName: "review", position: 1 },
+                requestId: "00000000-0000-4000-8000-000000000000",
+              },
+              null,
+            );
+            if (createdSession !== undefined) {
+              noteFailedSendSession(error, createdSession);
+            }
+            refuse(error);
+            await sent.catch(() => undefined);
+          }),
+      };
+    }
+
+    beforeEach(() => {
+      useComposerInputStore.getState().reset();
+      useDraftSessionsStore.getState().clear();
+    });
+
+    it("parks text, image and pick on the conversation they were sent from", async () => {
+      const { textarea, refuse } = await sendPicked("session-a", () =>
+        select("session-a"),
+      );
+      select("session-b");
+      await flushComposerEffects();
+
+      await refuse();
+      expect(composerText(textarea)).toBe("");
+
+      select("session-a");
+      await flushComposerEffects();
+      await waitFor(() => expect(composerText(textarea)).toBe("$review"));
+      expect(
+        textarea.querySelector("[data-prompt-token='skill']"),
+      ).toHaveAttribute("data-skill-id", "gone");
+      expect(parked("session-a")?.images).toEqual([image]);
+    });
+
+    it("keeps what the user typed there since", async () => {
+      const { refuse } = await sendPicked("session-a", () =>
+        select("session-a"),
+      );
+      select("session-b");
+      await flushComposerEffects();
+      const typedSince = { text: "something new", images: [] };
+      useComposerInputStore.getState().setInput("session-a", typedSince);
+
+      await refuse();
+
+      expect(parked("session-a")).toEqual(typedSince);
+    });
+
+    it("keeps what the user typed next without leaving", async () => {
+      const { textarea, refuse } = await sendPicked("session-a", () =>
+        select("session-a"),
+      );
+      await userEvent.type(textarea, "next message");
+
+      await refuse();
+
+      expect(composerText(textarea)).toBe("next message");
+      expect(parked("session-a")?.text).toBe("next message");
+    });
+
+    it("parks a first message on the session its send created", async () => {
+      const draftId = useDraftSessionsStore
+        .getState()
+        .ensureEmptyDraft({ projectId: "project-1", taskId: null });
+      const draftKey = `draft:${draftId}`;
+      const { refuse } = await sendPicked(draftKey, () =>
+        act(() =>
+          useWorkspaceSelectionStore
+            .getState()
+            .selectDraft(draftId, null, "project-1"),
+        ),
+      );
+      select("session-b");
+      await flushComposerEffects();
+
+      await refuse("adopted-session");
+
+      expect(parked(draftKey)).toBeUndefined();
+      expect(parked("adopted-session")).toMatchObject({
+        text: "$review",
+        images: [image],
+      });
+    });
   });
 
   it("keeps the pending notice above the options and out of keyboard selection", async () => {
@@ -1761,7 +1975,6 @@ describe("Composer", () => {
     expect(onSend).toHaveBeenCalledOnce();
 
     // First-send adopted the session it created, then the user opened a third chat.
-    noteComposerSendAdoptedSession(`draft:${draftId}`, "adopted-session");
     await act(() => {
       useWorkspaceSelectionStore
         .getState()
@@ -1771,7 +1984,9 @@ describe("Composer", () => {
     await waitFor(() => expect(composerText(textarea)).toBe(""));
 
     await act(async () => {
-      rejectSend(new Error("attach failed"));
+      const error = new Error("attach failed");
+      noteFailedSendSession(error, "adopted-session");
+      rejectSend(error);
       await sendPromise.then(
         () => undefined,
         () => undefined,
@@ -1808,7 +2023,6 @@ describe("Composer", () => {
     const textarea = screen.getByRole("textbox");
     await user.type(textarea, "keep on session{Enter}");
 
-    noteComposerSendAdoptedSession(`draft:${draftId}`, "adopted-session");
     await act(() => {
       useWorkspaceSelectionStore
         .getState()
@@ -1818,7 +2032,9 @@ describe("Composer", () => {
     await waitFor(() => expect(composerText(textarea)).toBe(""));
 
     await act(async () => {
-      rejectSend(new Error("attach failed"));
+      const error = new Error("attach failed");
+      noteFailedSendSession(error, "adopted-session");
+      rejectSend(error);
       await sendPromise.then(
         () => undefined,
         () => undefined,

@@ -38,7 +38,7 @@ pub(super) fn prepare(
     )?;
     let previous = WorkflowGraph::parse(&graph.to_string())
         .map_err(|e| invalid("", DebugPatchReason::Validation(e.to_string())))?;
-    let data = graph["nodes"]
+    let data = document_graph(&mut graph)?["nodes"]
         .as_array_mut()
         .and_then(|nodes| {
             nodes
@@ -185,7 +185,7 @@ pub(super) fn prepare(
         |r| r.get(0),
     )?;
     let current_payload = raw.as_deref().map(serde_json::from_str).transpose()?;
-    let member_configurations = graph["nodes"]
+    let member_configurations = document_graph(&mut graph)?["nodes"]
         .as_array()
         .into_iter()
         .flatten()
@@ -227,6 +227,7 @@ pub(super) fn replay(
     revision: u32,
     data: &mut Value,
 ) -> Result<(), DatabaseError> {
+    let data = document_graph(data)?;
     for node in data["nodes"].as_array_mut().into_iter().flatten() {
         if let Some(node_data) = node.get_mut("data") {
             super::normalize::data(node_data);
@@ -267,6 +268,12 @@ pub(super) fn replay(
         )?;
     }
     Ok(())
+}
+
+/// Selects the editable graph without dropping the version envelope on revalidation.
+pub(super) fn document_graph(data: &mut Value) -> Result<&mut Value, DatabaseError> {
+    WorkflowGraph::document_graph_mut(data)
+        .map_err(|error| invalid("", DebugPatchReason::Validation(error.to_string())).into())
 }
 
 /// Applies only leaf edits to existing configuration; branch IDs, topology and declarations stay immutable.

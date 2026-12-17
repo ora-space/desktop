@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AvailablePlugin,
   ContractsClient,
@@ -11,6 +12,7 @@ import type {
   PackInstallationStatus,
   PluginLogo,
   PluginConfigurationDetails,
+  Skill,
 } from "@ora/contracts";
 import { toast } from "@ora/ui";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -33,6 +35,9 @@ import { createSkillMemory, skillHandlers } from "../../test/memory/skills";
 import { PluginOperationEventBridge } from "./plugin-operation-event-bridge";
 import { PluginsSettings } from "./plugins-settings";
 import { useUiStore } from "../../state/stores/ui-store";
+import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
+import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
+import { pluginKeys } from "../../state/data/plugins";
 import { usePluginLogLevel } from "../../state/hooks/use-plugin-log-level";
 
 function OtherPluginLogProtection() {
@@ -4523,6 +4528,235 @@ it("attributes Pack workflow conflicts to each member and navigates to its insta
 });
 
 /**
+ * A Pack reinstall revisits its skipped members inside their running cycle: a surviving copy is
+ * the normal answer there, so it stays out of the document summary, the warning Toast, and the
+ * report instead of making a plain success look like document news.
+ */
+it("keeps a Pack reinstall silent when a skipped member's surviving copy is unchanged", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const errorToast = vi
+    .spyOn(toast, "error")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  expect(successToast.mock.calls[0]?.[0]).toMatch(/集合包安装完成/);
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toMatch(/跳过 1 个已存在成员/);
+  expect(description).not.toMatch(/已有副本|already have a copy/);
+  expect(warningToast).not.toHaveBeenCalled();
+  expect(errorToast).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+/**
+ * A skipped member's unrecorded document imports on a Pack reinstall: it joins the ordinary
+ * install summary and dependency report, while a surviving copy beside it stays silent.
+ */
+it("imports a skipped member's unrecorded document on a Pack reinstall and opens its report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+    {
+      state: "imported",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/3.0.0.json",
+      workflowId: "workflow-legacy",
+      name: "遗留流程",
+      version: "3.0.0",
+    },
+  ];
+  seedImportedWorkflow(
+    state,
+    "workflow-legacy",
+    "遗留流程",
+    agentGraph({ skills: [] }),
+  );
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toMatch(/导入 1 个工作流文档/);
+  expect(description).not.toMatch(/已有副本|already have a copy/);
+  expect(warningToast).not.toHaveBeenCalled();
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("遗留流程")).toBeVisible();
+});
+
+/**
+ * A skipped member whose conflict still blocks its document is news on a Pack install even when
+ * the conflict was already known: it follows the install trigger's warning Toast and report, not
+ * an upgrade's neutral summary.
+ */
+it("reports a skipped member's remaining name conflict through the Pack install warning and report", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: true,
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(warningToast).toHaveBeenCalled());
+  expect(successToast).not.toHaveBeenCalled();
+  expect(warningToast.mock.calls[0]?.[0]).toMatch(
+    /集合包已安装，但工作流未导入/,
+  );
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("1 份未导入")).toBeVisible();
+  expect(within(report).getByText(CORE_MEMBER_ID)).toBeVisible();
+  expect(
+    within(report).getByText(/与现有工作流「发布流程」同名（仍未解决）/),
+  ).toBeVisible();
+});
+
+/**
+ * A deleted copy of a skipped member is not revived by retrying the Pack. When nothing new was
+ * imported and only such deleted copies remain, the success Toast names the working recovery:
+ * uninstall the member itself and reinstall it, not a vague pack success or a card retry.
+ */
+it("explains that a skipped Pack member's deleted copy needs that member uninstalled and reinstalled", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_processed",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+    },
+    {
+      state: "skipped_deleted_copy",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/deleted.json",
+    },
+  ];
+  const successToast = vi
+    .spyOn(toast, "success")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  await waitFor(() => expect(successToast).toHaveBeenCalled());
+  const description = successToast.mock.calls[0]?.[1]?.description;
+  expect(description).toContain(
+    "已跳过成员的工作流副本已被删除，如需恢复请先卸载对应成员再重装",
+  );
+  expect(description).not.toMatch(/卸载后重装可恢复/);
+  expect(warningToast).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+/**
+ * When the report opens for another reason, a skipped member's deleted copy is still listed with
+ * the member reinstall recovery rather than the ordinary package reinstall hint.
+ */
+it("uses the member reinstall guidance for a skipped member's deleted copy when the Pack report opens", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const member = { ...packMember(CORE_MEMBER_ID), kind: "workflow" as const };
+  state.packMemberPlugins.set(PACK_ID, [member]);
+  state.installedPlugins = [member];
+  state.installedWorkflows = [
+    {
+      state: "skipped_conflict",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      name: "发布流程",
+      knownConflict: true,
+    },
+    {
+      state: "skipped_deleted_copy",
+      pluginId: CORE_MEMBER_ID,
+      sourceFile: "assets/workflows/deleted.json",
+    },
+  ];
+  const warningToast = vi
+    .spyOn(toast, "warning")
+    .mockClear()
+    .mockImplementation(() => "toast");
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("2 份未导入")).toBeVisible();
+  expect(
+    within(report).getByText("副本已删除，如需恢复请先卸载对应成员再重装"),
+  ).toBeVisible();
+  expect(within(report).queryByText("副本已删除，卸载后重装可恢复")).toBeNull();
+  expect(warningToast.mock.calls[0]?.[1]?.description).toContain(
+    "1 份已跳过成员的副本已删除，如需恢复请先卸载对应成员再重装",
+  );
+});
+
+/**
  * A Pack has no InstalledPlugin, so its detail page stays on the install branch after the
  * install; the report and its member navigation must render there too, not only on the
  * installed branches a single plugin reaches.
@@ -4905,6 +5139,7 @@ it.each(["closed", "saved", "failed"] as const)(
               delete: unsupported,
               openImport: unsupported,
               exportFile: unsupported,
+              saveDraft: unsupported,
               leave: unsupported,
             },
       );
@@ -4934,3 +5169,803 @@ it.each(["closed", "saved", "failed"] as const)(
     });
   },
 );
+
+/** Renders PluginsSettings with a controlled `detailPluginId` mirroring SettingsDialog navigation. */
+function renderSettingsWithDetail(
+  client: ContractsClient,
+  initialDetailPluginId: string | null,
+  options?: {
+    onDetailClose?: ReturnType<typeof vi.fn<() => void>>;
+    platform?: PlatformAdapter;
+    clearOnDetailClose?: boolean;
+    queryClient?: QueryClient;
+  },
+) {
+  const onDetailClose = options?.onDetailClose ?? vi.fn<() => void>();
+  const clearOnDetailClose = options?.clearOnDetailClose ?? true;
+  const queryClient =
+    options?.queryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+  function Harness() {
+    const [detailId, setDetailId] = useState<string | null>(
+      initialDetailPluginId,
+    );
+    const installed = useInstalledPlugins();
+    const available = useAvailablePlugins();
+    return (
+      <>
+        <PluginsSettings
+          detailPluginId={detailId}
+          onDetailClose={() => {
+            onDetailClose();
+            if (clearOnDetailClose) {
+              setDetailId(null);
+            }
+          }}
+        />
+        <output data-testid="source-plugin-query-status">
+          {installed.status}/{available.status}
+        </output>
+        <output data-testid="source-plugin-fetch-status">
+          {installed.fetchStatus}/{available.fetchStatus}
+        </output>
+      </>
+    );
+  }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ContractsClientContext.Provider value={client}>
+        <PlatformProvider adapter={options?.platform ?? createStubPlatform()}>
+          <AppI18nProvider>
+            <PluginOperationEventBridge />
+            <Harness />
+          </AppI18nProvider>
+        </PlatformProvider>
+      </ContractsClientContext.Provider>
+    </QueryClientProvider>,
+  );
+  return { onDetailClose };
+}
+
+function localSkillInstalled(
+  configuration: InstalledPlugin["configuration"] = { state: "not_declared" },
+): InstalledPlugin {
+  return {
+    ...weatherInstalled(),
+    id: "local/custom-skill",
+    namespace: "local",
+    name: "custom-skill",
+    displayName: "Custom Local Skill",
+    description: "Custom local skill",
+    kind: "skill",
+    origin: { kind: "local_archive" },
+    configuration,
+  };
+}
+
+it("opens the marketplace README view when jumping to a marketplace-visible source plugin", async () => {
+  const { client } = clientWithWeather();
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/weather",
+  );
+
+  // README view displays the marketplace plugin details and stays open without falling back.
+  expect(
+    await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+});
+
+it("waits for the marketplace catalog before deciding whether to fall back to PluginManager", async () => {
+  const { state, handlers } = clientWithWeather();
+  state.installedPlugins = [weatherInstalled()];
+  const originalListAvailable = handlers.listAvailablePlugins!;
+  let resolveAvailable!: () => void;
+  const availableGate = new Promise<void>((resolve) => {
+    resolveAvailable = resolve;
+  });
+  const client = createTestClient({
+    ...handlers,
+    listAvailablePlugins: async (request, options) => {
+      await availableGate;
+      return originalListAvailable(request, options);
+    },
+  });
+
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/weather",
+  );
+
+  await waitFor(() =>
+    expect(screen.getByTestId("source-plugin-query-status")).toHaveTextContent(
+      /^success\/pending$/,
+    ),
+  );
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+
+  await act(async () => resolveAvailable());
+
+  expect(
+    await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+});
+
+it("waits for a cached marketplace refetch before falling back to PluginManager", async () => {
+  const { state, handlers } = clientWithWeather();
+  state.installedPlugins = [weatherInstalled()];
+  const originalListAvailable = handlers.listAvailablePlugins!;
+  let resolveAvailable!: () => void;
+  const availableGate = new Promise<void>((resolve) => {
+    resolveAvailable = resolve;
+  });
+  const client = createTestClient({
+    ...handlers,
+    listAvailablePlugins: async (request, options) => {
+      await availableGate;
+      return originalListAvailable(request, options);
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(pluginKeys.availablePlugins, {
+    updatedAt: 0n,
+    plugins: [],
+    failedSources: [],
+  });
+
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/weather",
+    { queryClient },
+  );
+
+  await waitFor(() => {
+    expect(screen.getByTestId("source-plugin-query-status")).toHaveTextContent(
+      /^success\/success$/,
+    );
+    expect(screen.getByTestId("source-plugin-fetch-status")).toHaveTextContent(
+      /^idle\/fetching$/,
+    );
+  });
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+
+  await act(async () => resolveAvailable());
+
+  expect(
+    await screen.findByText(/official\/weather · 1\.2\.0 · agent/),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+  expect(onDetailClose).not.toHaveBeenCalled();
+});
+
+it("waits for a cached installed-plugin refetch before reporting a source plugin as missing", async () => {
+  const infoSpy = vi.spyOn(toast, "info");
+  const { state, handlers } = clientWithWeather();
+  const localPlugin = localSkillInstalled();
+  state.installedPlugins = [localPlugin];
+  const originalListInstalled = handlers.listInstalledPlugins!;
+  let resolveInstalled!: () => void;
+  const installedGate = new Promise<void>((resolve) => {
+    resolveInstalled = resolve;
+  });
+  const client = createTestClient({
+    ...handlers,
+    listInstalledPlugins: async (request, options) => {
+      await installedGate;
+      return originalListInstalled(request, options);
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(pluginKeys.installedPlugins, []);
+
+  const { onDetailClose } = renderSettingsWithDetail(client, localPlugin.id, {
+    queryClient,
+  });
+
+  await waitFor(() => {
+    expect(screen.getByTestId("source-plugin-query-status")).toHaveTextContent(
+      /^success\/success$/,
+    );
+    expect(screen.getByTestId("source-plugin-fetch-status")).toHaveTextContent(
+      /^fetching\/idle$/,
+    );
+  });
+  expect(onDetailClose).not.toHaveBeenCalled();
+  expect(infoSpy).not.toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+
+  await act(async () => resolveInstalled());
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  expect(screen.getByText(localPlugin.displayName)).toBeVisible();
+  expect(infoSpy).not.toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+});
+
+it.each<{ scenario: string; plugin: InstalledPlugin }>([
+  {
+    scenario: "hidden pack member",
+    plugin: {
+      ...weatherInstalled(),
+      id: "official/hidden-pack-skill",
+      name: "hidden-pack-skill",
+      displayName: "Hidden Pack Skill",
+      kind: "skill",
+      origin: { kind: "official" },
+    },
+  },
+  {
+    scenario: "locally imported plugin",
+    plugin: localSkillInstalled(),
+  },
+  {
+    scenario: "removed-source plugin",
+    plugin: {
+      ...weatherInstalled(),
+      id: "removed-org/legacy-skill",
+      namespace: "removed-org",
+      name: "legacy-skill",
+      displayName: "Removed Source Skill",
+      kind: "skill",
+      origin: {
+        kind: "marketplace",
+        label: "removed-org/market",
+        sourceUrl: "https://example.com/removed-org/market",
+      },
+    },
+  },
+])(
+  "falls back to PluginManager located on the installed card for a $scenario",
+  async ({ plugin }) => {
+    const user = userEvent.setup();
+    const { state, client } = clientWithWeather();
+    state.installedPlugins = [weatherInstalled(), plugin];
+    const { onDetailClose } = renderSettingsWithDetail(client, plugin.id);
+
+    expect(
+      await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("textbox", { name: /搜索插件|Search plugins/ }),
+    ).toHaveValue(plugin.id);
+    expect(screen.getByText(plugin.displayName)).toBeVisible();
+    expect(screen.queryByText(weatherInstalled().displayName)).toBeNull();
+    await waitFor(() => expect(onDetailClose).toHaveBeenCalledTimes(1));
+
+    // Navigating back returns to the marketplace.
+    await user.click(screen.getByRole("button", { name: /^插件$|^Plugins$/ }));
+    expect(
+      await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+    ).toBeNull();
+  },
+);
+
+it("keeps the user in PluginManager without a not-found toast after uninstalling a located source plugin in place", async () => {
+  const user = userEvent.setup();
+  const infoSpy = vi.spyOn(toast, "info");
+  const { state, client } = clientWithWorkflowPackage();
+  const localPlugin = localSkillInstalled();
+  state.installedPlugins = [weatherInstalled(), localPlugin];
+  renderSettingsWithDetail(client, localPlugin.id);
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  expect(screen.getByText(localPlugin.displayName)).toBeVisible();
+
+  await user.click(
+    await screen.findByRole("button", {
+      name: new RegExp(
+        `打开 ${localPlugin.displayName} 的菜单|Open menu for ${localPlugin.displayName}`,
+      ),
+    }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: /^卸载$|^Uninstall$/ }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  await user.click(
+    within(dialog).getByRole("button", { name: /^卸载$|^Uninstall$/ }),
+  );
+
+  await waitFor(() =>
+    expect(screen.queryByText(localPlugin.displayName)).toBeNull(),
+  );
+  expect(
+    screen.getByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  expect(infoSpy).not.toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+});
+
+it("does not toast not-found after in-place uninstall even when onDetailClose does not clear detailPluginId", async () => {
+  const user = userEvent.setup();
+  const infoSpy = vi.spyOn(toast, "info");
+  const { state, client } = clientWithWorkflowPackage();
+  const localPlugin = localSkillInstalled();
+  state.installedPlugins = [weatherInstalled(), localPlugin];
+  renderSettingsWithDetail(client, localPlugin.id, {
+    clearOnDetailClose: false,
+  });
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  await user.click(
+    await screen.findByRole("button", {
+      name: new RegExp(
+        `打开 ${localPlugin.displayName} 的菜单|Open menu for ${localPlugin.displayName}`,
+      ),
+    }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: /^卸载$|^Uninstall$/ }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  await user.click(
+    within(dialog).getByRole("button", { name: /^卸载$|^Uninstall$/ }),
+  );
+
+  await waitFor(() =>
+    expect(screen.queryByText(localPlugin.displayName)).toBeNull(),
+  );
+  expect(
+    screen.getByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  expect(infoSpy).not.toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+});
+
+it("opens the configuration editor when clicking Configure from a located source plugin card", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWeather();
+  const localPlugin = localSkillInstalled({
+    state: "available",
+    completeness: "complete",
+  });
+  state.installedPlugins = [weatherInstalled(), localPlugin];
+  state.pluginConfigurations.set(localPlugin.id, {
+    pluginId: localPlugin.id,
+    schemaVersion: 1,
+    revision: 1n,
+    declarationFingerprint: "local-skill-config",
+    settings: [
+      {
+        declaration: {
+          id: "endpoint",
+          title: "Endpoint",
+          description: "Service URL",
+          type: "string",
+          required: false,
+          order: null,
+          default: null,
+        },
+        storedValue: "https://example.com",
+        effectiveValue: "https://example.com",
+        redacted: false,
+        source: "stored",
+        valueErrorCode: null,
+      },
+    ],
+    summary: { state: "available", completeness: "complete" },
+  });
+  renderSettingsWithDetail(client, localPlugin.id);
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  await user.click(
+    await screen.findByRole("button", { name: /配置|Configure/ }),
+  );
+
+  expect(await screen.findByLabelText("Endpoint")).toHaveValue(
+    "https://example.com",
+  );
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+});
+
+it("applies a typed search filter after landing on a located source plugin card", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWeather();
+  const localPlugin = localSkillInstalled();
+  state.installedPlugins = [weatherInstalled(), localPlugin];
+  renderSettingsWithDetail(client, localPlugin.id);
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  const searchBox = screen.getByRole("textbox", {
+    name: /搜索插件|Search plugins/,
+  });
+  expect(searchBox).toHaveValue(localPlugin.id);
+  expect(screen.getByText(localPlugin.displayName)).toBeVisible();
+  expect(screen.queryByText(weatherInstalled().displayName)).toBeNull();
+
+  await user.clear(searchBox);
+  await user.type(searchBox, "weather");
+
+  expect(searchBox).toHaveValue("weather");
+  expect(await screen.findByText(weatherInstalled().displayName)).toBeVisible();
+  expect(screen.queryByText(localPlugin.displayName)).toBeNull();
+});
+
+it("resolves a missing workflow dependency to the marketplace search when imported from a located source plugin view", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWorkflowPackage();
+  const localPlugin = localSkillInstalled();
+  state.installedPlugins = [weatherInstalled(), localPlugin];
+  state.importTarget = weatherInstalled();
+  state.importedWorkflows = [
+    {
+      state: "imported",
+      sourceFile: "assets/workflows/1.0.0.json",
+      workflowId: "workflow-1",
+      name: "发布流程",
+      version: "1.0.0",
+    },
+  ];
+  seedImportedWorkflow(
+    state,
+    "workflow-1",
+    "发布流程",
+    agentGraph({ skills: ["release-notes"] }),
+  );
+  renderSettingsWithDetail(client, localPlugin.id, {
+    platform: platformPickingWorkflowPackage(),
+  });
+
+  expect(
+    await screen.findByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeVisible();
+  await user.click(
+    await screen.findByRole("button", { name: /导入插件|Import plugin/ }),
+  );
+  const report = await screen.findByRole("dialog");
+  await user.click(
+    await within(report).findByRole("button", { name: /去安装|Install/ }),
+  );
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(
+    await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("textbox", { name: /搜索插件|Search plugins/ }),
+  ).toHaveValue("release-notes");
+});
+
+it.each([
+  ["listInstalledPlugins", /^error\/success$/],
+  ["listAvailablePlugins", /^success\/error$/],
+] as const)(
+  "does not toast not-found or drop the jump when %s fails",
+  async (failingMethod, queryStatus) => {
+    const infoSpy = vi.spyOn(toast, "info");
+    const { handlers } = clientWithWeather();
+    const client = createTestClient({
+      ...handlers,
+      [failingMethod]: async () => {
+        throw new Error(`${failingMethod} failed`);
+      },
+    });
+    const { onDetailClose } = renderSettingsWithDetail(
+      client,
+      "official/missing-plugin",
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("source-plugin-query-status"),
+      ).toHaveTextContent(queryStatus),
+    );
+    expect(
+      screen.getByRole("heading", { name: /^插件$|^Plugins$/ }),
+    ).toBeVisible();
+    expect(onDetailClose).not.toHaveBeenCalled();
+    expect(infoSpy).not.toHaveBeenCalledWith(
+      expect.stringMatching(/未找到来源插件|Source plugin not found/),
+    );
+  },
+);
+
+it("notifies and stays on the marketplace when the source plugin is neither available nor installed", async () => {
+  const infoSpy = vi.spyOn(toast, "info");
+  const { client } = clientWithWeather();
+  const { onDetailClose } = renderSettingsWithDetail(
+    client,
+    "official/missing-plugin",
+  );
+
+  await waitFor(() => expect(onDetailClose).toHaveBeenCalledTimes(1));
+  expect(infoSpy).toHaveBeenCalledWith(
+    expect.stringMatching(/未找到来源插件|Source plugin not found/),
+  );
+  expect(
+    await screen.findByRole("heading", { name: /^插件$|^Plugins$/ }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: /管理插件|Manage plugins/ }),
+  ).toBeNull();
+});
+
+describe("replacing a missing local Skill after import", () => {
+  const pluginReview: Skill = {
+    id: "plugin:official/review:review",
+    namespace: "official/review",
+    name: "review",
+    description: "",
+    source: {
+      kind: "plugin",
+      pluginId: "official/review",
+      origin: { kind: "official" },
+    },
+    availability: "available",
+  };
+
+  /** Opens the report of an import whose one workflow needs the local Skill `review`. */
+  async function openReport(
+    configure: (
+      state: ReturnType<typeof clientWithWorkflowPackage>["state"],
+    ) => void = () => undefined,
+  ) {
+    const user = userEvent.setup();
+    const { state, client } = clientWithWorkflowPackage();
+    state.importTarget = weatherInstalled();
+    state.importedWorkflows = [
+      {
+        state: "imported",
+        sourceFile: "workflow.json",
+        workflowId: "wf-local",
+        name: "本地依赖",
+        version: "1.0.0",
+      },
+    ];
+    state.skills.skills = [pluginReview];
+    const graph = agentGraph({ skills: ["local:review"] });
+    seedImportedWorkflow(state, "wf-local", "本地依赖", graph, graph);
+    configure(state);
+    renderSettings(client, platformPickingWorkflowPackage());
+    const report = await openImportReport(user);
+    await within(report).findByRole("region", { name: "本地依赖" });
+    const record = state.workflows.workflows.find(
+      (item) => item.workflow.id === "wf-local",
+    )!;
+    /** Reads the Skill references a stored snapshot carries. */
+    const references = (snapshot: { graph: string }) =>
+      JSON.parse(snapshot.graph).nodes[0].data.agentConfig.skills.map(
+        (binding: { skillId: string }) => binding.skillId,
+      );
+    return { user, client, state, report, record, references };
+  }
+
+  it("writes the preselected plugin Skill to the draft and a new version", async () => {
+    const { user, report, record, references } = await openReport();
+    expect(
+      within(report).getByRole("combobox", {
+        name: /本地没有 Skill「review」/,
+      }),
+    ).toHaveValue(pluginReview.id);
+    expect(references(record.draft)).toEqual(["local:review"]);
+
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published.map(references)).toEqual(
+      expect.arrayContaining([["local:review"], [pluginReview.id]]),
+    );
+    expect(record.published).toHaveLength(2);
+    await waitFor(() =>
+      expect(within(report).queryByRole("combobox")).toBeNull(),
+    );
+  });
+
+  it("keeps numbers beyond the JavaScript range in the draft and the new version", async () => {
+    const { user, report, record, references } = await openReport((state) => {
+      const { draft, published } = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      for (const snapshot of [draft, published[0]!]) {
+        snapshot.graph = snapshot.graph.replace(
+          /^\{/,
+          '{"global":{"metadata":{"recordId":9007199254740993}},',
+        );
+      }
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(record.published).toHaveLength(2);
+    for (const snapshot of [record.draft, ...record.published]) {
+      expect(snapshot.graph).toContain('"recordId":9007199254740993');
+    }
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+  });
+
+  it("asks for a choice between several plugins and publishes nothing before it", async () => {
+    const other: Skill = {
+      ...pluginReview,
+      id: "plugin:official/other:review",
+      namespace: "official/other",
+      source: {
+        kind: "plugin",
+        pluginId: "official/other",
+        origin: { kind: "official" },
+      },
+    };
+    const { user, report, record, references } = await openReport((state) => {
+      state.skills.skills = [pluginReview, other];
+    });
+    const choice = within(report).getByRole("combobox");
+    expect(choice).toHaveValue("");
+    expect(
+      within(report).queryByRole("button", { name: "替换并发布新版本" }),
+    ).toBeNull();
+
+    await user.selectOptions(choice, other.id);
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([other.id]);
+  });
+
+  it("leaves unpublished edits alone and points to the editor", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const edited = JSON.parse(record.draft.graph);
+      edited.nodes[0].data.title = "未完成的改动";
+      record.draft.graph = JSON.stringify(edited);
+    });
+    const before = record.draft.graph;
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "有未发布的改动，没有自动替换",
+    );
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    expect(
+      within(report).getByRole("button", { name: "去编辑器处理" }),
+    ).toBeVisible();
+  });
+
+  it("writes nothing when the plugin Skill disappeared before confirming", async () => {
+    const { user, state, report, record } = await openReport();
+    const before = record.draft.graph;
+    state.skills.skills = [];
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "可用的 Skill 已经变化",
+    );
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    // With no candidate left, the way out is importing the local Skill.
+    expect(
+      await within(report).findByRole("button", { name: "去导入 Skill" }),
+    ).toBeVisible();
+  });
+
+  it("keeps the rewritten draft and says so when publishing fails", async () => {
+    const { user, client, report, record, references } = await openReport();
+    vi.spyOn(client.workflow, "publish").mockRejectedValue(
+      new Error("disk full"),
+    );
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toHaveTextContent(
+      "草稿已替换，但发布失败",
+    );
+    expect(within(report).queryByText(/已替换，并发布版本/)).toBeNull();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published).toHaveLength(1);
+  });
+
+  it("keeps the draft unloaded in the editor exactly while it is rewritten", async () => {
+    const { user, client, report, record } = await openReport();
+    const saveDraft = vi.fn(async () => true);
+    const unexpected = () => {
+      throw new Error("Unexpected editor operation");
+    };
+    act(() =>
+      useWorkflowEditorStore.getState().registerActions({
+        select: unexpected,
+        create: unexpected,
+        copy: unexpected,
+        rename: unexpected,
+        delete: unexpected,
+        openImport: unexpected,
+        exportFile: unexpected,
+        saveDraft,
+        leave: unexpected,
+      }),
+    );
+    const updateDraft = client.workflow.updateDraft;
+    let rewritingDuringWrite: string[] = [];
+    vi.spyOn(client.workflow, "updateDraft").mockImplementation((input) => {
+      rewritingDuringWrite = [
+        ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
+      ];
+      return updateDraft(input);
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(saveDraft).toHaveBeenCalledWith("wf-local");
+    expect(rewritingDuringWrite).toEqual(["wf-local"]);
+    expect(useWorkflowEditorStore.getState().rewritingWorkflowIds.size).toBe(0);
+    expect(record.published).toHaveLength(2);
+    act(() => useWorkflowEditorStore.getState().registerActions(null));
+  });
+
+  it("writes nothing when the open editor cannot save its edits", async () => {
+    const { user, report, record } = await openReport();
+    const unexpected = () => {
+      throw new Error("Unexpected editor operation");
+    };
+    act(() =>
+      useWorkflowEditorStore.getState().registerActions({
+        select: unexpected,
+        create: unexpected,
+        copy: unexpected,
+        rename: unexpected,
+        delete: unexpected,
+        openImport: unexpected,
+        exportFile: unexpected,
+        saveDraft: async () => false,
+        leave: unexpected,
+      }),
+    );
+    const before = record.draft.graph;
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toBeVisible();
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    act(() => useWorkflowEditorStore.getState().registerActions(null));
+  });
+});

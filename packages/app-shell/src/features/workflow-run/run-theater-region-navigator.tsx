@@ -84,6 +84,7 @@ export function RunTheaterRegionNavigator({
           return (
             status === "succeeded" ||
             status === "failed" ||
+            status === "failed_handled" ||
             status === "cancelled"
           );
         }).length;

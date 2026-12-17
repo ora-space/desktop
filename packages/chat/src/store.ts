@@ -3,8 +3,10 @@ import {
   type ContractsClient,
   type LoadSessionEvent,
   type PromptSessionEvent,
+  type PromptSessionRequest,
   LocalTransportError,
   RemoteContractError,
+  type SelectedSkill,
   type SessionHistoryNotice,
   type SessionPermissionRequest,
 } from "@ora/contracts";
@@ -69,6 +71,12 @@ export interface SendMessageRequest {
    * to `text` when omitted.
    */
   agentText?: string;
+  /**
+   * Skills the user picked for this message, one per mention and in mention order.
+   * The displayed `text` holds only `$name`, which same-named Skills share; `agentText` marks each
+   * mention as `[skill N: name]`.
+   */
+  selectedSkills?: SelectedSkill[];
   /**
    * The session to stream into. Always known before sending: a surface with no
    * session yet creates one first and streams into the id that returns.
@@ -759,6 +767,7 @@ export function createChatStore(
       text,
       images = [],
       agentText,
+      selectedSkills = [],
       model,
       prepare,
     }) => {
@@ -1019,10 +1028,13 @@ export function createChatStore(
       try {
         for await (const event of promptWithReattach(
           client,
-          key,
-          prompt,
-          recordPrompt,
-          model,
+          {
+            sessionId: key,
+            prompt,
+            ...(recordPrompt === undefined ? {} : { recordPrompt }),
+            ...(selectedSkills.length === 0 ? {} : { selectedSkills }),
+            ...(model === undefined ? {} : { model }),
+          },
           controller.signal,
         )) {
           if (event.type === "session_update") {
@@ -2147,23 +2159,12 @@ function sessionScopedConfigOptions(
  */
 async function* promptWithReattach(
   client: ChatSessionClient,
-  sessionId: string,
-  prompt: acp.ContentBlock[],
-  recordPrompt: acp.ContentBlock[] | undefined,
-  model: string | undefined,
+  request: PromptSessionRequest,
   signal: AbortSignal,
 ): AsyncGenerator<PromptSessionEvent> {
   let delivered = false;
   try {
-    for await (const event of client.prompt(
-      {
-        sessionId,
-        prompt,
-        ...(recordPrompt === undefined ? {} : { recordPrompt }),
-        ...(model === undefined ? {} : { model }),
-      },
-      { signal },
-    )) {
+    for await (const event of client.prompt(request, { signal })) {
       delivered = true;
       yield event;
     }
@@ -2171,16 +2172,8 @@ async function* promptWithReattach(
   } catch (error) {
     if (delivered || !isSessionStoppedError(error)) throw error;
   }
-  await loadSessionConversation(client, sessionId, signal);
-  yield* client.prompt(
-    {
-      sessionId,
-      prompt,
-      ...(recordPrompt === undefined ? {} : { recordPrompt }),
-      ...(model === undefined ? {} : { model }),
-    },
-    { signal },
-  );
+  await loadSessionConversation(client, request.sessionId, signal);
+  yield* client.prompt(request, { signal });
 }
 /** Reports whether a failure is the backend giving up on a prompt that made no progress. */
 function isAgentTimedOutError(error: unknown): boolean {

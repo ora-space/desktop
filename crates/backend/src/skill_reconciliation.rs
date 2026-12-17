@@ -221,18 +221,26 @@ fn recover_journal(
 }
 
 /// Restores the pre-swap package after recovery proves the database write never committed.
+///
+/// Recovery can be retried after it restored the backup but failed on a later cleanup step.
+/// Once the backup has been moved back, the formal path already holds the original package, so
+/// deleting it without a backup to restore would destroy the only copy. Only replace the formal
+/// package while the backup is still present.
 fn restore_interrupted_swap(
     storage: &FilesystemSkillStorage,
     journal: &TransactionJournal,
     backup: &Path,
     skills_root: &Path,
 ) -> Result<(), SkillStorageReconciliationError> {
+    if !backup.try_exists().map_err(operation_failed)? {
+        return Ok(());
+    }
     if storage.formal_exists(&journal.name) {
         storage
             .remove_dir(&skills_root.join(&journal.name))
             .map_err(operation_failed)?;
     }
-    if backup.exists() && !storage.formal_exists(&journal.from_name) {
+    if !storage.formal_exists(&journal.from_name) {
         storage
             .restore_backup(backup, &journal.from_name)
             .map_err(operation_failed)?;
@@ -250,14 +258,37 @@ fn remove_if_present(
     Ok(())
 }
 
-/// Removes every leftover transaction directory under the reserved staging and backup roots.
+/// Removes every leftover transaction entry under the reserved staging and backup roots.
+///
+/// A reserved root that is a symbolic link or Windows junction is skipped with a warning instead
+/// of being traversed, so cleanup can never unlink files in whatever directory the link targets.
 fn cleanup_reserved_transactions(
     storage: &FilesystemSkillStorage,
     skills_root: &Path,
 ) -> Result<(), SkillStorageReconciliationError> {
     for kind in [STAGING_DIR_NAME, BACKUP_DIR_NAME] {
         let root = skills_root.join(kind);
-        if !root.is_dir() {
+        // Inspect the root itself instead of `is_dir()`, which follows a symlinked reserved
+        // root and would let cleanup delete plain files in an unrelated target directory.
+        let metadata = match fs::symlink_metadata(&root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(operation_failed(error)),
+        };
+        let file_type = metadata.file_type();
+        #[cfg(windows)]
+        let is_link =
+            file_type.is_symlink() || std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type);
+        #[cfg(not(windows))]
+        let is_link = file_type.is_symlink();
+        if is_link {
+            ora_warn!(
+                message = "skipping skill transaction cleanup for a linked reserved root",
+                reserved_root = %root.display(),
+            );
+            continue;
+        }
+        if !metadata.is_dir() {
             continue;
         }
         for entry in fs::read_dir(&root).map_err(operation_failed)? {
@@ -315,13 +346,14 @@ fn operation_failed(error: impl std::fmt::Display) -> SkillStorageReconciliation
 mod tests {
     use super::reconcile_skill_storage;
     use ora_application::{
-        BACKUP_DIR_NAME, FilesystemSkillStorage, NoopSkillImportProgressPublisher,
-        ProjectRepository, SkillImportConfig, SkillImportService, SkillRepository,
-        TransactionJournal, UuidSkillImportIdGenerator,
+        BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
+        NoopSkillImportProgressPublisher, ProjectRepository, STAGING_DIR_NAME, SkillImportConfig,
+        SkillImportService, SkillRepository, SkillStorage, TransactionJournal,
+        UuidSkillImportIdGenerator,
     };
     use ora_contracts::{
-        CommitSkillImportRequest, GetSkillImportSessionRequest, PrepareSkillImportRequest,
-        SkillImportSource,
+        CommitSkillImportRequest, DeleteSkillRequest, GetSkillImportSessionRequest,
+        PrepareSkillImportRequest, SkillImportSource,
     };
     use ora_db::{
         DatabaseBootstrapper, DatabaseLocation, RepositoryPool, SqliteProjectRepository,
@@ -350,6 +382,28 @@ mod tests {
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+
+    /// Creates a directory link without following it; Windows junctions need no privilege.
+    #[cfg(unix)]
+    fn link_directory(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+    }
+
+    /// Creates a directory junction through mklink, which is a cmd builtin.
+    #[cfg(windows)]
+    fn link_directory(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Writes one journal marker at its self-referencing absolute file path.
@@ -415,6 +469,76 @@ mod tests {
         );
         assert!(!backup.exists());
         assert!(!skills_root.join(".ora-journal").join("txn.json").exists());
+    }
+
+    #[test]
+    fn repeated_startup_after_failed_staging_cleanup_keeps_restored_swap_package() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Old description",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        create_formal(&skills_root, "review", "new body");
+        let backup = skills_root.join(BACKUP_DIR_NAME).join("txn");
+        create_formal(&skills_root.join(BACKUP_DIR_NAME), "txn", "old body");
+        let outside = temp.path().join("outside");
+        create_formal(&outside, "staged", "staged body");
+        link_directory(&outside, &skills_root.join(STAGING_DIR_NAME));
+        let staging = skills_root.join(STAGING_DIR_NAME).join("staged");
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Swap {
+                previous_updated_at: Some(100),
+            },
+            skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: staging.to_string_lossy().into_owned(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Prepared,
+            file: skills_root
+                .join(JOURNAL_DIR_NAME)
+                .join("txn.json")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        write_journal(&journal);
+
+        // First startup restores the backup, then refuses to clean the linked staging root.
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap_err();
+        });
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(!backup.exists());
+        assert!(Path::new(&journal.file).is_file());
+
+        // Second startup has no backup left; it must keep the restored package in place.
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap_err();
+        });
+        assert_eq!(
+            fs::read_to_string(skills_root.join("review").join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert_eq!(
+            fs::read_to_string(outside.join("staged").join("SKILL.md")).unwrap(),
+            "staged body"
+        );
+        assert!(fs::symlink_metadata(skills_root.join(STAGING_DIR_NAME)).is_ok());
     }
 
     #[test]
@@ -1074,6 +1198,244 @@ mod tests {
                 .is_some()
         );
         assert!(leftover.exists());
+    }
+
+    #[test]
+    fn deleting_a_file_placeholder_skill_restarts_with_a_clean_backup() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "placeholder",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        fs::create_dir_all(&skills_root).unwrap();
+        let formal = skills_root.join("placeholder");
+        fs::write(&formal, b"not a package").unwrap();
+
+        DeleteSkillHandler::new(
+            repository,
+            FilesystemSkillStorage::new(skills_root.clone()),
+            crate::clock::SystemClock,
+        )
+        .handle(DeleteSkillRequest {
+            skill_id: "skill-1".to_string(),
+        })
+        .unwrap();
+
+        assert!(!formal.exists());
+        assert!(
+            fs::read_dir(skills_root.join(BACKUP_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none(),
+            "finish_delete must remove a plain file parked in the backup root"
+        );
+        assert!(
+            fs::read_dir(skills_root.join(JOURNAL_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+
+        reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+        assert!(!formal.exists());
+        assert!(
+            fs::read_dir(skills_root.join(BACKUP_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn startup_cleans_a_plain_file_backup_left_after_delete() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "placeholder",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        fs::create_dir_all(&skills_root).unwrap();
+        let formal = skills_root.join("placeholder");
+        fs::write(&formal, b"not a package").unwrap();
+
+        let storage = FilesystemSkillStorage::new(skills_root.clone());
+        let handle = storage
+            .commit_delete("placeholder", &SkillId::new("skill-1"))
+            .unwrap();
+        repository
+            .soft_delete_skill(&SkillId::new("skill-1"), 200)
+            .unwrap();
+        // Simulate post-commit cleanup that removed the journal but could not unlink the file.
+        fs::remove_file(&handle.journal).unwrap();
+
+        reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap();
+
+        assert!(!formal.exists());
+        assert!(!handle.backup.exists());
+        assert!(
+            fs::read_dir(skills_root.join(BACKUP_DIR_NAME))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn startup_fails_and_keeps_backup_when_journal_root_is_a_link() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "review",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let backup = skills_root.join(BACKUP_DIR_NAME).join("txn");
+        create_formal(&skills_root.join(BACKUP_DIR_NAME), "txn", "old body");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Delete,
+            skill_id: "skill-1".to_string(),
+            name: "review".to_string(),
+            from_name: "review".to_string(),
+            staging: String::new(),
+            backup: backup.to_string_lossy().into_owned(),
+            phase: ora_application::JournalPhase::Swapped,
+            file: outside.join("txn.json").to_string_lossy().into_owned(),
+        };
+        fs::write(
+            outside.join("txn.json"),
+            serde_json::to_string(&journal).unwrap(),
+        )
+        .unwrap();
+        let journal_root = skills_root.join(JOURNAL_DIR_NAME);
+        link_directory(&outside, &journal_root);
+
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap_err();
+        });
+
+        assert_eq!(
+            fs::read_to_string(backup.join("SKILL.md")).unwrap(),
+            "old body"
+        );
+        assert!(outside.join("txn.json").is_file());
+        assert!(fs::symlink_metadata(&journal_root).is_ok());
+    }
+
+    #[test]
+    fn startup_refuses_to_delete_external_file_through_linked_backup_with_pending_journal() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        let database_path = temp.path().join("ora.sqlite3");
+        let repository = SqliteSkillRepository::new(pool(&database_path));
+        repository
+            .create_skill(
+                Skill::new(
+                    SkillId::new("skill-1"),
+                    Namespace::local(),
+                    "gone",
+                    "Reviews",
+                    AuditFields::new(100, 100, false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        repository
+            .soft_delete_skill(&SkillId::new("skill-1"), 200)
+            .unwrap();
+        fs::create_dir_all(&skills_root).unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let external_backup = outside.join("txn");
+        fs::write(&external_backup, b"keep").unwrap();
+        link_directory(&outside, &skills_root.join(BACKUP_DIR_NAME));
+        let journal = TransactionJournal {
+            op: ora_application::JournalOp::Delete,
+            skill_id: "skill-1".to_string(),
+            name: "gone".to_string(),
+            from_name: "gone".to_string(),
+            staging: String::new(),
+            backup: skills_root
+                .join(BACKUP_DIR_NAME)
+                .join("txn")
+                .to_string_lossy()
+                .into_owned(),
+            phase: ora_application::JournalPhase::Swapped,
+            file: skills_root
+                .join(JOURNAL_DIR_NAME)
+                .join("txn.json")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        write_journal(&journal);
+
+        let error = reconcile_skill_storage(&pool(&database_path), &skills_root).unwrap_err();
+
+        assert!(matches!(
+            error,
+            super::SkillStorageReconciliationError::OperationFailed { .. }
+        ));
+        assert_eq!(fs::read(&external_backup).unwrap(), b"keep");
+        assert!(Path::new(&journal.file).is_file());
+        assert!(fs::symlink_metadata(skills_root.join(BACKUP_DIR_NAME)).is_ok());
+    }
+
+    #[test]
+    fn keeps_external_files_when_reserved_roots_are_links() {
+        let temp = TempDir::new().unwrap();
+        let skills_root = temp.path().join("atoms").join("skills");
+        fs::create_dir_all(&skills_root).unwrap();
+        let backup_outside = temp.path().join("outside").join("backup-target");
+        let staging_outside = temp.path().join("outside").join("staging-target");
+        fs::create_dir_all(&backup_outside).unwrap();
+        fs::create_dir_all(&staging_outside).unwrap();
+        let backup_keep = backup_outside.join("keep.txt");
+        let staging_keep = staging_outside.join("keep.txt");
+        fs::write(&backup_keep, "keep backup").unwrap();
+        fs::write(&staging_keep, "keep staging").unwrap();
+        link_directory(&backup_outside, &skills_root.join(BACKUP_DIR_NAME));
+        link_directory(&staging_outside, &skills_root.join(STAGING_DIR_NAME));
+
+        ora_logging::with_trace_logging(|| {
+            reconcile_skill_storage(&pool(&temp.path().join("ora.sqlite3")), &skills_root).unwrap();
+        });
+
+        assert_eq!(fs::read_to_string(&backup_keep).unwrap(), "keep backup");
+        assert_eq!(fs::read_to_string(&staging_keep).unwrap(), "keep staging");
+        assert!(fs::symlink_metadata(skills_root.join(BACKUP_DIR_NAME)).is_ok());
+        assert!(fs::symlink_metadata(skills_root.join(STAGING_DIR_NAME)).is_ok());
     }
 
     #[test]

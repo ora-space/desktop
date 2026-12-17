@@ -64,6 +64,28 @@
       "status": "installed",
       "catalogId": "local-lint"
     },
-    { "reference": "línt", "status": "missing" }
+    { "reference": "línt", "status": "missing" },
+    {
+      "reference": "local:review",
+      "status": "installed",
+      "catalogId": "local-review"
+    },
+    {
+      "reference": "local:ReView",
+      "status": "installed",
+      "catalogId": "local-review"
+    },
+    { "reference": "local:broken", "status": "unavailable" },
+    { "reference": "local:one", "status": "missing" },
+    { "reference": "local:", "status": "missing" },
+    { "reference": "local:official/review-pack", "status": "missing" },
+    { "reference": "local:legacy:lint", "status": "missing" },
+    { "reference": "local: lint", "status": "missing" },
+    { "reference": "Local:review", "status": "ambiguous" },
+    {
+      "reference": "Local:lint",
+      "status": "installed",
+      "catalogId": "local-lint"
+    }
   ]
 }

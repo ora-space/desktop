@@ -11,6 +11,8 @@ import type { EditorView } from "@tiptap/pm/view";
 import {
   createComposerExtensions,
   documentPlainText,
+  documentSkillPicks,
+  type SkillPicks,
   markdownToComposerContent,
   resolveComposerEnter,
   resolveComposerLinkHref,
@@ -60,6 +62,10 @@ export interface ComposerEditorHandle {
     label?: string,
     meta?: string,
   ) => void;
+  /** The exact Skills this message mentions, or `undefined` when none was picked. */
+  getSkillPicks: () => SkillPicks | undefined;
+  /** Like `insertPromptToken`, for a Skill whose identity must reach the send. */
+  insertSkillToken: (skill: { id: string; name: string }) => void;
   /** Inserts plain text at a preserved editor selection or the live caret. */
   insertText: (text: string, selection?: { from: number; to: number }) => void;
   /** Captures the current ProseMirror selection before an external control takes focus. */
@@ -348,6 +354,7 @@ export const ComposerEditor = forwardRef<
         editor.commands.focus(at);
       },
       getJSON: () => editor.getJSON(),
+      getSkillPicks: () => documentSkillPicks(editor.state.doc),
       clear: () => {
         withSuppressedNotify(suppressNotifyRef, () => {
           editor.commands.clearContent(true);
@@ -368,13 +375,12 @@ export const ComposerEditor = forwardRef<
         });
       },
       insertPromptToken: (kind, name, label, meta) => {
-        deleteTriggerToken(
-          editor,
-          slashQueryModeRef.current === "inline"
-            ? INLINE_SLASH_TRIGGER_PATTERN
-            : SLASH_TRIGGER_PATTERN,
-        );
+        deleteSlashTrigger(editor, slashQueryModeRef.current);
         editor.commands.setPromptToken(kind, name, label, meta);
+      },
+      insertSkillToken: (skill) => {
+        deleteSlashTrigger(editor, slashQueryModeRef.current);
+        editor.commands.setSkillToken(skill);
       },
       insertText: (text, selection) => {
         const chain = editor.chain().focus();
@@ -543,6 +549,14 @@ export const ComposerEditor = forwardRef<
 });
 
 ComposerEditor.displayName = "ComposerEditor";
+
+/** Removes the `/query` a picked palette entry replaces. */
+function deleteSlashTrigger(editor: Editor, mode: SlashQueryMode): void {
+  deleteTriggerToken(
+    editor,
+    mode === "inline" ? INLINE_SLASH_TRIGGER_PATTERN : SLASH_TRIGGER_PATTERN,
+  );
+}
 
 function deleteTriggerToken(editor: Editor, pattern: RegExp): void {
   const { $from } = editor.state.selection;

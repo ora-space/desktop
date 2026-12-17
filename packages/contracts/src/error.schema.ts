@@ -5,6 +5,11 @@ export const requestIdSchema = z.string();
 
 export const emptyErrorParamsSchema = z.record(z.string(), z.never());
 
+export const selectedSkillUnavailableParamsSchema = z.object({
+    skillName: z.string(),
+    position: z.number()
+});
+
 export const pluginLogLevelsFileParamsSchema = z.object({
     path: z.string()
 });
@@ -241,6 +246,9 @@ export const publicErrorSchema = z.union([z.object({
     }), z.object({
         "code": z.literal("skill_not_found"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("selected_skill_unavailable"),
+        "params": selectedSkillUnavailableParamsSchema
     }), z.object({
         "code": z.literal("agent_name_blank"),
         "params": emptyErrorParamsSchema
@@ -719,6 +727,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("skill_not_found"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("selected_skill_unavailable"),
+        "params": selectedSkillUnavailableParamsSchema
     }), z.object({
         "code": z.literal("agent_name_blank"),
         "params": emptyErrorParamsSchema

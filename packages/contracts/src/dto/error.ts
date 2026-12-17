@@ -15,6 +15,10 @@ export type ContractError =
     | { "code": "skill_description_too_large"; "params": EmptyErrorParams }
     | { "code": "skill_name_conflict"; "params": EmptyErrorParams }
     | { "code": "skill_not_found"; "params": EmptyErrorParams }
+    | {
+      "code": "selected_skill_unavailable";
+      "params": SelectedSkillUnavailableParams;
+    }
     | { "code": "agent_name_blank"; "params": EmptyErrorParams }
     | { "code": "agent_name_conflict"; "params": EmptyErrorParams }
     | { "code": "agent_not_found"; "params": EmptyErrorParams }
@@ -344,6 +348,10 @@ export type PublicError =
   | { "code": "skill_description_too_large"; "params": EmptyErrorParams }
   | { "code": "skill_name_conflict"; "params": EmptyErrorParams }
   | { "code": "skill_not_found"; "params": EmptyErrorParams }
+  | {
+    "code": "selected_skill_unavailable";
+    "params": SelectedSkillUnavailableParams;
+  }
   | { "code": "agent_name_blank"; "params": EmptyErrorParams }
   | { "code": "agent_name_conflict"; "params": EmptyErrorParams }
   | { "code": "agent_not_found"; "params": EmptyErrorParams }
@@ -599,6 +607,17 @@ export type ScriptInvalidConfigParams = {
   nodeId: string;
   nodeTitle: string;
   keys: Array<string>;
+};
+
+/**
+ * Names the Skill a message picked that can no longer be used, so nothing was sent.
+ */
+export type SelectedSkillUnavailableParams = {
+  skillName: string;
+  /**
+   * One-based place among the picked Skills, which tells two namesakes in one message apart.
+   */
+  position: number;
 };
 
 /**

@@ -1,5 +1,16 @@
 import type { InstalledPlugin, Skill } from "@ora/contracts";
-import { resolveWorkflowSkill } from "./workflow-skill-reference";
+import {
+  serializeWorkflowGraph,
+  workflowGraphRecord,
+} from "@ora/workflow-runtime";
+import {
+  localSkillReference,
+  localSkillReferenceName,
+  rebindWorkflowSkills,
+  resolveWorkflowSkill,
+  workflowSkillReferenceKey,
+} from "./workflow-skill-reference";
+import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
 import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
@@ -51,12 +62,12 @@ export type WorkflowDependencyStatus =
 
 /**
  * The action that resolves a non-ready dependency: install a missing MCP or Skill from the
- * marketplace, open an MCP's configuration, inspect an MCP whose package declaration is
- * invalid in the plugin manager, or review a Skill whose package is unusable or could not be
- * read on the Skills page.
+ * marketplace, import a missing local Skill on the Skills page, open an MCP's configuration,
+ * inspect an MCP whose package declaration is invalid in the plugin manager, or review a Skill
+ * whose package is unusable or could not be read on the Skills page.
  */
 export type WorkflowDependencyFix =
-  "install" | "configureMcp" | "manageMcp" | "reviewSkill";
+  "install" | "importSkill" | "configureMcp" | "manageMcp" | "reviewSkill";
 
 /** One plugin reference aggregated across every Agent node that binds it. */
 export interface WorkflowDependency {
@@ -72,6 +83,8 @@ export interface WorkflowDependency {
   enabled: boolean;
   /** Titles of Agent nodes that reference this plugin, in graph order. */
   nodeTitles: string[];
+  /** Plugin Skills the user may choose instead of a missing local Skill; absent when none. */
+  replacements?: readonly Skill[];
 }
 
 /** Counts shown in the import preview so users can recognize the file's content. */
@@ -179,11 +192,16 @@ export function parseWorkflowImportFile(
   if (typeof value.name !== "string" || value.name.trim() === "") {
     return { ok: false, failure: { reason: "missingName" } };
   }
-  if (!Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
+  const graph = workflowGraphRecord(value);
+  if (
+    graph === null ||
+    !Array.isArray(graph.nodes) ||
+    !Array.isArray(graph.edges)
+  ) {
     return { ok: false, failure: { reason: "missingGraph" } };
   }
   const knownKinds: readonly string[] = WORKFLOW_NODE_KINDS;
-  for (const node of value.nodes) {
+  for (const node of graph.nodes) {
     const data = isRecord(node) && isRecord(node.data) ? node.data : undefined;
     const kind = data?.kind;
     if (typeof kind !== "string" || !knownKinds.includes(kind)) {
@@ -212,16 +230,33 @@ export function parseWorkflowImportFile(
   return {
     ok: true,
     workflow: {
-      ...(value as unknown as DemoWorkflow),
+      ...(graph as unknown as DemoWorkflow),
+      name: value.name,
       id: typeof value.id === "string" ? value.id : "",
       description:
-        typeof value.description === "string" ? value.description : "",
+        typeof graph.description === "string" ? graph.description : "",
       updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
-      viewport: isRecord(value.viewport)
-        ? (value.viewport as unknown as DemoWorkflow["viewport"])
+      viewport: isRecord(graph.viewport)
+        ? (graph.viewport as unknown as DemoWorkflow["viewport"])
         : { x: 0, y: 0, zoom: 1 },
     },
   };
+}
+
+/** Uses the storage codec to choose the graph shape while keeping exchange identity at root. */
+export function serializeWorkflowExport(workflow: DemoWorkflow): string {
+  const graphDocument: unknown = JSON.parse(serializeWorkflowGraph(workflow));
+  const document =
+    isRecord(graphDocument) && graphDocument.schemaVersion === 3
+      ? {
+          ...graphDocument,
+          name: workflow.name,
+          id: workflow.id,
+          description: workflow.description,
+          updatedAt: workflow.updatedAt,
+        }
+      : workflow;
+  return `${JSON.stringify(document, null, 2)}\n`;
 }
 
 /** Summarizes executable content; editor annotations are not counted as nodes. */
@@ -258,6 +293,14 @@ function mcpReadiness(
   return { status: "installed", fix: null };
 }
 
+/** Identifies one dependency, so spellings of the same local Skill share a row and a count. */
+export function workflowDependencyKey({
+  kind,
+  id,
+}: Pick<WorkflowDependency, "kind" | "id">): string {
+  return `${kind}:${kind === "skill" ? workflowSkillReferenceKey(id) : id}`;
+}
+
 /**
  * Collects every MCP and Skill binding in the graph, including disabled ones, because
  * import/export preserves disabled bindings and users should see what the file carries.
@@ -282,9 +325,12 @@ export function collectWorkflowDependencies(
     id: string,
     nodeTitle: string,
     enabled: boolean,
-    resolve: () => Pick<WorkflowDependency, "label" | "status" | "fix">,
+    resolve: () => Pick<
+      WorkflowDependency,
+      "label" | "status" | "fix" | "replacements"
+    >,
   ): void {
-    const key = `${kind}:${id}`;
+    const key = workflowDependencyKey({ kind, id });
     const existing = dependencies.get(key);
     if (existing !== undefined) {
       existing.enabled ||= enabled;
@@ -326,6 +372,24 @@ export function collectWorkflowDependencies(
           skills,
           retiredSkillIds,
         );
+        if (
+          resolved.status === "missing" &&
+          binding.skillId.startsWith("local:")
+        ) {
+          const replacements = localSkillReplacementCandidates(
+            binding.skillId,
+            skills,
+            retiredSkillIds,
+          );
+          // The author used a local Skill, so a same-named marketplace result may be unrelated.
+          return {
+            label: localSkillReferenceName(binding.skillId) ?? binding.skillId,
+            status: "missing",
+            ...(replacements.length === 0
+              ? { fix: "importSkill" }
+              : { fix: null, replacements }),
+          };
+        }
         if (resolved.status === "missing" || resolved.status === "ambiguous") {
           return {
             label: binding.skillId,
@@ -443,6 +507,9 @@ function withoutExportedSelection<T extends { selected?: boolean }>(
 /**
  * Builds the exact document written by export: the workflow identity plus either its draft
  * graph or a published snapshot's graph. Shared by the file preview and the save path.
+ *
+ * `localSkillNames` maps this machine's local Skill IDs to names. Those bindings are written as
+ * `local:<name>`; every other reference already means the same thing elsewhere and is kept.
  */
 export function workflowExportDocument(
   workflow: DemoWorkflow,
@@ -476,12 +543,15 @@ export function workflowExportDocument(
                 ...node.data,
                 agentConfig: {
                   ...node.data.agentConfig,
-                  skills: node.data.agentConfig.skills?.map((binding) => ({
-                    ...binding,
-                    skillId: Object.hasOwn(localSkillNames, binding.skillId)
-                      ? localSkillNames[binding.skillId]!
-                      : binding.skillId,
-                  })),
+                  skills:
+                    node.data.agentConfig.skills &&
+                    rebindWorkflowSkills(
+                      node.data.agentConfig.skills,
+                      (skillId) =>
+                        Object.hasOwn(localSkillNames, skillId)
+                          ? localSkillReference(localSkillNames[skillId]!)
+                          : undefined,
+                    ),
                 },
               },
             },
