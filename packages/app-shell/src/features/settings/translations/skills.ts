@@ -93,10 +93,18 @@ export const skillTranslations = {
     "settings.skills.unavailableTitle": "“{{name}}”的技能包已丢失",
     "settings.skills.unavailableDescription":
       "这个技能还在列表里，但本地文件找不到了。请删除，或重新上传同名技能包。",
+    "settings.skills.unavailablePluginDescription":
+      "这个插件技能还在列表里，但来源插件“{{plugin}}”的文件找不到了。请重装来源插件以恢复，或卸载该插件以清理残留技能。",
+    "settings.skills.unavailablePluginOpen": "查看来源插件",
+    "settings.skills.unavailablePluginUninstall": "卸载来源插件",
     "settings.skills.unavailableRestore": "重新上传",
     "settings.skills.unavailableAction": "处理",
     "settings.skills.unavailableBanner":
       "{{count}} 个技能的本地文件已丢失，请删除或重新上传。",
+    "settings.skills.unavailablePluginBanner":
+      "{{count}} 个插件技能的文件已丢失，请重装或卸载来源插件。",
+    "settings.skills.unavailableMixedBanner":
+      "{{localCount}} 个本地技能与 {{pluginCount}} 个插件技能的文件已丢失，请分别删除或重新上传本地技能，并重装或卸载来源插件。",
     "settings.skills.unknown": "读取失败",
     "settings.skills.unknownAction": "重试",
     "settings.skills.unknownBanner":
@@ -249,10 +257,18 @@ export const skillTranslations = {
       "The “{{name}}” skill package is missing",
     "settings.skills.unavailableDescription":
       "The skill is still listed, but its local files are gone. Delete it, or re-upload a package with the same name.",
+    "settings.skills.unavailablePluginDescription":
+      "This plugin skill is still listed, but files for source plugin “{{plugin}}” are missing. Reinstall the source plugin to restore it, or uninstall the plugin to remove leftover skills.",
+    "settings.skills.unavailablePluginOpen": "View source plugin",
+    "settings.skills.unavailablePluginUninstall": "Uninstall plugin",
     "settings.skills.unavailableRestore": "Re-upload",
     "settings.skills.unavailableAction": "Fix",
     "settings.skills.unavailableBanner":
       "{{count}} skill(s) lost local files. Delete or re-upload.",
+    "settings.skills.unavailablePluginBanner":
+      "{{count}} plugin skill(s) lost their package files. Reinstall or uninstall the source plugin.",
+    "settings.skills.unavailableMixedBanner":
+      "{{localCount}} local skill(s) and {{pluginCount}} plugin skill(s) lost their files. Delete or re-upload local skills, and reinstall or uninstall source plugins.",
     "settings.skills.unknown": "Read failed",
     "settings.skills.unknownAction": "Retry",
     "settings.skills.unknownBanner":
