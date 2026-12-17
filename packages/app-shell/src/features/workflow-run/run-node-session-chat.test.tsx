@@ -14,6 +14,7 @@ import type {
 } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { AGENT_REF } from "../../test/agent-identity";
+import { useComposerInputStore } from "../../state/stores/composer-input-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import {
   createTestQueryClient,
@@ -1474,6 +1475,117 @@ describe("RunNodeSessionChat", () => {
     expect(text).toContain("请继续当前步骤");
     expect(text).toContain("已停止");
     expect(text).toContain("不要执行后续节点");
+  });
+
+  it("forwards picked Skills with the marked text and the role's content", async () => {
+    const state = createFixtureState();
+    state.agents = [
+      {
+        id: "a1",
+        namespace: "local",
+        name: "designer",
+        description: "Draws screens",
+      },
+    ];
+    const client = createTestClient(createFixtureHandlers(state));
+    const promptSpy = vi.spyOn(client.session, "prompt");
+    const chatStore = createChatStore(client.session);
+    chatStore.setState({
+      conversations: { [sessionId]: seededConversation(false) },
+    });
+    // This composer offers no Skill menu; a pick arrives with a draft started in the chat.
+    act(() =>
+      useWorkspaceSelectionStore
+        .getState()
+        .selectSession(sessionId, "task-1", "project-1"),
+    );
+    useComposerInputStore.getState().setInput(sessionId, {
+      text: "$review as @designer",
+      images: [],
+      doc: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "promptToken",
+                attrs: {
+                  kind: "skill",
+                  name: "review",
+                  skillId: "local-review",
+                },
+              },
+              { type: "text", text: " as @designer" },
+            ],
+          },
+        ],
+      },
+    });
+    const queryClient = createTestQueryClient();
+    render(
+      <RunNodeSessionChat
+        sessionId={sessionId}
+        status="awaiting_input"
+        interaction={{ runId, nodeId, nodeRunId: "shown-attempt" }}
+      />,
+      { wrapper: createHookWrapper(client, queryClient, chatStore) },
+    );
+    const textarea = screen.getByRole("textbox");
+    await waitFor(() => expect(textarea).toHaveTextContent("as @designer"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    await userEvent.click(textarea);
+    await userEvent.keyboard("{Enter}");
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledOnce());
+    expect(promptSpy.mock.calls[0]![0]).toEqual({
+      sessionId,
+      prompt: [
+        {
+          type: "text",
+          text: [
+            "[skill 1: review] as @designer",
+            "",
+            "以下是用户在本次对话中引用的角色完整信息：",
+            "",
+            "【角色：designer】",
+            "描述：Draws screens",
+          ].join("\n"),
+        },
+      ],
+      recordPrompt: [{ type: "text", text: "$review as @designer" }],
+      selectedSkills: [{ skillId: "local-review", name: "review" }],
+    });
+    useComposerInputStore.getState().reset();
+  });
+
+  it("puts the message back when a picked Skill can no longer be used", async () => {
+    const { client, chatStore } = renderDock("awaiting_input", false);
+    const promptSpy = vi
+      .spyOn(client.session, "prompt")
+      .mockImplementation(() => {
+        throw new RemoteContractError(
+          {
+            code: "selected_skill_unavailable",
+            params: { skillName: "review", position: 1 },
+            requestId: "00000000-0000-4000-8000-000000000000",
+          },
+          null,
+        );
+      });
+    const textarea = screen.getByRole("textbox");
+
+    await userEvent.type(textarea, "use the review skill");
+    await userEvent.keyboard("{Enter}");
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(textarea).toHaveTextContent("use the review skill"),
+    );
+    expect(chatStore.getState().conversations[sessionId]?.isResponding).toBe(
+      false,
+    );
   });
 
   it("sends a human turn when continuing a ready step", async () => {

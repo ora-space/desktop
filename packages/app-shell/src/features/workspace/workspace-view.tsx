@@ -1,7 +1,12 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@ora/ui";
-import { RemoteContractError, type Session } from "@ora/contracts";
+import {
+  RemoteContractError,
+  type SelectedSkill,
+  type Session,
+} from "@ora/contracts";
+import type { SkillPicks } from "@ora/editor/composer";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import {
@@ -51,6 +56,7 @@ import {
 import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
+import { isSelectedSkillRefusal } from "../chat/selected-skill-refusal";
 import { expandPromptRoleTokens } from "../chat/expand-prompt-role-tokens";
 import { SessionAgentBanner } from "../chat/session-agent-banner";
 import { SessionMcpHealthBanner } from "../chat/session-mcp-health-banner";
@@ -308,12 +314,14 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
    *
    * `displayText` is what the transcript shows while
    * the agent receives `agentText` (used to hide a workflow reminder); images
-   * remain structured prompt blocks.
+   * remain structured prompt blocks. `selectedSkills` names the exact Skills
+   * behind the `$skill` mentions, which the text alone cannot.
    */
   const dispatchSend = async (
     displayText: string,
     agentText: string | undefined,
     images: acp.ImageContent[] = [],
+    selectedSkills: SelectedSkill[] = [],
   ) => {
     if (targetAgentCli === null) return;
     const currentKey = conversationKeyFor(
@@ -414,6 +422,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
           text: displayText,
           agentText,
           images,
+          selectedSkills,
           ...(boundModel === undefined ? {} : { model: boundModel }),
           prepare,
         });
@@ -612,6 +621,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
         text: displayText,
         agentText,
         images,
+        selectedSkills,
         prepare: async () => {
           try {
             queryClient.setQueryData<Session[]>(
@@ -640,11 +650,15 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
       // draft the way a failed handshake is: that would leave a real session
       // behind a phantom draft row still pointing at it. Finish the commit
       // instead and let the failure surface on the chat the user is now on.
-      const selectionStore = useWorkspaceSelectionStore.getState();
-      if (taskId === null) {
-        selectionStore.selectSessionBeforeTask(sessionId, projectId);
-      } else {
-        selectionStore.selectSession(sessionId, taskId, projectId);
+      // A refused pick comes from the send itself, after the session was selected:
+      // the composer puts the message back there, so a user who left stays put.
+      if (!isSelectedSkillRefusal(error)) {
+        const selectionStore = useWorkspaceSelectionStore.getState();
+        if (taskId === null) {
+          selectionStore.selectSessionBeforeTask(sessionId, projectId);
+        } else {
+          selectionStore.selectSession(sessionId, taskId, projectId);
+        }
       }
       useDraftSessionsStore.getState().removeCommitted([sessionId]);
       throw error;
@@ -665,15 +679,19 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
   const sendOrStartSession = async (
     text: string,
     images: acp.ImageContent[] = [],
+    skillPicks?: SkillPicks,
   ) => {
     const roleExpansion = await expandPromptRoleTokens(
       text,
       agentsQuery.data ?? [],
       resolveAgentContent,
     );
+    const messageText = skillPicks?.agentText ?? text;
     const agentText =
-      roleExpansion === null ? undefined : `${text}\n\n${roleExpansion}`;
-    await dispatchSend(text, agentText, images);
+      roleExpansion === null
+        ? skillPicks?.agentText
+        : `${messageText}\n\n${roleExpansion}`;
+    await dispatchSend(text, agentText, images, skillPicks?.skills);
   };
 
   // Scheduled Task definition management owns the main pane while it is open.
@@ -785,7 +803,7 @@ export function WorkspaceView({ userName }: WorkspaceViewProps) {
             showContextBar={
               selection.sessionId === null && pendingTurn === null
             }
-            onSend={(text, images) => sendOrStartSession(text, images)}
+            onSend={sendOrStartSession}
             // A pending send has no session to stop — abandoning it before its
             // handshake resolves is what stops it.
             // Otherwise the selected id, not session.id: during the optimistic

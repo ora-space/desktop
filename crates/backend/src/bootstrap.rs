@@ -291,6 +291,7 @@ impl Backend {
 
         let session = Arc::new(Sessions::new(
             pool.clone(),
+            skills_root.clone(),
             sessions_root.clone(),
             agent_runtime.clone(),
             workflow_run.session_turns(),

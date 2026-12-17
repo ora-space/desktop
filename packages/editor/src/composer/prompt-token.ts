@@ -13,6 +13,8 @@ declare module "@tiptap/core" {
         /** Opaque JSON payload a caller's NodeView can use to enrich rendering. */
         meta?: string,
       ) => ReturnType;
+      /** Inserts a mention of one exact Skill, kept apart from its namesakes by `id`. */
+      setSkillToken: (skill: { id: string; name: string }) => ReturnType;
     };
   }
 }
@@ -42,6 +44,16 @@ export const PromptToken = Node.create({
       name: { default: "" },
       label: { default: "" },
       meta: { default: "", rendered: false },
+      // Catalog identity of a picked Skill, empty when only the name is known. The text form
+      // cannot carry it, so it is rendered to survive a copy between composers.
+      skillId: {
+        default: "",
+        parseHTML: (element) => element.getAttribute("data-skill-id") ?? "",
+        renderHTML: (attributes) =>
+          attributes.skillId === ""
+            ? {}
+            : { "data-skill-id": String(attributes.skillId) },
+      },
     };
   },
 
@@ -79,6 +91,15 @@ export const PromptToken = Node.create({
           const chip = {
             type: this.name,
             attrs: { kind, name, label, meta },
+          };
+          return commands.insertContent([chip, { type: "text", text: " " }]);
+        },
+      setSkillToken:
+        ({ id, name }) =>
+        ({ commands }) => {
+          const chip = {
+            type: this.name,
+            attrs: { kind: "skill", name, skillId: id },
           };
           return commands.insertContent([chip, { type: "text", text: " " }]);
         },

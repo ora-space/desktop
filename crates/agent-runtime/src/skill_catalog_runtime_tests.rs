@@ -20,8 +20,8 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, MessageId, SessionUpdate, StopReason, TextContent,
 };
 use ora_contracts::{
-    LoadSessionEvent, LoadSessionRequest, PromptSessionEvent, PromptSessionRequest,
-    StartSessionRequest, StopSessionRequest,
+    EmptyErrorParams, LoadSessionEvent, LoadSessionRequest, PromptSessionEvent,
+    PromptSessionRequest, PublicError, SelectedSkill, StartSessionRequest, StopSessionRequest,
 };
 use ora_domain::{
     AgentRef, PluginId, PromptInactivityPolicy, SessionHostCapabilities, SessionMcpSelection,
@@ -558,11 +558,23 @@ fn entry(name: &str, desc: &str, path: &str, dir: &str) -> SkillCatalogEntry {
 }
 
 async fn send_prompt(manager: &AgentRuntimeManager<SkillTestHost>, session_id: &str, text: &str) {
+    send_prompt_texts(manager, session_id, &[text]).await;
+}
+
+async fn send_prompt_texts(
+    manager: &AgentRuntimeManager<SkillTestHost>,
+    session_id: &str,
+    texts: &[&str],
+) {
     let mut stream = manager
         .prompt_session(PromptSessionRequest {
             session_id: session_id.to_string(),
-            prompt: vec![ContentBlock::Text(TextContent::new(text))],
+            prompt: texts
+                .iter()
+                .map(|text| ContentBlock::Text(TextContent::new(*text)))
+                .collect(),
             record_prompt: None,
+            selected_skills: Vec::new(),
             model: None,
         })
         .await
@@ -718,6 +730,7 @@ async fn run_skill_catalog_e2e_scenario() {
             session_id: session.id.clone(),
             prompt: vec![ContentBlock::Text(TextContent::new("blocked turn"))],
             record_prompt: None,
+            selected_skills: Vec::new(),
             model: None,
         })
         .await;
@@ -873,6 +886,7 @@ async fn run_skill_catalog_e2e_scenario() {
                     "/alpha\n\n<required_skills>...</required_skills>",
                 ))],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             },
             PromptInactivityPolicy::Wait,
@@ -913,6 +927,7 @@ async fn run_skill_catalog_e2e_scenario() {
                 session_id: session.id.clone(),
                 prompt: vec![ContentBlock::Text(TextContent::new("rejected commit"))],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             },
             MessageId::new("msg-rejected"),
@@ -1664,7 +1679,7 @@ async fn run_stale_load_rebuild_scenario() {
         .unwrap()
         .session;
 
-    send_prompt(&manager, &session.id, "turn 1").await;
+    send_prompt(&manager, &session.id, "$alpha turn 1").await;
     manager
         .stop_session(StopSessionRequest {
             session_id: session.id.clone(),
@@ -1672,10 +1687,35 @@ async fn run_stale_load_rebuild_scenario() {
         .await
         .unwrap();
 
+    // A pick the host did not resolve is refused instead of being dropped without a word.
+    let unresolved = manager
+        .prompt_session(PromptSessionRequest {
+            session_id: session.id.clone(),
+            prompt: vec![ContentBlock::Text(TextContent::new("[skill 1: alpha]"))],
+            record_prompt: None,
+            selected_skills: vec![SelectedSkill {
+                skill_id: "alpha".into(),
+                name: "alpha".into(),
+            }],
+            model: None,
+        })
+        .await
+        .err()
+        .expect("an unresolved pick must not reach the agent");
+    assert_eq!(
+        unresolved.public_error(),
+        &PublicError::InvalidRequest(EmptyErrorParams {})
+    );
+
     // Force the first prompt on the restored provider session to fail with no output, triggering
     // `replace_stale_session` -> `rebuild_provider_session` and a single automatic retry.
     fail_next_prompt.store(true, Ordering::Release);
-    send_prompt(&manager, &session.id, "turn 2 after stale load").await;
+    // The second block stands for paths the backend resolved when it accepted the message.
+    let sent = [
+        "turn 2 after stale load",
+        "<selected_skills>\n- [skill 1: alpha] /picked/SKILL.md\n</selected_skills>",
+    ];
+    send_prompt_texts(&manager, &session.id, &sent).await;
 
     {
         let recorded = frames.lock().unwrap();
@@ -1694,10 +1734,12 @@ async fn run_stale_load_rebuild_scenario() {
             "rebuilt retry prompt must re-emit full <available_skills> catalog: {retry_texts:?}"
         );
         assert!(
-            retry_texts
-                .iter()
-                .any(|text| text == "turn 2 after stale load"),
-            "rebuilt retry prompt must carry the original user prompt: {retry_texts:?}"
+            retry_texts.ends_with(&sent.map(String::from)),
+            "rebuilt retry prompt must end with the message exactly as accepted: {retry_texts:?}"
+        );
+        assert!(
+            retry_texts[0].contains("[skill: alpha] turn 1") && !retry_texts[0].contains("$alpha"),
+            "the transcript must not mention a Skill in a form an agent expands: {retry_texts:?}"
         );
     }
 

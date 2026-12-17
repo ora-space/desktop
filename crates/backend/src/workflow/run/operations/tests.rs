@@ -979,6 +979,7 @@ fn concurrent_completions_commit_once_and_leave_the_session_read_only() {
                 session_id: "session-1".to_string(),
                 prompt: vec![],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             })
             .await
@@ -988,6 +989,43 @@ fn concurrent_completions_commit_once_and_leave_the_session_read_only() {
             error.public_error(),
             &PublicError::WorkflowNodeNotAwaitingInput(EmptyErrorParams {})
         );
+    });
+}
+
+/// A message refused over an unusable picked Skill leaves the awaiting node exactly as it was.
+#[test]
+fn a_refused_skill_pick_leaves_the_awaiting_node_untouched() {
+    run_test(async {
+        let fixture = Fixture::awaiting();
+        let before = fixture.detail();
+
+        let error = fixture
+            .backend
+            .sessions()
+            .prompt(PromptSessionRequest {
+                session_id: "session-1".to_string(),
+                prompt: vec![agent_client_protocol_schema::v1::ContentBlock::from(
+                    "$review",
+                )],
+                record_prompt: None,
+                selected_skills: vec![SelectedSkill {
+                    skill_id: "uninstalled".to_string(),
+                    name: "review".to_string(),
+                }],
+                model: None,
+            })
+            .await
+            .err()
+            .expect("an uninstalled pick is refused");
+
+        assert_eq!(
+            error.public_error(),
+            &PublicError::SelectedSkillUnavailable(SelectedSkillUnavailableParams {
+                skill_name: "review".to_string(),
+                position: 1,
+            })
+        );
+        assert_eq!(fixture.detail(), before);
     });
 }
 
@@ -1221,6 +1259,7 @@ fn failed_prompt_start_restores_the_awaiting_node_before_returning() {
                 session_id: "session-1".to_string(),
                 prompt: Vec::new(),
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             })
             .await

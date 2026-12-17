@@ -5,7 +5,8 @@
 
 use super::{
     AnnouncedSkills, SKILL_DIRECTORIES_META_KEY, apply_skill_setup, discovery_skills,
-    insert_catalog_block, prepare_skill_catalog_injection, skill_directories_meta,
+    insert_catalog_block, prepare_skill_catalog_injection, quote_handoff_skill_mentions,
+    skill_directories_meta,
 };
 use crate::RuntimeError;
 use crate::host::{SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource};
@@ -478,5 +479,40 @@ fn an_unreadable_catalog_leaves_discovery_without_directories() {
     assert_eq!(
         discovery_skills(&source, &WorkspaceId::new("workspace")).directories,
         Vec::<String>::new()
+    );
+}
+
+/// A transcript handed to a new agent must not trigger that agent's own namesake skill, while the
+/// user's new message and text that only looks like a mention stay exactly as written.
+#[test]
+fn handoff_mentions_of_catalog_skills_are_quoted_and_everything_else_is_untouched() {
+    let text = |text: &str| ContentBlock::Text(TextContent::new(text));
+    let entries = [
+        entry("review", "", "/a/review/SKILL.md", "/a/review"),
+        entry("review-all", "", "/a/review-all/SKILL.md", "/a/review-all"),
+        entry("review.v2", "", "/a/review.v2/SKILL.md", "/a/review.v2"),
+    ];
+
+    let blocks = quote_handoff_skill_mentions(
+        vec![
+            text("$review a, $review-all b, $reviewer, $HOME, cost $5, `$review`$"),
+            text("$review.v2 c, 用$review一下, $review.\n```sh\necho $review $PATH\n```"),
+            text("$review again"),
+        ],
+        &entries,
+        /*user_start_index*/ 2,
+    );
+
+    assert_eq!(
+        blocks,
+        vec![
+            text(
+                "[skill: review] a, [skill: review-all] b, $reviewer, $HOME, cost $5, `[skill: review]`$"
+            ),
+            text(
+                "[skill: review.v2] c, 用[skill: review]一下, [skill: review].\n```sh\necho [skill: review] $PATH\n```"
+            ),
+            text("$review again"),
+        ]
     );
 }

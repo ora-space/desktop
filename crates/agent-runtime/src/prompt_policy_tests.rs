@@ -532,6 +532,7 @@ fn prompt(id: &str) -> PromptSessionRequest {
             "delegate to an internal agent",
         ))],
         record_prompt: None,
+        selected_skills: Vec::new(),
         model: None,
     }
 }

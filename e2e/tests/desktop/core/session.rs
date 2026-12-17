@@ -6,6 +6,7 @@ mod tests {
     mod abnormal_support;
     mod iteration;
     mod lifecycle;
+    mod selected_skills;
     mod skill_catalog;
     mod workflow_agent_completion;
     mod workflow_debug;
@@ -208,6 +209,7 @@ mod tests {
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             },
         )))?;
@@ -258,6 +260,7 @@ mod tests {
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             },
         )))?;
@@ -328,6 +331,7 @@ mod tests {
                 session_id,
                 prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: Some(chosen.clone()),
             },
         )))?;

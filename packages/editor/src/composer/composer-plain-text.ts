@@ -5,18 +5,25 @@ import {
   composerFilePlainText,
 } from "./composer-file.ts";
 
-function leafPlainText(node: PmNode): string {
+/** Writes one `promptToken` node as text. */
+export type PromptTokenText = (token: PmNode) => string;
+
+/** The form a user would type the token in. */
+export function typedPromptToken(token: PmNode): string {
+  const kind = token.attrs.kind;
+  if (kind === "variable") {
+    return `{{#${String(token.attrs.name)}#}}`;
+  }
+  const prefix = kind === "command" ? "/" : kind === "role" ? "@" : "$";
+  return `${prefix}${String(token.attrs.name)}`;
+}
+
+function leafPlainText(node: PmNode, tokenText: PromptTokenText): string {
   switch (node.type.name) {
     case "hardBreak":
       return "\n";
-    case "promptToken": {
-      const kind = node.attrs.kind;
-      if (kind === "variable") {
-        return `{{#${String(node.attrs.name)}#}}`;
-      }
-      const prefix = kind === "command" ? "/" : kind === "role" ? "@" : "$";
-      return `${prefix}${String(node.attrs.name)}`;
-    }
+    case "promptToken":
+      return tokenText(node);
     case "composerFile":
       return composerFilePlainText(composerFileAttrsFromNode(node));
     case "horizontalRule":
@@ -108,7 +115,7 @@ function isComposerChipLeaf(node: PmNode): boolean {
   return node.type.name === "composerFile" || node.type.name === "promptToken";
 }
 
-function serializeInline(node: PmNode): string {
+function serializeInline(node: PmNode, tokenText: PromptTokenText): string {
   let out = "";
   let prevWasChip = false;
   node.forEach((child) => {
@@ -123,20 +130,24 @@ function serializeInline(node: PmNode): string {
       if (prevWasChip && isComposerChipLeaf(child)) {
         out += " ";
       }
-      out += leafPlainText(child);
+      out += leafPlainText(child, tokenText);
       prevWasChip = isComposerChipLeaf(child);
       return;
     }
-    out += serializeInline(child);
+    out += serializeInline(child, tokenText);
     prevWasChip = false;
   });
   return out;
 }
 
-function joinChildBlocks(node: PmNode, indent: string): string {
+function joinChildBlocks(
+  node: PmNode,
+  indent: string,
+  tokenText: PromptTokenText,
+): string {
   const parts: string[] = [];
   node.forEach((child) => {
-    parts.push(serializeBlock(child, indent));
+    parts.push(serializeBlock(child, indent, tokenText));
   });
   return parts.join("\n");
 }
@@ -145,17 +156,18 @@ function serializeListItem(
   node: PmNode,
   indent: string,
   marker: string,
+  tokenText: PromptTokenText,
 ): string {
   const parts: string[] = [];
   let first = true;
   node.forEach((child) => {
     if (first && child.type.name === "paragraph") {
-      parts.push(`${indent}${marker}${serializeInline(child)}`);
+      parts.push(`${indent}${marker}${serializeInline(child, tokenText)}`);
       first = false;
       return;
     }
     first = false;
-    parts.push(serializeBlock(child, `${indent}  `));
+    parts.push(serializeBlock(child, `${indent}  `, tokenText));
   });
   return parts.join("\n");
 }
@@ -164,23 +176,30 @@ function serializeList(
   node: PmNode,
   indent: string,
   markerFor: (index: number, child: PmNode) => string,
+  tokenText: PromptTokenText,
 ): string {
   const parts: string[] = [];
   let index = 0;
   node.forEach((child) => {
-    parts.push(serializeListItem(child, indent, markerFor(index, child)));
+    parts.push(
+      serializeListItem(child, indent, markerFor(index, child), tokenText),
+    );
     index += 1;
   });
   return parts.join("\n");
 }
 
-function serializeBlock(node: PmNode, indent = ""): string {
+function serializeBlock(
+  node: PmNode,
+  indent: string,
+  tokenText: PromptTokenText,
+): string {
   switch (node.type.name) {
     case "horizontalRule":
       return `${indent}---`;
     case "heading": {
       const level = Math.min(Math.max(Number(node.attrs.level ?? 1), 1), 6);
-      const inline = serializeInline(node);
+      const inline = serializeInline(node, tokenText);
       return inline.length === 0
         ? `${indent}${"#".repeat(level)}`
         : `${indent}${"#".repeat(level)} ${inline}`;
@@ -202,7 +221,7 @@ function serializeBlock(node: PmNode, indent = ""): string {
       return `${indent}${fence}${language}\n${text}\n${indent}${fence}`;
     }
     case "blockquote": {
-      const inner = joinChildBlocks(node, "");
+      const inner = joinChildBlocks(node, "", tokenText);
       return inner
         .split("\n")
         .map((line) =>
@@ -211,25 +230,33 @@ function serializeBlock(node: PmNode, indent = ""): string {
         .join("\n");
     }
     case "bulletList":
-      return serializeList(node, indent, () => "- ");
+      return serializeList(node, indent, () => "- ", tokenText);
     case "orderedList": {
       const start = Number(node.attrs.start ?? 1);
-      return serializeList(node, indent, (index) => `${start + index}. `);
+      return serializeList(
+        node,
+        indent,
+        (index) => `${start + index}. `,
+        tokenText,
+      );
     }
     case "taskList":
-      return serializeList(node, indent, (_index, child) =>
-        child.attrs.checked === true ? "- [x] " : "- [ ] ",
+      return serializeList(
+        node,
+        indent,
+        (_index, child) => (child.attrs.checked === true ? "- [x] " : "- [ ] "),
+        tokenText,
       );
     case "listItem":
     case "taskItem":
-      return serializeListItem(node, indent, "- ");
+      return serializeListItem(node, indent, "- ", tokenText);
     case "paragraph":
-      return `${indent}${serializeInline(node)}`;
+      return `${indent}${serializeInline(node, tokenText)}`;
     default:
       if (node.isLeaf) {
-        return `${indent}${leafPlainText(node)}`;
+        return `${indent}${leafPlainText(node, tokenText)}`;
       }
-      return joinChildBlocks(node, indent);
+      return joinChildBlocks(node, indent, tokenText);
   }
 }
 
@@ -238,19 +265,22 @@ function serializeBlock(node: PmNode, indent = ""): string {
  * put the caret back into delimiter-editing after a live conversion.
  */
 export function textblockPlainText(node: PmNode): string {
-  return serializeBlock(node);
+  return serializeBlock(node, "", typedPromptToken);
 }
 
 /**
  * Reads composer documents as textarea-like plain text: hard breaks and
  * block boundaries both become a single newline so ACP/HITL payloads stay strings.
  * Structured blocks keep Markdown prefixes so the agent sees headings, lists,
- * fences, and marks.
+ * fences, and marks. `tokenText` is asked for each prompt token once, in document order.
  */
-export function documentPlainText(doc: PmNode): string {
+export function documentPlainText(
+  doc: PmNode,
+  tokenText: PromptTokenText = typedPromptToken,
+): string {
   const parts: string[] = [];
   doc.forEach((node) => {
-    parts.push(serializeBlock(node));
+    parts.push(serializeBlock(node, "", tokenText));
   });
   return parts.join("\n");
 }
