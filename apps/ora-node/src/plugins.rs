@@ -268,9 +268,9 @@ fn failure(error: InstallError) -> PluginFailureCode {
             | DownloadError::Cancelled
             | DownloadError::InvalidSource(_) => PluginFailureCode::DownloadFailed,
         },
-        InstallError::Io { .. } | InstallError::AlreadyInstalled { .. } => {
-            PluginFailureCode::InstallFailed
-        }
+        InstallError::Io { .. }
+        | InstallError::AlreadyInstalled { .. }
+        | InstallError::InstalledPackageUnreadable { .. } => PluginFailureCode::InstallFailed,
         InstallError::NoArtifactForTarget { .. } | InstallError::UnsupportedHost => {
             PluginFailureCode::NoMatchingTarget
         }
