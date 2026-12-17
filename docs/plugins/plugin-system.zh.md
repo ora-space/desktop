@@ -106,6 +106,10 @@ stdout 只承载协议帧：四字节大端长度（含类型字节）、一字�
 
 安装时下载 `.orax`（边下载边校验 SHA-256），安全地解压到暂存目录，再用一次重命名提交到 `installed/<namespace>/<name>/<version>`。校验依据的是归档内的 manifest，所以已安装的包天然可以被发现；它的 `identifier`、`version` 和 `kind` 必须与列表条目一致，描述性元数据可以不同，以包为准。更新在下载之前拒绝 no-op 和降级，然后退役其他所有版本。安装、更新和卸载会重新协调 Agent 集合，并发出 `PluginStatusChanged`。
 
+如果包目录已被移除，显式卸载仍会清理已安装列表中的条目及其贡献的 Skill。剩余的插件私有数据和日志按此次选择的处置方式处理。
+
+损坏的清单或 Skill 包若阻挡目标版本，重装可在校验替换包后隔离已确认损坏的版本。暂时无法判定的包会保留在原处。如果有效目标已在磁盘上，只是被损坏的较高版本遮蔽，重装会复用该目标版本。
+
 ## 配置
 
 包可以在 `assets/config.json` 中声明配置，它有四种互斥的形状：v1 的纯设置；MCP 配置（设置加恰好一个 `stdio` 或 `http` 传输）；Hook 配置（设置加一个 `hook` 描述符）；或 v2 Agent 声明（`agent.modelAccess` 加可选 Settings）。混合 contribution 键的文件按失败处理；MCP 和 Hook 包各自要求对应形状，只有 Agent 包可以携带 Agent 形状。

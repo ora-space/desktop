@@ -189,6 +189,10 @@ metadata may differ and the package wins. An update refuses no-ops and downgrade
 downloading, then retires every other version. Install, update and uninstall reconcile the agent set
 and emit `PluginStatusChanged`.
 
+If the package directory has already been removed, an explicit uninstall still clears its installed entry and contributed Skills. The selected data disposition also applies to any remaining private data and logs.
+
+Reinstall can recover when a corrupt manifest or Skill package blocks the target version. Ora isolates confirmed corrupt versions after checking the replacement, and leaves packages it cannot safely classify in place. When a corrupt newer version hides a valid target already on disk, reinstall reuses that target.
+
 ## Configuration
 
 A package may declare configuration in `assets/config.json`, which has four mutually exclusive
