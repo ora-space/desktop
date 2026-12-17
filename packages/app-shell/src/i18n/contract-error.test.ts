@@ -191,6 +191,26 @@ describe("workflow dependency failures", () => {
     expect(hasDiagnosticRequestId(ambiguous)).toBe(false);
   });
 
+  it("names a missing local Skill instead of showing its file reference", () => {
+    const error = new RemoteContractError(
+      {
+        code: "workflow_skill_not_found",
+        requestId: "00000000-0000-4000-8000-000000000009",
+        params: {
+          nodeId: "reviewer",
+          nodeTitle: "Code review",
+          skillId: "local:review",
+        },
+      },
+      {},
+    );
+    expect(localizeContractError(error, appI18n.t)).toBe(
+      activeLocale() === "zh-CN"
+        ? "节点「Code review」需要的技能 review（本地） 不可用，请安装或恢复该技能后重试。"
+        : "The skill review (local) required by node 'Code review' is unavailable. Install or restore the skill, then retry.",
+    );
+  });
+
   it("joins ambiguous candidates with the English separator in en-US", async () => {
     const ambiguous = new RemoteContractError(
       {

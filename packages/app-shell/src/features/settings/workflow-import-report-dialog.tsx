@@ -26,7 +26,7 @@ import type {
   WorkflowDependency,
   WorkflowDependencyFix,
 } from "../workflow-editor/workflow-transfer";
-import { WorkflowTransferDependencies } from "../workflow-editor/workflow-transfer-dependencies";
+import { ImportedWorkflowDependencies } from "../workflow-editor/imported-workflow-dependencies";
 import {
   buildWorkflowImportReport,
   type WorkflowImportReport,
@@ -310,12 +310,12 @@ function WorkflowImportDependencies({
       {imported.map((outcome, index) => {
         const workflow = report?.workflows[index];
         return workflow?.dependencies != null ? (
-          <WorkflowTransferDependencies
+          <ImportedWorkflowDependencies
             key={outcome.workflowId}
-            title={outcome.name}
+            workflowId={outcome.workflowId}
+            name={outcome.name}
             dependencies={workflow.dependencies}
-            variant="import"
-            onChooseSkillSource={() => {
+            onOpenEditor={() => {
               const editor = useWorkflowEditorStore.getState();
               const ui = useUiStore.getState();
               if (editor.actions) {

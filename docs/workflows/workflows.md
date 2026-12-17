@@ -172,14 +172,25 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   the Skill name and source. Existing bare names and legacy `ns:name` references stay unchanged until
   reselected. Exact IDs never fall back to another source; bare names with multiple candidates
   (including unavailable packages) are ambiguous. A plugin ID `namespace/identifier` resolves only
-  when that plugin supplies exactly one Skill. Dependency reports and uninstall checks follow the
-  same resolution rules as launch preflight; only enabled references count toward launch warnings.
+  when that plugin supplies exactly one Skill. `local:<name>`, written by export, matches only this
+  machine's local library (names ignore ASCII case): an unusable local Skill is reported as it is, and
+  a missing one is never swapped for a same-named plugin Skill on its own.
+  Dependency reports and uninstall checks follow the same resolution rules as launch preflight; only
+  enabled references count toward launch warnings.
   Unavailable Skills block launch. A Skill whose package cannot be read (`unknown`) also prevents
   launch, and the editor and import reports label it as read failed rather than unavailable so the
   recovery is retrying the read instead of rebuilding or re-uploading the package. Unavailable MCPs
   remain informational and do not block launch, but nodes using them fail when reached; check their
   status or configuration.
   Reports check Ora's global library, so import project-local Skills on the Skills page first.
+- **Replacing a missing local Skill**: when available plugin Skills share its name, the import preview,
+  the import result and the Agent inspector offer them, preselecting a single candidate. One
+  confirmation rewrites every node that binds the Skill, including disabled bindings. Without a
+  candidate, all three link to the Skills page to import the local Skill. The preview
+  applies it before the workflow is created; the inspector changes only the draft, as one undo step;
+  the import result updates the draft and publishes a new version, unless the draft already differs
+  from the published version, in which case it changes nothing and points to the editor. An open
+  editor saves its pending edits first and unloads the draft until the write ends.
 - **MCP bindings**: `mcps: [{ mcpId, enabled }]`, where `mcpId` is the installed plugin id. Only
   enabled ids form the node Session's allowlist; no selection (including graphs without `mcps`) means
   no MCP servers. The inspector lists installed `kind: "mcp"` plugins; missing plugins stay visible by
@@ -199,7 +210,9 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   updates the node only on save.
 
 Save, publish, duplicate and import keep these values verbatim, including disabled bindings. Export
-replaces this machine’s local Skill IDs (including deleted records) with their names, retaining
-`plugin:<plugin-id>:<skill-name>` references and leaving the saved graph unchanged.
+writes this machine’s local Skill IDs (including deleted records) as `local:<name>`, because the IDs
+differ on every machine, and leaves every other reference and the saved graph unchanged. Bindings of
+one node that become the same reference are merged, enabled if either was. The name
+does not carry the Skill's content; ship a Skill as a plugin when every recipient needs the same one.
 None of them needs a schema-version or database migration, and editing a draft affects later runs
 only.
