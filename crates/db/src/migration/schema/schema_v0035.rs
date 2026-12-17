@@ -74,10 +74,10 @@ const DOWN_STATEMENTS: &[&str] = &[
     // aborts downgrade when any non-deleted resumable run has an unfinished script debug operation
     // or an applied script debug patch after its latest snapshot baseline, and leaves zero
     // placeholder rows in `migrations` or leftover temp triggers when allowing downgrade.
-    "CREATE TEMP VIEW _ora_downgrade_gate_0034(x) AS SELECT 1 WHERE 0;",
+    "CREATE TEMP VIEW _ora_downgrade_gate_0035(x) AS SELECT 1 WHERE 0;",
     r#"
-CREATE TEMP TRIGGER _ora_downgrade_gate_0034_check
-INSTEAD OF INSERT ON _ora_downgrade_gate_0034
+CREATE TEMP TRIGGER _ora_downgrade_gate_0035_check
+INSTEAD OF INSERT ON _ora_downgrade_gate_0035
 WHEN EXISTS (
     SELECT 1
     FROM workflow_debug_operations op
@@ -100,13 +100,13 @@ WHEN EXISTS (
 BEGIN
     SELECT RAISE(
         ABORT,
-        'Cannot downgrade past migration 0034 while resumable workflow runs have unfinished script debug operations or active script debug patches; settle/delete those runs or switch them to a new published snapshot baseline first.'
+        'Cannot downgrade past migration 0035 while resumable workflow runs have unfinished script debug operations or active script debug patches; settle/delete those runs or switch them to a new published snapshot baseline first.'
     );
 END;
 "#,
-    "INSERT INTO _ora_downgrade_gate_0034 VALUES (1);",
-    "DROP TRIGGER _ora_downgrade_gate_0034_check;",
-    "DROP VIEW _ora_downgrade_gate_0034;",
+    "INSERT INTO _ora_downgrade_gate_0035 VALUES (1);",
+    "DROP TRIGGER _ora_downgrade_gate_0035_check;",
+    "DROP VIEW _ora_downgrade_gate_0035;",
     "DROP TRIGGER IF EXISTS workflow_debug_admit;",
     r#"
 CREATE TRIGGER workflow_debug_admit AFTER INSERT ON workflow_node_runs
@@ -178,7 +178,7 @@ END;
 /// Enables workflow debug entry-state capture for `script` nodes and adds the independent
 /// downgrade gate protecting resumable runs with active script debug edits.
 pub fn migration() -> Migration {
-    Migration::new("0034", UP_STATEMENTS, DOWN_STATEMENTS)
+    Migration::new("0035", UP_STATEMENTS, DOWN_STATEMENTS)
 }
 
 #[cfg(test)]
@@ -279,8 +279,8 @@ mod tests {
             [("stopping", None, 0), ("stop_failed", Some("timeout"), 0)]
         {
             let mut db = Connection::open_in_memory().unwrap();
-            let previous = catalog_through("0033");
-            let target = catalog_through("0034");
+            let previous = catalog_through("0034");
+            let target = catalog_through("0035");
             reconcile_database_versions(&mut db, &target, &TestClock::new(1)).unwrap();
             seed_run(&db, "run-1", 1);
             insert_script_operation(
@@ -290,7 +290,7 @@ mod tests {
             let err = reconcile_database_versions(&mut db, &previous, &TestClock::new(2))
                 .expect_err("downgrade must abort while unfinished script debug op exists");
             assert!(
-                err.to_string().contains("0034"),
+                err.to_string().contains("0035"),
                 "unexpected downgrade error: {err}"
             );
 
@@ -311,8 +311,8 @@ mod tests {
     fn downgrade_aborts_on_applied_script_patches_for_every_resumable_status() {
         for status in [1_i64, 2, 3, 4] {
             let mut db = Connection::open_in_memory().unwrap();
-            let previous = catalog_through("0033");
-            let target = catalog_through("0034");
+            let previous = catalog_through("0034");
+            let target = catalog_through("0035");
             reconcile_database_versions(&mut db, &target, &TestClock::new(1)).unwrap();
             seed_run(&db, "run-1", status);
             insert_script_operation(&db, "run-1", "prev-1", "req-1", "applied", Some(1), None, 0);
@@ -320,7 +320,7 @@ mod tests {
             let err = reconcile_database_versions(&mut db, &previous, &TestClock::new(2))
                 .expect_err("downgrade must abort on active script patch");
             assert!(
-                err.to_string().contains("0034"),
+                err.to_string().contains("0035"),
                 "status {status}: unexpected error {err}"
             );
         }
@@ -332,8 +332,8 @@ mod tests {
     #[test]
     fn downgrade_passes_after_delete_or_baseline_switch_without_artifacts() {
         let mut db = Connection::open_in_memory().unwrap();
-        let previous = catalog_through("0033");
-        let target = catalog_through("0034");
+        let previous = catalog_through("0034");
+        let target = catalog_through("0035");
         reconcile_database_versions(&mut db, &target, &TestClock::new(1)).unwrap();
 
         // Run 1: soft-deleted with an applied script patch.
@@ -410,7 +410,7 @@ mod tests {
         // No placeholder rows in migrations and no leftover temp objects.
         let empty_versions: i64 = db
             .query_row(
-                "SELECT COUNT(*) FROM migrations WHERE version = '' OR version = '0034'",
+                "SELECT COUNT(*) FROM migrations WHERE version = '' OR version = '0035'",
                 [],
                 |r| r.get(0),
             )
@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(empty_versions, 0);
         let temp_objects: i64 = db
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_temp_master WHERE name LIKE '_ora_downgrade_gate_0034%'",
+                "SELECT COUNT(*) FROM sqlite_temp_master WHERE name LIKE '_ora_downgrade_gate_0035%'",
                 [],
                 |r| r.get(0),
             )
