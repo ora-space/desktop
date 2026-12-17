@@ -931,6 +931,16 @@ describe("WorkspaceView", () => {
       return chatStore;
     };
 
+    const skillRefusal = () =>
+      new RemoteContractError(
+        {
+          code: "selected_skill_unavailable",
+          params: { skillName: "review", position: 1 },
+          requestId: "00000000-0000-4000-8000-000000000000",
+        },
+        null,
+      );
+
     const pickReview = async (user: ReturnType<typeof userEvent.setup>) => {
       const composer = await screen.findByRole("textbox");
       await waitFor(() => expect(composer).toBeEnabled());
@@ -989,17 +999,7 @@ describe("WorkspaceView", () => {
         prompts,
         () =>
           new Promise((_, reject) => {
-            refuse = () =>
-              reject(
-                new RemoteContractError(
-                  {
-                    code: "selected_skill_unavailable",
-                    params: { skillName: "review", position: 1 },
-                    requestId: "00000000-0000-4000-8000-000000000000",
-                  },
-                  null,
-                ),
-              );
+            refuse = () => reject(skillRefusal());
           }),
       );
       await user.type(await pickReview(user), "this{Enter}");
@@ -1020,6 +1020,68 @@ describe("WorkspaceView", () => {
       expect(
         useWorkspaceSelectionStore.getState().selection.sessionId,
       ).toBeNull();
+    });
+
+    it("returns each refused first message to its own session when two overlap", async () => {
+      const user = userEvent.setup();
+      const prompts: PromptSessionRequest[] = [];
+      const refusals: (() => void)[] = [];
+      renderProject(
+        prompts,
+        () =>
+          new Promise((_, reject) => {
+            refusals.push(() => reject(skillRefusal()));
+          }),
+      );
+      const leave = () =>
+        act(() => useWorkspaceSelectionStore.getState().selectProject("p1"));
+      const draft = (sessionId: string) =>
+        useComposerInputStore.getState().byKey[sessionId]?.text;
+      await user.type(await pickReview(user), "one{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      leave();
+      await user.type(await pickReview(user), "two{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(2));
+      leave();
+
+      refusals[0]!();
+      await waitFor(() => expect(draft("s1")).toBe("$review one"));
+      expect(draft("s2")).toBeUndefined();
+
+      refusals[1]!();
+      await waitFor(() => expect(draft("s2")).toBe("$review two"));
+      expect(draft("s1")).toBe("$review one");
+    });
+
+    it("puts a refused message back when the user returned to it after sending elsewhere", async () => {
+      const user = userEvent.setup();
+      const prompts: PromptSessionRequest[] = [];
+      const refusals: (() => void)[] = [];
+      renderProject(
+        prompts,
+        () =>
+          new Promise((_, reject) => {
+            refusals.push(() => reject(skillRefusal()));
+          }),
+      );
+      const { selectProject, selectSessionBeforeTask } =
+        useWorkspaceSelectionStore.getState();
+      await user.type(await pickReview(user), "one{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      act(() => selectProject("p1"));
+      await user.type(await pickReview(user), "two{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(2));
+      act(() => selectSessionBeforeTask("s1", "p1"));
+
+      refusals[0]!();
+
+      await waitFor(() =>
+        expect(screen.getByRole("textbox")).toHaveTextContent("review one"),
+      );
+      expect(useComposerInputStore.getState().byKey.s1?.text).toBe(
+        "$review one",
+      );
+      expect(useComposerInputStore.getState().byKey.s2).toBeUndefined();
     });
   });
 

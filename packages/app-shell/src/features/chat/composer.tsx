@@ -65,9 +65,8 @@ import { conversationKeyFor } from "../../state/stores/conversation-key";
 import { useDraftSessionsStore } from "../../state/stores/draft-sessions-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import {
-  clearComposerSendAdoption,
   DraftSendAbandonedError,
-  composerSendAdoptedSession,
+  failedSendSession,
 } from "../../state/session-drafts";
 import {
   PLUGIN_CATALOG,
@@ -235,6 +234,8 @@ export function Composer({
   // Bumped on every submit so an older send's reject cannot restore text over a
   // newer attempt (Stop during handshake, then type and send again).
   const submitGenerationRef = useRef(0);
+  /** Newest submit from each conversation, so a refusal only yields to one sent after it there. */
+  const lastSubmitByConversationRef = useRef(new Map<string, number>());
   const bindFileContextDelivery = useComposerFileContextStore(
     (state) => state.bindDelivery,
   );
@@ -618,6 +619,10 @@ export function Composer({
     const sendDraftId = draftId;
     const sendSessionId = selectedSessionId;
     const submitGeneration = (submitGenerationRef.current += 1);
+    lastSubmitByConversationRef.current.set(
+      sendConversationKey,
+      submitGeneration,
+    );
     // Async wrapping turns a synchronous callback throw into the same rejected
     // promise path used by transport failures, so restoration always runs.
     const sendResult = (async () => {
@@ -647,79 +652,77 @@ export function Composer({
     void (async () => {
       try {
         await sendResult;
-        clearComposerSendAdoption(sendConversationKey);
       } catch (error: unknown) {
-        try {
-          const selection = useWorkspaceSelectionStore.getState().selection;
-          // A refusal is a promise that nothing was sent, so it must not cost the user the message
-          // when they have moved on: park it where they will find it. What they typed there since,
-          // whether they left or not, is newer and wins.
-          if (isSelectedSkillRefusal(error)) {
-            const refusedKey =
-              composerSendAdoptedSession(sendConversationKey) ??
-              sendConversationKey;
-            const inputs = useComposerInputStore.getState();
-            const current = inputs.byKey[refusedKey];
-            if (current !== undefined && composerInputHasContent(current)) {
-              return;
-            }
-            if (conversationKeyFor(selection) !== refusedKey) {
-              inputs.setInput(refusedKey, {
-                text,
-                images: sentAttachments,
-                ...(sentDoc !== undefined ? { doc: sentDoc } : {}),
-              });
-              return;
-            }
+        const selection = useWorkspaceSelectionStore.getState().selection;
+        let superseded = submitGeneration !== submitGenerationRef.current;
+        // A refusal is a promise that nothing was sent, so it must not cost the user the message
+        // when they have moved on: park it where they will find it. What they typed there since,
+        // whether they left or not, is newer and wins.
+        if (isSelectedSkillRefusal(error)) {
+          const refusedKey = failedSendSession(error) ?? sendConversationKey;
+          const inputs = useComposerInputStore.getState();
+          const current = inputs.byKey[refusedKey];
+          if (current !== undefined && composerInputHasContent(current)) {
+            return;
           }
-          if (submitGeneration !== submitGenerationRef.current) return;
-          const onSendSurface =
-            conversationKeyFor(selection) === sendConversationKey &&
-            selection.draftId === sendDraftId &&
-            selection.sessionId === sendSessionId;
-          let adoptedSession: string | undefined;
-          if (error instanceof DraftSendAbandonedError) {
-            // Workspace already reparked text/images onto the draft; attach the
-            // TipTap tree so / and directory chips survive when the user returns
-            // (including after they navigated away mid-handshake).
-            if (sendDraftId !== null && sentDoc !== undefined) {
-              const draftKey = `draft:${sendDraftId}`;
-              const parked = useComposerInputStore.getState().byKey[draftKey];
-              useComposerInputStore.getState().setInput(draftKey, {
-                text: parked?.text ?? text,
-                images: parked?.images ?? sentAttachments,
-                doc: sentDoc,
-              });
-            } else if (sentDoc !== undefined) {
-              persistComposerInput(text, sentAttachments, sentDoc);
-            }
-            if (!onSendSurface) return;
-          } else {
-            adoptedSession = composerSendAdoptedSession(sendConversationKey);
-            const onSendDraft =
-              sendDraftId !== null && selection.draftId === sendDraftId;
-            const onAdoptedSession =
-              adoptedSession !== undefined &&
-              selection.sessionId === adoptedSession;
-            if (!onSendSurface && !onSendDraft && !onAdoptedSession) return;
-          }
-          if (
-            adoptedSession !== undefined &&
-            selection.sessionId === adoptedSession
-          ) {
-            useComposerInputStore.getState().setInput(adoptedSession, {
+          if (conversationKeyFor(selection) !== refusedKey) {
+            inputs.setInput(refusedKey, {
               text,
               images: sentAttachments,
               ...(sentDoc !== undefined ? { doc: sentDoc } : {}),
             });
-          } else {
+            return;
+          }
+          // A message sent from another conversation meanwhile does not replace this one.
+          const newestHere =
+            lastSubmitByConversationRef.current.get(refusedKey) ?? 0;
+          superseded = newestHere > submitGeneration;
+        }
+        if (superseded) return;
+        const onSendSurface =
+          conversationKeyFor(selection) === sendConversationKey &&
+          selection.draftId === sendDraftId &&
+          selection.sessionId === sendSessionId;
+        let adoptedSession: string | undefined;
+        if (error instanceof DraftSendAbandonedError) {
+          // Workspace already reparked text/images onto the draft; attach the
+          // TipTap tree so / and directory chips survive when the user returns
+          // (including after they navigated away mid-handshake).
+          if (sendDraftId !== null && sentDoc !== undefined) {
+            const draftKey = `draft:${sendDraftId}`;
+            const parked = useComposerInputStore.getState().byKey[draftKey];
+            useComposerInputStore.getState().setInput(draftKey, {
+              text: parked?.text ?? text,
+              images: parked?.images ?? sentAttachments,
+              doc: sentDoc,
+            });
+          } else if (sentDoc !== undefined) {
             persistComposerInput(text, sentAttachments, sentDoc);
           }
-          applyComposerContent(text, sentAttachments, sentDoc);
-          setQuery(queryStateFromText(text, text));
-        } finally {
-          clearComposerSendAdoption(sendConversationKey);
+          if (!onSendSurface) return;
+        } else {
+          adoptedSession = failedSendSession(error);
+          const onSendDraft =
+            sendDraftId !== null && selection.draftId === sendDraftId;
+          const onAdoptedSession =
+            adoptedSession !== undefined &&
+            selection.sessionId === adoptedSession;
+          if (!onSendSurface && !onSendDraft && !onAdoptedSession) return;
         }
+        if (
+          adoptedSession !== undefined &&
+          selection.sessionId === adoptedSession
+        ) {
+          useComposerInputStore.getState().setInput(adoptedSession, {
+            text,
+            images: sentAttachments,
+            ...(sentDoc !== undefined ? { doc: sentDoc } : {}),
+          });
+        } else {
+          persistComposerInput(text, sentAttachments, sentDoc);
+        }
+        applyComposerContent(text, sentAttachments, sentDoc);
+        setQuery(queryStateFromText(text, text));
       }
     })();
   };
