@@ -232,10 +232,14 @@ plugin webviews get neither.
   no instance running it is a normal start. The Cloud result page links to `ora://open` after a
   successful sign-in.
 - **Sidebar account**: signed in, the sidebar's account chip shows the Ora display name and the
-  server host (or "Cloud unreachable"), and opens Settings → Cloud connection; while signing in or
-  when the sign-in expired it shows the Git name with that status; otherwise the Git name and email.
-  The Cloud connection panel also shows the Git identity, labelled as the identity commits are
-  authored with. Avatars are initials.
+  server host (or "Cloud unreachable"), and opens Settings → Cloud connection. Not signed in, it
+  shows the Git name with "Not signed in to Ora" and a compact **Sign in** button beside it: with an
+  address saved the button starts the sign-in in the browser, without one it opens Settings → Cloud
+  connection. An expired sign-in reads "Ora sign-in expired" with **Sign in again**, a failed one
+  "Sign-in didn't finish" (declining in the browser is not a failure), and a sign-in in progress
+  offers **Cancel**. When the secure store is unavailable the chip says the sign-in cannot be kept
+  and offers no button. The Cloud connection panel also shows the Git identity, labelled as the
+  identity commits are authored with. Avatars are the first character of the name.
 - **Sign-out**: the local token is deleted first, then `POST /auth/desktop/logout` is called; when the
   server is unreachable the device is still signed out, and the panel says the server did not confirm
   the revocation. When the secure store refuses the delete, the server is still asked to revoke and the

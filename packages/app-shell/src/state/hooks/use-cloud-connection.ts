@@ -45,6 +45,30 @@ export function useCloudConnectionQuery(enabled = true) {
 }
 
 /**
+ * Starts or cancels a sign-in from outside the Cloud settings (the sidebar's account chip). The host
+ * answers with the new connection, which replaces the cached one.
+ */
+export function useCloudSignIn() {
+  const client = useContractsClient();
+  const queryClient = useQueryClient();
+  const adopt = (connection: CloudConnection) =>
+    queryClient.setQueryData(settingsKeys.cloudConnection, connection);
+  const start = useMutation({
+    mutationFn: () => client.cloudConnection.startLogin({}),
+    onSuccess: adopt,
+  });
+  const cancel = useMutation({
+    mutationFn: () => client.cloudConnection.cancelLogin({}),
+    onSuccess: adopt,
+  });
+  return {
+    start: () => start.mutateAsync(),
+    cancel: () => cancel.mutateAsync(),
+    isPending: start.isPending || cancel.isPending,
+  };
+}
+
+/**
  * Loads the host-owned Cloud connection and exposes its use cases. Every host answer replaces the
  * cached connection, as every announced change does (see {@link useCloudConnectionQuery}).
  */

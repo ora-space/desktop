@@ -29,8 +29,14 @@ import {
 import type { Session, Task, WorkflowRunSummary } from "@ora/contracts";
 import type { CurrentUser } from "../../lib/types";
 import { UserProfile } from "../sidebar/user-profile";
-import { sidebarIdentity } from "../sidebar/sidebar-identity";
-import { useCloudConnectionQuery } from "../../state/hooks/use-cloud-connection";
+import {
+  sidebarIdentity,
+  type SidebarAccountAction,
+} from "../sidebar/sidebar-identity";
+import {
+  useCloudConnectionQuery,
+  useCloudSignIn,
+} from "../../state/hooks/use-cloud-connection";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useProjects } from "../../state/hooks/use-projects";
 import { useTasks } from "../../state/hooks/use-tasks";
@@ -301,6 +307,21 @@ export function WorkspaceSidebar({
   const { data: cloudConnection = null } =
     useCloudConnectionQuery(followCloudAccount);
   const identity = sidebarIdentity(user, cloudConnection, t);
+  const cloudSignIn = useCloudSignIn();
+  // The sidebar invites the sign-in; when the host cannot start it, the Cloud settings say why.
+  const runAccountAction = (action: SidebarAccountAction) => {
+    switch (action.kind) {
+      case "signIn":
+        void cloudSignIn.start().catch(() => openSettingsAt("cloud"));
+        return;
+      case "openCloud":
+        openSettingsAt("cloud");
+        return;
+      case "cancel":
+        void cloudSignIn.cancel().catch(() => undefined);
+        return;
+    }
+  };
   const setDialog = useUiStore((s) => s.setDialog);
   const workflowEditorOpen = useUiStore((s) => s.workflowEditorOpen);
   const setWorkflowEditorOpen = useUiStore((s) => s.setWorkflowEditorOpen);
@@ -682,6 +703,8 @@ export function WorkspaceSidebar({
         >
           <UserProfile
             identity={identity}
+            onAction={runAccountAction}
+            actionPending={cloudSignIn.isPending}
             onOpenSettings={() =>
               identity.cloud ? openSettingsAt("cloud") : setSettingsOpen(true)
             }

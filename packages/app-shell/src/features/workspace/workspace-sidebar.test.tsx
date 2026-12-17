@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LocalTransportError,
   type CloudConnection,
+  type CloudSession,
   type ContractsClient,
   type Project,
   type Session,
@@ -385,6 +386,63 @@ describe("WorkspaceSidebar", () => {
     expect(chip).toHaveTextContent("ora.example.com");
     expect(chip).not.toHaveTextContent(USER.email);
     await user.click(chip);
+    expect(useUiStore.getState()).toMatchObject({
+      settingsOpen: true,
+      settingsCategory: "cloud",
+    });
+  });
+
+  it("invites the sign-in while signed out and starts it from the button", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const configured = (session: CloudSession): CloudConnection => ({
+      kind: "configured",
+      server: "https://ora.example.com",
+      session,
+    });
+    let started = 0;
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () =>
+        configured({ kind: "signedOut", failure: null }),
+      startCloudLogin: async () => {
+        started += 1;
+        return configured({ kind: "signingIn" });
+      },
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const signIn = await screen.findByRole("button", {
+      name: /^(登录|Sign in)$/,
+    });
+    const chip = screen.getByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    expect(chip).toHaveTextContent(/未登录 Ora|Not signed in to Ora/);
+    expect(chip).not.toHaveTextContent(USER.email);
+    await user.click(signIn);
+
+    expect(started).toBe(1);
+    expect(
+      await screen.findByRole("button", { name: /^(取消|Cancel)$/ }),
+    ).toBeInTheDocument();
+    expect(chip).toHaveTextContent(
+      /正在浏览器中登录|Signing in in the browser/,
+    );
+  });
+
+  it("sends a sign-in without an address to the Cloud settings", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => ({ kind: "notConfigured" }),
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    await user.click(
+      await screen.findByRole("button", { name: /^(登录|Sign in)$/ }),
+    );
     expect(useUiStore.getState()).toMatchObject({
       settingsOpen: true,
       settingsCategory: "cloud",
