@@ -1,4 +1,5 @@
 use super::digest_directory_content;
+#[cfg(unix)]
 use crate::directory::DirectoryTreeError;
 use pretty_assertions::assert_eq;
 use std::fs;
