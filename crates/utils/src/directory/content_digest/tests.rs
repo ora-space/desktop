@@ -126,4 +126,15 @@ fn refuses_names_that_differ_only_in_normalization() {
             Err(DirectoryTreeError::NonPortablePath { .. })
         ));
     }
+
+    // A twin without content is ignored, as every directory without content is.
+    let empty_twin = TempDir::new().expect("create package");
+    write(empty_twin.path(), "\u{e9}/one.md", b"one\n");
+    let expected = digest_directory_content(empty_twin.path()).expect("digest package");
+    fs::create_dir(empty_twin.path().join("e\u{301}")).expect("create empty twin");
+    write(empty_twin.path(), "e\u{301}/.DS_Store", b"system");
+    assert_eq!(
+        digest_directory_content(empty_twin.path()).expect("digest package"),
+        expected
+    );
 }

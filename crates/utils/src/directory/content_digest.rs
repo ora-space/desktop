@@ -9,7 +9,7 @@ use super::{
 };
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization as _;
@@ -43,29 +43,17 @@ pub fn digest_directory_content(root: &Path) -> Result<DirectoryFingerprint, Dir
     reject_link_root(root)?;
     let mut entries = Vec::new();
     collect_entries(root, root, &BTreeSet::new(), &mut entries)?;
-    let mut portable_entries = entries
+    let mut files = entries
         .into_iter()
-        .filter(|entry| !is_system_entry(&entry.relative))
-        .map(|entry| (entry.relative.nfc().collect::<String>(), entry))
+        .filter(|entry| entry.kind == EntryKind::File && !is_system_entry(&entry.relative))
+        .map(|entry| (entry.relative.nfc().collect::<String>(), entry.relative))
         .collect::<Vec<_>>();
-    portable_entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    // Two names that only differ in normalization are one path on macOS. Directories count too:
-    // merging two of them would give their files the digest of a different tree.
-    if let Some(pair) = portable_entries
-        .windows(2)
-        .find(|pair| pair[0].0 == pair[1].0)
-    {
-        return Err(DirectoryTreeError::NonPortablePath {
-            path: root.join(&pair[1].1.relative),
-        });
-    }
+    files.sort();
+    reject_colliding_paths(root, &files)?;
 
     let mut digest = Sha256::new();
-    for (portable, entry) in portable_entries {
-        if entry.kind != EntryKind::File {
-            continue;
-        }
-        let path = root.join(entry.relative);
+    for (portable, relative) in files {
+        let path = root.join(relative);
         let bytes = fs::read(&path).map_err(|source| DirectoryTreeError::Io { path, source })?;
         let content = normalized_content(&bytes);
         digest.update((portable.len() as u64).to_le_bytes());
@@ -77,6 +65,30 @@ pub fn digest_directory_content(root: &Path) -> Result<DirectoryFingerprint, Dir
         "sha256:{:x}",
         digest.finalize()
     )))
+}
+
+/// Rejects files whose path, or that of a directory above them, has a twin after normalization.
+///
+/// Names that only differ in normalization are one path on macOS. Merging two such directories would
+/// also give their files the digest of a different tree. Directories without a digested file do not
+/// take part, just as they do not count as content.
+fn reject_colliding_paths(
+    root: &Path,
+    files: &[(String, String)],
+) -> Result<(), DirectoryTreeError> {
+    let mut spellings = BTreeMap::new();
+    for (_, relative) in files {
+        let directories = relative.match_indices('/').map(|(end, _)| &relative[..end]);
+        for path in directories.chain([relative.as_str()]) {
+            let portable = path.nfc().collect::<String>();
+            if *spellings.entry(portable).or_insert(path) != path {
+                return Err(DirectoryTreeError::NonPortablePath {
+                    path: root.join(path),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Returns whether any segment of a slash-separated path belongs to the system, not the author.
