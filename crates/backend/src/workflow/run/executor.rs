@@ -792,6 +792,9 @@ pub(super) fn resolve_agent_ref(value: &str) -> Result<ContractAgentRef, NodeExe
 }
 
 /// Resolves the current node's frozen catalog bindings to live formal storage `SKILL.md` paths.
+///
+/// References of different forms (a catalog ID, `local:<name>`, a bare name) can freeze to the same
+/// skill, so delivery is deduplicated by catalog ID and the agent is told about each skill once.
 fn resolve_required_skills(
     pool: &RepositoryPool,
     skills_root: &Path,
@@ -802,11 +805,8 @@ fn resolve_required_skills(
     let bindings = payload.skill_receipt.bindings_for_node(node_id);
     let skill_repository = SqliteSkillRepository::new(pool.clone());
     let mut required = Vec::new();
-    let mut seen_skill_ids = HashSet::new();
+    let mut delivered_catalog_ids = HashSet::new();
     for skill in skills.iter().filter(|skill| skill.enabled) {
-        if !seen_skill_ids.insert(skill.skill_id.clone()) {
-            continue;
-        }
         let binding = bindings
             .iter()
             .find(|binding| binding.skill_id == skill.skill_id)
@@ -830,6 +830,9 @@ fn resolve_required_skills(
             node_id: node_id.to_string(),
             skill_id: binding.skill_id.clone(),
         })?;
+        if !delivered_catalog_ids.insert(resolved.catalog_skill_id) {
+            continue;
+        }
         required.push(RequiredWorkflowSkill {
             invocation_name: binding.invocation_name.clone(),
             skill_md_path: resolved.skill_md_path,
@@ -1032,6 +1035,38 @@ mod tests {
             Err(NodeExecutionError::MissingRequiredSkill { node_id, skill_id })
                 if node_id == "other-node" && skill_id == "catalog-id"
         ));
+
+        // Different reference forms frozen to the same skill are delivered once.
+        let aliased = WorkflowRunPayload::new(
+            WorkflowRunLocale::ZhCn,
+            ora_application::WorkflowSkillReceipt {
+                bindings: ["local:review", "catalog-id"]
+                    .map(|skill_id| ora_application::FrozenSkillBinding {
+                        node_id: "review-node".to_string(),
+                        skill_id: skill_id.to_string(),
+                        catalog_skill_id: Some("catalog-id".to_string()),
+                        invocation_name: "review".to_string(),
+                    })
+                    .to_vec(),
+            },
+        );
+        assert_eq!(
+            resolve_required_skills(
+                &pool,
+                &skills_root,
+                &aliased,
+                "review-node",
+                &["local:review", "catalog-id"].map(|skill_id| AgentSkill {
+                    skill_id: skill_id.to_string(),
+                    enabled: true,
+                }),
+            )
+            .unwrap(),
+            vec![RequiredWorkflowSkill {
+                invocation_name: "review".to_string(),
+                skill_md_path: review_skill_md.clone(),
+            }]
+        );
 
         // Removing SKILL.md between run start and dispatch fails with MissingRequiredSkill.
         std::fs::remove_file(&review_skill_md).unwrap();

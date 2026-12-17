@@ -1,5 +1,6 @@
 import {
   resolveWorkflowSkill,
+  unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
 } from "./workflow-skill-reference";
 import type { WorkflowContainerInsertion } from "./workflow-container-insertion";
@@ -462,7 +463,7 @@ function WorkflowEditorContent({
         if (resolved.status === "missing" || resolved.status === "ambiguous") {
           return {
             value: reference,
-            label: `${reference} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`,
+            ...unresolvedWorkflowSkillLabel(reference, resolved.status, t),
             status: resolved.status,
           };
         }

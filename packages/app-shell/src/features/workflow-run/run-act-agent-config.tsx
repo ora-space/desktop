@@ -1,5 +1,6 @@
 import {
   resolveWorkflowSkill,
+  unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
 } from "../workflow-editor/workflow-skill-reference";
 import { useTranslation } from "react-i18next";
@@ -150,9 +151,15 @@ export function RunActAgentConfig({
                 skillsQuery.retiredSkillIds,
               );
               const skill = "skill" in resolved ? resolved.skill : undefined;
-              const name = skill
-                ? workflowSkillLabel(skill, pluginSourceName, t).label
-                : `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`;
+              const name =
+                "skill" in resolved
+                  ? workflowSkillLabel(resolved.skill, pluginSourceName, t)
+                      .label
+                  : unresolvedWorkflowSkillLabel(
+                      binding.skillId,
+                      resolved.status,
+                      t,
+                    ).label;
               const description = skill?.description?.trim() ?? "";
               return (
                 <li key={binding.skillId}>

@@ -41,6 +41,7 @@
     "./workflow-skill-reference": {
       "exports": [
         "resolveWorkflowSkill",
+        "unresolvedWorkflowSkillLabel",
         "workflowSkillLabel",
         "workflowSkillInstallQuery"
       ],
