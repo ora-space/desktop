@@ -528,6 +528,7 @@ async fn rejects_a_genuinely_unknown_response_id() {
 struct ControllableProcess {
     exited: watch::Sender<bool>,
     killed: Arc<AtomicBool>,
+    fail_kill_once: AtomicBool,
 }
 
 impl ManagedProcess for ControllableProcess {
@@ -567,6 +568,9 @@ impl ManagedProcess for ControllableProcess {
     }
 
     async fn kill(&self) -> io::Result<()> {
+        if self.fail_kill_once.swap(false, Ordering::AcqRel) {
+            return Err(io::Error::other("injected tree kill failure"));
+        }
         self.killed.store(true, Ordering::Release);
         self.exited.send_replace(true);
         Ok(())
@@ -639,6 +643,7 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
     let process = ControllableProcess {
         exited: process_exited.clone(),
         killed: Arc::clone(&killed),
+        fail_kill_once: AtomicBool::new(false),
     };
     let (writer_close, _writer_close_rx) = oneshot::channel();
     let log_dir = tempfile::tempdir().expect("log dir");
@@ -659,8 +664,67 @@ async fn shutdown_and_wait_blocks_until_the_process_is_reaped() {
     process_exited.send_replace(true);
     assert_eq!(shutdown.await.unwrap(), PluginProcessExit::Stopped);
     supervisor.await.unwrap();
-    assert!(!killed.load(Ordering::Acquire));
+    assert!(killed.load(Ordering::Acquire));
     assert_eq!(inbound_rx.recv().await, None);
+}
+
+/// The supervisor keeps failed cleanup eligible for a new attempt instead of claiming exit.
+#[tokio::test]
+async fn confirmation_retries_tree_cleanup_after_a_failed_kill() {
+    let (status_tx, _) = watch::channel(RuntimeStatus::Ready);
+    let (exited_tx, _) = watch::channel(false);
+    let (writer_tx, _writer_rx) = mpsc::channel(1);
+    let (supervisor_tx, supervisor_rx) = mpsc::unbounded_channel();
+    let (inbound, mut inbound_rx) = mpsc::unbounded_channel();
+    let inner = Arc::new(RuntimeInner {
+        plugin_id: "example".to_string(),
+        registration: RwLock::new(PluginRegistration::default()),
+        status_tx,
+        exited_tx,
+        writer_tx: writer_tx.clone(),
+        supervisor_tx: supervisor_tx.clone(),
+        inbound: Mutex::new(Some(inbound)),
+        pending: Mutex::new(PendingRequests::default()),
+        next_request_id: AtomicU64::new(1),
+        call_timeout: Duration::from_secs(5),
+        plugin_log: Arc::new(PluginLogCounters::default()),
+    });
+    let runtime = PluginRuntime {
+        inner: Arc::clone(&inner),
+        _lease: Arc::new(RuntimeLease {
+            writer_tx,
+            supervisor_tx,
+        }),
+    };
+    let (process_exited, _) = watch::channel(false);
+    let killed = Arc::new(AtomicBool::new(false));
+    let process = ControllableProcess {
+        exited: process_exited.clone(),
+        killed: Arc::clone(&killed),
+        fail_kill_once: AtomicBool::new(true),
+    };
+    let (writer_close, _writer_close_rx) = oneshot::channel();
+    let log_dir = tempfile::tempdir().expect("log dir");
+    let supervisor = tokio::spawn(run_supervisor(
+        process,
+        supervisor_rx,
+        Arc::clone(&inner),
+        Duration::from_millis(1),
+        writer_close,
+        closed_stderr_pipeline(log_dir.path()),
+        Duration::from_secs(1),
+    ));
+
+    assert!(runtime.confirm_stop().await.is_err());
+    assert!(!*inner.exited_tx.borrow());
+    runtime
+        .confirm_stop()
+        .await
+        .expect("retry confirms process cleanup");
+    assert!(killed.load(Ordering::Acquire));
+    assert!(inner.exited_tx.borrow().to_owned());
+    assert_eq!(inbound_rx.recv().await, None);
+    supervisor.await.unwrap();
 }
 
 /// Unexpected process exit fails the generation and closes its upper-layer message stream.
@@ -689,6 +753,7 @@ async fn process_exit_is_visible_to_the_connection_owner() {
     let process = ControllableProcess {
         exited: process_exited.clone(),
         killed: Arc::clone(&killed),
+        fail_kill_once: AtomicBool::new(false),
     };
     let (writer_close, _writer_close_rx) = oneshot::channel();
     let log_dir = tempfile::tempdir().expect("log dir");
@@ -712,7 +777,7 @@ async fn process_exit_is_visible_to_the_connection_owner() {
             successful_exit_status()
         ))
     );
-    assert!(!killed.load(Ordering::Acquire));
+    assert!(killed.load(Ordering::Acquire));
     assert_eq!(inbound_rx.recv().await, None);
 }
 
@@ -753,6 +818,7 @@ impl ora_process::ProcessSpawner for CapturingSpawner {
         Ok(ControllableProcess {
             exited,
             killed: Arc::new(AtomicBool::new(false)),
+            fail_kill_once: AtomicBool::new(false),
         })
     }
 }
@@ -811,6 +877,7 @@ async fn launch_applies_permissions_cwd_and_environment_to_the_process_spec() {
     let expected = ora_process::ProcessSpec::new("deno")
         .arg("run")
         .arg("--no-prompt")
+        .kill_tree_on_exit()
         .remove_env_prefix("ORA_SKILL_")
         .remove_env("ORA_PLUGIN_DATA_DIR")
         .arg("--allow-read=/tmp/data")
