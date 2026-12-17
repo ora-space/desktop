@@ -504,26 +504,28 @@ it("exports local catalog IDs as local references without changing the draft or 
     "official/review",
     "local:review",
     "unknown-uuid",
-  ].map((skillId) => ({ skillId, enabled: true }));
+  ].map((skillId) => ({ skillId, enabled: skillId !== "local-uuid" }));
   const before = structuredClone(workflow);
   const exported = workflowExportDocument(workflow, null, {
     "local-uuid": "review",
     "deleted-uuid": "old-review",
   });
   expect(
-    exported.nodes
-      .find((node) => node.id === agent.id)
-      ?.data.agentConfig?.skills.map((binding) => binding.skillId),
-  ).toEqual([
-    "local:review",
-    "local:old-review",
-    "plugin:official/review:review",
-    "review",
-    "ns:review",
-    "official/review",
-    "local:review",
-    "unknown-uuid",
-  ]);
+    exported.nodes.find((node) => node.id === agent.id)?.data.agentConfig
+      ?.skills,
+  ).toEqual(
+    // The local ID and the `local:review` already in the graph are one Skill, so they export as
+    // one binding, enabled because one of them was.
+    [
+      "local:review",
+      "local:old-review",
+      "plugin:official/review:review",
+      "review",
+      "ns:review",
+      "official/review",
+      "unknown-uuid",
+    ].map((skillId) => ({ skillId, enabled: true })),
+  );
   expect(workflow).toEqual(before);
 });
 

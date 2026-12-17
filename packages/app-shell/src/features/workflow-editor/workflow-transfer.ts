@@ -2,6 +2,7 @@ import type { InstalledPlugin, Skill } from "@ora/contracts";
 import {
   localSkillReference,
   localSkillReferenceName,
+  rebindWorkflowSkills,
   resolveWorkflowSkill,
   workflowSkillReferenceKey,
 } from "./workflow-skill-reference";
@@ -516,12 +517,15 @@ export function workflowExportDocument(
                 ...node.data,
                 agentConfig: {
                   ...node.data.agentConfig,
-                  skills: node.data.agentConfig.skills?.map((binding) => ({
-                    ...binding,
-                    skillId: Object.hasOwn(localSkillNames, binding.skillId)
-                      ? localSkillReference(localSkillNames[binding.skillId]!)
-                      : binding.skillId,
-                  })),
+                  skills:
+                    node.data.agentConfig.skills &&
+                    rebindWorkflowSkills(
+                      node.data.agentConfig.skills,
+                      (skillId) =>
+                        Object.hasOwn(localSkillNames, skillId)
+                          ? localSkillReference(localSkillNames[skillId]!)
+                          : undefined,
+                    ),
                 },
               },
             },

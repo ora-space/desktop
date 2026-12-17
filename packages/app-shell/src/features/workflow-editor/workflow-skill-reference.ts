@@ -152,3 +152,36 @@ export function workflowSkillInstallQuery(reference: string): string {
   const separator = suffix.lastIndexOf(":");
   return separator < 0 ? suffix : suffix.slice(0, separator);
 }
+
+/**
+ * Points a node's Skill bindings at other references, keeping order and every other binding.
+ *
+ * `rebind` returns the new reference, or `undefined` to keep the binding as it is. Two bindings that
+ * end up on the same Skill become one, at the first position and enabled if either was: the
+ * inspector and launch treat a binding by its reference, so a repeated one could not be edited on
+ * its own.
+ */
+export function rebindWorkflowSkills<
+  T extends { skillId: string; enabled: boolean },
+>(
+  bindings: readonly T[],
+  rebind: (skillId: string) => string | undefined,
+): T[] {
+  const targets = new Set(
+    bindings.flatMap(({ skillId }) => {
+      const target = rebind(skillId);
+      return target === undefined ? [] : [workflowSkillReferenceKey(target)];
+    }),
+  );
+  const rebound: T[] = [];
+  for (const binding of bindings) {
+    const skillId = rebind(binding.skillId) ?? binding.skillId;
+    const key = workflowSkillReferenceKey(skillId);
+    const duplicate = targets.has(key)
+      ? rebound.find((item) => workflowSkillReferenceKey(item.skillId) === key)
+      : undefined;
+    if (duplicate === undefined) rebound.push({ ...binding, skillId });
+    else duplicate.enabled ||= binding.enabled;
+  }
+  return rebound;
+}

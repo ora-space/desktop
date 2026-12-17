@@ -1,6 +1,7 @@
 import type { Skill } from "@ora/contracts";
 import {
   localSkillReferenceName,
+  rebindWorkflowSkills,
   resolveWorkflowSkill,
   workflowSkillReferenceKey,
 } from "./workflow-skill-reference";
@@ -110,8 +111,7 @@ export function bindsLocalSkill(
  * Rewrites every binding of the replaced local Skills, keeping each binding's enabled state.
  *
  * Disabled bindings are rewritten too, so enabling one later does not bring the missing Skill
- * back. A node that ends up binding the same Skill twice keeps the first binding, enabled if
- * either was. Untouched nodes are returned as they were.
+ * back. Untouched nodes are returned as they were.
  */
 export function replaceLocalSkills<T extends SkillBindingNode>(
   nodes: readonly T[],
@@ -123,22 +123,14 @@ export function replaceLocalSkills<T extends SkillBindingNode>(
       catalogId,
     ]),
   );
-  const replacedIds = new Set(catalogIds.values());
   return nodes.map((node) => {
     if (!replacements.some((item) => bindsLocalSkill(node, item.reference))) {
       return node;
     }
-    const skills: { skillId: string; enabled: boolean }[] = [];
-    for (const binding of node.data.agentConfig!.skills!) {
-      const skillId =
-        catalogIds.get(workflowSkillReferenceKey(binding.skillId)) ??
-        binding.skillId;
-      const duplicate = replacedIds.has(skillId)
-        ? skills.find((existing) => existing.skillId === skillId)
-        : undefined;
-      if (duplicate === undefined) skills.push({ ...binding, skillId });
-      else duplicate.enabled ||= binding.enabled;
-    }
+    const skills = rebindWorkflowSkills(
+      node.data.agentConfig!.skills!,
+      (skillId) => catalogIds.get(workflowSkillReferenceKey(skillId)),
+    );
     return {
       ...node,
       data: {
