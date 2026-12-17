@@ -819,27 +819,41 @@ fn http_credential_failure_reaches_the_card_without_leaking_the_key() {
     assert!(!recorded.contains("Bearer"), "{recorded}");
 }
 
+/// One captured tracing event with its level and rendered field lines.
+#[derive(Clone, Debug)]
+struct RecordedEvent {
+    level: tracing::Level,
+    fields: String,
+}
+
 /// Captures the rendered fields of every event emitted into the scoped TRACE subscriber.
 #[derive(Clone, Debug, Default)]
 struct EventTextRecorder {
-    text: Arc<std::sync::Mutex<String>>,
+    events: Arc<std::sync::Mutex<Vec<RecordedEvent>>>,
 }
 
 impl EventTextRecorder {
     fn layer(&self) -> EventTextLayer {
         EventTextLayer {
-            text: self.text.clone(),
+            events: self.events.clone(),
         }
     }
 
+    fn events(&self) -> Vec<RecordedEvent> {
+        self.events.lock().expect("recorded events lock").clone()
+    }
+
     fn text(&self) -> String {
-        self.text.lock().expect("recorded event lock").clone()
+        self.events()
+            .into_iter()
+            .map(|event| event.fields)
+            .collect::<String>()
     }
 }
 
 #[derive(Clone, Debug)]
 struct EventTextLayer {
-    text: Arc<std::sync::Mutex<String>>,
+    events: Arc<std::sync::Mutex<Vec<RecordedEvent>>>,
 }
 
 impl<S> tracing_subscriber::layer::Layer<S> for EventTextLayer
@@ -851,28 +865,33 @@ where
         event: &tracing::Event<'_>,
         _context: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        event.record(&mut EventTextVisitor {
-            text: self.text.clone(),
-        });
+        let mut fields = String::new();
+        event.record(&mut EventTextVisitor { text: &mut fields });
+        self.events
+            .lock()
+            .expect("recorded events lock")
+            .push(RecordedEvent {
+                level: *event.metadata().level(),
+                fields,
+            });
     }
 }
 
 /// Renders each field as `name=value` so the test can assert the whole leak boundary.
-struct EventTextVisitor {
-    text: Arc<std::sync::Mutex<String>>,
+struct EventTextVisitor<'a> {
+    text: &'a mut String,
 }
 
-impl EventTextVisitor {
+impl EventTextVisitor<'_> {
     fn record(&mut self, field: &tracing::field::Field, value: impl std::fmt::Display) {
-        let mut text = self.text.lock().expect("recorded event lock");
-        text.push_str(field.name());
-        text.push('=');
-        text.push_str(&value.to_string());
-        text.push('\n');
+        self.text.push_str(field.name());
+        self.text.push('=');
+        self.text.push_str(&value.to_string());
+        self.text.push('\n');
     }
 }
 
-impl tracing::field::Visit for EventTextVisitor {
+impl tracing::field::Visit for EventTextVisitor<'_> {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         self.record(field, value);
     }
@@ -947,6 +966,19 @@ fn fake_mcp_stdio_server() {
     let Some(mode) = stem.strip_prefix("fake-server-") else {
         return;
     };
+    if mode == "stderr-secret-exit" {
+        let env_token = std::env::var("ORA_FIXTURE_TOKEN").unwrap_or_default();
+        let short_pin = std::env::var("ORA_FIXTURE_SHORT").unwrap_or_default();
+        let arg_token = std::env::args()
+            .find(|arg| arg.starts_with("arg-token="))
+            .unwrap_or_default();
+        let _ = writeln!(
+            std::io::stderr(),
+            "startup failed: env={env_token} arg={arg_token} short={short_pin} reason=missing-endpoint"
+        );
+        let _ = std::io::stderr().flush();
+        std::process::exit(1);
+    }
     if mode == "count" {
         if let Some(directory) = exe.parent() {
             if let Ok(mut log) = std::fs::OpenOptions::new()
@@ -1228,27 +1260,37 @@ fn session_health_observation_is_logged_after_the_acp_send_boundary() {
                     &setup,
                     temporary.path(),
                 );
-                // The observation runs on its own task; let it report before the runtime drops.
+                // The observation runs on its own task; wait until the session-paired result event
+                // lands (distinct from the card probe event triggered by `import_mcp`).
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while Instant::now() < deadline
-                    && !recorder.text().contains("host MCP health probe result")
+                    && !recorder.events().iter().any(|event| {
+                        event.fields.contains("host MCP health probe result")
+                            && event.fields.contains("session_id=boundary-session")
+                    })
                 {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             });
     });
 
-    let recorded = recorder.text();
-    let send = recorded
-        .find("sending ACP session configuration")
-        .unwrap_or_else(|| panic!("missing send log: {recorded}"));
-    let probe = recorded
-        .find("host MCP health probe result")
-        .unwrap_or_else(|| panic!("missing probe result log: {recorded}"));
+    let events = recorder.events();
+    let send_index = events
+        .iter()
+        .position(|event| event.fields.contains("sending ACP session configuration"))
+        .unwrap_or_else(|| panic!("missing send log: {events:?}"));
+    let session_probe_index = events
+        .iter()
+        .position(|event| {
+            event.fields.contains("host MCP health probe result")
+                && event.fields.contains("session_id=boundary-session")
+        })
+        .unwrap_or_else(|| panic!("missing session-paired probe result log: {events:?}"));
     assert!(
-        send < probe,
-        "the Host health observation must follow the ACP send boundary: {recorded}"
+        send_index < session_probe_index,
+        "the Host health observation must follow the ACP send boundary: {events:?}"
     );
+    let recorded = recorder.text();
     // Both events carry the same session so an operator can pair them.
     assert!(recorded.contains("boundary-session"), "{recorded}");
     // The pairing log stays secret-free: no command path, env, or credential.
@@ -1256,4 +1298,294 @@ fn session_health_observation_is_logged_after_the_acp_send_boundary() {
         !recorded.contains("#!/nonexistent-ora-probe-interpreter"),
         "{recorded}"
     );
+}
+
+/// A stdio MCP whose fake server echoes its Setting-bound env/args to stderr before exiting 1.
+const STDERR_SECRET_EXIT_STDIO_CONFIG: &str = r#"{
+    "schemaVersion": 1,
+    "settings": {
+        "apiKey": {
+            "type": "string",
+            "title": "API key",
+            "description": "Credential passed via env and argv",
+            "required": true,
+            "secret": true
+        },
+        "shortPin": {
+            "type": "string",
+            "title": "Short PIN",
+            "description": "Short credential value",
+            "required": true,
+            "secret": true
+        }
+    },
+    "transport": {
+        "type": "stdio",
+        "command": "assets/fake-server-stderr-secret-exit.exe",
+        "args": [
+            "--exact",
+            "plugin::operations::health_tests::fake_mcp_stdio_server",
+            { "setting": "apiKey", "prefix": "arg-token=" },
+            "--nocapture"
+        ],
+        "env": {
+            "ORA_FIXTURE_TOKEN": { "setting": "apiKey", "prefix": "Bearer " },
+            "ORA_FIXTURE_SHORT": { "setting": "shortPin" }
+        }
+    }
+}"#;
+
+/// Card install probes and manual `probe_mcp_health` both log Healthy results at INFO without
+/// `session_id`.
+#[test]
+fn card_and_manual_healthy_probes_log_results_without_session_id() {
+    let temporary = TempDir::new().expect("temp directory");
+    let pool = test_pool(temporary.path());
+    let (plugins, _hub) = test_plugins(temporary.path(), &pool);
+    let recorder = EventTextRecorder::default();
+    ora_logging::with_recorded_trace_logging(recorder.layer(), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let archive = temporary.path().join("healthy-log-mcp.orax");
+                let server = std::fs::read(std::env::current_exe().expect("test binary"))
+                    .expect("read test binary");
+                write_mcp_orax_with_command(
+                    &archive,
+                    "healthy-log-mcp",
+                    HEALTHY_STDIO_CONFIG,
+                    "assets/fake-server-ok.exe",
+                    &server,
+                );
+                let plugin_id = plugins
+                    .import(ImportPluginRequest {
+                        hook_execution_acknowledged: false,
+                        path: archive.to_string_lossy().into_owned(),
+                    })
+                    .await
+                    .expect("import healthy MCP")
+                    .plugin_id;
+                wait_for_card_health(&plugins, &plugin_id).await;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline
+                    && !recorder
+                        .events()
+                        .iter()
+                        .any(|event| event.fields.contains("host MCP health probe result"))
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+
+                let manual = plugins
+                    .probe_mcp_health(ProbeMcpHealthRequest {
+                        plugin_id: plugin_id.clone(),
+                        cwd: None,
+                    })
+                    .await
+                    .expect("manual re-detect");
+                assert_eq!(manual.entry.status, McpHealthStatus::Healthy);
+            });
+    });
+
+    let probe_events: Vec<_> = recorder
+        .events()
+        .into_iter()
+        .filter(|event| event.fields.contains("host MCP health probe result"))
+        .collect();
+    assert_eq!(probe_events.len(), 2, "{probe_events:?}");
+    for event in &probe_events {
+        assert_eq!(event.level, tracing::Level::INFO, "{event:?}");
+        assert!(
+            event.fields.contains("mcp_health_status=healthy"),
+            "{event:?}"
+        );
+        assert!(event.fields.contains("duration_ms="), "{event:?}");
+        assert!(
+            !event.fields.contains("session_id="),
+            "card/manual probe must not carry session_id: {event:?}"
+        );
+        assert!(!event.fields.contains("stderr_tail="), "{event:?}");
+        assert!(!event.fields.contains("exit_code="), "{event:?}");
+    }
+}
+
+/// Save-triggered card probes and manual re-detect both log redacted stderr + exit code on stdio
+/// failure while keeping every DTO, query response, and AppEvent free of secrets and stderr.
+#[test]
+fn save_and_manual_stdio_failures_log_redacted_diagnostics_and_keep_dtos_clean() {
+    let temporary = TempDir::new().expect("temp directory");
+    let pool = test_pool(temporary.path());
+    let (plugins, hub) = test_plugins(temporary.path(), &pool);
+    let recorder = EventTextRecorder::default();
+    let mut published_events = Vec::new();
+
+    let (installed_json, listed_json, probed_json) =
+        ora_logging::with_recorded_trace_logging(recorder.layer(), || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime")
+                .block_on(async {
+                    let mut events_rx = hub.subscribe();
+                    let archive = temporary.path().join("stderr-secret-mcp.orax");
+                    let server = std::fs::read(std::env::current_exe().expect("test binary"))
+                        .expect("read test binary");
+                    write_mcp_orax_with_command(
+                        &archive,
+                        "stderr-secret-mcp",
+                        STDERR_SECRET_EXIT_STDIO_CONFIG,
+                        "assets/fake-server-stderr-secret-exit.exe",
+                        &server,
+                    );
+                    let plugin_id = plugins
+                        .import(ImportPluginRequest {
+                            hook_execution_acknowledged: false,
+                            path: archive.to_string_lossy().into_owned(),
+                        })
+                        .await
+                        .expect("import stderr-secret MCP")
+                        .plugin_id;
+                    // Let the import-triggered card probe observe the incomplete configuration
+                    // before saving completes it, matching real interactive usage.
+                    tokio::task::yield_now().await;
+                    let details = plugins
+                        .get_configuration(GetPluginConfigurationRequest {
+                            plugin_id: plugin_id.clone(),
+                        })
+                        .expect("configuration")
+                        .configuration;
+                    plugins
+                        .save_configuration(SavePluginConfigurationRequest {
+                            plugin_id: plugin_id.clone(),
+                            expected_revision: details.revision,
+                            declaration_fingerprint: details.declaration_fingerprint,
+                            values: std::collections::BTreeMap::from([
+                                (
+                                    "apiKey".to_string(),
+                                    PluginSettingValue::String("ora-secret-value-98765".into()),
+                                ),
+                                (
+                                    "shortPin".to_string(),
+                                    PluginSettingValue::String("p1n42".into()),
+                                ),
+                            ]),
+                            preserve_setting_ids: Vec::new(),
+                        })
+                        .expect("save configuration");
+
+                    let listed = wait_for_card_health(&plugins, &plugin_id).await;
+                    assert_eq!(
+                        listed.entries[0].status,
+                        McpHealthStatus::Unhealthy {
+                            error_code: McpHealthErrorCode::McpExitedPrematurely
+                        }
+                    );
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while Instant::now() < deadline
+                        && !recorder
+                            .events()
+                            .iter()
+                            .any(|event| event.fields.contains("host MCP health probe result"))
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+
+                    let probed = plugins
+                        .probe_mcp_health(ProbeMcpHealthRequest {
+                            plugin_id: plugin_id.clone(),
+                            cwd: None,
+                        })
+                        .await
+                        .expect("manual re-detect");
+                    assert_eq!(
+                        probed.entry.status,
+                        McpHealthStatus::Unhealthy {
+                            error_code: McpHealthErrorCode::McpExitedPrematurely
+                        }
+                    );
+
+                    while let Some(Ok(event)) = events_rx.try_recv() {
+                        published_events.push(serde_json::to_string(&event).expect("event json"));
+                    }
+                    let installed = serde_json::to_string(
+                        &plugins
+                            .list_installed(ora_contracts::ListInstalledPluginsRequest {})
+                            .expect("list installed"),
+                    )
+                    .expect("serialize installed");
+                    let listed_json = serde_json::to_string(&listed).expect("serialize list");
+                    let probed_json = serde_json::to_string(&probed).expect("serialize probe");
+                    (installed, listed_json, probed_json)
+                })
+        });
+
+    // Both the save-triggered card probe and manual re-detect must log WARN diagnostics without
+    // `session_id`, carrying exit code and redacted stderr.
+    let probe_events: Vec<_> = recorder
+        .events()
+        .into_iter()
+        .filter(|event| event.fields.contains("host MCP health probe result"))
+        .collect();
+    assert_eq!(probe_events.len(), 2, "{probe_events:?}");
+    for event in &probe_events {
+        assert_eq!(event.level, tracing::Level::WARN, "{event:?}");
+        assert!(
+            !event.fields.contains("session_id="),
+            "card/manual failure log must not carry session_id: {event:?}"
+        );
+        assert!(
+            event.fields.contains("mcp_health_status=unhealthy"),
+            "{event:?}"
+        );
+        assert!(
+            event
+                .fields
+                .contains("mcp_health_code=mcp_exited_prematurely"),
+            "{event:?}"
+        );
+        assert!(event.fields.contains("probe_phase=initialize"), "{event:?}");
+        assert!(event.fields.contains("exit_code=1"), "{event:?}");
+        assert!(event.fields.contains("killed_by_host=false"), "{event:?}");
+        assert!(event.fields.contains("stderr_tail="), "{event:?}");
+        assert!(event.fields.contains("startup failed:"), "{event:?}");
+        assert!(event.fields.contains("[REDACTED]"), "{event:?}");
+        assert!(
+            event.fields.contains("reason=missing-endpoint"),
+            "{event:?}"
+        );
+    }
+
+    // No Setting value (long or short) or rendered secret wrapper may leak into operator logs.
+    let recorded = recorder.text();
+    for forbidden in [
+        "ora-secret-value-98765",
+        "Bearer ora-secret-value-98765",
+        "arg-token=ora-secret-value-98765",
+        "p1n42",
+    ] {
+        assert!(
+            !recorded.contains(forbidden),
+            "leaked {forbidden} into logs: {recorded}"
+        );
+    }
+
+    // DTOs, queries, and AppEvents must contain neither Setting values nor any stderr text.
+    let mut public_surfaces = vec![installed_json, listed_json, probed_json];
+    public_surfaces.extend(published_events);
+    for surface in &public_surfaces {
+        for forbidden in [
+            "ora-secret-value-98765",
+            "p1n42",
+            "startup failed",
+            "missing-endpoint",
+            "[REDACTED]",
+        ] {
+            assert!(
+                !surface.contains(forbidden),
+                "leaked {forbidden} into public surface: {surface}"
+            );
+        }
+    }
 }
