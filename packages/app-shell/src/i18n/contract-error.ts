@@ -57,6 +57,13 @@ export function localizeContractError(error: unknown, t: TFunction): string {
         .map((key) => JSON.stringify(key))
         .join(separator);
     }
+    if (payload.code === "workflow_skill_not_found") {
+      // `local:<name>` is how a workflow file spells a local Skill, not a name users know it by.
+      const name = /^local:([\w.-]+)$/.exec(payload.params.skillId)?.[1];
+      if (name !== undefined) {
+        params.skillId = t("workflowRun.localSkillName", { name, lng });
+      }
+    }
     if (payload.code === "workflow_script_interpreter_not_found") {
       const runtime = payload.params.runtime;
       params.runtime = SCRIPT_RUNTIME_LABELS[runtime] ?? runtime;
