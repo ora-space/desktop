@@ -5,7 +5,10 @@
 
 mod bounds;
 
-use super::{ProbeError, ProbeTransport, probe};
+use super::{
+    MAX_STDERR_BYTES, ProbeError, ProbeOperation, ProbePhase, ProbeTransport, probe,
+    probe_with_diagnostics,
+};
 use pretty_assertions::assert_eq;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -79,6 +82,37 @@ fn fake_mcp_stdio_server() {
             }
         }
         "exit" => std::process::exit(0),
+        "stderr-exit-1" => {
+            eprintln!("CODEHUB_TOKEN is required; refusing to start stdio MCP server");
+            let _ = std::io::stderr().flush();
+            std::process::exit(1);
+        }
+        "close-stdout-linger" => {
+            let _ = read_message();
+            close_stdout();
+            std::thread::sleep(Duration::from_millis(300));
+            std::process::exit(0);
+        }
+        "close-stdout-hang" => {
+            let _ = read_message();
+            close_stdout();
+            std::thread::sleep(Duration::from_secs(10));
+            std::process::exit(0);
+        }
+        "stderr-flood-hang" => {
+            let line = format!("{}\n", "E".repeat(1023));
+            let mut stderr = std::io::stderr().lock();
+            // Emit > 64 KiB to exceed both OS pipe buffers and the 8 KiB tail cap.
+            for _ in 0..96 {
+                if stderr.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = writeln!(stderr, "STDERR_FLOOD_TAIL_MARKER");
+            let _ = stderr.flush();
+            drop(stderr);
+            while read_message().is_some() {}
+        }
         "hang" => {
             // Read forever without answering; the probe's hard timeout must kill this process.
             while read_message().is_some() {}
@@ -200,6 +234,192 @@ async fn stdio_probe_maps_hang_to_timeout_and_reaps_promptly() {
         "timeout probe must kill and reap instead of lingering: {:?}",
         started.elapsed()
     );
+}
+
+/// Closes this test child's OS stdout handle/fd while keeping the process alive.
+fn close_stdout() {
+    let _ = std::io::stdout().flush();
+    #[cfg(unix)]
+    unsafe {
+        libc::close(1);
+    }
+    #[cfg(windows)]
+    unsafe {
+        const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+        unsafe extern "system" {
+            fn GetStdHandle(n_std_handle: u32) -> *mut core::ffi::c_void;
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if !handle.is_null() {
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// Early exit with stderr preserves exit code, phase/operation, and the stderr message.
+#[tokio::test]
+async fn stdio_probe_diagnostics_capture_stderr_and_exit_code_on_early_exit() {
+    let failure = probe_with_diagnostics(
+        fake_server_transport("stderr-exit-1"),
+        Duration::from_secs(15),
+    )
+    .await
+    .expect_err("early exit must fail");
+    assert_eq!(failure.error, ProbeError::ExitedPrematurely);
+    let diagnostics = failure
+        .diagnostics
+        .expect("stdio failure carries diagnostics");
+    assert_eq!(diagnostics.phase, Some(ProbePhase::Initialize));
+    assert!(
+        matches!(
+            diagnostics.operation,
+            Some(ProbeOperation::Write | ProbeOperation::Flush | ProbeOperation::Eof)
+        ),
+        "unexpected operation: {:?}",
+        diagnostics.operation
+    );
+    assert_eq!(diagnostics.exit_code, Some(1));
+    assert_eq!(diagnostics.killed_by_host, Some(false));
+    // `try_wait()` is strictly non-blocking at the failure boundary. On Windows and Linux kernels,
+    // `exit(1)` closes the child's stdout handle before signaling the process handle, so
+    // `process_exited` may legitimately be `false` at the instant of EOF while `reclaim_child`
+    // immediately reaps `exit_code = 1` with `killed_by_host = false`.
+    assert!(diagnostics.process_exited.is_some());
+    let tail = diagnostics
+        .stderr_tail
+        .as_deref()
+        .expect("stderr tail must be captured");
+    assert!(
+        tail.contains("CODEHUB_TOKEN is required; refusing to start stdio MCP server"),
+        "missing expected stderr line: {tail}"
+    );
+    #[cfg(windows)]
+    assert_eq!(diagnostics.exit_code_hex().as_deref(), Some("0x00000001"));
+}
+
+/// Closing stdout while the child stays alive records `process_exited = false` and still reaps it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stdio_probe_diagnostics_distinguish_closed_stdout_from_exited_process() {
+    // Clean reclamation path: child lingers 300ms after closing stdout, well within the timeout.
+    let failure = probe_with_diagnostics(
+        fake_server_transport("close-stdout-linger"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect_err("closed stdout must fail");
+    assert_eq!(failure.error, ProbeError::ExitedPrematurely);
+    let diagnostics = failure
+        .diagnostics
+        .expect("stdio failure carries diagnostics");
+    assert_eq!(diagnostics.phase, Some(ProbePhase::Initialize));
+    assert_eq!(diagnostics.operation, Some(ProbeOperation::Eof));
+    assert_eq!(
+        diagnostics.io_error_kind,
+        Some(std::io::ErrorKind::UnexpectedEof)
+    );
+    assert_eq!(diagnostics.process_exited, Some(false));
+    assert_eq!(diagnostics.killed_by_host, Some(false));
+    assert_eq!(diagnostics.exit_code, Some(0));
+
+    // Host kill escalation path: child stays alive past the overall deadline after closing stdout.
+    let killed_failure = probe_with_diagnostics(
+        fake_server_transport("close-stdout-hang"),
+        Duration::from_millis(250),
+    )
+    .await
+    .expect_err("hung child after closed stdout must fail");
+    assert_eq!(killed_failure.error, ProbeError::ExitedPrematurely);
+    let killed_diagnostics = killed_failure
+        .diagnostics
+        .expect("stdio failure carries diagnostics");
+    assert_eq!(killed_diagnostics.process_exited, Some(false));
+    assert_eq!(killed_diagnostics.killed_by_host, Some(true));
+}
+
+/// Flooding stderr beyond 64 KiB never deadlocks the probe and retains only a bounded tail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stdio_probe_diagnostics_bound_flooding_stderr_without_deadlock() {
+    let started = Instant::now();
+    let failure = probe_with_diagnostics(
+        fake_server_transport("stderr-flood-hang"),
+        Duration::from_millis(800),
+    )
+    .await
+    .expect_err("silent server flooding stderr must time out");
+    assert_eq!(failure.error, ProbeError::Timeout);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "stderr flood must not deadlock probe teardown: {:?}",
+        started.elapsed()
+    );
+    let diagnostics = failure
+        .diagnostics
+        .expect("stdio timeout carries diagnostics");
+    assert_eq!(diagnostics.phase, Some(ProbePhase::Initialize));
+    assert_eq!(diagnostics.operation, Some(ProbeOperation::Timeout));
+    assert_eq!(
+        diagnostics.io_error_kind,
+        Some(std::io::ErrorKind::TimedOut)
+    );
+    assert_eq!(diagnostics.killed_by_host, Some(true));
+    assert!(diagnostics.stderr_truncated);
+    let tail = diagnostics
+        .stderr_tail
+        .as_deref()
+        .expect("bounded stderr tail must be retained");
+    assert!(
+        tail.len() <= MAX_STDERR_BYTES,
+        "stderr tail exceeded bound: {} > {MAX_STDERR_BYTES}",
+        tail.len()
+    );
+    assert!(
+        tail.contains("STDERR_FLOOD_TAIL_MARKER"),
+        "ring buffer must retain the trailing marker: len={}",
+        tail.len()
+    );
+}
+
+/// Spawn failures record the spawn phase and OS error kind without leaving stderr diagnostics.
+#[tokio::test]
+async fn stdio_probe_diagnostics_record_spawn_error_kind() {
+    let failure = probe_with_diagnostics(
+        ProbeTransport::Stdio {
+            command: PathBuf::from("definitely-not-an-mcp-binary-xyz"),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: None,
+        },
+        Duration::from_secs(2),
+    )
+    .await
+    .expect_err("missing binary must fail");
+    assert_eq!(failure.error, ProbeError::SpawnFailed);
+    let diagnostics = failure
+        .diagnostics
+        .expect("spawn failure carries diagnostics");
+    assert_eq!(diagnostics.phase, Some(ProbePhase::Spawn));
+    assert_eq!(diagnostics.operation, Some(ProbeOperation::Spawn));
+    assert!(diagnostics.io_error_kind.is_some());
+    assert!(diagnostics.stderr_tail.is_none());
+}
+
+/// HTTP probes keep their exact error classification and never attach stdio diagnostics.
+#[tokio::test]
+async fn http_probe_with_diagnostics_keeps_classification_without_response_text() {
+    let (url, _bodies, server) = serve_responses(vec![RawResponse::empty("401 Unauthorized")]);
+    let failure = probe_with_diagnostics(
+        ProbeTransport::Http {
+            url,
+            headers: Vec::new(),
+        },
+        Duration::from_secs(3),
+    )
+    .await
+    .expect_err("401 must fail");
+    assert_eq!(failure.error, ProbeError::HttpUnauthorized);
+    assert!(failure.diagnostics.is_none());
+    server.join().expect("server thread");
 }
 
 /// One raw HTTP request read from a fresh connection: request line, headers, then the body.
