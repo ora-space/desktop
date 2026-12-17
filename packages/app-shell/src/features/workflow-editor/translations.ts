@@ -145,6 +145,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.goConfigure": "去配置",
     "settings.workflow.transfer.goReview": "去查看",
     "settings.workflow.transfer.bindingEnabled": "已启用",
+    "settings.workflow.transfer.localSkillDiffers":
+      "本地的内容和作者的不同，运行结果可能不一样",
     "settings.workflow.transfer.bindingDisabled": "已停用",
     "settings.workflow.transfer.publishAfterImport": "导入后立即发布为生效版本",
     "settings.workflow.transfer.publishAfterImportHint":
@@ -863,6 +865,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.goConfigure": "Configure",
     "settings.workflow.transfer.goReview": "Review",
     "settings.workflow.transfer.bindingEnabled": "Enabled",
+    "settings.workflow.transfer.localSkillDiffers":
+      "Your local copy differs from the author's, so runs may turn out differently",
     "settings.workflow.transfer.bindingDisabled": "Disabled",
     "settings.workflow.transfer.publishAfterImport":
       "Publish as the active version after import",

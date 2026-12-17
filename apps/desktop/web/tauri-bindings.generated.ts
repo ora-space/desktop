@@ -53,6 +53,7 @@ export const tauriCommands = {
   deleteWorkflowRun: "delete_workflow_run",
   deleteWorkspaceEntry: "delete_workspace_entry",
   diagnoseWorkflowNodeFailure: "diagnose_workflow_node_failure",
+  digestLocalSkills: "digest_local_skills",
   discoverAgent: "discover_agent",
   dryRunWorkflowScript: "dry_run_workflow_script",
   getAgent: "get_agent",

@@ -119,6 +119,25 @@ pub struct ListSkillsResponse {
     pub retired_skill_ids: Option<Vec<String>>,
 }
 
+/// Requests content digests of local Skills by name, as workflow files refer to them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill.ts")]
+pub struct DigestLocalSkillsRequest {
+    pub names: Vec<String>,
+}
+
+/// Returns `sha256:<hex>` content digests under the names they were requested by.
+///
+/// A name without a usable local Skill, or whose package cannot be digested, has no entry: the
+/// digest only backs a reminder, so a missing one must not fail what it accompanies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill.ts")]
+pub struct DigestLocalSkillsResponse {
+    pub digests: std::collections::BTreeMap<String, String>,
+}
+
 /// Replaces one skill located by its stable identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +187,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     GetSkillResponse::export(config)?;
     ListSkillsRequest::export(config)?;
     ListSkillsResponse::export(config)?;
+    DigestLocalSkillsRequest::export(config)?;
+    DigestLocalSkillsResponse::export(config)?;
     UpdateSkillRequest::export(config)?;
     UpdateSkillResponse::export(config)?;
     DeleteSkillRequest::export(config)?;
@@ -179,8 +200,9 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
 mod tests {
     use super::{
         CreateSkillRequest, CreateSkillResponse, DeleteSkillRequest, DeleteSkillResponse,
-        GetSkillRequest, GetSkillResponse, ListSkillsRequest, ListSkillsResponse, Skill,
-        SkillAvailability, SkillSource, UpdateSkillRequest, UpdateSkillResponse,
+        DigestLocalSkillsRequest, DigestLocalSkillsResponse, GetSkillRequest, GetSkillResponse,
+        ListSkillsRequest, ListSkillsResponse, Skill, SkillAvailability, SkillSource,
+        UpdateSkillRequest, UpdateSkillResponse,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -288,6 +310,18 @@ mod tests {
                 retired_skill_ids: None,
             },
             json!({ "skills": [{ "id": "skill-1", "namespace": "local", "name": "review", "description": "Reviews implementation changes", "source": { "kind": "local" }, "availability": "available" }] }),
+        );
+        assert_serialized_json(
+            &DigestLocalSkillsRequest {
+                names: vec!["review".to_string()],
+            },
+            json!({ "names": ["review"] }),
+        );
+        assert_serialized_json(
+            &DigestLocalSkillsResponse {
+                digests: [("review".to_string(), "sha256:00".to_string())].into(),
+            },
+            json!({ "digests": { "review": "sha256:00" } }),
         );
         assert_serialized_json(
             &UpdateSkillRequest {

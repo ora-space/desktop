@@ -156,6 +156,47 @@ describe("rewriting bindings", () => {
     ]);
   });
 
+  it("skips bindings without a Skill and still rewrites the others", () => {
+    const start = {
+      id: "start",
+      data: { agentConfig: { skills: [{ enabled: false }] } },
+    };
+    const graph = {
+      nodes: [
+        start,
+        {
+          data: {
+            agentConfig: {
+              skills: [
+                { enabled: false },
+                { skillId: "local:review", enabled: true },
+                { enabled: false },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expect(
+      JSON.parse(replaceLocalSkillsInGraph(JSON.stringify(graph), plan)),
+    ).toEqual({
+      nodes: [
+        start,
+        {
+          data: {
+            agentConfig: {
+              skills: [
+                { enabled: false },
+                { skillId: review.id, enabled: true },
+                { enabled: false },
+              ],
+            },
+          },
+        },
+      ],
+    });
+  });
+
   it("keeps unknown graph fields when rewriting a persisted draft", () => {
     const graph = {
       nodes: [

@@ -89,6 +89,8 @@ interface WorkflowTransferDependenciesProps {
     dependency: WorkflowDependency,
     fix: WorkflowDependencyFix,
   ) => void;
+  /** Reference keys of local Skills whose content differs from the author's. */
+  differingSkills?: ReadonlySet<string>;
   /** Offers plugin Skills for missing local ones; omitted where nothing can be rewritten. */
   replacement?: WorkflowSkillReplacementControl;
 }
@@ -100,6 +102,7 @@ export function WorkflowTransferDependencies({
   variant,
   onResolve,
   onChooseSkillSource,
+  differingSkills,
   replacement,
 }: WorkflowTransferDependenciesProps) {
   const { t } = useTranslation();
@@ -202,6 +205,14 @@ export function WorkflowTransferDependencies({
                     })}
                   </p>
                 )}
+                {dependency.kind === "skill" &&
+                  differingSkills?.has(
+                    workflowSkillReferenceKey(dependency.id),
+                  ) && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      {t("settings.workflow.transfer.localSkillDiffers")}
+                    </p>
+                  )}
               </div>
               {variant === "import" ? (
                 <div className="grid justify-items-end gap-1">
