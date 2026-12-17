@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn, Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
 
 /**
@@ -27,6 +27,7 @@ export function OverflowText({
   text,
   lines = 1,
   className,
+  keyboardReachable = false,
   children,
 }: {
   /** The complete text, which the tooltip shows. */
@@ -34,11 +35,26 @@ export function OverflowText({
   /** How many lines may show before the rest is cut off. */
   lines?: 1 | 2;
   className?: string;
+  /**
+   * Makes the text a tab stop while it is cut off, so focus reveals it too. For text the user has
+   * to read before acting and that no focusable parent already shows in full.
+   */
+  keyboardReachable?: boolean;
   /** Replaces the visible text when parts of it truncate separately. */
   children?: ReactNode;
 }) {
   const element = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+
+  // Unlike hover, a tab stop must exist before the user gets there, so track the clipping.
+  useEffect(() => {
+    const target = element.current;
+    if (!keyboardReachable || target === null) return undefined;
+    const observer = new ResizeObserver(() => setClipped(isClipped(target)));
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [keyboardReachable, text]);
 
   return (
     <Tooltip
@@ -49,9 +65,12 @@ export function OverflowText({
         render={
           <span
             ref={element}
+            tabIndex={keyboardReachable && clipped ? 0 : undefined}
             className={cn(
               "min-w-0",
               lines === 1 ? "block truncate" : "line-clamp-2 break-words",
+              keyboardReachable &&
+                "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
               className,
             )}
           />

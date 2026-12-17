@@ -1491,6 +1491,7 @@ export function SkillImportDialog({
                   >
                     <div className="flex items-center justify-between gap-3">
                       <OverflowText
+                        keyboardReachable
                         text={candidate.name || candidate.sourcePath}
                         className="font-medium"
                       />
@@ -1508,11 +1509,13 @@ export function SkillImportDialog({
                     <div className="flex items-center gap-2 text-xs">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <OverflowText
+                          keyboardReachable
                           text={`${candidate.sourcePath} · ${candidate.fileCount} ${t("settings.skills.importFiles")}`}
                           className="text-muted-foreground"
                         />
                         {offersDecision && (
                           <OverflowText
+                            keyboardReachable
                             text={t("settings.skills.importExisting", {
                               description: candidate.existingSkill?.description,
                             })}

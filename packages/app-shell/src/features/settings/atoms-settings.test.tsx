@@ -1275,6 +1275,35 @@ describe("atom settings content", () => {
     expect(confirm).toBeEnabled();
   });
 
+  it("shows a cut-off existing description in full from the keyboard", async () => {
+    const description = "Reviews the changes since a fixed point. ".repeat(5);
+    const session = skillImportSession(["conflict", "conflict"]);
+    session.candidates[0].existingSkill!.description = description.trim();
+    const fullText = `现有描述：${description.trim()}`;
+    // jsdom lays nothing out, so state which element the browser would have cut off.
+    const scrollWidth = vi
+      .spyOn(Element.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return this.textContent === fullText ? 900 : 0;
+      });
+    try {
+      const user = userEvent.setup();
+      renderSkillImportDialog(session);
+      const text = screen.getByText(fullText);
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "全部跳过" })).toHaveFocus(),
+      );
+      await user.tab();
+      await user.tab();
+
+      expect(text).toHaveFocus();
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(fullText);
+    } finally {
+      scrollWidth.mockRestore();
+    }
+  });
+
   it("shows the bulk decisions in English", async () => {
     const user = userEvent.setup();
     await act(async () => {
