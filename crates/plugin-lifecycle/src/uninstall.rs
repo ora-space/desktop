@@ -165,6 +165,7 @@ fn stage_package<FileSystem: UninstallFileSystem>(
     data_disposition: PluginDataDisposition,
     file_system: FileSystem,
 ) -> Result<StagedUninstall<FileSystem>, PluginLifecycleError> {
+    let supplied_directory = data_directory;
     let data_directory = &std::fs::canonicalize(data_directory).map_err(|source| {
         PluginLifecycleError::UninstallStaging {
             path: data_directory.to_path_buf(),
@@ -172,6 +173,14 @@ fn stage_package<FileSystem: UninstallFileSystem>(
         }
     })?;
     let data_directory = &strip_verbatim_prefix(data_directory);
+    // The filesystem transaction uses the real profile root, but callers diagnose the
+    // configured path (which can be a short Windows path or an alias to the profile).
+    let diagnostic_path = |path: &Path| {
+        path.strip_prefix(data_directory).map_or_else(
+            |_| path.to_path_buf(),
+            |relative| supplied_directory.join(relative),
+        )
+    };
     let package_name_root = installed_root(data_directory)
         .join(plugin_id.namespace())
         .join(plugin_id.name());
@@ -184,7 +193,7 @@ fn stage_package<FileSystem: UninstallFileSystem>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(source) => {
             return Err(PluginLifecycleError::UninstallStaging {
-                path: package_root,
+                path: diagnostic_path(&package_root),
                 source,
             });
         }
@@ -193,7 +202,7 @@ fn stage_package<FileSystem: UninstallFileSystem>(
     file_system
         .create_dir_all(&staging_parent)
         .map_err(|source| PluginLifecycleError::UninstallStaging {
-            path: staging_parent.clone(),
+            path: diagnostic_path(&staging_parent),
             source,
         })?;
     let mut staging_root = None;
@@ -207,14 +216,14 @@ fn stage_package<FileSystem: UninstallFileSystem>(
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(source) => {
                 return Err(PluginLifecycleError::UninstallStaging {
-                    path: candidate,
+                    path: diagnostic_path(&candidate),
                     source,
                 });
             }
         }
     }
     let staging_root = staging_root.ok_or_else(|| PluginLifecycleError::UninstallStaging {
-        path: staging_parent,
+        path: diagnostic_path(&staging_parent),
         source: std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "could not allocate uninstall staging directory",
@@ -237,7 +246,7 @@ fn stage_package<FileSystem: UninstallFileSystem>(
                 );
             }
             return Err(PluginLifecycleError::UninstallStaging {
-                path: package_root.to_path_buf(),
+                path: diagnostic_path(&package_root),
                 source,
             });
         }
@@ -270,7 +279,7 @@ fn stage_package<FileSystem: UninstallFileSystem>(
                     return Err(rollback_error);
                 }
                 return Err(PluginLifecycleError::UninstallStaging {
-                    path: tree_root,
+                    path: diagnostic_path(&tree_root),
                     source,
                 });
             }
