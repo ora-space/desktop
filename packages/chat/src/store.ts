@@ -73,7 +73,8 @@ export interface SendMessageRequest {
   agentText?: string;
   /**
    * Skills the user picked for this message, one per mention and in mention order.
-   * The text holds only `$name`, which same-named Skills share.
+   * The displayed `text` holds only `$name`, which same-named Skills share; `agentText` marks each
+   * mention as `[skill N: name]`.
    */
   selectedSkills?: SelectedSkill[];
   /**
