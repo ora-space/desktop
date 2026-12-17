@@ -270,6 +270,15 @@ pub(super) fn replay(
 }
 
 /// Applies only leaf edits to existing configuration; branch IDs, topology and declarations stay immutable.
+pub(super) fn apply_patch(
+    data: &mut Value,
+    kind: &str,
+    patches: &[WorkflowDebugPatch],
+    source: PatchSource,
+) -> Result<(), DebugRejection> {
+    replace(data, kind, patches, source)
+}
+
 fn replace(
     data: &mut Value,
     kind: &str,

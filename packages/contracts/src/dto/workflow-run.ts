@@ -84,6 +84,10 @@ export type ConfirmWorkflowRunScriptsRequest = {
    * Optional target published snapshot when confirming before a resume with snapshot switch.
    */
   snapshotId?: string;
+  /**
+   * Optional debug preview receipt verifying confirmations against the candidate scope.
+   */
+  previewId?: string;
   confirmations: Array<WorkflowScriptNodeConfirmation>;
 };
 
@@ -351,6 +355,10 @@ export type PreviewWorkflowRunScriptConfirmationRequest = {
    * Optional target published snapshot when previewing a resume with snapshot switch.
    */
   snapshotId?: string;
+  /**
+   * Optional debug preview receipt binding the confirmation materials to a debug candidate.
+   */
+  previewId?: string;
 };
 
 /**
@@ -821,6 +829,11 @@ export type WorkflowScriptConfirmationItem = {
    * Whether this exact `(workflow_id, node_id, fingerprint)` is already confirmed.
    */
   confirmed: boolean;
+  /**
+   * Optional position/breakpoint range describing where this effective config applies
+   * (populated when a debug candidate or revised run has scoped overrides).
+   */
+  applicableScope?: string;
 };
 
 /**

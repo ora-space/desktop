@@ -414,6 +414,17 @@ pub(super) fn resume_from_failure(
             Ok(receipt)
         },
     )?;
+    if switch.is_none() {
+        let store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
+        let entries = store
+            .effective_scripts_for_recovery(&request.run_id, None)
+            .map_err(BackendError::from_debug_store)?;
+        super::precheck::validate_effective_script_prerequisites(
+            &entries,
+            None,
+            dependencies.interpreter_probe,
+        )?;
+    }
     super::script::ensure_run_scripts_confirmed(
         pool,
         agent_runtime,

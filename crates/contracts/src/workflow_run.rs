@@ -515,6 +515,10 @@ pub struct PreviewWorkflowRunScriptConfirmationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snapshot_id: Option<String>,
+    /// Optional debug preview receipt binding the confirmation materials to a debug candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preview_id: Option<String>,
 }
 
 /// One named binding and its structured selector shown in the confirmation dialog.
@@ -564,6 +568,11 @@ pub struct WorkflowScriptConfirmationItem {
     pub fingerprint: Option<String>,
     /// Whether this exact `(workflow_id, node_id, fingerprint)` is already confirmed.
     pub confirmed: bool,
+    /// Optional position/breakpoint range describing where this effective config applies
+    /// (populated when a debug candidate or revised run has scoped overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub applicable_scope: Option<String>,
 }
 
 /// Preview of script nodes requiring user confirmation for a workflow run.
@@ -597,6 +606,10 @@ pub struct ConfirmWorkflowRunScriptsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snapshot_id: Option<String>,
+    /// Optional debug preview receipt verifying confirmations against the candidate scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preview_id: Option<String>,
     pub confirmations: Vec<WorkflowScriptNodeConfirmation>,
 }
 

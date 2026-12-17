@@ -264,7 +264,9 @@ mod tests {
             "INSERT INTO workflow_debug_operations(
                 run_id, request_id, preview_id, state, revision, failure, prior_status, released
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-            params![run_id, request_id, preview_id, state, revision, failure, released],
+            params![
+                run_id, request_id, preview_id, state, revision, failure, released
+            ],
         )
         .unwrap();
     }
@@ -273,24 +275,16 @@ mod tests {
     /// stop_failed) exists, preserving all rows so the newer version can reopen cleanly.
     #[test]
     fn downgrade_aborts_on_unfinished_script_debug_operations_and_preserves_data() {
-        for (state, failure, released) in [
-            ("stopping", None, 0),
-            ("stop_failed", Some("timeout"), 0),
-        ] {
+        for (state, failure, released) in
+            [("stopping", None, 0), ("stop_failed", Some("timeout"), 0)]
+        {
             let mut db = Connection::open_in_memory().unwrap();
             let previous = catalog_through("0033");
             let target = catalog_through("0034");
             reconcile_database_versions(&mut db, &target, &TestClock::new(1)).unwrap();
             seed_run(&db, "run-1", 1);
             insert_script_operation(
-                &db,
-                "run-1",
-                "prev-1",
-                "req-1",
-                state,
-                None,
-                failure,
-                released,
+                &db, "run-1", "prev-1", "req-1", state, None, failure, released,
             );
 
             let err = reconcile_database_versions(&mut db, &previous, &TestClock::new(2))
@@ -354,8 +348,11 @@ mod tests {
             None,
             0,
         );
-        db.execute("UPDATE workflow_runs SET is_deleted = 1 WHERE id = 'run-deleted'", [])
-            .unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET is_deleted = 1 WHERE id = 'run-deleted'",
+            [],
+        )
+        .unwrap();
 
         // Run 2: script patch at rev 1, then switched to a newer baseline at rev 2.
         seed_run(&db, "run-switched", 2);

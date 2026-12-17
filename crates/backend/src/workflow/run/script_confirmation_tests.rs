@@ -194,6 +194,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .expect("preview script confirmation");
             assert!(preview.requires_confirmation);
@@ -211,6 +212,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                     confirmations: vec![WorkflowScriptNodeConfirmation {
                         node_id: "s1".to_string(),
                         fingerprint: fp,
@@ -228,6 +230,7 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .expect("preview after restart");
             assert!(!preview_after.requires_confirmation);
@@ -289,6 +292,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: base_run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("base preview");
         let base_fp = base_preview.scripts[0]
@@ -299,6 +303,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: base_run_id.clone(),
             snapshot_id: None,
+            preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
                 node_id: "s1".to_string(),
                 fingerprint: base_fp.clone(),
@@ -336,6 +341,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: unchanged_run_id,
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview unchanged");
         assert!(!unchanged_preview.requires_confirmation);
@@ -458,6 +464,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .expect("preview mutated");
             assert!(
@@ -481,6 +488,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                     run_id,
                     snapshot_id: None,
+                    preview_id: None,
                     confirmations: vec![WorkflowScriptNodeConfirmation {
                         node_id: "s1".to_string(),
                         fingerprint: base_fp.clone(),
@@ -530,6 +538,7 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: copy_run.id,
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview copied workflow");
         assert_eq!(
@@ -658,6 +667,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview missing file");
         assert!(missing_preview.requires_confirmation);
@@ -696,6 +706,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview present file");
         assert!(present_preview.requires_confirmation);
@@ -713,6 +724,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
             snapshot_id: None,
+            preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
                 node_id: "s1".to_string(),
                 fingerprint: v1_fp.clone(),
@@ -779,6 +791,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview oversized file");
         assert_eq!(large.scripts[0].file_status, "too_large");
@@ -787,6 +800,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
                     node_id: "s1".to_string(),
                     fingerprint: v1_fp,
@@ -801,6 +815,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview v2");
         assert!(v2_preview.requires_confirmation);
@@ -808,6 +823,7 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
             snapshot_id: None,
+            preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
                 node_id: "s1".to_string(),
                 fingerprint: v2_fp,
@@ -861,11 +877,13 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview failing script");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
             snapshot_id: None,
+            preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
                 node_id: "s1".to_string(),
                 fingerprint: p1.scripts[0].fingerprint.clone().expect("fp1"),
@@ -906,11 +924,13 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview fixed script");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
             snapshot_id: None,
+            preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
                 node_id: "s1".to_string(),
                 fingerprint: p2.scripts[0].fingerprint.clone().expect("fp2"),
@@ -965,6 +985,7 @@ fn external_imported_workflows_without_script_nodes_pass_gate_without_confirmati
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .expect("preview no-script workflow");
             assert!(!preview.requires_confirmation);
@@ -1057,6 +1078,7 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .unwrap_err();
             assert_eq!(preview.public_error(), &expected);
@@ -1064,6 +1086,7 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                     confirmations: vec![WorkflowScriptNodeConfirmation {
                         node_id: "s1".to_string(),
                         fingerprint: "stale-fingerprint".to_string(),
@@ -1194,12 +1217,14 @@ fn deleting_workflow_removes_script_confirmations() {
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .unwrap();
         let fingerprint = preview.scripts[0].fingerprint.clone().unwrap();
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
             run_id: run_id.clone(),
             snapshot_id: None,
+            preview_id: None,
             confirmations: vec![WorkflowScriptNodeConfirmation {
                 node_id: "s1".to_string(),
                 fingerprint: fingerprint.clone(),
@@ -1380,6 +1405,7 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
             })
             .unwrap();
         assert!(preview.requires_confirmation);
@@ -1391,6 +1417,7 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
                     node_id: "s1".to_string(),
                     fingerprint: "bogus-fp".to_string(),
@@ -1526,11 +1553,13 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .unwrap();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
                     node_id: "s1".to_string(),
                     fingerprint: preview.scripts[0].fingerprint.clone().unwrap(),
@@ -1600,11 +1629,13 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                     run_id: run_id.clone(),
                     snapshot_id: None,
+                    preview_id: None,
                 })
                 .unwrap();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: run_id.clone(),
                 snapshot_id: None,
+                preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
                     node_id: "s1".to_string(),
                     fingerprint: preview.scripts[0].fingerprint.clone().unwrap(),

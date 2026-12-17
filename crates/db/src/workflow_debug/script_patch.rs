@@ -66,7 +66,9 @@ fn validate_source(path: &str, value: &Value) -> Result<Value, DebugRejection> {
     let Some(kind) = obj.get("kind").and_then(Value::as_str).map(str::trim) else {
         return Err(invalid(
             path,
-            DebugPatchReason::Validation("scriptConfig.source.kind must be `inline` or `workspaceFile`".into()),
+            DebugPatchReason::Validation(
+                "scriptConfig.source.kind must be `inline` or `workspaceFile`".into(),
+            ),
         ));
     };
     match kind {
