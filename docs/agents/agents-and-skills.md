@@ -44,8 +44,10 @@ restart behavior and security boundaries.
   keeps a retry action so the user does not have to reopen Settings. Creating, importing or
   updating a Skill with the same name as an `unknown` row is refused until that package can be
   read again, so a read failure is never repaired by overwriting a package that may still hold
-  content. Known boundary: a disconnected Windows network drive still reports `NotFound`, so its
-  packages read as `unavailable` rather than `unknown`.
+  content. An import preview records a candidate with such a same-name package as `unreadable`
+  with a reason while previewing the other candidates; committing that candidate reports a
+  failure without touching the package. Known boundary: a disconnected Windows network drive still
+  reports `NotFound`, so its packages read as `unavailable` rather than `unknown`.
 - Session catalogs treat an unreadable package as unknown rather than deleted: while its package
   cannot be read, a Skill already announced to a session is not announced as removed, and an
   unannounced one is not added.
@@ -82,11 +84,13 @@ Skill import is a two-phase session over one folder tree or one archive (`.zip`,
    discovers non-overlapping `SKILL.md` boundaries and parses each manifest. It never touches formal
    storage.
 2. `getSkillImport` previews every candidate as `ready`, `conflict` (an existing Skill with a usable
-   package, offering `skip` or `overwrite`) or `invalid`.
+   package, offering `skip` or `overwrite`), `invalid`, or `unreadable` (an existing same-name
+   package could not be read; the candidate carries a reason while the rest still preview).
 3. `commitSkillImport` requires a decision for every conflict, freezes the decisions and imports in
    the background in stable path order. Each Skill is promoted atomically with its row, and one
-   failure never rolls back its siblings. An accepted commit cannot be cancelled; retrying with the
-   same decisions replays the stored results.
+   failure never rolls back its siblings; an `unreadable` candidate fails without touching its
+   package. An accepted commit cannot be cancelled; retrying with the same decisions replays the
+   stored results.
 4. `cancelSkillImport` ends a session that has not committed.
 
 Sessions live in memory and expire; completed sessions keep lightweight results for a retention
