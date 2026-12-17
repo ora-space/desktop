@@ -87,6 +87,7 @@ struct FakeSession {
     empty_retry_pending: bool,
     /// Loopback URL of the host completion capability delivered beside the plugin servers.
     completion_endpoint: Option<String>,
+    verdict_endpoint: Option<String>,
 }
 
 /// One successfully handled ACP request plus notifications that must precede its response.
@@ -253,7 +254,14 @@ impl FakeAcpAgent {
                     title: None,
                     active: true,
                     empty_retry_pending: false,
-                    completion_endpoint: completion_endpoint(&request.mcp_servers),
+                    completion_endpoint: host_endpoint(
+                        &request.mcp_servers,
+                        COMPLETION_SERVER_NAME,
+                    ),
+                    verdict_endpoint: host_endpoint(
+                        &request.mcp_servers,
+                        "ora-workflow-task-verdict",
+                    ),
                 },
             );
             record_acp_call(method, &session_id);
@@ -287,10 +295,14 @@ impl FakeAcpAgent {
                     active: true,
                     empty_retry_pending: false,
                     completion_endpoint: None,
+                    verdict_endpoint: None,
                 });
             session.cwd = request.cwd;
             session.additional_directories = request.additional_directories;
-            session.completion_endpoint = completion_endpoint(&request.mcp_servers);
+            session.completion_endpoint =
+                host_endpoint(&request.mcp_servers, COMPLETION_SERVER_NAME);
+            session.verdict_endpoint =
+                host_endpoint(&request.mcp_servers, "ora-workflow-task-verdict");
             session.active = true;
             return success(
                 LoadSessionResponse::new().config_options(config_options(&session.model)),
@@ -467,6 +479,35 @@ impl FakeAcpAgent {
             && let Some(endpoint) = completion_endpoint.as_deref()
         {
             record_completion_call(completion_call(endpoint, token));
+        }
+        if let Some(endpoint) = session.verdict_endpoint.as_deref()
+            && let Some(token) = prompt.lines().find_map(|line| {
+                line.split_once("this exact attemptToken: ")
+                    .map(|(_, token)| token.trim())
+            })
+            && !prompt.contains("[fake-skip-verdict]")
+        {
+            let passed = !prompt.contains("[fake-fail-verdict]")
+                || prompt.contains("[fake-pass-after-retry]");
+            let reason = if passed {
+                "Checks passed"
+            } else {
+                "Checks failed"
+            };
+            let unmet = if passed {
+                Vec::new()
+            } else {
+                vec!["All checks pass"]
+            };
+            let _ = post_mcp(
+                endpoint,
+                &json!({
+                    "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                    "params":{"name":"ora_report_task_verdict", "arguments":{
+                        "attemptToken":token,"passed":passed,"reason":reason,"unmetCriteria":unmet
+                    }}
+                }),
+            );
         }
         let response = fake_reply(&prompt);
         if session.title.is_none() {
@@ -675,12 +716,10 @@ fn success<Response: Serialize>(response: Response) -> Result<AcpCallResult, Acp
     })
 }
 
-/// Finds the loopback endpoint of the host completion capability in one session's MCP list.
-fn completion_endpoint(servers: &[McpServer]) -> Option<String> {
+/// Finds the named loopback capability in one session's MCP list.
+fn host_endpoint(servers: &[McpServer], name: &str) -> Option<String> {
     servers.iter().find_map(|server| match server {
-        McpServer::Http(server) if server.name == COMPLETION_SERVER_NAME => {
-            Some(server.url.to_string())
-        }
+        McpServer::Http(server) if server.name == name => Some(server.url.to_string()),
         _ => None,
     })
 }

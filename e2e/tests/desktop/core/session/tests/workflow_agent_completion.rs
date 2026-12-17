@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use std::io;
 use std::path::Path;
 
+mod task_verdict;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const AGENT_CLI: &str = "official/ora-space.opencode";
