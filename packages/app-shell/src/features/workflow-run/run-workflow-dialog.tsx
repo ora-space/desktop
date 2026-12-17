@@ -2,6 +2,10 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
+  RemoteContractError,
+  type InspectWorkflowSkillAmbiguitiesResponse,
+} from "@ora/contracts";
+import {
   AlertDialog,
   AlertDialogCancel,
   AlertDialogContent,
@@ -14,10 +18,13 @@ import {
   Input,
   Spinner,
 } from "@ora/ui";
+import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useCreateWorkflowRun } from "../../state/data/workflow-runs";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
+import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
+import { WorkflowSkillDisambiguationDialog } from "./workflow-skill-disambiguation-dialog";
 
 interface RunWorkflowDialogProps {
   open: boolean;
@@ -34,6 +41,7 @@ export function RunWorkflowDialog({
   onOpenChange,
 }: RunWorkflowDialogProps) {
   const { t } = useTranslation();
+  const client = useContractsClient();
   const createRun = useCreateWorkflowRun();
   const selectWorkflowRun = useWorkspaceSelectionStore(
     (state) => state.selectWorkflowRun,
@@ -42,6 +50,8 @@ export function RunWorkflowDialog({
   const [injectLastFailure, setInjectLastFailure] = useState(true);
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ambiguityInspection, setAmbiguityInspection] =
+    useState<InspectWorkflowSkillAmbiguitiesResponse | null>(null);
   const resolvedRunName = name.trim() || (workflow?.name.trim() ?? "");
   const nameMissing = resolvedRunName === "";
 
@@ -63,6 +73,57 @@ export function RunWorkflowDialog({
   }
 
   /** Persists the run against the already-selected Workspace and focuses it in the shell. */
+  async function createRunForSnapshot(snapshotId?: string): Promise<void> {
+    if (workflow === null || target === null) return;
+    const result = await createRun.mutateAsync({
+      projectId: target.projectId,
+      workspaceId: target.workspaceId,
+      workflowId: workflow.id,
+      name: resolvedRunName,
+      injectLastFailure,
+      ...(snapshotId !== undefined ? { snapshotId } : {}),
+    });
+    useUiStore.getState().expandProject(target.projectId);
+    selectWorkflowRun(result.run.id, target.projectId, target.taskId);
+    setAmbiguityInspection(null);
+    onOpenChange(false);
+    resetLocalState();
+  }
+
+  async function inspectAmbiguities(): Promise<void> {
+    if (workflow === null) return;
+    const inspection = await client.workflowRun.inspectSkillAmbiguities({
+      workflowId: workflow.id,
+      snapshotId: null,
+    });
+    setAmbiguityInspection(inspection);
+  }
+
+  function openWorkflowInEditor(): void {
+    if (workflow === null) return;
+    const editor = useWorkflowEditorStore.getState();
+    const ui = useUiStore.getState();
+    const closeDialogs = () => {
+      setAmbiguityInspection(null);
+      onOpenChange(false);
+      resetLocalState();
+    };
+    if (editor.actions) {
+      void editor.actions.select(workflow.id).then(() => {
+        if (
+          useWorkflowEditorStore.getState().selectedWorkflowId !== workflow.id
+        )
+          return;
+        ui.setWorkflowEditorOpen(true);
+        closeDialogs();
+      });
+    } else {
+      editor.setSelectedWorkflowId(workflow.id);
+      ui.setWorkflowEditorOpen(true);
+      closeDialogs();
+    }
+  }
+
   async function submit(): Promise<void> {
     if (workflow === null || target === null || nameMissing) {
       setAttemptedSubmit(true);
@@ -70,18 +131,19 @@ export function RunWorkflowDialog({
     }
     setError(null);
     try {
-      const result = await createRun.mutateAsync({
-        projectId: target.projectId,
-        workspaceId: target.workspaceId,
-        workflowId: workflow.id,
-        name: resolvedRunName,
-        injectLastFailure,
-      });
-      useUiStore.getState().expandProject(target.projectId);
-      selectWorkflowRun(result.run.id, target.projectId, target.taskId);
-      onOpenChange(false);
-      resetLocalState();
+      await createRunForSnapshot();
     } catch (cause) {
+      if (
+        cause instanceof RemoteContractError &&
+        cause.code === "workflow_skill_ambiguous"
+      ) {
+        try {
+          await inspectAmbiguities();
+          return;
+        } catch {
+          // Fall back to displaying the original contract error if inspection fails.
+        }
+      }
       setError(resolveRunWorkflowError(cause, t));
     }
   }
@@ -92,94 +154,113 @@ export function RunWorkflowDialog({
     setInjectLastFailure(true);
     setAttemptedSubmit(false);
     setError(null);
+    setAmbiguityInspection(null);
   }
 
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) resetLocalState();
-        onOpenChange(next);
-      }}
-    >
-      <AlertDialogContent className="sm:max-w-md">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("sidebar.newWorkflow")}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {workflow === null
-              ? t("workflowRun.runPickWorkflow")
-              : t("workflowRun.runInWorkspaceDescription", {
-                  name: workflow.name,
-                })}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-
-        <div className="mt-2 space-y-1.5">
-          <p className="text-xs font-medium text-muted-foreground">
-            {t("workflowRun.runName")}
-          </p>
-          <Input
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            aria-label={t("workflowRun.runName")}
-            aria-invalid={attemptedSubmit && nameMissing}
-            placeholder={
-              workflow === null
-                ? t("workflowRun.runNamePlaceholder")
-                : t("workflowRun.runNamePlaceholderWithDefault", {
+    <>
+      <AlertDialog
+        open={open && ambiguityInspection === null}
+        onOpenChange={(next) => {
+          if (!next) resetLocalState();
+          onOpenChange(next);
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("sidebar.newWorkflow")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {workflow === null
+                ? t("workflowRun.runPickWorkflow")
+                : t("workflowRun.runInWorkspaceDescription", {
                     name: workflow.name,
-                  })
-            }
-            disabled={workflow === null || target === null}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              event.preventDefault();
-              void submit();
-            }}
-          />
-          {attemptedSubmit && nameMissing && (
-            <p className="text-[11px] leading-5 text-destructive" role="status">
-              {t("workflowRun.runRequiredName")}
+                  })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          <div className="mt-2 space-y-1.5">
+            <p className="text-xs font-medium text-muted-foreground">
+              {t("workflowRun.runName")}
+            </p>
+            <Input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              aria-label={t("workflowRun.runName")}
+              aria-invalid={attemptedSubmit && nameMissing}
+              placeholder={
+                workflow === null
+                  ? t("workflowRun.runNamePlaceholder")
+                  : t("workflowRun.runNamePlaceholderWithDefault", {
+                      name: workflow.name,
+                    })
+              }
+              disabled={workflow === null || target === null}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                void submit();
+              }}
+            />
+            {attemptedSubmit && nameMissing && (
+              <p
+                className="text-[11px] leading-5 text-destructive"
+                role="status"
+              >
+                {t("workflowRun.runRequiredName")}
+              </p>
+            )}
+          </div>
+
+          <label className="mt-3 flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={injectLastFailure}
+              onCheckedChange={(checked) =>
+                setInjectLastFailure(checked === true)
+              }
+            />
+            {t("workflowRun.injectLastFailure")}
+          </label>
+
+          {error && (
+            <p className="mt-2 text-xs text-destructive" role="alert">
+              {error}
             </p>
           )}
-        </div>
-
-        <label className="mt-3 flex items-center gap-2 text-sm">
-          <Checkbox
-            checked={injectLastFailure}
-            onCheckedChange={(checked) =>
-              setInjectLastFailure(checked === true)
-            }
-          />
-          {t("workflowRun.injectLastFailure")}
-        </label>
-
-        {error && (
-          <p className="mt-2 text-xs text-destructive" role="alert">
-            {error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-          <Button
-            type="button"
-            disabled={
-              createRun.isPending || workflow === null || target === null
-            }
-            onClick={() => void submit()}
-          >
-            {createRun.isPending ? (
-              <span className="inline-flex items-center gap-1.5">
-                <Spinner className="size-3.5" />
-                {t("common.creating")}
-              </span>
-            ) : (
-              t("workflowRun.createRun")
-            )}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <Button
+              type="button"
+              disabled={
+                createRun.isPending || workflow === null || target === null
+              }
+              onClick={() => void submit()}
+            >
+              {createRun.isPending ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner className="size-3.5" />
+                  {t("common.creating")}
+                </span>
+              ) : (
+                t("workflowRun.createRun")
+              )}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {workflow !== null && (
+        <WorkflowSkillDisambiguationDialog
+          open={ambiguityInspection !== null}
+          workflowId={workflow.id}
+          inspection={ambiguityInspection}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setAmbiguityInspection(null);
+          }}
+          onRefresh={inspectAmbiguities}
+          onCreateWithSnapshot={createRunForSnapshot}
+          onOpenEditor={openWorkflowInEditor}
+        />
+      )}
+    </>
   );
 }
 
