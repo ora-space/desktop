@@ -2133,7 +2133,7 @@ describe("WorkspaceSidebar", () => {
           delete: async () => undefined,
           openImport: () => undefined,
           exportFile: async () => undefined,
-          rewriteDraft: async (_workflowId, write) => write(),
+          saveDraft: async () => true,
           leave: async () => {
             useUiStore.getState().setWorkflowEditorOpen(false);
           },

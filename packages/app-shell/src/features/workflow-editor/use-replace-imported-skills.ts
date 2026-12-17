@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
 import {
   usePublishWorkflow,
   useUpdateWorkflowDraft,
+  workflowKeys,
 } from "../../state/data/workflows";
 import { useSkills } from "../../state/hooks/use-skills";
 import { useWorkflowEditorStore } from "./workflow-editor-store";
@@ -43,6 +45,7 @@ function isSameGraph(left: string, right: string): boolean {
 export function useReplaceImportedSkills(workflowId: string) {
   const { t } = useTranslation();
   const client = useContractsClient();
+  const queryClient = useQueryClient();
   const skills = useSkills();
   const updateDraft = useUpdateWorkflowDraft();
   const publish = usePublishWorkflow();
@@ -51,11 +54,49 @@ export function useReplaceImportedSkills(workflowId: string) {
     null,
   );
 
-  /** Rechecks the choice and the draft against the backend, then rewrites and publishes. */
-  async function write(
+  /** Returns the draft graph, or `null` when publishing it would release unpublished edits. */
+  async function publishedDraftGraph(): Promise<string | null> {
+    const { draft, published } = await client.workflow.get({ workflowId });
+    return published !== null && isSameGraph(draft.graph, published.graph)
+      ? draft.graph
+      : null;
+  }
+
+  /** Rewrites and publishes the draft while the editor keeps it unloaded. */
+  async function rewriteAndPublish(
     replacements: readonly LocalSkillReplacement[],
   ): Promise<ReplaceImportedSkillsResult> {
+    const { setRewritingWorkflowId } = useWorkflowEditorStore.getState();
+    setRewritingWorkflowId(workflowId);
     let draftUpdated = false;
+    try {
+      // Read again: the editor could still save between the first check and the unload.
+      const graph = await publishedDraftGraph();
+      if (graph === null) return { state: "diverged" };
+      await updateDraft.mutateAsync({
+        workflowId,
+        graph: replaceLocalSkillsInGraph(graph, replacements),
+      });
+      draftUpdated = true;
+      const { snapshot } = await publish.mutateAsync({ workflowId });
+      return { state: "published", version: snapshot.version };
+    } catch (cause) {
+      const reason = localizeContractError(cause, t);
+      return { state: draftUpdated ? "publishFailed" : "failed", reason };
+    } finally {
+      // The editor loads the draft from this cache next, and a read that started before the write
+      // must not be what it finds.
+      await queryClient.invalidateQueries({
+        queryKey: workflowKeys.draft(workflowId),
+      });
+      setRewritingWorkflowId(null);
+    }
+  }
+
+  /** Checks the choice and the draft first, so the editor is only unloaded for a real write. */
+  async function run(
+    replacements: readonly LocalSkillReplacement[],
+  ): Promise<ReplaceImportedSkillsResult> {
     try {
       const catalog = await skills.refetch();
       if (catalog.error !== null) throw catalog.error;
@@ -68,42 +109,31 @@ export function useReplaceImportedSkills(workflowId: string) {
       ) {
         return { state: "stale" };
       }
-      const { draft, published } = await client.workflow.get({ workflowId });
-      if (published === null || !isSameGraph(draft.graph, published.graph)) {
-        return { state: "diverged" };
-      }
-      await updateDraft.mutateAsync({
-        workflowId,
-        graph: replaceLocalSkillsInGraph(draft.graph, replacements),
-      });
-      draftUpdated = true;
-      const { snapshot } = await publish.mutateAsync({ workflowId });
-      return { state: "published", version: snapshot.version };
+      // An open editor may hold edits the stored draft does not have yet.
+      const saveDraft = async () =>
+        (await useWorkflowEditorStore
+          .getState()
+          .actions?.saveDraft(workflowId)) ?? true;
+      const saveFailed = {
+        state: "failed",
+        reason: t("settings.workflow.saveError"),
+      } as const;
+      if (!(await saveDraft())) return saveFailed;
+      if ((await publishedDraftGraph()) === null) return { state: "diverged" };
+      if (!(await saveDraft())) return saveFailed;
     } catch (cause) {
-      const reason = localizeContractError(cause, t);
-      return { state: draftUpdated ? "publishFailed" : "failed", reason };
+      return { state: "failed", reason: localizeContractError(cause, t) };
     }
+    return rewriteAndPublish(replacements);
   }
 
-  /** Runs the replacement, through the editor when it has this workflow open. */
+  /** Replaces the chosen Skills and keeps the outcome for the surface that asked. */
   async function replace(
     replacements: readonly LocalSkillReplacement[],
   ): Promise<void> {
     setBusy(true);
     setResult(null);
-    const editor = useWorkflowEditorStore.getState().actions;
-    // An open editor keeps its own copy of the draft. Writing behind it would let its next
-    // autosave restore the missing references.
-    const outcome =
-      editor === null
-        ? await write(replacements)
-        : await editor.rewriteDraft(workflowId, () => write(replacements));
-    setResult(
-      outcome ?? {
-        state: "failed",
-        reason: t("settings.workflow.saveError"),
-      },
-    );
+    setResult(await run(replacements));
     setBusy(false);
   }
 

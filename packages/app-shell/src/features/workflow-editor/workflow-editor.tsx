@@ -544,6 +544,9 @@ function WorkflowEditorContent({
     selectedWorkflowId,
     library.data,
   );
+  const draftRewriting =
+    useWorkflowEditorStore((state) => state.rewritingWorkflowId) ===
+      resolvedWorkflowId && resolvedWorkflowId !== null;
   const draftQuery = useWorkflowDraft(resolvedWorkflowId);
   const versionsQuery = useWorkflowVersions(resolvedWorkflowId);
   const createWorkflowMutation = useCreateWorkflow();
@@ -720,8 +723,15 @@ function WorkflowEditorContent({
   // Render-phase adjustments (the documented "adjust state when props change"
   // pattern): hydrate when the selected workflow identity changes. Autosave must
   // not remount the canvas, so timestamp-only draft updates are ignored here;
-  // activate clears hydratedWorkflowId to force a same-id reload.
-  if (
+  // activate clears hydratedWorkflowId to force a same-id reload. A draft another surface is
+  // rewriting stays unloaded until that write ends, then loads like a newly selected one.
+  if (draftRewriting) {
+    if (hydratedWorkflowId !== null) {
+      setWorkflow(null);
+      setPreviewedVersion(null);
+      setHydratedWorkflowId(null);
+    }
+  } else if (
     draftQuery.data !== undefined &&
     draftQuery.data.workflow.id === resolvedWorkflowId &&
     hydratedWorkflowId !== resolvedWorkflowId
@@ -3056,20 +3066,11 @@ function WorkflowEditorContent({
     );
   }
 
-  /** Lets another surface rewrite the open draft without this editor saving over it. */
-  async function rewriteDraft<T>(
-    workflowId: string,
-    write: () => Promise<T>,
-  ): Promise<T | null> {
-    if (workflowId !== resolvedWorkflowId) return write();
+  /** Completes the stored draft before another surface reads and rewrites it. */
+  async function saveDraft(workflowId: string): Promise<boolean> {
     // Only pending edits are saved: a forced save could rewrite an untouched draft and make it
     // look different from the published version.
-    if (!(await autosave.flush())) return null;
-    const result = await write();
-    autosave.cancel();
-    setPreviewedVersion(null);
-    setHydratedWorkflowId(null);
-    return result;
+    return workflowId !== resolvedWorkflowId || autosave.flush();
   }
 
   /** Flushes the open draft, then returns to the parked workspace surface. */
@@ -3095,7 +3096,7 @@ function WorkflowEditorContent({
       delete: deleteWorkflow,
       openImport: openImportDialog,
       exportFile: exportLibraryWorkflow,
-      rewriteDraft,
+      saveDraft,
       leave: leaveEditor,
     };
   });
@@ -3116,8 +3117,9 @@ function WorkflowEditorContent({
       openImport: () => libraryActionsRef.current?.openImport(),
       exportFile: (workflowId) =>
         libraryActionsRef.current?.exportFile(workflowId) ?? Promise.resolve(),
-      rewriteDraft: (workflowId, write) =>
-        libraryActionsRef.current?.rewriteDraft(workflowId, write) ?? write(),
+      saveDraft: (workflowId) =>
+        libraryActionsRef.current?.saveDraft(workflowId) ??
+        Promise.resolve(true),
       leave: () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
     });
     return () => {

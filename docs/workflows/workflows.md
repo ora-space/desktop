@@ -188,7 +188,8 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   confirmation rewrites every node that binds the Skill, including disabled bindings. The preview
   applies it before the workflow is created; the inspector changes only the draft, as one undo step;
   the import result updates the draft and publishes a new version, unless the draft already differs
-  from the published version, in which case it changes nothing and points to the editor.
+  from the published version, in which case it changes nothing and points to the editor. An open
+  editor saves its pending edits first and unloads the draft until the write ends.
 - **MCP bindings**: `mcps: [{ mcpId, enabled }]`, where `mcpId` is the installed plugin id. Only
   enabled ids form the node Session's allowlist; no selection (including graphs without `mcps`) means
   no MCP servers. The inspector lists installed `kind: "mcp"` plugins; missing plugins stay visible by
@@ -209,7 +210,8 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
 
 Save, publish, duplicate and import keep these values verbatim, including disabled bindings. Export
 writes this machine’s local Skill IDs (including deleted records) as `local:<name>`, because the IDs
-differ on every machine, and leaves every other reference and the saved graph unchanged. The name
+differ on every machine, and leaves every other reference and the saved graph unchanged. Bindings of
+one node that become the same reference are merged, enabled if either was. The name
 does not carry the Skill's content; ship a Skill as a plugin when every recipient needs the same one.
 None of them needs a schema-version or database migration, and editing a draft affects later runs
 only.

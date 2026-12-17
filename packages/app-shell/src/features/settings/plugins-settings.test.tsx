@@ -4910,7 +4910,7 @@ it.each(["closed", "saved", "failed"] as const)(
               delete: unsupported,
               openImport: unsupported,
               exportFile: unsupported,
-              rewriteDraft: unsupported,
+              saveDraft: unsupported,
               leave: unsupported,
             },
       );
@@ -5649,5 +5649,70 @@ describe("replacing a missing local Skill after import", () => {
     expect(within(report).queryByText(/已替换，并发布版本/)).toBeNull();
     expect(references(record.draft)).toEqual([pluginReview.id]);
     expect(record.published).toHaveLength(1);
+  });
+
+  it("keeps the draft unloaded in the editor exactly while it is rewritten", async () => {
+    const { user, client, report, record } = await openReport();
+    const saveDraft = vi.fn(async () => true);
+    const unexpected = () => {
+      throw new Error("Unexpected editor operation");
+    };
+    act(() =>
+      useWorkflowEditorStore.getState().registerActions({
+        select: unexpected,
+        create: unexpected,
+        copy: unexpected,
+        rename: unexpected,
+        delete: unexpected,
+        openImport: unexpected,
+        exportFile: unexpected,
+        saveDraft,
+        leave: unexpected,
+      }),
+    );
+    const updateDraft = client.workflow.updateDraft;
+    let rewritingDuringWrite: string | null = null;
+    vi.spyOn(client.workflow, "updateDraft").mockImplementation((input) => {
+      rewritingDuringWrite =
+        useWorkflowEditorStore.getState().rewritingWorkflowId;
+      return updateDraft(input);
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(saveDraft).toHaveBeenCalledWith("wf-local");
+    expect(rewritingDuringWrite).toBe("wf-local");
+    expect(useWorkflowEditorStore.getState().rewritingWorkflowId).toBeNull();
+    expect(record.published).toHaveLength(2);
+    act(() => useWorkflowEditorStore.getState().registerActions(null));
+  });
+
+  it("writes nothing when the open editor cannot save its edits", async () => {
+    const { user, report, record } = await openReport();
+    const unexpected = () => {
+      throw new Error("Unexpected editor operation");
+    };
+    act(() =>
+      useWorkflowEditorStore.getState().registerActions({
+        select: unexpected,
+        create: unexpected,
+        copy: unexpected,
+        rename: unexpected,
+        delete: unexpected,
+        openImport: unexpected,
+        exportFile: unexpected,
+        saveDraft: async () => false,
+        leave: unexpected,
+      }),
+    );
+    const before = record.draft.graph;
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByRole("alert")).toBeVisible();
+    expect(record.draft.graph).toBe(before);
+    expect(record.published).toHaveLength(1);
+    act(() => useWorkflowEditorStore.getState().registerActions(null));
   });
 });

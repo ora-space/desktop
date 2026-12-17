@@ -4834,7 +4834,7 @@ describe("WorkflowEditor", () => {
       });
     });
 
-    it("loads a draft another surface rewrote instead of saving over it", async () => {
+    it("takes no edits while another surface rewrites the draft, then loads the result", async () => {
       const user = userEvent.setup();
       const state = createFixtureState();
       const queryClient = createTestQueryClient();
@@ -4846,29 +4846,49 @@ describe("WorkflowEditor", () => {
         expect(screen.queryByLabelText("Agent节点: 审查 Agent")).toBeNull(),
       );
       const record = state.workflows[0]!;
+      const editor = useWorkflowEditorStore.getState();
 
-      let seenByWrite = "";
       await act(async () => {
-        await useWorkflowEditorStore
-          .getState()
-          .actions!.rewriteDraft(record.workflow.id, async () => {
-            seenByWrite = record.draft.graph;
-            const graph = JSON.parse(seenByWrite);
-            graph.nodes.find(
-              (node: { data: WorkflowNodeData }) => node.data.kind === "agent",
-            ).data.title = "改写后的标题";
-            record.draft = { ...record.draft, graph: JSON.stringify(graph) };
-            await queryClient.refetchQueries({
-              queryKey: workflowKeys.draft(record.workflow.id),
-            });
-          });
+        expect(await editor.actions!.saveDraft(record.workflow.id)).toBe(true);
       });
-      // The pending deletion was stored before the other surface read the draft.
-      expect(seenByWrite).not.toContain("审查 Agent");
+      expect(record.draft.graph).not.toContain("审查 Agent");
+
+      act(() => editor.setRewritingWorkflowId(record.workflow.id));
+      expect(screen.queryByLabelText(/^Agent节点:/)).toBeNull();
+      expect(screen.queryByLabelText("工作流名称")).toBeNull();
+
+      const graph = JSON.parse(record.draft.graph);
+      graph.nodes.find(
+        (node: { data: WorkflowNodeData }) => node.data.kind === "agent",
+      ).data.title = "改写后的标题";
+      record.draft = { ...record.draft, graph: JSON.stringify(graph) };
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: workflowKeys.draft(record.workflow.id),
+        });
+        editor.setRewritingWorkflowId(null);
+      });
       expect(
         await screen.findByLabelText("Agent节点: 改写后的标题"),
       ).toBeVisible();
       expect(record.draft.graph).toContain("改写后的标题");
+    });
+
+    it("keeps the open workflow editable while a different draft is rewritten", async () => {
+      const state = createFixtureState();
+      renderEditor(undefined, state);
+      const name = await screen.findByLabelText("工作流名称");
+      const other = state.workflows[1]!.workflow.id;
+      act(() =>
+        useWorkflowEditorStore.getState().setRewritingWorkflowId(other),
+      );
+      fireEvent.change(name, { target: { value: "继续编辑" } });
+      act(() => useWorkflowEditorStore.getState().setRewritingWorkflowId(null));
+      expect(screen.getByLabelText("工作流名称")).toHaveValue("继续编辑");
+      await waitFor(
+        () => expect(state.workflows[0]!.workflow.name).toBe("继续编辑"),
+        { timeout: 3_000 },
+      );
     });
 
     it("replaces the Skill on every node from one inspector as one undo step", async () => {

@@ -15,14 +15,10 @@ export interface WorkflowEditorLibraryActions {
   /** Selects the workflow (flushing the open draft) and opens its export dialog. */
   exportFile: (workflowId: string) => Promise<void>;
   /**
-   * Runs a write to a workflow's persisted draft from outside the editor. When that workflow is
-   * open, its pending edits are saved first and the written draft is loaded afterwards. Returns
-   * `null` without running the write when the pending edits could not be saved.
+   * Saves pending edits of `workflowId` when it is the open workflow, and reports whether its
+   * stored draft is complete. An untouched draft is not written again.
    */
-  rewriteDraft: <T>(
-    workflowId: string,
-    write: () => Promise<T>,
-  ) => Promise<T | null>;
+  saveDraft: (workflowId: string) => Promise<boolean>;
   leave: () => Promise<void>;
 }
 
@@ -30,6 +26,11 @@ interface WorkflowEditorState {
   selectedWorkflowId: string | null;
   managerError: string | null;
   actions: WorkflowEditorLibraryActions | null;
+  /**
+   * Workflow whose stored draft another surface is rewriting. The editor unloads it meanwhile, so
+   * no edit can start from, or be saved over, the draft that is being replaced.
+   */
+  rewritingWorkflowId: string | null;
   /** Only a failed, unmounted editor can switch without flushing its draft. */
   renderRecovery: {
     status: "ready" | "failed" | "recovering";
@@ -40,6 +41,7 @@ interface WorkflowEditorState {
   markImported: (workflowId: string) => void;
   setSelectedWorkflowId: (selectedWorkflowId: string | null) => void;
   setManagerError: (managerError: string | null) => void;
+  setRewritingWorkflowId: (rewritingWorkflowId: string | null) => void;
   registerActions: (actions: WorkflowEditorLibraryActions | null) => void;
   reportRenderFailure: () => void;
   selectAfterRenderFailure: (workflowId: string) => void;
@@ -53,6 +55,7 @@ export const useWorkflowEditorStore = create<WorkflowEditorState>((set) => ({
   selectedWorkflowId: null,
   managerError: null,
   actions: null,
+  rewritingWorkflowId: null,
   renderRecovery: { status: "ready", revision: 0 },
   importedWorkflowIds: [],
   markImported: (workflowId) =>
@@ -63,6 +66,7 @@ export const useWorkflowEditorStore = create<WorkflowEditorState>((set) => ({
     })),
   setSelectedWorkflowId: (selectedWorkflowId) => set({ selectedWorkflowId }),
   setManagerError: (managerError) => set({ managerError }),
+  setRewritingWorkflowId: (rewritingWorkflowId) => set({ rewritingWorkflowId }),
   registerActions: (actions) =>
     set((state) => ({
       actions,
