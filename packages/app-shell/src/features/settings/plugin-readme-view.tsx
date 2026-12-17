@@ -44,6 +44,7 @@ import { PluginDownloadProgress } from "./plugin-download-progress";
 import { PluginLogo } from "./plugin-logo";
 import {
   documentsUndelivered,
+  packSkippedMemberIds,
   showPluginInstallOutcome,
   type MarketplaceImportTrigger,
   workflowDocumentSummary,
@@ -266,7 +267,12 @@ function PluginDetailAction({
       response.workflows,
       "install",
     );
-    reportWorkflowDocuments(response.pluginId, response.workflows, "install");
+    reportWorkflowDocuments(
+      response.pluginId,
+      response.workflows,
+      "install",
+      packSkippedMemberIds(response.outcome),
+    );
   };
   /**
    * Opens the dependency report a market install or upgrade delivered documents for.
@@ -278,8 +284,14 @@ function PluginDetailAction({
     pluginId: string,
     workflows: readonly MarketplaceWorkflowOutcome[],
     trigger: MarketplaceImportTrigger,
+    skippedMemberIds?: ReadonlySet<string>,
   ) => {
-    const report = marketplaceWorkflowReportInput(pluginId, workflows, trigger);
+    const report = marketplaceWorkflowReportInput(
+      pluginId,
+      workflows,
+      trigger,
+      skippedMemberIds,
+    );
     if (report !== null) setImportReport(report);
   };
   const failUpdate = (cause: unknown) => {

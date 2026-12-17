@@ -17,6 +17,45 @@ type InstallSuccessKey =
  */
 export type MarketplaceImportTrigger = "install" | "update" | "retry";
 
+/** No member is skipped by anything other than a Pack install. */
+const NO_SKIPPED_MEMBERS: ReadonlySet<string> = new Set();
+
+/**
+ * Returns the canonical ids of the members a Pack install skipped.
+ *
+ * Only a `pack_installed` outcome carries skipped members; every other install outcome has none,
+ * so callers can apply the skipped-member presentation rules uniformly.
+ */
+export function packSkippedMemberIds(
+  outcome: InstallOutcome,
+): ReadonlySet<string> {
+  return outcome.state === "pack_installed"
+    ? new Set(outcome.skipped)
+    : NO_SKIPPED_MEMBERS;
+}
+
+/**
+ * Reduces an install response's document outcomes to the ones the install surfaces present.
+ *
+ * A Pack install re-evaluates its skipped marketplace workflow members inside their running cycle.
+ * A surviving copy answers `skipped_processed`, which is not news on a reinstall: it stays out of
+ * the document summary and report so a Pack with nothing new to say keeps its plain success toast.
+ * Every other skipped-member outcome (imported, conflict, failed, deleted copy) keeps flowing
+ * through the ordinary install rules.
+ */
+export function presentedWorkflowOutcomes(
+  outcome: InstallOutcome,
+  workflows: readonly MarketplaceWorkflowOutcome[],
+): readonly MarketplaceWorkflowOutcome[] {
+  const skippedMembers = packSkippedMemberIds(outcome);
+  if (skippedMembers.size === 0) return workflows;
+  return workflows.filter(
+    (workflow) =>
+      workflow.state !== "skipped_processed" ||
+      !skippedMembers.has(workflow.pluginId),
+  );
+}
+
 /**
  * Presents one install outcome consistently across every marketplace entry point.
  *
@@ -38,9 +77,11 @@ export function showPluginInstallOutcome(
   workflows: readonly MarketplaceWorkflowOutcome[] = [],
   trigger: MarketplaceImportTrigger = "install",
 ): void {
-  const documentSummary = workflowDocumentSummary(workflows, t, trigger);
-  const undelivered = documentsUndelivered(workflows, trigger);
+  const skippedMembers = packSkippedMemberIds(outcome);
+  const presented = presentedWorkflowOutcomes(outcome, workflows);
+  const undelivered = documentsUndelivered(presented, trigger);
   if (outcome.state !== "pack_installed") {
+    const documentSummary = workflowDocumentSummary(presented, t, trigger);
     // A package that contributed no documents keeps the plain one-argument toast its callers
     // already match against; only a document report turns it into a described toast.
     if (documentSummary === "") {
@@ -57,6 +98,37 @@ export function showPluginInstallOutcome(
     return;
   }
 
+  const hasActionableDocument = presented.some(
+    (workflow) =>
+      workflow.state === "imported" ||
+      workflow.state === "skipped_conflict" ||
+      workflow.state === "failed",
+  );
+  const hasSkippedDeletedCopy = presented.some(
+    (workflow) =>
+      workflow.state === "skipped_deleted_copy" &&
+      skippedMembers.has(workflow.pluginId),
+  );
+  // A deleted copy of a skipped member stays deleted inside its running cycle: retrying or
+  // reinstalling the Pack will not bring it back, so the toast has to name the one recovery that
+  // works — uninstall that member and install it again — instead of the generic reinstall hint.
+  const onlySkippedDeletedCopies =
+    !hasActionableDocument && hasSkippedDeletedCopy;
+  const summarized = onlySkippedDeletedCopies
+    ? presented.filter(
+        (workflow) =>
+          workflow.state !== "skipped_deleted_copy" ||
+          !skippedMembers.has(workflow.pluginId),
+      )
+    : presented;
+  const documentSummary = [
+    workflowDocumentSummary(summarized, t, trigger, skippedMembers),
+    onlySkippedDeletedCopies
+      ? t("settings.plugins.packSkippedMemberWorkflowDeleted")
+      : "",
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
   const parts = [packInstallDescription(outcome, t), documentSummary].filter(
     (part) => part !== "",
   );
@@ -110,10 +182,12 @@ export function workflowDocumentSummary(
   workflows: readonly MarketplaceWorkflowOutcome[],
   t: TFunction,
   trigger: MarketplaceImportTrigger,
+  skippedMembers: ReadonlySet<string> = NO_SKIPPED_MEMBERS,
 ): string {
   let imported = 0;
   let processed = 0;
   let deleted = 0;
+  let skippedMemberDeleted = 0;
   let conflicts = 0;
   let knownConflicts = 0;
   let failed = 0;
@@ -126,7 +200,13 @@ export function workflowDocumentSummary(
         processed += 1;
         break;
       case "skipped_deleted_copy":
-        deleted += 1;
+        // A Pack member this run skipped recovers its deleted copy only by uninstalling and
+        // reinstalling that member; the ordinary "reinstall the package" wording does not apply.
+        if (skippedMembers.has(outcome.pluginId)) {
+          skippedMemberDeleted += 1;
+        } else {
+          deleted += 1;
+        }
         break;
       case "skipped_conflict":
         // A known conflict is only neutral while an upgrade reports it; an install or a retry is
@@ -156,6 +236,13 @@ export function workflowDocumentSummary(
   if (deleted > 0) {
     parts.push(
       t("settings.plugins.workflowDocumentsDeleted", { count: deleted }),
+    );
+  }
+  if (skippedMemberDeleted > 0) {
+    parts.push(
+      t("settings.plugins.workflowDocumentsSkippedMemberDeleted", {
+        count: skippedMemberDeleted,
+      }),
     );
   }
   if (conflicts > 0) {
