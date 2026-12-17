@@ -862,7 +862,11 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
 fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix() {
     run_test(async {
         use WorkflowRunScriptConfirmationIntent::{Restart, Resume, Start};
-        for terminal in [WorkflowRunStatus::Failed, WorkflowRunStatus::Cancelled] {
+        for (terminal, handled_prefix) in [
+            (WorkflowRunStatus::Failed, false),
+            (WorkflowRunStatus::Cancelled, false),
+            (WorkflowRunStatus::Failed, true),
+        ] {
             let temp = tempfile::TempDir::new().unwrap();
             let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
             let runs = backend.workflow_runs();
@@ -873,16 +877,33 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
             second["data"]["scriptConfig"]["source"]["path"] = json!("scripts/b.js");
             graph["nodes"].as_array_mut().unwrap().push(second);
             graph["edges"][1]["target"] = json!("s2");
+            if handled_prefix {
+                graph["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
+                graph["edges"][1]["sourceHandle"] = json!("fail");
+            }
             graph["edges"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"source":"s2","target":"out"}));
+            let graph = if handled_prefix {
+                json!({"schemaVersion":3,"graph":graph})
+            } else {
+                graph
+            };
             let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph.to_string());
             set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
             let scripts = temp.path().join("fixture-project").join("scripts");
             std::fs::create_dir_all(&scripts).unwrap();
             let success = r#"require("fs").writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({ val: "ok" }));"#;
-            std::fs::write(scripts.join("a.js"), success).unwrap();
+            std::fs::write(
+                scripts.join("a.js"),
+                if handled_prefix {
+                    "process.exit(1);"
+                } else {
+                    success
+                },
+            )
+            .unwrap();
             let second_script = if terminal == WorkflowRunStatus::Cancelled {
                 "setInterval(() => {}, 1000);"
             } else {
@@ -957,6 +978,15 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                 .unwrap();
             }
             assert_eq!(wait_for_run_terminal(&backend, &run_id).await, terminal);
+            if handled_prefix {
+                let repo = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone());
+                assert!(
+                    repo.list_node_runs(&WorkflowRunId::new(&run_id))
+                        .unwrap()
+                        .iter()
+                        .any(|node| node.status == ora_domain::WorkflowNodeStatus::FailedHandled)
+                );
+            }
 
             std::fs::write(
                 scripts.join("a.js"),

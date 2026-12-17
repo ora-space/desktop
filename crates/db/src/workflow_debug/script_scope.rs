@@ -87,7 +87,7 @@ impl WorkflowDebugStore {
     }
 
     /// Enumerates effective script configurations for every still-dispatchable position in the
-    /// active run wave (D3), skipping already-succeeded preserved top-level positions.
+    /// active run wave (D3), skipping preserved top-level positions that already settled.
     pub fn effective_scripts_for_run_wave(
         &self,
         run_id: &str,
@@ -376,7 +376,7 @@ fn enumerate_preview_scope(
 }
 
 /// Enumerates still-dispatchable effective script configurations for the active run wave or
-/// ordinary failure recovery (skipping already-succeeded preserved top-level positions).
+/// ordinary failure recovery (skipping preserved top-level positions that already settled).
 fn enumerate_live_run_scripts(
     db: &Connection,
     run_id: &str,
@@ -416,14 +416,19 @@ fn enumerate_live_run_scripts(
     let attempts = crate::repository::list_node_runs(db, &run)?;
     let scopes = crate::repository::list_rounds(db, &run)?;
 
-    let mut succeeded_root_nodes = BTreeSet::new();
+    let mut settled_root_nodes = BTreeSet::new();
     let mut live_containers: BTreeMap<&str, &str> = BTreeMap::new();
     for attempt in &attempts {
         if attempt.scope_id.as_ref() != root_scope_id {
             continue;
         }
-        if attempt.iteration.is_none() && attempt.status == WorkflowNodeStatus::Succeeded {
-            succeeded_root_nodes.insert(attempt.node_id.as_str());
+        if attempt.iteration.is_none()
+            && matches!(
+                attempt.status,
+                WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
+            )
+        {
+            settled_root_nodes.insert(attempt.node_id.as_str());
         }
         if attempt.iteration.is_none()
             && matches!(attempt.node_type.as_str(), "iteration" | "loop")
@@ -439,7 +444,7 @@ fn enumerate_live_run_scripts(
     for node in top_graph.nodes() {
         if node.node_type == NodeType::Script {
             if let Some(owner) = top_graph.region_owner(&node.id) {
-                if succeeded_root_nodes.contains(owner) {
+                if settled_root_nodes.contains(owner) {
                     continue;
                 }
                 if let Some(&container_id) = live_containers.get(owner) {
@@ -479,7 +484,7 @@ fn enumerate_live_run_scripts(
                         applicable_scope: None,
                     });
                 }
-            } else if !succeeded_root_nodes.contains(node.id.as_str()) {
+            } else if !settled_root_nodes.contains(node.id.as_str()) {
                 entries.push(EffectiveScriptEntry {
                     node: node.clone(),
                     applicable_scope: None,
@@ -487,7 +492,7 @@ fn enumerate_live_run_scripts(
             }
         }
         if let Some((_, body)) = top_graph.loop_body(&node.id) {
-            if succeeded_root_nodes.contains(node.id.as_str()) {
+            if settled_root_nodes.contains(node.id.as_str()) {
                 continue;
             }
             let live_loop = live_containers.get(node.id.as_str()).copied();
