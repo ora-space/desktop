@@ -114,7 +114,7 @@ into any Workspace:
   receives, so same-named Skills stay apart. That copy writes a picked mention as `[skill 1: name]`,
   because Codex expands `$name` from its own Skill folders first and would follow a namesake there.
   For the same reason, the transcript sent after switching agents or rebuilding a session writes
-  catalog Skills as `[skill: name]`.
+  catalog Skills as `[skill: name]`, including inside code, which Codex expands as well.
   The recorded turn and the chat keep only the user's own text. If a picked Skill was uninstalled or
   its package is broken, the whole message is refused with `selected_skill_unavailable` and returns
   to the composer; Ora never falls back to a namesake. A hand-typed `$name` carries no pick and is

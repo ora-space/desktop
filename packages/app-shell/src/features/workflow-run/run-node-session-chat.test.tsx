@@ -1477,7 +1477,25 @@ describe("RunNodeSessionChat", () => {
     expect(text).toContain("不要执行后续节点");
   });
 
-  it("forwards picked Skills with the marked text and the role's content", async () => {
+  it.each([
+    [
+      "forwards picked Skills with the marked text alone",
+      " this change",
+      "[skill 1: review] this change",
+    ],
+    [
+      "forwards picked Skills with the marked text and the role's content",
+      " as @designer",
+      [
+        "[skill 1: review] as @designer",
+        "",
+        "以下是用户在本次对话中引用的角色完整信息：",
+        "",
+        "【角色：designer】",
+        "描述：Draws screens",
+      ].join("\n"),
+    ],
+  ])("%s", async (_name, typed, sent) => {
     const state = createFixtureState();
     state.agents = [
       {
@@ -1500,7 +1518,7 @@ describe("RunNodeSessionChat", () => {
         .selectSession(sessionId, "task-1", "project-1"),
     );
     useComposerInputStore.getState().setInput(sessionId, {
-      text: "$review as @designer",
+      text: `$review${typed}`,
       images: [],
       doc: {
         type: "doc",
@@ -1516,7 +1534,7 @@ describe("RunNodeSessionChat", () => {
                   skillId: "local-review",
                 },
               },
-              { type: "text", text: " as @designer" },
+              { type: "text", text: typed },
             ],
           },
         ],
@@ -1532,7 +1550,7 @@ describe("RunNodeSessionChat", () => {
       { wrapper: createHookWrapper(client, queryClient, chatStore) },
     );
     const textarea = screen.getByRole("textbox");
-    await waitFor(() => expect(textarea).toHaveTextContent("as @designer"));
+    await waitFor(() => expect(textarea).toHaveTextContent(typed.trim()));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 
     await userEvent.click(textarea);
@@ -1541,20 +1559,8 @@ describe("RunNodeSessionChat", () => {
     await waitFor(() => expect(promptSpy).toHaveBeenCalledOnce());
     expect(promptSpy.mock.calls[0]![0]).toEqual({
       sessionId,
-      prompt: [
-        {
-          type: "text",
-          text: [
-            "[skill 1: review] as @designer",
-            "",
-            "以下是用户在本次对话中引用的角色完整信息：",
-            "",
-            "【角色：designer】",
-            "描述：Draws screens",
-          ].join("\n"),
-        },
-      ],
-      recordPrompt: [{ type: "text", text: "$review as @designer" }],
+      prompt: [{ type: "text", text: sent }],
+      recordPrompt: [{ type: "text", text: `$review${typed}` }],
       selectedSkills: [{ skillId: "local-review", name: "review" }],
     });
     useComposerInputStore.getState().reset();
