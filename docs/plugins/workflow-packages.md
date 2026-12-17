@@ -148,9 +148,11 @@ MCP and Skill it references with its state (`installed`, `unavailable`, `unknown
 Agent nodes that use it, and the same install, configure, or review entry the editor's own import
 preview offers. A Skill whose package cannot be read is reported as `unknown` (read failed) rather
 than `unavailable`, so its recovery points to retrying the read instead of rebuilding or re-uploading
-the package. A document the import refused is listed with its package path and the backend's reason.
+the package. A missing local Skill can be replaced there with a same-named plugin Skill; see
+[Agent node configuration](../workflows/workflows.md#agent-node-configuration). A document the import
+refused is listed with its package path and the backend's reason.
 
-The check is presentation only: it never blocks the import or installs anything on its own, and a
+The check never blocks the import, and never installs or replaces anything on its own; a
 missing reference simply fails the run at the node that uses it. Both import entries resolve
 dependencies with the same rules, so the same package reports the same readiness whether it is
 imported from the plugin manager or from the editor's workflow import.

@@ -1,5 +1,6 @@
 import type { InstalledPlugin, Skill } from "@ora/contracts";
 import {
+  localSkillReference,
   localSkillReferenceName,
   resolveWorkflowSkill,
   workflowSkillReferenceKey,
@@ -479,6 +480,9 @@ function withoutExportedSelection<T extends { selected?: boolean }>(
 /**
  * Builds the exact document written by export: the workflow identity plus either its draft
  * graph or a published snapshot's graph. Shared by the file preview and the save path.
+ *
+ * `localSkillNames` maps this machine's local Skill IDs to names. Those bindings are written as
+ * `local:<name>`; every other reference already means the same thing elsewhere and is kept.
  */
 export function workflowExportDocument(
   workflow: DemoWorkflow,
@@ -515,7 +519,7 @@ export function workflowExportDocument(
                   skills: node.data.agentConfig.skills?.map((binding) => ({
                     ...binding,
                     skillId: Object.hasOwn(localSkillNames, binding.skillId)
-                      ? localSkillNames[binding.skillId]!
+                      ? localSkillReference(localSkillNames[binding.skillId]!)
                       : binding.skillId,
                   })),
                 },

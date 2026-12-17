@@ -492,7 +492,7 @@ describe("export and import file names", () => {
   });
 });
 
-it("exports local catalog IDs as names without changing the draft or losing plugin sources", () => {
+it("exports local catalog IDs as local references without changing the draft or losing plugin sources", () => {
   const workflow = createMockWorkflow("en-US");
   const agent = workflow.nodes.find((node) => node.data.kind === "agent")!;
   agent.data.agentConfig!.skills = [
@@ -502,6 +502,7 @@ it("exports local catalog IDs as names without changing the draft or losing plug
     "review",
     "ns:review",
     "official/review",
+    "local:review",
     "unknown-uuid",
   ].map((skillId) => ({ skillId, enabled: true }));
   const before = structuredClone(workflow);
@@ -514,12 +515,13 @@ it("exports local catalog IDs as names without changing the draft or losing plug
       .find((node) => node.id === agent.id)
       ?.data.agentConfig?.skills.map((binding) => binding.skillId),
   ).toEqual([
-    "review",
-    "old-review",
+    "local:review",
+    "local:old-review",
     "plugin:official/review:review",
     "review",
     "ns:review",
     "official/review",
+    "local:review",
     "unknown-uuid",
   ]);
   expect(workflow).toEqual(before);

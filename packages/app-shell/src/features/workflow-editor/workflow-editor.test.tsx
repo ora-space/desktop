@@ -4489,7 +4489,9 @@ describe("WorkflowEditor", () => {
       expect(
         within(list).getAllByText("openspec-archive-change").length,
       ).toBeGreaterThan(0);
-      expect(dialog).toHaveTextContent('"skillId": "openspec-archive-change"');
+      expect(dialog).toHaveTextContent(
+        '"skillId": "local:openspec-archive-change"',
+      );
       expect(dialog).not.toHaveTextContent("uuid-archive-change");
     };
     await waitFor(assertConverted);
@@ -4552,7 +4554,7 @@ describe("WorkflowEditor", () => {
         expect(dialog).toHaveTextContent(
           `"title": "${source === "draft" ? "Draft file" : "Published file"}"`,
         );
-        expect(dialog).toHaveTextContent('"skillId": "deleted-review"');
+        expect(dialog).toHaveTextContent('"skillId": "local:deleted-review"');
         expect(dialog).not.toHaveTextContent("deleted-local-uuid");
       });
       await user.click(within(dialog).getByRole("button", { name: "导出…" }));
@@ -4568,8 +4570,8 @@ describe("WorkflowEditor", () => {
           (binding: { skillId: string }) => binding.skillId,
         ),
       ).toEqual([
-        "openspec-archive-change",
-        "deleted-review",
+        "local:openspec-archive-change",
+        "local:deleted-review",
         "plugin:official/review:review",
       ]);
       expect(saveTextFile.mock.calls[0]![0].content).not.toMatch(
