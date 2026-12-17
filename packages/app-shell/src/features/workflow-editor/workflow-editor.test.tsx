@@ -4520,6 +4520,9 @@ describe("WorkflowEditor", () => {
         </PlatformProvider>,
         state,
         (handlers) => {
+          state.localDigests = {
+            "openspec-archive-change": "sha256:archive",
+          };
           handlers.listSkills = async () => ({
             skills: [...state.skills],
             localSkillNamesForExport: {
@@ -4577,6 +4580,10 @@ describe("WorkflowEditor", () => {
       expect(saveTextFile.mock.calls[0]![0].content).not.toMatch(
         /uuid-archive-change|deleted-local-uuid/,
       );
+      // The deleted Skill has no package left to digest, which does not hold the export back.
+      expect(saved.skillDigests).toEqual({
+        "local:openspec-archive-change": "sha256:archive",
+      });
       expect(
         state.skills.some((skill) => skill.id === "deleted-local-uuid"),
       ).toBe(false);
@@ -4833,6 +4840,93 @@ describe("WorkflowEditor", () => {
         ]);
       });
     });
+
+    it.each([
+      ["differs", "sha256:other", true],
+      ["is the same", "sha256:author", false],
+      ["cannot be read", undefined, false],
+    ])(
+      "compares the local Skill with the author's when it %s",
+      async (_case, digest, reminded) => {
+        const user = userEvent.setup();
+        const state = createFixtureState();
+        const digested = vi.fn();
+        renderEditor(undefined, state, (handlers) => {
+          const digestLocalSkills = handlers.digestLocalSkills!;
+          handlers.digestLocalSkills = async (...args) => {
+            const response = await digestLocalSkills(...args);
+            digested();
+            return response;
+          };
+          state.skills = [
+            {
+              id: "local-review",
+              namespace: "local",
+              name: "review",
+              description: "",
+              source: { kind: "local" },
+              availability: "available",
+            },
+          ];
+          if (digest !== undefined) state.localDigests = { review: digest };
+        });
+        await screen.findByLabelText("工作流画布");
+        const imported = createMockWorkflow("zh-CN");
+        const agents = imported.nodes.filter((node) => node.data.agentConfig);
+        for (const node of agents) {
+          node.data.agentConfig!.skills = [];
+          node.data.agentConfig!.mcps = [];
+        }
+        agents[0]!.data.agentConfig!.skills = [
+          { skillId: "local:review", enabled: true },
+        ];
+        fireEvent.click(
+          screen.getByRole("button", { name: "新建或导入工作流" }),
+        );
+        await user.click(
+          await screen.findByRole("menuitem", { name: "导入工作流…" }),
+        );
+        const dialog = await screen.findByRole("dialog");
+        await user.upload(
+          within(dialog).getByLabelText("拖入文件，或点击选择"),
+          new File(
+            [
+              JSON.stringify({
+                ...imported,
+                skillDigests: { "local:review": "sha256:author" },
+              }),
+            ],
+            "digest.json",
+            { type: "application/json" },
+          ),
+        );
+        // A difference is a reminder: the Skill stays ready and nothing blocks the import.
+        expect(await within(dialog).findByText("已安装")).toBeVisible();
+        expect(within(dialog).getByRole("status")).toHaveTextContent(
+          "所有引用的插件都已安装",
+        );
+        if (reminded) {
+          expect(
+            await within(dialog).findByText(/本地的内容和作者的不同/),
+          ).toBeVisible();
+        } else {
+          await waitFor(() => expect(digested).toHaveBeenCalled());
+          expect(
+            within(dialog).queryByText(/本地的内容和作者的不同/),
+          ).toBeNull();
+        }
+        const known = new Set(state.workflows.map((item) => item.workflow.id));
+        await user.click(within(dialog).getByRole("button", { name: "导入" }));
+        await waitFor(() => {
+          const created = state.workflows.find(
+            (item) => !known.has(item.workflow.id),
+          );
+          expect(created?.published).toHaveLength(1);
+          // The digests described the import only; the editor does not keep them.
+          expect(created!.draft.graph).not.toContain("skillDigests");
+        });
+      },
+    );
 
     it("takes no edits while another surface rewrites the draft, then loads the result", async () => {
       const user = userEvent.setup();

@@ -5739,4 +5739,31 @@ describe("replacing a missing local Skill after import", () => {
     expect(record.published).toHaveLength(1);
     act(() => useWorkflowEditorStore.getState().registerActions(null));
   });
+
+  it("reminds that the local Skill differs from the one the package was made with", async () => {
+    const { report } = await openReport((state) => {
+      state.skills.skills = [
+        {
+          id: "local-review",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" },
+          availability: "available",
+        },
+      ];
+      state.skills.localDigests = { review: "sha256:mine" };
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      record.draft.graph = JSON.stringify({
+        ...JSON.parse(record.draft.graph),
+        skillDigests: { "local:review": "sha256:author" },
+      });
+    });
+    expect(
+      await within(report).findByText(/本地的内容和作者的不同/),
+    ).toBeVisible();
+    expect(within(report).queryByText(/项启用依赖尚未就绪/)).toBeNull();
+  });
 });

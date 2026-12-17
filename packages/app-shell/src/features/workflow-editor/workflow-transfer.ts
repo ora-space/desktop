@@ -8,6 +8,10 @@ import {
 } from "./workflow-skill-reference";
 import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
 import {
+  workflowSkillDigests,
+  type LocalSkillDigests,
+} from "./workflow-skill-digest";
+import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
   workflowAgentCompletionIssues,
@@ -41,7 +45,7 @@ export type WorkflowImportFailure =
 
 /** Outcome of reading one exported workflow file before anything is persisted. */
 export type WorkflowImportParseResult =
-  | { ok: true; workflow: DemoWorkflow }
+  | { ok: true; workflow: DemoWorkflow; skillDigests: LocalSkillDigests }
   | { ok: false; failure: WorkflowImportFailure };
 
 /** Plugin families a workflow graph references by identity. */
@@ -220,6 +224,7 @@ export function parseWorkflowImportFile(
   }
   return {
     ok: true,
+    skillDigests: workflowSkillDigests(value),
     workflow: {
       ...(value as unknown as DemoWorkflow),
       id: typeof value.id === "string" ? value.id : "",

@@ -129,6 +129,7 @@ describe("parseWorkflowImportFile", () => {
       ),
     ).toEqual({
       ok: true,
+      skillDigests: {},
       workflow: {
         name: "Flow",
         nodes: [],
@@ -180,7 +181,11 @@ describe("workflow inactivity setting transfer", () => {
       const exported = workflowExportDocument(workflow, snapshot);
       const imported = parseWorkflowImportFile(JSON.stringify(exported));
 
-      expect(imported).toEqual({ ok: true, workflow: exported });
+      expect(imported).toEqual({
+        ok: true,
+        skillDigests: {},
+        workflow: exported,
+      });
       expect(exported.nodes).toEqual(snapshot.nodes);
       if (promptInactivity === undefined) {
         expect(
@@ -271,7 +276,11 @@ describe("completion declaration transfer", () => {
     const exported = workflowExportDocument(workflow, snapshot);
     const imported = parseWorkflowImportFile(JSON.stringify(exported));
 
-    expect(imported).toEqual({ ok: true, workflow: exported });
+    expect(imported).toEqual({
+      ok: true,
+      skillDigests: {},
+      workflow: exported,
+    });
     const importedAgent = (
       imported.ok ? imported.workflow : undefined
     )?.nodes.find((node) => node.id === agent.id);

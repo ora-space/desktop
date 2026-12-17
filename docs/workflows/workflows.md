@@ -191,6 +191,13 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   the import result updates the draft and publishes a new version, unless the draft already differs
   from the published version, in which case it changes nothing and points to the editor. An open
   editor saves its pending edits first and unloads the draft until the write ends.
+- **Local Skill digests**: export records the content digest of each local Skill under the top-level
+  `skillDigests`, keyed by its `local:<name>` reference. When the recipient's local Skill has another
+  digest, the import preview and the import result say that its content differs from the author's. It
+  is only a reminder: the Skill stays `installed` and launch is unaffected. A Skill that cannot be
+  digested is left out, and the editor does not keep the field once it saves the draft. The digest
+  covers the whole Skill directory; its rules live in `ora_utils::directory::digest_directory_content`
+  and must not change, or unchanged Skills would look different from older exports.
 - **MCP bindings**: `mcps: [{ mcpId, enabled }]`, where `mcpId` is the installed plugin id. Only
   enabled ids form the node Session's allowlist; no selection (including graphs without `mcps`) means
   no MCP servers. The inspector lists installed `kind: "mcp"` plugins; missing plugins stay visible by

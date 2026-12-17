@@ -5,17 +5,27 @@ import { nextId } from "./records";
 /** Mutable records owned by the skills test adapter. */
 export interface SkillMemoryState {
   skills: Skill[];
+  /** Content digests of local packages by lower-case name; absent ones cannot be digested. */
+  localDigests: Record<string, string>;
 }
 
 /** Creates an independent skills memory fixture. */
 export function createSkillMemory(): SkillMemoryState {
-  return { skills: [] };
+  return { skills: [], localDigests: {} };
 }
 
 /** Registers only the skills operations explicitly requested by a fixture. */
 export function skillHandlers(state: SkillMemoryState) {
   return {
     listSkills: async () => ({ skills: [...state.skills] }),
+    digestLocalSkills: async ({ names }) => ({
+      digests: Object.fromEntries(
+        names.flatMap((name) => {
+          const digest = state.localDigests[name.toLowerCase()];
+          return digest === undefined ? [] : [[name, digest]];
+        }),
+      ),
+    }),
     getSkill: async (req) => ({
       skill: {
         ...state.skills.find((s) => s.id === req.skillId)!,
