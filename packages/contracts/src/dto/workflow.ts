@@ -147,6 +147,37 @@ export type PublishWorkflowRequest = {
 export type PublishWorkflowResponse = { snapshot: WorkflowSnapshot };
 
 /**
+ * Atomically rewrites matching skill references in the draft and publishes a new snapshot when
+ * the draft matches the expected currently published snapshot (ignoring top-level `viewport`).
+ */
+export type RewriteWorkflowSkillReferencesRequest = {
+  workflowId: string;
+  expectedPublishedSnapshotId: string;
+  replacements: Array<SkillReferenceReplacement>;
+  validation: WorkflowSkillRewriteValidation;
+};
+
+/**
+ * Response from the atomic skill-reference rewrite and publish operation.
+ */
+export type RewriteWorkflowSkillReferencesResponse = {
+  status: RewriteWorkflowSkillReferencesStatus;
+  snapshot: WorkflowSnapshot | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+};
+
+/**
+ * Outcome of the atomic draft-rewrite and publish operation.
+ */
+export type RewriteWorkflowSkillReferencesStatus =
+  | "published"
+  | "no_matches"
+  | "baseline_conflict"
+  | "candidate_unavailable"
+  | "preflight_failed";
+
+/**
  * Copies the graph from a historical snapshot into the draft.
  */
 export type RollbackWorkflowRequest = {
@@ -158,6 +189,14 @@ export type RollbackWorkflowRequest = {
  * Returns the updated draft snapshot after rollback.
  */
 export type RollbackWorkflowResponse = { snapshot: WorkflowSnapshot };
+
+/**
+ * One exact string replacement applied to matching `agentConfig.skills[].skillId` bindings.
+ */
+export type SkillReferenceReplacement = {
+  oldReference: string;
+  newReference: string;
+};
 
 /**
  * A node whose kind string is not registered by this version of the canvas or the engine.
@@ -199,6 +238,13 @@ export type Workflow = {
   createdAt: bigint;
   updatedAt: bigint;
 };
+
+/**
+ * Controls how strictly the rewritten workflow graph's skill bindings are validated before publish.
+ */
+export type WorkflowSkillRewriteValidation =
+  | "new_references_only"
+  | "full_skill_preflight";
 
 /**
  * Public snapshot payload including the full graph.

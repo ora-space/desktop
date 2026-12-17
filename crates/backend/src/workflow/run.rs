@@ -28,7 +28,7 @@ mod operations;
 #[cfg(feature = "test-support")]
 mod owner_stream_drop;
 mod precheck;
-mod prerequisites;
+pub(super) mod prerequisites;
 mod prompt;
 mod recovery;
 #[cfg(test)]
