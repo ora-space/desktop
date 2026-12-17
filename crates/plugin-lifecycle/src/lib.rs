@@ -468,14 +468,20 @@ where
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, PluginLifecycleError> {
+        let (response, ()) = self.uninstall_plugin_with(request, |_| ()).await?;
+        Ok(response)
+    }
+
+    /// Reconciles caller-owned contributions after uninstall commits and before publishing status.
+    /// Returns the callback result separately so a projection failure cannot hide the committed
+    /// uninstall from other windows.
+    pub async fn uninstall_plugin_with<T>(
+        &self,
+        request: UninstallPluginRequest,
+        reconcile: impl FnOnce(&PluginId) -> T,
+    ) -> Result<(UninstallPluginResponse, T), PluginLifecycleError> {
         let plugin_id = parse_request_id(&request.plugin_id)?;
         let _operation = self.acquire_operation(&plugin_id).await;
-        let plugin = self.installed_plugin(&plugin_id);
-        if plugin.is_none() {
-            return Err(PluginLifecycleError::PluginNotFound {
-                plugin_id: request.plugin_id,
-            });
-        }
 
         // Surfaces close before the process stops and before the package disappears, all under
         // the same operation lock, so "uninstall while open" needs no extra coordination.
@@ -505,14 +511,11 @@ where
                 })?;
         }
 
-        let staged = match &plugin {
-            Some(plugin) => Some(stage_uninstall(
-                &self.inner.config.data_directory,
-                plugin,
-                request.data_disposition,
-            )?),
-            None => None,
-        };
+        let staged = stage_uninstall(
+            &self.inner.config.data_directory,
+            &plugin_id,
+            request.data_disposition,
+        )?;
         // The log level follows the data disposition: deleting data means the identity starts
         // over on reinstall. It is cleared while the trees are still only staged, so a failed
         // clear rolls package, data, and logs back to their exact paths and the setting stays;
@@ -520,9 +523,7 @@ where
         if matches!(request.data_disposition, PluginDataDisposition::Delete)
             && let Err(source) = self.inner.log_levels.clear(&plugin_id)
         {
-            if let Some(staged) = staged
-                && let Err(rollback_error) = staged.rollback()
-            {
+            if let Err(rollback_error) = staged.rollback() {
                 ora_warn!(
                     plugin_id = %request.plugin_id,
                     %source,
@@ -536,39 +537,9 @@ where
                 source,
             });
         }
-        if plugin.is_none() && matches!(request.data_disposition, PluginDataDisposition::Delete) {
-            self.inner
-                .data_directories
-                .remove(&plugin_id)
-                .map_err(|source| PluginLifecycleError::PackageRemoval {
-                    path: self.inner.data_directories.path_for(&plugin_id),
-                    source,
-                })?;
-            self.inner
-                .log_directories
-                .remove(&plugin_id)
-                .map_err(|source| PluginLifecycleError::PackageRemoval {
-                    path: self.inner.log_directories.path_for(&plugin_id),
-                    source,
-                })?;
-        }
-        let attempt = match self.read_state().managed(&plugin_id) {
-            Some(ManagedPluginState::Starting { attempt, .. }) => Some(*attempt),
-            _ => None,
-        };
-        {
-            let mut state = self.write_state();
-            state.installed.retain(|plugin| plugin.id != plugin_id);
-            state.remove_managed(&plugin_id);
-        }
-        if let Some(attempt) = attempt {
-            self.inner.redactions.end_generation(&plugin_id, attempt);
-        }
-        self.inner.publisher.publish_status_changed(&plugin_id);
+        let projection = self.finish_uninstall(&plugin_id, reconcile);
 
-        if let Some(staged) = staged
-            && let Err(error) = staged.cleanup()
-        {
+        if let Err(error) = staged.cleanup() {
             ora_warn!(
                 plugin_id = %request.plugin_id,
                 %error,
@@ -580,20 +551,21 @@ where
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(staged);
         }
-        if let Some(plugin) = &plugin
-            && let Some(namespace_root) = plugin.package_root.parent().and_then(Path::parent)
-        {
-            remove_empty_namespace_directory(namespace_root);
-        }
+        let namespace_root = ora_plugin_manager::installed_root(&self.inner.config.data_directory)
+            .join(plugin_id.namespace());
+        remove_empty_namespace_directory(&namespace_root);
         if matches!(request.data_disposition, PluginDataDisposition::Delete)
             && let Some(namespace_root) = self.inner.log_directories.path_for(&plugin_id).parent()
         {
             remove_empty_namespace_directory(namespace_root);
         }
 
-        Ok(UninstallPluginResponse {
-            plugin_id: request.plugin_id,
-        })
+        Ok((
+            UninstallPluginResponse {
+                plugin_id: request.plugin_id,
+            },
+            projection,
+        ))
     }
 
     /// Loads one installed package from the cached discovery snapshot or fails with not-found.
@@ -605,6 +577,74 @@ where
             .ok_or_else(|| PluginLifecycleError::PluginNotFound {
                 plugin_id: plugin_id.to_string(),
             })
+    }
+
+    /// Reconciles a proven absent package for a collection uninstall without staging disk data.
+    pub async fn reconcile_absent_plugin<T>(
+        &self,
+        plugin_id: &PluginId,
+        reconcile: impl FnOnce(&PluginId) -> T,
+    ) -> Result<T, PluginLifecycleError> {
+        let _operation = self.acquire_operation(plugin_id).await;
+        let name_root = ora_plugin_manager::installed_root(&self.inner.config.data_directory)
+            .join(plugin_id.namespace())
+            .join(plugin_id.name());
+        let empty = ora_utils::path::check_directory_without_symlinks(&name_root)
+            .and_then(|()| std::fs::read_dir(&name_root))
+            .and_then(|mut entries| entries.next().transpose().map(|entry| entry.is_none()));
+        match empty {
+            Ok(true) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            outcome => {
+                return Err(PluginLifecycleError::UninstallStaging {
+                    path: name_root,
+                    source: outcome.err().unwrap_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::DirectoryNotEmpty,
+                            "package is not confirmed absent",
+                        )
+                    }),
+                });
+            }
+        }
+        self.inner.surface_closer.close_all(plugin_id).await;
+        if let Some((_, runtime)) = self.running_runtime(plugin_id) {
+            runtime
+                .stop()
+                .await
+                .map_err(|source| PluginLifecycleError::RuntimeStop {
+                    plugin_id: plugin_id.canonical(),
+                    source,
+                })?;
+        }
+        Ok(self.finish_uninstall(plugin_id, reconcile))
+    }
+
+    /// Clears the cached package and publishes its invalidation after contribution reconciliation.
+    fn finish_uninstall<T>(
+        &self,
+        plugin_id: &PluginId,
+        reconcile: impl FnOnce(&PluginId) -> T,
+    ) -> T {
+        let attempt = {
+            let mut state = self.write_state();
+            let attempt = match state.managed(plugin_id) {
+                Some(
+                    ManagedPluginState::Starting { attempt, .. }
+                    | ManagedPluginState::Running { attempt, .. },
+                ) => Some(*attempt),
+                _ => None,
+            };
+            state.installed.retain(|plugin| &plugin.id != plugin_id);
+            state.remove_managed(plugin_id);
+            attempt
+        };
+        if let Some(attempt) = attempt {
+            self.inner.redactions.end_generation(plugin_id, attempt);
+        }
+        let result = reconcile(plugin_id);
+        self.inner.publisher.publish_status_changed(plugin_id);
+        result
     }
 
     /// Returns the running attempt and runtime handle of one plugin, if it is running.

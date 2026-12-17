@@ -58,6 +58,59 @@ async fn uninstall_disposition_decides_whether_the_log_tree_survives() {
     }
 }
 
+/// Explicit uninstall reconciles the same identity with either a stale or a refreshed snapshot.
+#[tokio::test]
+async fn uninstall_reconciles_an_externally_removed_package() {
+    let _logging = trace_logging_guard();
+    for (delete_before_open, disposition, expect_data) in [
+        (true, PluginDataDisposition::Retain, true),
+        (true, PluginDataDisposition::Delete, false),
+        (false, PluginDataDisposition::Retain, true),
+        (false, PluginDataDisposition::Delete, false),
+    ] {
+        let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+        write_plugin_package(temp_dir.path(), "ora.example");
+        let plugin_id = PluginId::new("official", "ora.example").expect("plugin id");
+        let package = crate::tests::example_package_root(temp_dir.path());
+        let package_root = package.parent().expect("package name root");
+        let log_directory = seed_log(temp_dir.path());
+        let data_directory =
+            crate::PluginDataDirectories::new(temp_dir.path()).path_for(&plugin_id);
+        fs::create_dir_all(&data_directory).expect("create data directory");
+        fs::write(data_directory.join("store.json"), "{}").expect("write data");
+
+        if delete_before_open {
+            fs::remove_dir_all(package_root).expect("simulate external removal");
+        }
+        let lifecycle = open_without_runtime(temp_dir.path());
+        if !delete_before_open {
+            fs::remove_dir_all(package_root).expect("simulate external removal");
+        }
+
+        let (_, projection) = lifecycle
+            .uninstall_plugin_with(
+                UninstallPluginRequest {
+                    hook_execution_acknowledged: false,
+                    plugin_id: plugin_id.canonical(),
+                    data_disposition: disposition,
+                },
+                |removed| (removed.clone(), lifecycle.list_installed_plugins().plugins),
+            )
+            .await
+            .expect("uninstall missing package");
+        assert_eq!(projection, (plugin_id, Vec::new()));
+        assert_eq!(
+            (
+                data_directory.exists(),
+                log_directory.exists(),
+                package_root.exists()
+            ),
+            (expect_data, expect_data, false),
+            "{disposition:?}, delete before open: {delete_before_open}"
+        );
+    }
+}
+
 /// On Windows an open handle on the active log keeps its directory from being renamed. The
 /// uninstall must then report failure and roll the package and data back rather than report
 /// success with the log directory still in place and possibly still being written.

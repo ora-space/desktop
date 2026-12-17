@@ -594,16 +594,21 @@ impl PluginApi {
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, BackendError> {
-        let plugin_id = request.plugin_id.clone();
-        let response = self.lifecycle.uninstall_plugin(request).await?;
-        let plugin_id = PluginId::parse(&plugin_id)
-            .map_err(|error| BackendError::internal("uninstalled plugin id is invalid", error))?;
-        self.skill_repository
-            .remove_plugin_skills(&plugin_id, self.clock.now_timestamp_millis())
-            .map_err(|error| BackendError::internal("failed to remove plugin Skills", error))?;
+        let (response, projection) = self
+            .lifecycle
+            .uninstall_plugin_with(request, |plugin_id| self.remove_skill_projection(plugin_id))
+            .await?;
         self.notify_mcp_desired_changed();
+        projection?;
         Ok(response)
     }
+    /// Removes catalog entries owned by an uninstalled plugin.
+    fn remove_skill_projection(&self, plugin_id: &PluginId) -> Result<(), BackendError> {
+        self.skill_repository
+            .remove_plugin_skills(plugin_id, self.clock.now_timestamp_millis())
+            .map_err(|error| BackendError::internal("failed to remove plugin Skills", error))
+    }
+
     /// Imports a local `.orax` release archive: verifies and extracts it, refreshes the installed
     /// snapshot so the plugin is immediately usable without a restart, and returns the workflow
     /// documents it carries for the caller to turn into workflows.

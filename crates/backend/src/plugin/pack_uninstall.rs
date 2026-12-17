@@ -11,6 +11,7 @@ use super::pack_reconcile::PackMemberReconciliation;
 use crate::error::BackendError;
 use ora_contracts::{PluginDataDisposition, UninstallPluginRequest, UninstallPluginResponse};
 use ora_db::PackMemberOwnership;
+use ora_domain::PluginId;
 use ora_logging::ora_info;
 
 /// Why a pack uninstall preserves a member instead of removing it.
@@ -132,8 +133,7 @@ impl PluginApi {
                     )
                 })?;
         }
-        // Preserved members and already-absent members leave the journal deliberately: the pack
-        // uninstall dissolves the relationship without touching their packages.
+        // Preserved members leave the journal without touching their packages.
         for (member_id, _reason) in plan.preserve {
             self.pack_installations
                 .remove_member(pack_id, &member_id)
@@ -145,14 +145,25 @@ impl PluginApi {
                 })?;
         }
         for member_id in plan.already_missing {
-            self.pack_installations
-                .remove_member(pack_id, &member_id)
-                .map_err(|error| {
-                    BackendError::internal(
-                        "failed to release the already-missing member relationship",
-                        error,
-                    )
-                })?;
+            let plugin_id = PluginId::parse(&member_id)
+                .map_err(|error| BackendError::internal("invalid journaled member id", error))?;
+            let reconciled = self
+                .lifecycle
+                .reconcile_absent_plugin(&plugin_id, |plugin_id| {
+                    self.remove_skill_projection(plugin_id)?;
+                    // Until the projection succeeds, keep the journal row so retry still finds it.
+                    self.pack_installations
+                        .remove_member(pack_id, &member_id)
+                        .map_err(|error| {
+                            BackendError::internal(
+                                "failed to release the missing member relationship",
+                                error,
+                            )
+                        })
+                })
+                .await?;
+            self.notify_mcp_desired_changed();
+            reconciled?;
         }
         // The root record goes only when no relationship remains; a failed member keeps the
         // journal alive for the retry.

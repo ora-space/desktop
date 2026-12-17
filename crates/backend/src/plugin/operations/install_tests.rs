@@ -1859,14 +1859,53 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
     )
     .expect("delete the member externally");
 
+    let db = rusqlite::Connection::open(data_dir.path().join("test.sqlite")).expect("open SQLite");
+    db.execute_batch(
+        "CREATE TRIGGER reject_missing_member_skill_cleanup
+         BEFORE UPDATE OF is_deleted ON skills
+         WHEN OLD.namespace = 'official/ora-space.python-core' AND NEW.is_deleted = 1
+         BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END;",
+    )
+    .expect("inject projection failure");
+    let request = UninstallPluginRequest {
+        hook_execution_acknowledged: false,
+        plugin_id: PACK_ID.to_string(),
+        data_disposition: PluginDataDisposition::Delete,
+    };
     plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+        .uninstall(request.clone())
+        .await
+        .expect_err("fail on missing member's Skill cleanup");
+    let surviving = host
+        .pack_installation(PACK_ID)
+        .expect("read pack journal")
+        .expect("failed member keeps journal");
+    assert_eq!(surviving.members.len(), 1);
+    assert_eq!(
+        surviving.members[0].member_id,
+        format!("official/{HIDDEN_MEMBER}")
+    );
+    assert_eq!(
+        skills
+            .list_skills()
+            .expect("read surviving projection")
+            .len(),
+        1
+    );
+    db.execute_batch("DROP TRIGGER reject_missing_member_skill_cleanup;")
+        .expect("remove failure");
+
+    plugins
+        .uninstall(request)
         .await
         .expect("the missing member does not fail the uninstall");
+    assert!(
+        skills
+            .list_skills()
+            .expect("query Skills after uninstall")
+            .is_empty()
+    );
+    assert!(host.lifecycle.list_installed_plugins().plugins.is_empty());
     assert!(
         !member_installed(data_dir.path(), VISIBLE_MEMBER, "1.0.0"),
         "the remaining member is still removed"
