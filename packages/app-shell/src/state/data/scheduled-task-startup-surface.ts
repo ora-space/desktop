@@ -6,11 +6,12 @@ import type {
 } from "@ora/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
-import type { PlatformAdapter } from "../../platform";
+import type { ReminderSink } from "../notifications/reminder-presenter";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
 import {
-  notifyFailedScheduledFact,
-  openTaskHistory,
+  failedRunKey,
+  missedOccurrenceKey,
+  presentFailedScheduledFact,
 } from "./scheduled-task-events";
 
 const SEEN_STORAGE_KEY = "ora.scheduledTaskFactsSeenAt";
@@ -161,15 +162,14 @@ function factKey(
   entry: ScheduledTaskHistoryEntry,
 ): string | null {
   if (entry.kind === "missed") {
-    return `missed:${taskId}:${entry.scheduledAt}`;
+    return missedOccurrenceKey(taskId, entry.scheduledAt);
   }
-  return entry.failureReason === null ? null : `run:${taskId}:${entry.id}`;
+  return entry.failureReason === null ? null : failedRunKey(taskId, entry.id);
 }
 
 /**
- * Derives the durable fact key straight from a live event, without its history entry; the
- * format must match `factKey`, which derives the same key from the matched entry (live
- * facts are matched by exactly these ids).
+ * Derives the durable fact key straight from a live event, without its history entry; it is
+ * the key `factKey` derives from the matched entry.
  */
 function eventFactKey(
   event: Extract<
@@ -178,11 +178,28 @@ function eventFactKey(
   >,
 ): string | null {
   if (event.kind === "occurrence_missed") {
-    return `missed:${event.taskId}:${event.scheduledAt}`;
+    return missedOccurrenceKey(event.taskId, event.scheduledAt);
   }
   return event.failureReason === null
     ? null
-    : `run:${event.taskId}:${event.runId}`;
+    : failedRunKey(event.taskId, event.runId);
+}
+
+/**
+ * Orders one task's history oldest fact first. A newer reminder replaces the older one of the
+ * same task, so presenting in this order leaves the latest fact on screen. The history arrives
+ * newest occurrence first; reversing it before the stable sort keeps occurrence order among
+ * facts recorded at the same moment, as a batch of missed occurrences is.
+ */
+function oldestFactFirst(
+  entries: ScheduledTaskHistoryEntry[],
+): ScheduledTaskHistoryEntry[] {
+  return [...entries]
+    .reverse()
+    .sort(
+      (left, right) =>
+        (surfaceableFactAt(left) ?? 0) - (surfaceableFactAt(right) ?? 0),
+    );
 }
 
 function liveFact(
@@ -232,8 +249,8 @@ function serializeBaselineTurn<T>(turn: () => Promise<T>): Promise<T> {
 /**
  * Claims one persisted fact for a live event. The caller surfaces the toast only when this
  * returns true, so a startup pass and the live stream cannot toast the same fact twice.
- * When the history refresh fails the fact still surfaces but stays unclaimed, so a later
- * startup pass may repeat it — a registered trade-off, since a duplicate beats a silent
+ * When the history refresh fails the fact still surfaces but stays unclaimed, so a startup
+ * pass after a restart may repeat it — a registered trade-off, since a duplicate beats a silent
  * loss; an already-claimed fact is still suppressed via its deterministic key.
  */
 export function markScheduledTaskHistorySeen(
@@ -290,18 +307,18 @@ let startupSurfaceQueuedPromise: Promise<void> | null = null;
 export function surfaceStartupScheduledFacts(
   client: ContractsClient,
   queryClient: QueryClient,
-  platform: PlatformAdapter | null,
+  reminders: ReminderSink,
 ): Promise<void> {
   if (startupSurfaceInFlight !== null) {
     if (startupSurfaceQueuedPromise === null) {
       startupSurfaceQueuedPromise = startupSurfaceInFlight.then(() =>
-        surfaceStartupScheduledFacts(client, queryClient, platform),
+        surfaceStartupScheduledFacts(client, queryClient, reminders),
       );
     }
     return startupSurfaceQueuedPromise;
   }
   const surface = serializeBaselineTurn(() =>
-    surfaceStartupScheduledFactsOnce(client, queryClient, platform),
+    surfaceStartupScheduledFactsOnce(client, queryClient, reminders),
   );
   startupSurfaceInFlight = surface;
   void surface.finally(() => {
@@ -314,7 +331,7 @@ export function surfaceStartupScheduledFacts(
 async function surfaceStartupScheduledFactsOnce(
   client: ContractsClient,
   queryClient: QueryClient,
-  platform: PlatformAdapter | null,
+  reminders: ReminderSink,
 ): Promise<void> {
   const t = appI18n.t.bind(appI18n);
   const passStartedAt = Date.now();
@@ -364,7 +381,7 @@ async function surfaceStartupScheduledFactsOnce(
       historiesComplete = false;
       continue;
     }
-    for (const entry of entries) {
+    for (const entry of oldestFactFirst(entries)) {
       const factAt = surfaceableFactAt(entry);
       const key = factKey(task.id, entry);
       if (factAt === null || key === null || hasSeen(key)) continue;
@@ -399,12 +416,12 @@ async function surfaceStartupScheduledFactsOnce(
         entry.kind === "missed"
           ? t(`scheduledTask.historyReason.${entry.reason}`)
           : t(`scheduledTask.failureReason.${entry.failureReason}`);
-      await notifyFailedScheduledFact(
-        platform,
+      presentFailedScheduledFact({ client, queryClient }, reminders, {
+        key: `scheduled:${key}`,
+        taskId: task.id,
         title,
-        `${task.name} · ${reason}`,
-        () => openTaskHistory(task.id),
-      );
+        body: `${task.name} · ${reason}`,
+      });
       markSeen(key, factAt);
     }
   }

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   isTerminalRunStatus,
+  locateNodeRun,
   projectNodeStatus,
   projectRunStatus,
   toDisplayRunStatus,
   toListRunStatus,
 } from "./run-projection";
+import type { GraphWorkflowNodeState, GraphWorkflowRun } from "./types";
 
 describe("run status projection", () => {
   it("projects a not-started pending run as pending", () => {
@@ -76,5 +78,37 @@ describe("isTerminalRunStatus", () => {
     expect(isTerminalRunStatus("running")).toBe(false);
     expect(isTerminalRunStatus("awaiting_input")).toBe(false);
     expect(isTerminalRunStatus("pending")).toBe(false);
+  });
+});
+
+describe("locateNodeRun", () => {
+  it("names the node and container round of an execution, and nothing once it was replaced", () => {
+    const state = (nodeRunId: string, iteration?: number) =>
+      ({ nodeRunId, iteration, status: "failed" }) as GraphWorkflowNodeState;
+    const run = {
+      nodeStates: {
+        review: state("review-1"),
+        fixer: state("fixer-2"),
+        fix: state("fix-1", 1),
+      },
+      rounds: [
+        { id: "round-1", nodeStates: { fixer: state("fixer-1") } },
+        { id: "round-2", nodeStates: { fixer: state("fixer-2") } },
+      ],
+      roundStates: { fix: [state("fix-0", 0), state("fix-1", 1)] },
+    } as unknown as GraphWorkflowRun;
+
+    expect(
+      ["review-1", "fixer-1", "fixer-2", "fix-0", "fix-1", "replaced"].map(
+        (id) => locateNodeRun(run, id),
+      ),
+    ).toEqual([
+      { nodeId: "review", round: null },
+      { nodeId: "fixer", round: { kind: "loop", roundId: "round-1" } },
+      { nodeId: "fixer", round: { kind: "loop", roundId: "round-2" } },
+      { nodeId: "fix", round: { kind: "iteration", iteration: 0 } },
+      { nodeId: "fix", round: { kind: "iteration", iteration: 1 } },
+      null,
+    ]);
   });
 });

@@ -93,6 +93,23 @@ interactive node parking, a human turn beginning or ending), the backend publish
 persisted run, and polling (every 1.5 s on the run detail) remains a loss-tolerant fallback. Agent
 output streams on the ACP session stream.
 
+When a transition moves a run from `pending` or `running` to `succeeded` or `failed`, the engine
+also publishes one `AttentionRequired` fact after the commit: `run_succeeded` or `run_failed`, keyed
+`run:{runId}:{finishedAt}` with the `finishedAt` that transition wrote, so the same end keeps its key
+and every later end of the run (after a resume, restart, or debug edit) gets a new one. The target is
+the run; a failure also names the node run whose failure ended it: the failed node, the failed
+member of an Iteration under `fail` or of a Loop round, or the Iteration or Loop itself when it
+failed for its own reason (a round whose collect target did not run, a source over its ceiling, the
+Loop round limit). A run failed by the script dispatch gate, or by a debug edit whose projection
+could not be proven while the run was still running, names no node run. Every terminal write is
+guarded by the run's status, so a late sibling result, a duplicate callback, or a settlement after
+the run already ended announces nothing. Cancelling, a failure covered by automatic retry, a failure
+a `continue` Iteration absorbs, a rejected debug edit of an already-ended run, and restoring a
+debugged run's previous outcome announce nothing either, and neither does any end committed during
+the boot sweep (including its reconciliation wave); work that wave dispatched announces its own later
+end normally. Desktop turns the fact into a reminder that opens the run; see
+[Settings](../desktop/settings.md#notifications).
+
 ### Reading and deleting
 
 Deletion refuses active runs (a `Running` run, a paused run with a non-terminal node, or a `Running`
@@ -335,6 +352,8 @@ never read by scheduling, resume, rollback or snapshot switching.
 ## Editing and resuming from a selected execution
 
 Select an execution or an undispatched position in the Theater inspector and choose **Edit and resume from here**. Edit the effective configuration, choose **Preview changes**, and review what will be kept, stopped, invalidated and scheduled. Choose **Confirm and resume** to apply the edit. The receipt stays visible until you close the editor. If the reply is lost, retry in the same editor to reuse the original request ID, or check the run’s debug history. If the selection moves while you are drafting, the editor keeps your changes for the original execution. Return to that position to preview them. If the selection changes after preview, close the editor, select a position and preview again. An open editor stays visible when the run finishes. If the server rejects a stale preview, the editor reloads the current configuration for a fresh preview.
+
+For a new debug confirmation, Desktop checks script approvals against the effective configuration before accepting the edit. If you retry an already accepted request, Desktop returns that operation and its current phase.
 
 ## Querying run-local debug history
 

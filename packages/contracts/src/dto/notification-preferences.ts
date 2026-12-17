@@ -10,7 +10,7 @@ export type GetNotificationPreferencesRequest = Record<symbol, never>;
  */
 export type NotificationPreferences = {
   /**
-   * Master switch; off silences both categories without clearing them.
+   * Master switch; off silences every category without clearing them.
    */
   chatAndWorkflow: boolean;
   /**
@@ -21,6 +21,10 @@ export type NotificationPreferences = {
    * Reminds when a workflow node parks waiting for the user.
    */
   workflowAwaiting: boolean;
+  /**
+   * Reminds when a workflow run succeeds or finally fails.
+   */
+  workflowRunEnded: boolean;
 };
 
 /**

@@ -73,8 +73,55 @@ describe("TauriPlatformAdapter", () => {
     vi.unstubAllGlobals();
   });
 
-  it("offers no window focus without the Tauri bridge", () => {
-    expect(createTauriPlatformAdapter().windowFocus).toBeUndefined();
+  it("offers no window focus or navigable notifications without the Tauri bridge", () => {
+    const adapter = createTauriPlatformAdapter();
+    expect([adapter.windowFocus, adapter.navigableNotifications]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("shows a navigable notification through the host and forwards its clicks until unsubscribed", async () => {
+    const stop = vi.fn();
+    invokeMock.mockResolvedValueOnce({ shown: true });
+    listenMock.mockResolvedValue(stop);
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const { navigableNotifications } = createTauriPlatformAdapter();
+    const notification = {
+      key: "node:n1:turn3",
+      target: "node:run-1:review",
+      group: "workflow" as const,
+      title: "Nightly release",
+      body: "Node is waiting for you",
+    };
+    const listener = vi.fn();
+
+    const shown = await navigableNotifications?.show(notification);
+    const unsubscribe = navigableNotifications?.onActivated(listener);
+    const handler = listenMock.mock.calls[0]?.[1] as (event: {
+      payload: { key: string; target: string };
+    }) => void;
+    handler({
+      payload: { key: notification.key, target: notification.target },
+    });
+    unsubscribe?.();
+    handler({ payload: { key: "later", target: "node:run-1:other" } });
+    await Promise.resolve();
+
+    expect([
+      shown,
+      invokeMock.mock.calls,
+      listenMock.mock.calls[0]?.[0],
+      listener.mock.calls,
+      stop.mock.calls.length,
+    ]).toEqual([
+      true,
+      [["show_desktop_toast", { request: notification }]],
+      "ora-desktop-toast-activated",
+      [[{ key: notification.key, target: notification.target }]],
+      1,
+    ]);
+    vi.unstubAllGlobals();
   });
 
   it("asks the host whether this installation is new", async () => {
@@ -378,10 +425,16 @@ describe("TauriPlatformAdapter", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 8, 3, 12, 5, 9));
     saveMock.mockResolvedValue("/home/ora/ora-logs.zip");
+    const onExportStart = vi.fn();
     const adapter = createTauriPlatformAdapter();
 
-    await expect(adapter.diagnosticLogs.exportLogs()).resolves.toBe(true);
+    await expect(
+      adapter.diagnosticLogs.exportLogs({ onExportStart }),
+    ).resolves.toBe("/home/ora/ora-logs.zip");
 
+    expect(onExportStart).toHaveBeenCalledExactlyOnceWith(
+      "/home/ora/ora-logs.zip",
+    );
     expect(saveMock).toHaveBeenCalledWith({
       defaultPath: "ora-logs-20260903-120509.zip",
       filters: [{ name: "ZIP", extensions: ["zip"] }],
@@ -401,7 +454,7 @@ describe("TauriPlatformAdapter", () => {
       adapter.diagnosticLogs.exportSessionDiagnostics(
         "0f3a9c1e-1111-4222-8333-444455556666",
       ),
-    ).resolves.toBe(true);
+    ).resolves.toBe("/home/ora/diagnostics.zip");
 
     expect(saveMock).toHaveBeenCalledWith({
       defaultPath: "ora-diagnostics-0f3a9c1e-20260903-120509.zip",
@@ -413,6 +466,60 @@ describe("TauriPlatformAdapter", () => {
         destination: "/home/ora/diagnostics.zip",
       },
     });
+  });
+
+  it("normalizes contract errors rejected by diagnostic export commands", async () => {
+    saveMock.mockResolvedValue("/home/ora/data/ora-logs.zip");
+    invokeMock.mockRejectedValueOnce({
+      code: "diagnostic_export_destination_protected",
+      params: {},
+      requestId: "00000000-0000-4000-8000-000000000001",
+    });
+    invokeMock.mockRejectedValueOnce({
+      code: "diagnostic_export_session_unavailable",
+      params: {},
+      requestId: "00000000-0000-4000-8000-000000000002",
+    });
+    const adapter = createTauriPlatformAdapter();
+
+    const logsError = await adapter.diagnosticLogs
+      .exportLogs()
+      .catch((error: unknown) => error);
+    expect(logsError).toBeInstanceOf(RemoteContractError);
+    expect((logsError as RemoteContractError).code).toBe(
+      "diagnostic_export_destination_protected",
+    );
+    expect((logsError as RemoteContractError).requestId).toBe(
+      "00000000-0000-4000-8000-000000000001",
+    );
+
+    const sessionError = await adapter.diagnosticLogs
+      .exportSessionDiagnostics("session-1")
+      .catch((error: unknown) => error);
+    expect(sessionError).toBeInstanceOf(RemoteContractError);
+    expect((sessionError as RemoteContractError).code).toBe(
+      "diagnostic_export_session_unavailable",
+    );
+    expect((sessionError as RemoteContractError).requestId).toBe(
+      "00000000-0000-4000-8000-000000000002",
+    );
+  });
+
+  it("advertises reveal-in-folder support based on host OS capability", () => {
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15",
+    });
+    expect(
+      createTauriPlatformAdapter().locationActions.canRevealInFileManager,
+    ).toBe(false);
+
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    });
+    expect(
+      createTauriPlatformAdapter().locationActions.canRevealInFileManager,
+    ).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it("downloads one plugin's log under a sanitized suggested name", async () => {
@@ -442,10 +549,14 @@ describe("TauriPlatformAdapter", () => {
 
   it("does not invoke the host when diagnostic log saving is cancelled", async () => {
     saveMock.mockResolvedValue(null);
+    const onExportStart = vi.fn();
     const adapter = createTauriPlatformAdapter();
 
-    await expect(adapter.diagnosticLogs.exportLogs()).resolves.toBe(false);
+    await expect(
+      adapter.diagnosticLogs.exportLogs({ onExportStart }),
+    ).resolves.toBeNull();
 
+    expect(onExportStart).not.toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
@@ -474,5 +585,100 @@ describe("TauriPlatformAdapter", () => {
     );
     resolvers[0]!(null);
     await expect(firstSelection).resolves.toBeNull();
+  });
+
+  it("releases the native dialog lock after the save dialog closes while diagnostic export runs", async () => {
+    let resolveSaveDialog: ((path: string | null) => void) | undefined;
+    let resolveExport: (() => void) | undefined;
+    saveMock.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSaveDialog = resolve;
+        }),
+    );
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveExport = resolve;
+        }),
+    );
+    const adapter = createTauriPlatformAdapter();
+
+    const exportPromise = adapter.diagnosticLogs.exportLogs();
+
+    // While the native save dialog is open, other native dialogs are still rejected.
+    await expect(
+      adapter.selectPath({ kind: "directory" }),
+    ).rejects.toBeInstanceOf(PathSelectionInProgressError);
+    await expect(
+      adapter.selectSavePath({ defaultFileName: "other.json" }),
+    ).rejects.toBeInstanceOf(PathSelectionInProgressError);
+
+    // Once the user picks a destination and the dialog closes, the lock is released even while
+    // the host is still packaging the ZIP in the background.
+    resolveSaveDialog!("/home/ora/ora-logs.zip");
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("export_logs", {
+        request: { destination: "/home/ora/ora-logs.zip" },
+      }),
+    );
+
+    openMock.mockResolvedValueOnce("/home/ora/worktrees");
+    await expect(adapter.selectPath({ kind: "directory" })).resolves.toBe(
+      "/home/ora/worktrees",
+    );
+
+    saveMock.mockResolvedValueOnce("/home/ora/other.json");
+    await expect(
+      adapter.selectSavePath({ defaultFileName: "other.json" }),
+    ).resolves.toBe("/home/ora/other.json");
+
+    resolveExport!();
+    await expect(exportPromise).resolves.toBe("/home/ora/ora-logs.zip");
+  });
+
+  it("releases the native dialog lock after the save dialog closes while saveTextFile writes", async () => {
+    let resolveSaveDialog: ((path: string | null) => void) | undefined;
+    let resolveWrite: (() => void) | undefined;
+    saveMock.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveSaveDialog = resolve;
+        }),
+    );
+    invokeMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve;
+        }),
+    );
+    const adapter = createTauriPlatformAdapter();
+
+    const savePromise = adapter.saveTextFile({
+      defaultFileName: "workflow.reactflow.json",
+      content: '{"id":"workflow"}\n',
+    });
+
+    await expect(adapter.selectPath({ kind: "file" })).rejects.toBeInstanceOf(
+      PathSelectionInProgressError,
+    );
+
+    resolveSaveDialog!("/home/ora/workflow.reactflow.json");
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("write_workflow_export", {
+        request: {
+          path: "/home/ora/workflow.reactflow.json",
+          content: '{"id":"workflow"}\n',
+        },
+      }),
+    );
+
+    openMock.mockResolvedValueOnce("/home/ora/import.json");
+    await expect(adapter.selectPath({ kind: "file" })).resolves.toBe(
+      "/home/ora/import.json",
+    );
+
+    resolveWrite!();
+    await expect(savePromise).resolves.toBe(true);
   });
 });

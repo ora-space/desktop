@@ -16,7 +16,7 @@ export type AppEvent =
   | { "type": "attention_required" } & AttentionFact;
 
 /**
- * One "needs the user" fact published after its history line or node row committed.
+ * One "needs the user" fact published after its history line, node row, or run row committed.
  */
 export type AttentionFact = {
   /**
@@ -43,7 +43,9 @@ export type AttentionKind =
   | "turn_refused"
   | "turn_failed"
   | "node_awaiting_input"
-  | "node_parked_abnormally";
+  | "node_parked_abnormally"
+  | "run_succeeded"
+  | "run_failed";
 
 /**
  * The object a reminder navigates to.
@@ -52,7 +54,16 @@ export type AttentionTarget = { "kind": "session"; sessionId: string } | {
   "kind": "workflow_node";
   runId: string;
   nodeId: string;
-};
+} | { "kind": "workflow_run"; runId: string; failed: FailedNodeRun | null };
+
+/**
+ * The node run whose failure ended a workflow run, as named by the ending transition itself.
+ *
+ * The node run id pins the exact attempt, so a reminder opens the round it ran in even when the
+ * same member ran in several rounds; the node id still opens the node after a resume or restart
+ * soft-deleted that attempt.
+ */
+export type FailedNodeRun = { nodeId: string; nodeRunId: string };
 
 /**
  * Opens the application event stream without filtering or ownership metadata.

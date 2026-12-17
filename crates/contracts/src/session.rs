@@ -275,6 +275,17 @@ pub struct LoadSessionRequest {
     pub session_id: String,
 }
 
+/// One Skill the user picked for a message, as opposed to a `$name` they merely typed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
+pub struct SelectedSkill {
+    /// Catalog identity; the only field that decides which Skill the agent is pointed at.
+    pub skill_id: String,
+    /// The name the message mentions it by, which a later rename in the catalog does not change.
+    pub name: String,
+}
+
 /// Carries one or more ACP content blocks to the provider session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -299,6 +310,14 @@ pub struct PromptSessionRequest {
     #[ts(type = "Array<import(\"@agentclientprotocol/sdk\").ContentBlock>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_prompt: Option<Vec<ContentBlock>>,
+    /// Skills picked for this message, one per mention and in mention order.
+    ///
+    /// `prompt` must mark the n-th pick as `[skill n: name]`, while `record_prompt` keeps the
+    /// user's `$name`. Namesake Skills share that name, so the pick travels beside it. Desktop
+    /// resolves each one to its current `SKILL.md` before the prompt reaches the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SelectedSkill>>", optional)]
+    pub selected_skills: Vec<SelectedSkill>,
 }
 
 /// Exposes an opaque permission request while preserving the agent's typed option payload.
@@ -644,6 +663,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ListSessionsRequest::export(config)?;
     ListSessionsResponse::export(config)?;
     LoadSessionRequest::export(config)?;
+    SelectedSkill::export(config)?;
     PromptSessionRequest::export(config)?;
     SessionPermissionRequest::export(config)?;
     SessionHistoryNotice::export(config)?;
@@ -668,7 +688,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentRuntimeStatus, AgentStatus, PromptSessionEvent, PromptSessionRequest,
+        AgentRuntimeStatus, AgentStatus, PromptSessionEvent, PromptSessionRequest, SelectedSkill,
         TokenAccountingScope, TokenUsageReport, ToolCallTiming,
     };
     use agent_client_protocol_schema::v1::{
@@ -698,6 +718,7 @@ mod tests {
             session_id: "session-1".to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new("hello").meta(metadata))],
             record_prompt: None,
+            selected_skills: Vec::new(),
             model: None,
         };
 
@@ -712,6 +733,27 @@ mod tests {
                 }],
             })
         );
+    }
+
+    /// Verifies picked skills travel as identity plus mention name, and older clients may omit them.
+    #[test]
+    fn prompt_request_carries_picked_skills_beside_the_text() {
+        let wire = json!({
+            "sessionId": "session-1",
+            "prompt": [{ "type": "text", "text": "$review" }],
+            "selectedSkills": [{ "skillId": "plugin:official/pack:review", "name": "review" }],
+        });
+        let request: PromptSessionRequest =
+            serde_json::from_value(wire.clone()).expect("deserialize prompt request");
+
+        assert_eq!(
+            request.selected_skills,
+            vec![SelectedSkill {
+                skill_id: "plugin:official/pack:review".to_string(),
+                name: "review".to_string(),
+            }]
+        );
+        assert_eq!(serde_json::to_value(request).expect("serialize"), wire);
     }
 
     /// Verifies the completion event keeps missing optional counters absent on the wire.

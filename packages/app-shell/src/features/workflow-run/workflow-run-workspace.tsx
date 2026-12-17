@@ -1,5 +1,11 @@
 import { RemoteContractError } from "@ora/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { RunSessionIndex } from "./run-session-index";
+import {
+  useRunNodeFocusStore,
+  type RunFocusRequest,
+  type RunNodeFocusRequest,
+} from "../../state/stores/run-node-focus-store";
 import {
   excludedWorkflowNodeIds,
   unrecognizedWorkflowKinds,
@@ -8,8 +14,12 @@ import {
 import { executableRun } from "./executable-run";
 import { isLoopHistoryNode } from "./loop-round-state";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
-import { isTerminalRunStatus } from "@ora/workflow-runtime";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  isTerminalRunStatus,
+  type GraphWorkflowNodeState,
+  type GraphWorkflowRun,
+} from "@ora/workflow-runtime";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import {
@@ -36,10 +46,14 @@ import {
   IconPlayerStop,
   IconTheater,
 } from "@tabler/icons-react";
+import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
+import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
+import { refreshWorkspaceReview } from "../../state/data/workspace-review";
+import { useTasks } from "../../state/hooks/use-tasks";
 import { useGraphWorkflowRunLive } from "../../state/data/mock-workflow-runs";
 import {
   useCancelWorkflowRun,
@@ -113,10 +127,55 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     () => (fullRun === null ? null : executableRun(fullRun, excludedNodeIds)),
     [fullRun, excludedNodeIds],
   );
+  const chatStore = useChatStore();
+  const queryClient = useQueryClient();
   const workspaceId = runQuery.data?.workspaceId ?? null;
-  // WorkflowRun is Workspace-owned and no longer creates an implicit Task
-  // projection, so its generic project review surface has no task diff count.
-  const changedFileCount = 0;
+  // Workflow node sessions are excluded from standalone `session.list`, so the run workspace
+  // feeds its own node sessions into live diff sync keyed by the stable set of session ids.
+  const runSessionIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const execution of runQuery.data?.sessionExecutions ?? []) {
+      if (execution.sessionId !== undefined) ids.add(execution.sessionId);
+    }
+    return [...ids].sort().join("\0");
+  }, [runQuery.data?.sessionExecutions]);
+  const diffSyncSessions = useMemo(
+    () =>
+      workspaceId === null || runSessionIdsKey === ""
+        ? []
+        : runSessionIdsKey.split("\0").map((id) => ({ id, workspaceId })),
+    [runSessionIdsKey, workspaceId],
+  );
+  useWorkspaceDiffLiveSync(chatStore, diffSyncSessions);
+  // Background nodes (unopened agent conversations or Script nodes) do not stream through
+  // `chatStore`, so invalidate workspace review caches whenever persisted node progress or
+  // recorded file changes advance on subsequent polls.
+  const runDiffSignature = useMemo(
+    () => (fullRun === null ? null : runDiffProgressSignature(fullRun)),
+    [fullRun],
+  );
+  const lastRunDiffSignatureRef = useRef<{
+    runId: string;
+    signature: string;
+  } | null>(null);
+  useEffect(() => {
+    if (workspaceId === null || runDiffSignature === null) return;
+    const previous = lastRunDiffSignatureRef.current;
+    lastRunDiffSignatureRef.current = { runId, signature: runDiffSignature };
+    if (previous === null || previous.runId !== runId) return;
+    if (previous.signature !== runDiffSignature) {
+      void refreshWorkspaceReview(queryClient, workspaceId);
+    }
+  }, [queryClient, runDiffSignature, runId, workspaceId]);
+  const changedFileCount = useMemo(() => countRunChangedFiles(run), [run]);
+  const tasksQuery = useTasks();
+  const runTask = useMemo(
+    () =>
+      workspaceId === null
+        ? undefined
+        : tasksQuery.data?.find((item) => item.workspaceId === workspaceId),
+    [tasksQuery.data, workspaceId],
+  );
   const startRun = useStartWorkflowRun();
   const updateRunInput = useUpdateWorkflowRunInput();
   const cancelRun = useCancelWorkflowRun();
@@ -391,6 +450,36 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     }
   }
 
+  // A reminder opened one node of this run, or its result. Applied after priming so the primed
+  // mode cannot override it, and consumed so a later visit to the run starts fresh.
+  const nodeFocusRequest = useRunNodeFocusStore((state) => state.request);
+  const [appliedNodeFocus, setAppliedNodeFocus] =
+    useState<RunFocusRequest | null>(null);
+  const [requestedRound, setRequestedRound] =
+    useState<RunNodeFocusRequest | null>(null);
+  const clearRequestedRound = useCallback(() => setRequestedRound(null), []);
+  if (
+    nodeFocusRequest !== null &&
+    nodeFocusRequest !== appliedNodeFocus &&
+    nodeFocusRequest.runId === runId &&
+    primedRunId === runId
+  ) {
+    setAppliedNodeFocus(nodeFocusRequest);
+    const toNode = nodeFocusRequest.view === "node" ? nodeFocusRequest : null;
+    setRequestedRound(toNode);
+    setConversationNodeId(null);
+    // The result act owns the stage only while nothing is pinned.
+    setFocusNodeId(toNode?.nodeId ?? null);
+    if (toNode === null) setCompletionAdvanceFromNodeId(null);
+    setOpenInspectorOnTheaterEnter(false);
+    setViewMode("theater");
+  }
+  useEffect(() => {
+    if (appliedNodeFocus !== null) {
+      useRunNodeFocusStore.getState().consume(appliedNodeFocus);
+    }
+  }, [appliedNodeFocus]);
+
   // Esc from Theater returns to Overview.
   useEffect(() => {
     if (viewMode !== "theater") {
@@ -434,14 +523,26 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     cancelRun.isPending ||
     rerun.isPending;
 
-  // WorkflowRun has no implicit worktree Task. Its detail already carries the
-  // project projection needed to scope the generic review surface.
+  // Derive review context from the run's workspace ownership: runs launched inside
+  // a Task worktree get `kind: "task"` (enabling branch/committed diff and task-scoped
+  // file browsing); project-level runs use `kind: "project"`. The loading spinner gate
+  // below waits for `tasksQuery` to settle before mounting `WorkspaceReviewLayout`, so
+  // a cold start mounts once with its final context instead of remounting through `none`.
   const reviewContext = useMemo<WorkspaceReviewContext>(() => {
     const runProjectId = runQuery.data?.projectId ?? projectId;
-    return runProjectId !== null
-      ? { kind: "project", projectId: runProjectId }
-      : { kind: "none" };
-  }, [projectId, runQuery.data?.projectId]);
+    if (runProjectId === null || workspaceId === null) {
+      return { kind: "none" };
+    }
+    if (runTask !== undefined) {
+      return {
+        kind: "task",
+        taskId: runTask.id,
+        projectId: runProjectId,
+        workspaceId,
+      };
+    }
+    return { kind: "project", projectId: runProjectId, workspaceId };
+  }, [projectId, runQuery.data?.projectId, runTask, workspaceId]);
 
   // If the run finishes while the stop dialog is open, dismiss it so Confirm
   // (which preventDefault + early-returns when !canStop) cannot leave a stuck modal.
@@ -757,7 +858,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         </p>
       )}
 
-      {runQuery.isLoading && run === null ? (
+      {(runQuery.isLoading && run === null) ||
+      (run !== null && workspaceId !== null && tasksQuery.isPending) ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
           <Spinner className="size-4" />
           {t("workflowRun.loading")}
@@ -781,6 +883,8 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               <RunTheater
                 run={run}
                 focusNodeId={stageFocusNodeId}
+                requestedRound={requestedRound}
+                onRequestedRoundApplied={clearRequestedRound}
                 onFocusNode={focusNode}
                 onClearFocus={clearPathFocus}
                 changedFileCount={changedFileCount}
@@ -877,4 +981,63 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       )}
     </main>
   );
+}
+
+/** Collects every node state snapshot projected on a run, including iteration/loop rounds. */
+function allRunNodeStates(run: GraphWorkflowRun): GraphWorkflowNodeState[] {
+  const states: GraphWorkflowNodeState[] = Object.values(run.nodeStates);
+  if (run.roundStates !== undefined) {
+    for (const rounds of Object.values(run.roundStates)) {
+      states.push(...rounds);
+    }
+  }
+  for (const round of run.rounds ?? []) {
+    states.push(...Object.values(round.nodeStates));
+  }
+  return states;
+}
+
+/** Counts distinct workspace-relative paths recorded in node `fileChanges` across the run. */
+function countRunChangedFiles(run: GraphWorkflowRun | null): number {
+  if (run === null) return 0;
+  const paths = new Set<string>();
+  for (const state of allRunNodeStates(run)) {
+    for (const file of state.fileChanges ?? []) {
+      paths.add(file.path);
+    }
+  }
+  return paths.size;
+}
+
+/** Stable progress fingerprint used to refresh workspace diff caches after background node changes. */
+function runDiffProgressSignature(run: GraphWorkflowRun): string {
+  const nodeParts = Object.entries(run.nodeStates)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([nodeId, state]) => nodeStateDiffSignature(nodeId, state));
+  const roundParts = Object.entries(run.roundStates ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([nodeId, states]) =>
+      states.map((state, index) =>
+        nodeStateDiffSignature(`${nodeId}#${state.iteration ?? index}`, state),
+      ),
+    );
+  const loopParts = (run.rounds ?? [])
+    .flatMap((round) =>
+      Object.entries(round.nodeStates).map(([nodeId, state]) =>
+        nodeStateDiffSignature(`${round.id}#${nodeId}`, state),
+      ),
+    )
+    .sort();
+  return `${run.status}|${nodeParts.join(";")}|${roundParts.join(";")}|${loopParts.join(";")}`;
+}
+
+function nodeStateDiffSignature(
+  key: string,
+  state: GraphWorkflowNodeState,
+): string {
+  const files = (state.fileChanges ?? [])
+    .map((file) => `${file.path}:+${file.additions}-${file.deletions}`)
+    .sort()
+    .join(",");
+  return `${key}:${state.nodeRunId ?? ""}:${state.status}:${files}`;
 }

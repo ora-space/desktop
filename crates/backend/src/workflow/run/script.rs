@@ -1,6 +1,8 @@
 mod adapter;
 mod backend;
 mod confirmation;
+pub(crate) mod dry_run;
+mod dry_run_registry;
 #[cfg(test)]
 mod tests;
 
@@ -12,12 +14,14 @@ pub use backend::{
     resolve_working_dir,
 };
 pub(crate) use confirmation::{
-    ConfirmedScriptExecutionGate, confirm_script_execution, ensure_run_scripts_confirmed,
-    ensure_scripts_confirmed, preview_script_confirmation,
+    ConfirmedScriptExecutionGate, confirm_script_execution, ensure_debug_scripts_confirmed,
+    ensure_run_scripts_confirmed, ensure_scripts_confirmed, preview_script_confirmation,
 };
 
 #[cfg(test)]
 pub(super) use confirmation::{compute_node_fingerprint, prepare_confirmed_script};
+pub(crate) use dry_run::execute_script_dry_run;
+pub(crate) use dry_run_registry::ScriptDryRunRegistry;
 
 use crate::agent_runtime::AgentRuntimeManager;
 use ora_application::{
@@ -287,76 +291,18 @@ async fn execute_prepared_script(
     snapshot: Option<confirmation::WorkspaceScriptSnapshot>,
     isolated: bool,
 ) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
-    let cwd =
-        resolve_working_dir(workspace_root, config.working_dir.as_deref()).map_err(|err| {
-            ScriptExecutionFailure {
-                kind: NodeFailureKind::ScriptFileNotFound,
-                message: err.to_string(),
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: None,
-                duration_ms: 0,
-                cancelled: false,
-                stop_unconfirmed: false,
-            }
-        })?;
-
-    let temp_dir = TempScriptDir::create().map_err(|err| ScriptExecutionFailure {
-        kind: NodeFailureKind::ScriptRuntimeError,
-        message: format!("failed to create temporary script directory: {err}"),
-        stdout: String::new(),
-        stderr: String::new(),
-        exit_code: None,
-        duration_ms: 0,
-        cancelled: false,
-        stop_unconfirmed: false,
-    })?;
-
-    let prepared_path = snapshot
-        .as_ref()
-        .map(|snapshot| {
-            // Keep the basename and extension used by the runtime. Separate the script from I/O files.
-            let directory = temp_dir.path().join("source");
-            std::fs::create_dir(&directory)?;
-            let name = snapshot.original_path.file_name().ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "missing script filename")
-            })?;
-            let path = directory.join(name);
-            adapter::write_private_file(&path, snapshot.content.as_bytes())?;
-            Ok::<_, std::io::Error>(path)
-        })
-        .transpose()
-        .map_err(|error| map_adapter_error(AdapterError::TempIo(error)))?;
-    let adapter = adapter::adapter_for(config.runtime);
-    let mut invocation = adapter
-        .prepare_invocation(
-            config,
-            inputs,
-            workspace_root,
-            temp_dir.path(),
-            prepared_path.as_deref(),
-            isolated,
-        )
-        .map_err(map_adapter_error)?;
-
-    if let Some(snapshot) = snapshot {
-        invocation.extra_env.insert(
-            "ORA_SCRIPT_PATH".to_string(),
-            snapshot.original_path.to_string_lossy().into_owned(),
-        );
-    }
-    let output_file = invocation.output_file.clone();
-    let request = ScriptBackendRequest {
-        invocation,
-        cwd,
-        explicit_env: config.env.clone(),
-        timeout: Duration::from_millis(config.timeout_ms),
+    let launch = if isolated {
+        ScriptLaunch::Restricted {
+            workspace_root: Some(workspace_root),
+            snapshot,
+        }
+    } else {
+        ScriptLaunch::Local {
+            workspace_root: Some(workspace_root),
+        }
     };
-
-    let raw = backend
-        .execute(request, cancel)
-        .await
-        .map_err(map_backend_error)?;
+    let ScriptProcessAttempt { raw, output } =
+        run_script_process(config, inputs, launch, backend, cancel).await?;
 
     if raw.exit_code != 0 {
         let stderr_preview = raw.stderr.trim();
@@ -380,17 +326,16 @@ async fn execute_prepared_script(
         });
     }
 
-    let raw_output =
-        read_structured_output(&output_file).map_err(|msg| ScriptExecutionFailure {
-            kind: NodeFailureKind::ScriptOutputSchemaMismatch,
-            message: msg,
-            stdout: raw.stdout.clone(),
-            stderr: raw.stderr.clone(),
-            exit_code: Some(raw.exit_code),
-            duration_ms: raw.duration_ms,
-            cancelled: false,
-            stop_unconfirmed: false,
-        })?;
+    let raw_output = output.map_err(|msg| ScriptExecutionFailure {
+        kind: NodeFailureKind::ScriptOutputSchemaMismatch,
+        message: msg,
+        stdout: raw.stdout.clone(),
+        stderr: raw.stderr.clone(),
+        exit_code: Some(raw.exit_code),
+        duration_ms: raw.duration_ms,
+        cancelled: false,
+        stop_unconfirmed: false,
+    })?;
 
     let mut outputs = Map::new();
     outputs.insert("stdout".to_string(), Value::String(raw.stdout.clone()));
@@ -449,11 +394,121 @@ async fn execute_prepared_script(
     })
 }
 
+/// Carries the origin-specific preparation required by one script launch.
+enum ScriptLaunch<'a> {
+    Local {
+        workspace_root: Option<&'a Path>,
+    },
+    Restricted {
+        workspace_root: Option<&'a Path>,
+        snapshot: Option<confirmation::WorkspaceScriptSnapshot>,
+    },
+}
+
+struct ScriptProcessAttempt {
+    raw: backend::RawProcessOutput,
+    output: Result<Option<Value>, String>,
+}
+
+/// Runs one process with the same adapter, bounds, and teardown for both callers.
+async fn run_script_process(
+    config: &ScriptConfig,
+    inputs: &Map<String, Value>,
+    launch: ScriptLaunch<'_>,
+    backend: &dyn ScriptExecutionBackend,
+    cancel: CancellationToken,
+) -> Result<ScriptProcessAttempt, ScriptExecutionFailure> {
+    let (workspace_root, snapshot, isolated) = match launch {
+        ScriptLaunch::Local { workspace_root } => (workspace_root, None, false),
+        ScriptLaunch::Restricted {
+            workspace_root,
+            snapshot,
+        } => (workspace_root, snapshot, true),
+    };
+    let workspace_cwd = workspace_root
+        .map(|root| resolve_working_dir(root, config.working_dir.as_deref()))
+        .transpose()
+        .map_err(map_backend_error)?;
+    let temp_dir = TempScriptDir::create().map_err(|err| ScriptExecutionFailure {
+        kind: NodeFailureKind::ScriptRuntimeError,
+        message: format!("failed to create temporary script directory: {err}"),
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: None,
+        duration_ms: 0,
+        cancelled: false,
+        stop_unconfirmed: false,
+    })?;
+
+    let cwd = match workspace_cwd {
+        Some(cwd) => cwd,
+        None => {
+            let cwd = temp_dir.path().join("cwd");
+            std::fs::create_dir(&cwd).map_err(|err| {
+                map_backend_error(ScriptBackendError::SpawnOrIo(format!(
+                    "failed to create temporary dry-run working directory: {err}"
+                )))
+            })?;
+            cwd
+        }
+    };
+    let prepared_path = snapshot
+        .as_ref()
+        .map(|snapshot| {
+            // Keep the basename and extension used by the runtime. Separate the script from I/O files.
+            let directory = temp_dir.path().join("source");
+            std::fs::create_dir(&directory)?;
+            let name = snapshot.original_path.file_name().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "missing script filename")
+            })?;
+            let path = directory.join(name);
+            adapter::write_private_file(&path, snapshot.content.as_bytes())?;
+            Ok::<_, std::io::Error>(path)
+        })
+        .transpose()
+        .map_err(|error| map_adapter_error(AdapterError::TempIo(error)))?;
+    let adapter = adapter::adapter_for(config.runtime);
+    let mut invocation = adapter
+        .prepare_invocation(
+            config,
+            inputs,
+            workspace_root.unwrap_or(&cwd),
+            temp_dir.path(),
+            prepared_path.as_deref(),
+            isolated,
+        )
+        .map_err(map_adapter_error)?;
+
+    if let Some(snapshot) = snapshot {
+        invocation.extra_env.insert(
+            "ORA_SCRIPT_PATH".to_string(),
+            snapshot.original_path.to_string_lossy().into_owned(),
+        );
+    }
+    let output_file = invocation.output_file.clone();
+    let request = ScriptBackendRequest {
+        invocation,
+        cwd,
+        explicit_env: config.env.clone(),
+        timeout: Duration::from_millis(config.timeout_ms),
+    };
+    let raw = backend
+        .execute(request, cancel)
+        .await
+        .map_err(map_backend_error)?;
+    let output = if raw.exit_code == 0 {
+        read_structured_output(&output_file)
+    } else {
+        Ok(None)
+    };
+    Ok(ScriptProcessAttempt { raw, output })
+}
+
 /// Reads the structured JSON object written to `ORA_OUTPUT_FILE`.
 ///
 /// Structured outputs strictly use `ORA_OUTPUT_FILE` with no `stdout` fallback so debug logs
 /// can never alter structured results (ADR "script execution node" D3).
-fn read_structured_output(output_file: &Path) -> Result<Option<Value>, String> {
+pub(super) fn read_structured_output(output_file: &Path) -> Result<Option<Value>, String> {
     if !output_file.is_file() {
         return Ok(None);
     }
@@ -733,10 +788,10 @@ async fn report_script_failure(
 }
 
 /// RAII temporary directory for one script attempt; always removed on drop.
-struct TempScriptDir(PathBuf);
+pub(super) struct TempScriptDir(PathBuf);
 
 impl TempScriptDir {
-    fn create() -> std::io::Result<Self> {
+    pub(super) fn create() -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("ora-script-{}", uuid::Uuid::new_v4()));
         #[cfg(unix)]
         {
@@ -748,7 +803,7 @@ impl TempScriptDir {
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }

@@ -476,7 +476,9 @@ function PreviewStage({
       dependency.enabled &&
       (dependency.status === "missing" ||
         dependency.status === "ambiguous" ||
-        (dependency.kind === "skill" && dependency.status === "unavailable")),
+        (dependency.kind === "skill" &&
+          (dependency.status === "unavailable" ||
+            dependency.status === "unknown"))),
   ).length;
   const unavailableMcps = dependencies.filter(
     (dependency) =>

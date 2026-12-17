@@ -192,3 +192,73 @@ fn claude_and_pi_never_write_or_touch_credential_sentinels() {
     }
     assert_eq!(snapshot_tree(root.path()), before);
 }
+
+/// The CodeAgentCLI store (including credential sentinels, top-level history, project memory
+/// dirs, and spilled tool outputs) stays byte-for-byte unchanged across discovery, listing,
+/// single-session lookup, and transcript reads.
+#[test]
+fn codeagent_never_writes_or_touches_credential_sentinels() {
+    let root = tempfile::tempdir().unwrap();
+    let cac = root.path().join("cac");
+    let project = cac.join("projects").join("C--repo");
+    fs::create_dir_all(project.join("s1").join("subagents")).unwrap();
+    fs::create_dir_all(project.join("s1").join("tool-results")).unwrap();
+    fs::create_dir_all(project.join("memory")).unwrap();
+    fs::write(
+        cac.join(".credentials.json"),
+        b"{\"xAuthToken\":\"secret\"}",
+    )
+    .unwrap();
+    fs::write(cac.join("history.jsonl"), b"{\"prompt\":\"secret\"}\n").unwrap();
+    fs::write(
+        project.join("s1").join("tool-results").join("spill.txt"),
+        b"full output",
+    )
+    .unwrap();
+    fs::write(
+        project.join("s1.jsonl"),
+        concat!(
+            r#"{"type":"user","uuid":"u1","cwd":"C:\\repo","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{"role":"user","content":"hi"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a1","timestamp":"2026-12-14T07:00:01Z","_cac_modelId":"m","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"hello"}],"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a2","timestamp":"2026-12-14T07:00:02Z","_cac_modelId":"m","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":10,"output_tokens":3}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        project.join("s1").join("subagents").join("agent-a1.jsonl"),
+        concat!(
+            r#"{"type":"assistant","uuid":"sa1","isSidechain":true,"agentId":"a1","timestamp":"2026-12-14T07:00:03Z","message":{"id":"sm1","role":"assistant","content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":2,"output_tokens":1}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        project
+            .join("s1")
+            .join("subagents")
+            .join("agent-a1.meta.json"),
+        b"{\"status\":\"completed\"}",
+    )
+    .unwrap();
+
+    let before = snapshot_tree(root.path());
+    let stores = resolve_stores(&|name| match name {
+        "CODEAGENT3_CONFIG_DIR" => Some(cac.as_os_str().to_os_string()),
+        _ => None,
+    });
+    assert_eq!(stores.len(), 1);
+    let store = &stores[0];
+    let listed = store.list_sessions().unwrap();
+    assert_eq!(listed.sessions.len(), 1);
+    // List usage is the main file's last-chunk total; the subagent joins in the transcript.
+    assert_eq!(listed.sessions[0].usage.input_tokens, 10);
+    let id = &listed.sessions[0].native_session_id;
+    assert!(store.session_summary(id).unwrap().is_some());
+    let transcript = store.read_transcript(id, 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 3);
+    assert_eq!(transcript.transcript.usage.input_tokens, 12);
+    assert_eq!(snapshot_tree(root.path()), before);
+}

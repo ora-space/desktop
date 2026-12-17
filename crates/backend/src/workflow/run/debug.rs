@@ -10,12 +10,15 @@ use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
 use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
-use ora_application::{ApplicationError, Clock, NodeType, WorkflowRunEngineRepository};
+use ora_application::{
+    ApplicationError, Clock, NodeType, WorkflowGraph, WorkflowRunEndOutcome, WorkflowRunEnded,
+    WorkflowRunEngineRepository,
+};
 use ora_contracts::{
     CommitWorkflowDebugRequest, PreviewWorkflowDebugRequest, StopSessionRequest,
     WorkflowDebugOperation, WorkflowDebugPreview,
 };
-use ora_db::workflow_debug::{DebugClaim, WorkflowDebugStore};
+use ora_db::workflow_debug::{DebugApplyOutcome, DebugClaim, WorkflowDebugStore};
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use std::future::Future;
@@ -120,21 +123,36 @@ impl WorkflowDebugCoordinator {
             .map_err(store_error)
     }
 
+    /// Exercises coordination in tests whose workflows do not use the script confirmation gate.
+    #[cfg(test)]
+    pub(crate) async fn commit(
+        &self,
+        request: CommitWorkflowDebugRequest,
+    ) -> Result<WorkflowDebugOperation, BackendError> {
+        self.commit_checked(request, |_| Ok(())).await
+    }
+
     /// Confirms a preview and carries it to the new dispatch, or returns the durable operation.
     ///
     /// Only the client whose claim is `Claimed` drives stopping; a reconnect or duplicate reads the
     /// same operation back. The affected scope is fenced by the durable `stopping` operation, its
     /// in-flight attempts are cancelled and stopped outside the run gate, and the revision applies
     /// in one commit under the gate before the invalidation notice and the scheduling wave.
-    pub(crate) async fn commit(
+    pub(crate) async fn commit_checked(
         &self,
         request: CommitWorkflowDebugRequest,
+        check_scripts: impl FnOnce(&WorkflowGraph) -> Result<(), BackendError>,
     ) -> Result<WorkflowDebugOperation, BackendError> {
         let store = WorkflowDebugStore::new(self.pool.clone());
         let run_id = WorkflowRunId::new(&request.run_id);
         let stop_ids = {
             let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+            if let Some(operation) = store.existing_operation(&request).map_err(store_error)? {
+                return Ok(operation);
+            }
             self.cancel_fences.ensure_open(&request.run_id)?;
+            let graph = store.effective_claim_graph(&request).map_err(store_error)?;
+            check_scripts(&graph)?;
             let entry = match store.claim(&request).map_err(store_error)? {
                 DebugClaim::Claimed(entry) => entry,
                 DebugClaim::Existing(entry) => return Ok(entry.operation),
@@ -234,12 +252,29 @@ impl WorkflowDebugCoordinator {
         // re-dispatch. The fence lifts with the applied operation, so the wave reads the new scope.
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         let now = self.clock.now_timestamp_millis();
-        let applied = store
-            .apply_after_stop(&request.run_id, &request.request_id, now, |tx, preview| {
-                strategy::settle(tx, &request.run_id, now, preview)
-            })
+        let DebugApplyOutcome {
+            operation: applied,
+            run: run_transition,
+        } = store
+            .apply_after_stop_with_run_end(
+                &request.run_id,
+                &request.request_id,
+                now,
+                |tx, preview| strategy::settle(tx, &request.run_id, now, preview),
+            )
             .map_err(store_error)?;
         self.transitions.publish_run_invalidated(&run_id);
+        // This commit is not the engine's, but its run end is announced by the engine's single
+        // decision point (ADR "workflow run end attention" D2). Only a projection rejected while
+        // the run was still running ends it, and no single node run caused that failure.
+        self.engine.report_run_end(
+            run_transition,
+            WorkflowRunEnded {
+                run_id: run_id.clone(),
+                finished_at: now,
+                outcome: WorkflowRunEndOutcome::Failed { failed: None },
+            },
+        );
         if matches!(
             applied.phase,
             ora_contracts::WorkflowDebugPhase::Applied { .. }

@@ -17,6 +17,7 @@ import {
   type DesktopNotificationsCapability,
   type DesktopUpdateCapability,
   type DesktopUpdateStatus,
+  type DiagnosticExportOptions,
   type DiagnosticLogsCapability,
   type InstallationCapability,
   type DownloadAction,
@@ -39,6 +40,8 @@ import {
   type SurfaceRecord,
   type SurfaceTarget,
   type WindowFocusCapability,
+  type NavigableNotificationsCapability,
+  type NotificationActivation,
   type WindowControlsCapability,
   type WindowManagerOs,
 } from "@ora/app-shell/platform";
@@ -96,6 +99,9 @@ function createTauriWindowControls(): WindowControlsCapability {
 /** Wires the location handoff commands exposed by the Desktop runtime. */
 function createTauriLocationActions(): LocationActionsCapability {
   return {
+    // Linux `open_location` currently rejects all targets because no desktop-environment
+    // launcher is wired yet; hide "Show in folder" there instead of offering a broken button.
+    canRevealInFileManager: detectWindowManagerOs() !== "linux",
     resolveTaskCwd: (taskId) =>
       invoke<{ path: string }>("resolve_task_cwd", {
         request: { taskId },
@@ -197,6 +203,38 @@ function createTauriDesktopNotifications(): DesktopNotificationsCapability {
   };
 }
 
+/** Event the host emits for a toast click, before it focuses the main window. */
+const TOAST_ACTIVATED_EVENT = "ora-desktop-toast-activated";
+
+/** Host-built toasts whose clicks open their target; see `desktop_toast` in the host. */
+function createTauriNavigableNotifications():
+  NavigableNotificationsCapability | undefined {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return undefined;
+  }
+  return {
+    show: async (notification) => {
+      const response = await invoke<{ shown: boolean }>("show_desktop_toast", {
+        request: notification,
+      });
+      return response.shown;
+    },
+    onActivated: (listener) => {
+      let active = true;
+      const unlisten = listen<NotificationActivation>(
+        TOAST_ACTIVATED_EVENT,
+        ({ payload }) => {
+          if (active) listener(payload);
+        },
+      );
+      return () => {
+        active = false;
+        void unlisten.then((stop) => stop());
+      };
+    },
+  };
+}
+
 /** Reports the main window's foreground state from the native window, not page visibility. */
 function createTauriWindowFocus(): WindowFocusCapability | undefined {
   // jsdom tests instantiate the adapter without the IPC bridge; reminders then fall back to
@@ -248,13 +286,17 @@ export class TauriPlatformAdapter implements PlatformAdapter {
   readonly desktopNotifications: DesktopNotificationsCapability =
     createTauriDesktopNotifications();
 
+  readonly navigableNotifications:
+    NavigableNotificationsCapability | undefined =
+    createTauriNavigableNotifications();
+
   readonly windowFocus: WindowFocusCapability | undefined =
     createTauriWindowFocus();
 
   readonly diagnosticLogs: DiagnosticLogsCapability = {
-    exportLogs: () => this.exportLogs(),
-    exportSessionDiagnostics: (sessionId) =>
-      this.exportSessionDiagnostics(sessionId),
+    exportLogs: (options) => this.exportLogs(options),
+    exportSessionDiagnostics: (sessionId, options) =>
+      this.exportSessionDiagnostics(sessionId, options),
     downloadPluginLog: (pluginId, fileStem) =>
       this.downloadPluginLog(pluginId, fileStem),
   };
@@ -284,95 +326,107 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     },
   };
 
-  /** Opens one native single-selection dialog configured for a file or directory. */
-  async selectPath(options: SelectPathOptions): Promise<string | null> {
+  /** Serializes native OS file dialogs without holding the lock across follow-up host I/O. */
+  private async runNativeDialog<T>(dialog: () => Promise<T>): Promise<T> {
     if (this.selectionInProgress) {
       throw new PathSelectionInProgressError();
     }
 
     this.selectionInProgress = true;
     try {
-      return await open({
-        directory: options.kind === "directory",
-        multiple: false,
-        defaultPath: options.initialPath,
-      });
+      return await dialog();
     } finally {
       this.selectionInProgress = false;
     }
+  }
+
+  /** Opens one native single-selection dialog configured for a file or directory. */
+  async selectPath(options: SelectPathOptions): Promise<string | null> {
+    return this.runNativeDialog(() =>
+      open({
+        directory: options.kind === "directory",
+        multiple: false,
+        defaultPath: options.initialPath,
+      }),
+    );
   }
 
   /** Opens the native save dialog and hands the chosen path back to the caller. */
   async selectSavePath(options: SelectSavePathOptions): Promise<string | null> {
-    if (this.selectionInProgress) {
-      throw new PathSelectionInProgressError();
-    }
-
-    this.selectionInProgress = true;
-    try {
-      return await save({ defaultPath: options.defaultFileName });
-    } finally {
-      this.selectionInProgress = false;
-    }
+    return this.runNativeDialog(() =>
+      save({ defaultPath: options.defaultFileName }),
+    );
   }
 
   /** Opens the native save dialog, then writes the user-selected workflow export. */
   async saveTextFile(options: SaveTextFileOptions): Promise<boolean> {
-    if (this.selectionInProgress) {
-      throw new PathSelectionInProgressError();
-    }
-
-    this.selectionInProgress = true;
-    try {
-      const path = await save({
+    const path = await this.runNativeDialog(() =>
+      save({
         defaultPath: options.defaultFileName,
         filters: [{ name: "JSON", extensions: ["json"] }],
-      });
-      if (path === null) {
-        return false;
-      }
-      await invoke("write_workflow_export", {
-        request: { path, content: options.content },
-      });
-      return true;
-    } finally {
-      this.selectionInProgress = false;
+      }),
+    );
+    if (path === null) {
+      return false;
     }
+    await invoke("write_workflow_export", {
+      request: { path, content: options.content },
+    });
+    return true;
   }
 
   /** Exports every retained Ora and plugin log as one ZIP through the native save dialog. */
-  private exportLogs(): Promise<boolean> {
+  private exportLogs(
+    options?: DiagnosticExportOptions,
+  ): Promise<string | null> {
     return this.saveThroughDialog(
       `ora-logs-${localTimestamp()}.zip`,
       { name: "ZIP", extensions: ["zip"] },
-      (destination) => invoke("export_logs", { request: { destination } }),
+      async (destination) => {
+        try {
+          await invoke("export_logs", { request: { destination } });
+        } catch (error) {
+          throw normalizeInvokeError(error);
+        }
+      },
+      options?.onExportStart,
     );
   }
 
   /** Exports the logs plus one session's raw history; the host resolves every source path. */
-  private exportSessionDiagnostics(sessionId: string): Promise<boolean> {
+  private exportSessionDiagnostics(
+    sessionId: string,
+    options?: DiagnosticExportOptions,
+  ): Promise<string | null> {
     return this.saveThroughDialog(
       `ora-diagnostics-${sessionId.slice(0, 8)}-${localTimestamp()}.zip`,
       { name: "ZIP", extensions: ["zip"] },
-      (destination) =>
-        invoke("export_session_diagnostics", {
-          request: { sessionId, destination },
-        }),
+      async (destination) => {
+        try {
+          await invoke("export_session_diagnostics", {
+            request: { sessionId, destination },
+          });
+        } catch (error) {
+          throw normalizeInvokeError(error);
+        }
+      },
+      options?.onExportStart,
     );
   }
 
   /** Saves one plugin's host-owned log while sharing the adapter's native-dialog lock. */
-  private downloadPluginLog(
+  private async downloadPluginLog(
     pluginId: string,
     fileStem: string,
   ): Promise<boolean> {
     const stem = fileStem.replace(/[^A-Za-z0-9._-]+/g, "-") || "plugin";
-    return this.saveThroughDialog(
+    const saved = await this.saveThroughDialog(
       `ora-plugin-${stem}-${localDateStamp()}.log`,
       { name: "Log", extensions: ["log"] },
       (destination) =>
         invoke("download_plugin_log", { request: { pluginId, destination } }),
     );
+    return saved !== null;
   }
 
   /** Runs one native save dialog and hands the chosen destination to the host command. */
@@ -380,23 +434,18 @@ export class TauriPlatformAdapter implements PlatformAdapter {
     defaultPath: string,
     filter: { name: string; extensions: string[] },
     copy: (destination: string) => Promise<unknown>,
-  ): Promise<boolean> {
-    if (this.selectionInProgress) {
-      throw new PathSelectionInProgressError();
-    }
-
-    this.selectionInProgress = true;
-    try {
-      const destination = await save({
+    onStart?: (destination: string) => void,
+  ): Promise<string | null> {
+    const destination = await this.runNativeDialog(() =>
+      save({
         defaultPath,
         filters: [filter],
-      });
-      if (destination === null) return false;
-      await copy(destination);
-      return true;
-    } finally {
-      this.selectionInProgress = false;
-    }
+      }),
+    );
+    if (destination === null) return null;
+    onStart?.(destination);
+    await copy(destination);
+    return destination;
   }
 
   /** Hands an http(s)/mailto URL to the host browser instead of a new webview. */

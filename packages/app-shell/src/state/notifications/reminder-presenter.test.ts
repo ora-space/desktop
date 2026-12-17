@@ -4,6 +4,7 @@ import {
   type FocusSource,
   type InAppReminder,
   type Reminder,
+  type SystemReminder,
   type ViewingRule,
 } from "./reminder-presenter";
 
@@ -39,15 +40,26 @@ function channelsDouble(systemFails = false) {
     | { channel: "inApp"; id: string; title: string; body: string }
   > = [];
   const toasts: InAppReminder[] = [];
+  let activated: (target: string) => void = () => undefined;
+  let activationsStopped = false;
   const dismissed: string[] = [];
   return {
     calls,
     toasts,
     dismissed,
+    /** Delivers a host click on the system notification for `target`. */
+    click: (target: string) => activated(target),
+    activationsStopped: () => activationsStopped,
     channels: {
-      system: async (notification: { title: string; body: string }) => {
-        calls.push({ channel: "system", ...notification });
+      system: async ({ title, body }: SystemReminder) => {
+        calls.push({ channel: "system", title, body });
         if (systemFails) throw new Error("host refused");
+      },
+      onSystemActivated: (listener: (target: string) => void) => {
+        activated = listener;
+        return () => {
+          activationsStopped = true;
+        };
       },
       inApp: (reminder: InAppReminder) => {
         toasts.push(reminder);
@@ -72,12 +84,13 @@ function reminder(
   options: {
     viewing?: ViewingRule;
     isViewing?: () => boolean;
-    open?: () => Promise<boolean>;
+    open?: Reminder["open"];
   } = {},
 ): Reminder {
   return {
     key,
     target,
+    group: "chat",
     title: `title ${key}`,
     body: `body ${key}`,
     tone: "success",
@@ -335,18 +348,162 @@ describe("ReminderPresenter", () => {
     ]).toEqual([["system"], ["inApp"]]);
   });
 
-  it("stops following focus and drops pending entries when disposed", () => {
+  it("opens a clicked system notification's target without a second toast on refocus", async () => {
     const focus = focusDouble();
-    const { calls, channels } = channelsDouble();
+    const { calls, channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    const opened: string[] = [];
+    const open = (target: string) => async () => {
+      opened.push(target);
+      return true;
+    };
+
+    presenter.present(reminder("k1", "session:a", { open: open("session:a") }));
+    presenter.present(reminder("k2", "session:b", { open: open("session:b") }));
+    // The host sends the click before it focuses the window.
+    click("session:a");
+    focus.change(true);
+    await settle();
+
+    expect([opened, calls.map((call) => [call.channel, call.title])]).toEqual([
+      ["session:a"],
+      [
+        ["system", "title k1"],
+        ["system", "title k2"],
+        ["inApp", "title k2"],
+      ],
+    ]);
+  });
+
+  it("tells a slower navigation that a later click took over and keeps its toast", async () => {
+    const focus = focusDouble();
+    const { channels, click, dismissed, toasts } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    let finishSlowRead: () => void = () => undefined;
+    const slowRead = new Promise<void>((resolve) => {
+      finishSlowRead = resolve;
+    });
+    presenter.present(
+      reminder("k1", "session:slow", {
+        open: async (isLatestClick) => {
+          await slowRead;
+          return isLatestClick();
+        },
+      }),
+    );
+    presenter.present(
+      reminder("k2", "session:fast", {
+        open: async (isLatestClick) => isLatestClick(),
+      }),
+    );
+
+    click("session:slow");
+    click("session:fast");
+    await settle();
+    finishSlowRead();
+    await settle();
+
+    expect([dismissed, toasts.map(({ id, lasting }) => [id, lasting])]).toEqual(
+      [["session:fast"], [["session:slow", "until_closed"]]],
+    );
+  });
+
+  it("opens the first target when more than 32 others were notified before its click", async () => {
+    const focus = focusDouble();
+    const { channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    const opened: string[] = [];
+    for (let i = 0; i <= 33; i += 1) {
+      presenter.present(
+        reminder(`k${i}`, `session:${i}`, {
+          open: async () => {
+            opened.push(`session:${i}`);
+            return true;
+          },
+        }),
+      );
+    }
+
+    // The host keeps its first 32 callbacks, so the first toast is still clickable.
+    click("session:0");
+    await settle();
+
+    expect(opened).toEqual(["session:0"]);
+  });
+
+  it("forgets the oldest click targets beyond 1,000", async () => {
+    const focus = focusDouble();
+    const { channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    const opened: string[] = [];
+    for (let i = 0; i <= 1_000; i += 1) {
+      presenter.present(
+        reminder(`k${i}`, `session:${i}`, {
+          open: async () => {
+            opened.push(`session:${i}`);
+            return true;
+          },
+        }),
+      );
+    }
+
+    click("session:0");
+    click("session:1");
+    await settle();
+
+    expect(opened).toEqual(["session:1"]);
+  });
+
+  it("shows the toast again when a clicked notification cannot open its target", async () => {
+    const focus = focusDouble();
+    const { calls, channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+
+    presenter.present(reminder("k1", "session:a", { open: async () => false }));
+    click("session:a");
+    focus.change(true);
+    await settle();
+
+    expect(calls.map((call) => call.channel)).toEqual(["system", "inApp"]);
+  });
+
+  it("still opens the target when the notification is clicked after focus returned", async () => {
+    const focus = focusDouble();
+    const { channels, click } = channelsDouble();
+    const presenter = new ReminderPresenter(channels, focus.source, false);
+    let opened = 0;
+
+    presenter.present(
+      reminder("k1", "session:a", {
+        open: async () => {
+          opened += 1;
+          return true;
+        },
+      }),
+    );
+    focus.change(true);
+    click("session:a");
+    click("session:a");
+    click("session:unknown");
+    await settle();
+
+    expect(opened).toBe(1);
+  });
+
+  it("stops following focus and clicks and drops pending entries when disposed", () => {
+    const focus = focusDouble();
+    const { calls, channels, click, activationsStopped } = channelsDouble();
     const presenter = new ReminderPresenter(channels, focus.source, false);
 
     presenter.present(reminder("k1", "session:a"));
     presenter.dispose();
+    click("session:a");
     focus.change(true);
 
-    expect([focus.unsubscribed(), calls.map((call) => call.channel)]).toEqual([
-      true,
-      ["system"],
-    ]);
+    expect([
+      focus.unsubscribed(),
+      activationsStopped(),
+      calls.map((call) => call.channel),
+    ]).toEqual([true, true, ["system"]]);
   });
 });

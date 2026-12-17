@@ -1,4 +1,4 @@
-use super::DesktopSkillCatalog;
+use super::{DesktopSkillCatalog, ResolvedSkill, resolve_cataloged_skill, resolve_exact_skill};
 use ora_agent_runtime::{SkillCatalogEntry, SkillCatalogSnapshot, SkillCatalogSource};
 use ora_application::SkillRepository as _;
 use ora_db::{
@@ -416,5 +416,85 @@ fn strips_windows_verbatim_prefix_from_persisted_plugin_package_roots() {
                 unreadable_paths: BTreeSet::new(),
             }
         );
+    });
+}
+
+/// A package that cannot be read is kept apart from one that is gone: workflow runs report the two
+/// differently, and only the second means the Skill was uninstalled or broken.
+#[test]
+fn follows_an_exact_id_to_a_usable_unusable_or_unreadable_package() {
+    with_trace_logging(|| {
+        let temp = TempDir::new().expect("temp dir");
+        let app_data = temp.path().join("app-data");
+        let skills_root = app_data.join("atoms").join("skills");
+        let package_dir = skills_root.join("review");
+        fs::create_dir_all(&package_dir).expect("create skill dir");
+        let manifest_path = package_dir.join("SKILL.md");
+        let repo = SqliteSkillRepository::new(test_pool(&app_data));
+        let skill = Skill::new(
+            SkillId::new("local-review"),
+            Namespace::local(),
+            "review",
+            "Reviews a change",
+            AuditFields::new(1, 1, /*is_deleted*/ false),
+        )
+        .expect("valid skill");
+        repo.create_skill(skill.clone()).expect("insert skill");
+        // Following the ID and checking the Skill it names must agree on every state.
+        let resolve = || {
+            [
+                resolve_exact_skill(&skills_root, &repo, "local-review").expect("query catalog"),
+                resolve_cataloged_skill(&skills_root, skill.clone()),
+            ]
+        };
+
+        for resolved in resolve() {
+            assert!(matches!(resolved, ResolvedSkill::Unusable), "{resolved:?}");
+        }
+
+        fs::write(
+            &manifest_path,
+            "---\nname: review\ndescription: Reviews a change\n---\nInstructions",
+        )
+        .expect("write SKILL.md");
+        for resolved in resolve() {
+            let ResolvedSkill::Usable {
+                skill: found,
+                skill_md_path,
+            } = resolved
+            else {
+                panic!("expected a usable skill, got {resolved:?}");
+            };
+            assert_eq!(
+                (*found, skill_md_path),
+                (skill.clone(), manifest_path.clone())
+            );
+        }
+        let unknown = resolve_exact_skill(&skills_root, &repo, "review").expect("query catalog");
+        assert!(matches!(unknown, ResolvedSkill::Unusable), "{unknown:?}");
+
+        #[cfg(windows)]
+        let _lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&manifest_path)
+                .expect("exclusively lock SKILL.md on Windows")
+        };
+        // A link to itself cannot be read, even by root.
+        #[cfg(unix)]
+        {
+            fs::remove_file(&manifest_path).expect("remove SKILL.md");
+            std::os::unix::fs::symlink(&manifest_path, &manifest_path)
+                .expect("make SKILL.md unreadable");
+        }
+        for resolved in resolve() {
+            assert!(
+                matches!(resolved, ResolvedSkill::Unreadable(_)),
+                "{resolved:?}"
+            );
+        }
     });
 }

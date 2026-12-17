@@ -27,7 +27,9 @@ mod node_type;
 mod ports;
 mod region;
 mod retry;
+mod run_end;
 mod script;
+mod script_dry_run;
 mod skill_delivery;
 mod snapshot_switch;
 mod start_input;
@@ -79,9 +81,18 @@ pub use retry::{
     NodeRetryToSchedule, NodeRetryWait, RETRY_CHAIN_KEY, RETRY_WAIT_KEY, ScheduleNodeRetryResult,
     WorkflowRetryRepository, WorkflowRetryTimer, retry_chain_from_payload,
 };
+pub use run_end::{
+    EndingNodeRun, RunEndingAdvanceResult, RunTransition, TransitionOrigin, WorkflowRunEndOutcome,
+    WorkflowRunEnded,
+};
 pub use script::{
     ScriptConfig, ScriptEnvironmentError, ScriptInputBinding, ScriptOutputField, ScriptRuntime,
-    ScriptSource, validate_script_environment,
+    ScriptSource, parse_script_config_for_dry_run, validate_script_environment,
+    validate_script_output_name,
+};
+pub use script_dry_run::{
+    ScriptDryRunFieldCheck, ScriptDryRunFieldStatus, ScriptDryRunSchemaReport,
+    ScriptDryRunSchemaStatus, infer_script_output_type, inspect_script_output_schema,
 };
 pub use skill_delivery::{
     FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,

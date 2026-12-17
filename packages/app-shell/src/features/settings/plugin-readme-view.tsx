@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { OverflowText } from "../../components/overflow-text";
 import type {
   AvailablePlugin,
   InstalledPlugin,
@@ -112,9 +113,10 @@ export function PluginReadmeView({
             <span className="block text-lg font-semibold">
               {plugin.title || plugin.name}
             </span>
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              {plugin.id} · {plugin.version} · {plugin.kind}
-            </span>
+            <OverflowText
+              text={`${plugin.id} · ${plugin.version} · ${plugin.kind}`}
+              className="mt-0.5 text-xs text-muted-foreground"
+            />
           </span>
         </span>
         <PluginDetailAction

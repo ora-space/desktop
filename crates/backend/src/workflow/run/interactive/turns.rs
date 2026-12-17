@@ -283,6 +283,7 @@ mod tests {
             prompt,
             model: None,
             record_prompt,
+            selected_skills: Vec::new(),
         }
     }
 

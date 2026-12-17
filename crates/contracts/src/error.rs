@@ -126,6 +126,16 @@ pub struct WorkflowRunInputInvalidParams {
     pub reason: String,
 }
 
+/// Names the Skill a message picked that can no longer be used, so nothing was sent.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct SelectedSkillUnavailableParams {
+    pub skill_name: String,
+    /// One-based place among the picked Skills, which tells two namesakes in one message apart.
+    pub position: u32,
+}
+
 /// Names the workflow node and the Skill its frozen graph declares, for a run that cannot start.
 ///
 /// A Skill is a deploy dependency: when the plugin that provided it is gone, starting or
@@ -383,6 +393,7 @@ pub enum PublicError {
     SkillDescriptionTooLarge(EmptyErrorParams),
     SkillNameConflict(EmptyErrorParams),
     SkillNotFound(EmptyErrorParams),
+    SelectedSkillUnavailable(SelectedSkillUnavailableParams),
     AgentNameBlank(EmptyErrorParams),
     AgentNameConflict(EmptyErrorParams),
     AgentNotFound(EmptyErrorParams),
@@ -450,6 +461,13 @@ pub enum PublicError {
     OpenLocationFailed(OpenLocationFailedParams),
     DesktopUpdateReleaseReplaced(EmptyErrorParams),
     DesktopUpdateNoPendingUpdate(EmptyErrorParams),
+    DiagnosticExportDestinationProtected(EmptyErrorParams),
+    DiagnosticExportDestinationBusy(EmptyErrorParams),
+    DiagnosticExportInProgress(EmptyErrorParams),
+    DiagnosticExportDestinationUnavailable(EmptyErrorParams),
+    DiagnosticExportPermissionDenied(EmptyErrorParams),
+    DiagnosticExportStorageFull(EmptyErrorParams),
+    DiagnosticExportSessionUnavailable(EmptyErrorParams),
     SkillManifestMissing(EmptyErrorParams),
     SkillManifestInvalid(EmptyErrorParams),
     SkillManifestNameBlank(EmptyErrorParams),
@@ -543,6 +561,7 @@ impl PublicError {
             Self::SkillDescriptionTooLarge(_) => "skill_description_too_large",
             Self::SkillNameConflict(_) => "skill_name_conflict",
             Self::SkillNotFound(_) => "skill_not_found",
+            Self::SelectedSkillUnavailable(_) => "selected_skill_unavailable",
             Self::AgentNameBlank(_) => "agent_name_blank",
             Self::AgentNameConflict(_) => "agent_name_conflict",
             Self::AgentNotFound(_) => "agent_not_found",
@@ -618,6 +637,17 @@ impl PublicError {
             Self::OpenLocationFailed(_) => "open_location_failed",
             Self::DesktopUpdateReleaseReplaced(_) => "desktop_update_release_replaced",
             Self::DesktopUpdateNoPendingUpdate(_) => "desktop_update_no_pending_update",
+            Self::DiagnosticExportDestinationProtected(_) => {
+                "diagnostic_export_destination_protected"
+            }
+            Self::DiagnosticExportDestinationBusy(_) => "diagnostic_export_destination_busy",
+            Self::DiagnosticExportInProgress(_) => "diagnostic_export_in_progress",
+            Self::DiagnosticExportDestinationUnavailable(_) => {
+                "diagnostic_export_destination_unavailable"
+            }
+            Self::DiagnosticExportPermissionDenied(_) => "diagnostic_export_permission_denied",
+            Self::DiagnosticExportStorageFull(_) => "diagnostic_export_storage_full",
+            Self::DiagnosticExportSessionUnavailable(_) => "diagnostic_export_session_unavailable",
             Self::SkillManifestMissing(_) => "skill_manifest_missing",
             Self::SkillManifestInvalid(_) => "skill_manifest_invalid",
             Self::SkillManifestNameBlank(_) => "skill_manifest_name_blank",
@@ -718,6 +748,7 @@ pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     OpenLocationTarget::export_all(config)?;
     OpenLocationFailedParams::export_all(config)?;
     SkillFolderConflictParams::export_all(config)?;
+    SelectedSkillUnavailableParams::export_all(config)?;
     PluginLogLevelsFileParams::export_all(config)?;
     WorkflowSnapshotIncompatibleWithResumeParams::export_all(config)?;
     WorkflowDebugPatchInvalidParams::export_all(config)?;
@@ -741,8 +772,8 @@ mod tests {
         ContractError, EmptyErrorParams, MarketplaceArtifactRetrievalFieldInvalidParams,
         OpenLocationFailedParams, OpenLocationTarget, PackMemberParams,
         PluginConfigurationValidationParams, PluginLogLevelsFileParams, PluginPackageInvalidParams,
-        PublicError, RequestId, SessionMcpSetupFailedParams, SkillFolderConflictParams,
-        TaskBaseBranchNotFoundParams, WorkflowDebugPatchInvalidParams,
+        PublicError, RequestId, SelectedSkillUnavailableParams, SessionMcpSetupFailedParams,
+        SkillFolderConflictParams, TaskBaseBranchNotFoundParams, WorkflowDebugPatchInvalidParams,
         WorkflowDebugTargetRejectedParams, WorkflowMcpNotFoundParams,
         WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
         WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
@@ -789,6 +820,10 @@ mod tests {
             PublicError::SkillDescriptionTooLarge(empty),
             PublicError::SkillNameConflict(empty),
             PublicError::SkillNotFound(empty),
+            PublicError::SelectedSkillUnavailable(SelectedSkillUnavailableParams {
+                skill_name: "review".to_string(),
+                position: 1,
+            }),
             PublicError::AgentNameBlank(empty),
             PublicError::AgentNameConflict(empty),
             PublicError::AgentNotFound(empty),
@@ -887,6 +922,13 @@ mod tests {
             }),
             PublicError::DesktopUpdateReleaseReplaced(empty),
             PublicError::DesktopUpdateNoPendingUpdate(empty),
+            PublicError::DiagnosticExportDestinationProtected(empty),
+            PublicError::DiagnosticExportDestinationBusy(empty),
+            PublicError::DiagnosticExportInProgress(empty),
+            PublicError::DiagnosticExportDestinationUnavailable(empty),
+            PublicError::DiagnosticExportPermissionDenied(empty),
+            PublicError::DiagnosticExportStorageFull(empty),
+            PublicError::DiagnosticExportSessionUnavailable(empty),
             PublicError::SkillManifestMissing(empty),
             PublicError::SkillManifestInvalid(empty),
             PublicError::SkillManifestNameBlank(empty),
@@ -1033,6 +1075,7 @@ mod tests {
                 | PublicError::SkillDescriptionTooLarge(_)
                 | PublicError::SkillNameConflict(_)
                 | PublicError::SkillNotFound(_)
+                | PublicError::SelectedSkillUnavailable(_)
                 | PublicError::AgentNameBlank(_)
                 | PublicError::AgentNameConflict(_)
                 | PublicError::AgentNotFound(_)
@@ -1100,6 +1143,13 @@ mod tests {
                 | PublicError::OpenLocationFailed(_)
                 | PublicError::DesktopUpdateReleaseReplaced(_)
                 | PublicError::DesktopUpdateNoPendingUpdate(_)
+                | PublicError::DiagnosticExportDestinationProtected(_)
+                | PublicError::DiagnosticExportDestinationBusy(_)
+                | PublicError::DiagnosticExportInProgress(_)
+                | PublicError::DiagnosticExportDestinationUnavailable(_)
+                | PublicError::DiagnosticExportPermissionDenied(_)
+                | PublicError::DiagnosticExportStorageFull(_)
+                | PublicError::DiagnosticExportSessionUnavailable(_)
                 | PublicError::SkillManifestMissing(_)
                 | PublicError::SkillManifestInvalid(_)
                 | PublicError::SkillManifestNameBlank(_)
@@ -1185,7 +1235,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 144);
+        assert_eq!(samples.len(), 152);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

@@ -223,6 +223,11 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                     self.announced_skills.as_ref(),
                     &current_skills,
                 );
+                let blocks = crate::skill_catalog::quote_handoff_skill_mentions(
+                    blocks,
+                    &current_skills.entries,
+                    prefix_len,
+                );
                 let blocks = match &skill_injection {
                     Some(injection) => crate::skill_catalog::insert_catalog_block(
                         blocks,

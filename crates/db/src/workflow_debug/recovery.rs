@@ -57,12 +57,16 @@ impl WorkflowDebugStore {
     }
     /// The previous Desktop driver is gone, but an external writer may have outlived it. Only a
     /// retry still in persisted backoff proves that no session was dispatched for that attempt.
+    ///
+    /// Reports whether the recovered apply's rejected projection ended the run (see
+    /// [`super::operations::DebugApplyOutcome`]), so boot hands that end to the engine, which
+    /// commits it silently because the boot sweep never announces run ends.
     pub fn recover_stopping(
         &self,
         run: &str,
         now: i64,
         settle: impl FnOnce(&Transaction<'_>, &WorkflowDebugPreview) -> Result<(), DatabaseError>,
-    ) -> Result<(), DatabaseError> {
+    ) -> Result<ora_application::RunTransition, DatabaseError> {
         let intent = self.pool.with_connection(|db| {
             let Some((key,plan)) = db.query_row("SELECT o.request_id,p.plan FROM workflow_debug_operations o JOIN workflow_debug_previews p ON p.id=o.preview_id WHERE o.run_id=?1 AND o.state='stopping'",[run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? else {return Ok(None)};
             let preview: WorkflowDebugPreview = serde_json::from_str(&plan)?;
@@ -73,19 +77,21 @@ impl WorkflowDebugStore {
             }
             Ok(Some((key,unsettled)))
         })?;
-        if let Some((key, unsettled)) = intent {
-            if unsettled.is_empty() {
-                self.apply_after_stop(run, &key, now, settle)?;
-            } else {
-                self.record_stop_failure(
-                    run,
-                    &key,
-                    "external isolation not proven after restart",
-                    &unsettled,
-                )?;
-            }
+        let Some((key, unsettled)) = intent else {
+            return Ok(ora_application::RunTransition::Unchanged);
+        };
+        if unsettled.is_empty() {
+            return Ok(self
+                .apply_after_stop_with_run_end(run, &key, now, settle)?
+                .run);
         }
-        Ok(())
+        self.record_stop_failure(
+            run,
+            &key,
+            "external isolation not proven after restart",
+            &unsettled,
+        )?;
+        Ok(ora_application::RunTransition::Unchanged)
     }
 
     /// Container owners whose round or item an applied edit reopened and whose new attempts

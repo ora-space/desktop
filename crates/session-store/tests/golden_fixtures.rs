@@ -2,7 +2,8 @@
 //!
 //! Each fixture below is a redacted copy of a record shape observed in a real agent store
 //! (verified with read-only probes against Claude Code `2.1.x` JSONL and OpenCode 2.x SQLite on
-//! 2026-11-28). When an agent changes its on-disk format, the matching test fails here first,
+//! 2026-11-28, and against CodeAgentCLI `1.2615.02.05` JSONL on Windows on 2026-12-14 via
+//! circus#1726). When an agent changes its on-disk format, the matching test fails here first,
 //! with the exact field that moved, instead of surfacing as a silently empty session list.
 //!
 //! Nothing in this file reads or writes the developer's real agent directories.
@@ -10,7 +11,8 @@
 use std::path::Path;
 
 use ora_session_store::{
-    HARNESS_CLAUDE_CODE, HARNESS_PI, NativePart, NativeSessionStore, NativeUsage,
+    HARNESS_CLAUDE_CODE, HARNESS_CODEAGENTCLI, HARNESS_PI, NativePart, NativeSessionStore,
+    NativeUsage, resume_cli_command,
 };
 use pretty_assertions::assert_eq;
 use rusqlite::Connection;
@@ -335,5 +337,218 @@ fn pi_v3_golden_records_list_and_render() {
             text: "Skill content".to_owned(),
             is_error: false,
         }]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// CodeAgentCLI JSONL — append-only event stream under $CODEAGENT3_CONFIG_DIR/projects/<enc>/
+// Redacted from a real machine (CodeAgentCLI 1.2615.02.05, Windows, circus#1726, 2026-12-14).
+// ---------------------------------------------------------------------------
+
+/// Real CodeAgentCLI record shapes. Key verified quirks: the init row has no `uuid`; genuine
+/// prompts carry `isUserPrompt:true` and a `message.model` object; one assistant `message.id`
+/// streams across chunks whose FIRST chunk carries zero usage and whose LAST chunk carries the
+/// real counters; tool results carry a top-level `toolUseResult`; `file-history-snapshot`,
+/// `system/stop_hook_summary`, `ai-title` and `last-prompt` rows are not conversation turns.
+const CODEAGENT_GOLDEN_JSONL: &[&str] = &[
+    r#"{"type":"system","subtype":"init","parentUuid":null,"isSidechain":false,"sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","cwd":"C:\\Users\\dev","version":"1.2615.02.05","timestamp":"2026-12-14T15:01:02.670+08:00","firstPrompt":"","permission_mode":"default","workspaceID":"default"}"#,
+    r#"{"parentUuid":null,"isSidechain":false,"promptId":"p1","type":"user","message":{"role":"user","content":"Count the files in this directory","model":{"modelID":"test-model-full-alias","providerID":"openai"}},"uuid":"msg_p1","timestamp":"2026-12-14T15:01:28.376+08:00","permissionMode":"default","isUserPrompt":true,"userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"msg_p1","isSidechain":false,"message":{"id":"msg_1797000000001","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Let me count.","signature":"s"}],"model":"test-model-short","stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}},"requestId":"r1","type":"assistant","uuid":"a1","timestamp":"2026-12-14T07:01:31.390Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    // Same message id as the previous line: the LAST chunk carries the real usage.
+    r#"{"parentUuid":"a1","isSidechain":false,"message":{"id":"msg_1797000000001","type":"message","role":"assistant","content":[{"type":"text","text":"There are 42 files."}],"model":"test-model-short","stop_reason":"end_turn","usage":{"input_tokens":100,"cache_creation_input_tokens":10,"cache_read_input_tokens":50,"output_tokens":20,"service_tier":"standard"}},"requestId":"r1","type":"assistant","uuid":"a2","timestamp":"2026-12-14T07:01:32.379Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"type":"file-history-snapshot","messageId":"msg_p1","snapshot":{"messageId":"msg_p1","trackedFileBackups":{},"timestamp":"2026-12-14T07:01:32.379Z"},"isSnapshotUpdate":false}"#,
+    r#"{"parentUuid":"a2","isSidechain":false,"promptId":"p2","type":"user","message":{"role":"user","content":"Now show the largest one","model":{"modelID":"test-model-full-alias","providerID":"openai"}},"uuid":"msg_p2","timestamp":"2026-12-14T15:19:46.338+08:00","permissionMode":"default","isUserPrompt":true,"userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"msg_p2","isSidechain":false,"message":{"id":"msg_1797000000002","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Listing by size.","signature":"s"}],"model":"test-model-short","stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}},"requestId":"r2","type":"assistant","uuid":"a3","timestamp":"2026-12-14T07:19:53.776Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"a3","isSidechain":false,"message":{"id":"msg_1797000000002","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"Get-ChildItem | Sort-Object Length -Descending | Select-Object -First 1","description":"List largest file"}}],"model":"test-model-short","stop_reason":"tool_use","usage":{"input_tokens":200,"cache_creation_input_tokens":0,"cache_read_input_tokens":60,"output_tokens":30,"service_tier":"standard"}},"requestId":"r2","type":"assistant","uuid":"a4","timestamp":"2026-12-14T07:19:54.723Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"a4","isSidechain":false,"type":"user","message":{"role":"user","content":[{"tool_use_id":"call_1","type":"tool_result","content":"biggest.txt : 4096","is_error":false,"metadata":{"structuredOutput":null,"time":1797232800000}}]},"uuid":"t1","timestamp":"2026-12-14T15:20:03.882+08:00","toolUseResult":{"stdout":"biggest.txt : 4096","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false},"sourceToolAssistantUUID":"a4","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"t1","isSidechain":false,"message":{"id":"msg_1797000000003","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Found it.","signature":"s"}],"model":"test-model-short","stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}},"requestId":"r3","type":"assistant","uuid":"a5","timestamp":"2026-12-14T07:20:07.141Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"a5","isSidechain":false,"message":{"id":"msg_1797000000003","type":"message","role":"assistant","content":[{"type":"text","text":"biggest.txt is the largest."}],"model":"test-model-short","stop_reason":"end_turn","usage":{"input_tokens":50,"cache_creation_input_tokens":5,"cache_read_input_tokens":70,"output_tokens":10,"service_tier":"standard"}},"requestId":"r3","type":"assistant","uuid":"a6","timestamp":"2026-12-14T07:20:08.158Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"a6","isSidechain":false,"type":"system","subtype":"stop_hook_summary","hookCount":5,"hookInfos":[],"hookErrors":[],"preventedContinuation":false,"stopReason":"","hasOutput":false,"level":"suggestion","timestamp":"2026-12-14T15:20:08.482+08:00","uuid":"h1","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"h1","isSidechain":false,"promptId":"p3","type":"user","message":{"role":"user","content":"Delegate a recount to a subagent","model":{"modelID":"test-model-full-alias","providerID":"openai"}},"uuid":"msg_p3","timestamp":"2026-12-14T15:22:40.654+08:00","permissionMode":"default","isUserPrompt":true,"userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"msg_p3","isSidechain":false,"message":{"id":"msg_1797000000004","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_2","name":"Agent","input":{"description":"Recount files","prompt":"Count files again","run_in_background":false,"subagent_type":"general-purpose"}}],"model":"test-model-short","stop_reason":"tool_use","usage":{"input_tokens":80,"cache_creation_input_tokens":0,"cache_read_input_tokens":90,"output_tokens":15,"service_tier":"standard"}},"requestId":"r4","type":"assistant","uuid":"a7","timestamp":"2026-12-14T07:22:53.343Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    // Agent tool result: content is an array of text blocks, `is_error` may be absent, and the
+    // top-level `toolUseResult` carries the subagent linkage (`agentId`, `agentType`, `usage`).
+    r#"{"parentUuid":"a7","isSidechain":false,"type":"user","message":{"role":"user","content":[{"tool_use_id":"call_2","type":"tool_result","content":[{"type":"text","text":"Recount done: 42 files."}],"metadata":{"structuredOutput":null,"time":1797233062442,"taskId":"f0e1d2c3b4a596877"}}]},"uuid":"t2","timestamp":"2026-12-14T15:24:22.442+08:00","toolUseResult":{"status":"completed","prompt":"Count files again","agentId":"f0e1d2c3b4a596877","agentType":"general-purpose","content":[{"type":"text","text":"Recount done: 42 files."}],"totalDurationMs":38537,"resolvedAgentModel":"test-model-full-alias","totalTokens":100,"totalToolUseCount":2,"usage":{"input_tokens":50,"output_tokens":50,"cache_creation_input_tokens":2,"cache_read_input_tokens":42}},"sourceToolAssistantUUID":"a7","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"type":"ai-title","aiTitle":"Count files in the directory","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f"}"#,
+    r#"{"type":"last-prompt","lastPrompt":"Delegate a recount to a subagent","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f"}"#,
+    r#"{"type":"file-history-snapshot","messageId":"msg_p3","snapshot":{"messageId":"msg_p3","trackedFileBackups":{},"timestamp":"2026-12-14T07:24:22.442Z"},"isSnapshotUpdate":false}"#,
+];
+
+/// Real subagent transcript shape: `isSidechain:true`, the PARENT's `sessionId`, a top-level
+/// `agentId` on every row, no init/title rows, the dispatched prompt has no `isUserPrompt`, and
+/// tool results have no top-level `toolUseResult` (content-only detection must cover them).
+const CODEAGENT_SUBAGENT_JSONL: &[&str] = &[
+    r#"{"parentUuid":null,"isSidechain":true,"promptId":"sp1","agentId":"f0e1d2c3b4a596877","type":"user","message":{"role":"user","content":"Count files again","model":{"modelID":"test-model-full-alias","providerID":"openai"}},"uuid":"s-u1","timestamp":"2026-12-14T15:23:22.558+08:00","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD","sourceToolAssistantUUID":"a7"}"#,
+    r#"{"parentUuid":"s-u1","isSidechain":true,"agentId":"f0e1d2c3b4a596877","message":{"id":"msg_1797000000005","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Counting again.","signature":"s"}],"model":"test-model-short","stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}},"requestId":"sr1","type":"assistant","uuid":"s-a1","timestamp":"2026-12-14T07:23:32.307Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","_cac_parent_session_id":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","_cac_agentId":"f0e1d2c3b4a596877","_cac_agentType":"general-purpose","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"s-a1","isSidechain":true,"agentId":"f0e1d2c3b4a596877","message":{"id":"msg_1797000000005","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_s1","name":"Bash","input":{"command":"Get-ChildItem | Measure-Object"}}],"model":"test-model-short","stop_reason":"tool_use","usage":{"input_tokens":30,"cache_creation_input_tokens":0,"cache_read_input_tokens":12,"output_tokens":40,"service_tier":"standard"}},"requestId":"sr1","type":"assistant","uuid":"s-a2","timestamp":"2026-12-14T07:23:33.782Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","_cac_parent_session_id":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","_cac_agentId":"f0e1d2c3b4a596877","_cac_agentType":"general-purpose","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"s-a2","isSidechain":true,"agentId":"f0e1d2c3b4a596877","type":"user","message":{"role":"user","content":[{"tool_use_id":"call_s1","type":"tool_result","content":"Count : 42","is_error":false,"metadata":{"structuredOutput":null,"time":1797233020069}}]},"uuid":"s-t1","timestamp":"2026-12-14T15:23:40.069+08:00","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+    r#"{"parentUuid":"s-t1","isSidechain":true,"agentId":"f0e1d2c3b4a596877","message":{"id":"msg_1797000000006","type":"message","role":"assistant","content":[{"type":"text","text":"42 files counted."}],"model":"test-model-short","stop_reason":"end_turn","usage":{"input_tokens":20,"cache_creation_input_tokens":2,"cache_read_input_tokens":30,"output_tokens":10,"service_tier":"standard"}},"requestId":"sr2","type":"assistant","uuid":"s-a3","timestamp":"2026-12-14T07:24:01.158Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","_cac_parent_session_id":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","_cac_agentId":"f0e1d2c3b4a596877","_cac_agentType":"general-purpose","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
+];
+
+/// The `.meta.json` sidecar beside each subagent transcript (not read by the adapter; its
+/// presence must not confuse the session or subagent file filters).
+const CODEAGENT_SUBAGENT_META: &str = r#"{"agentType":"general-purpose","nestedAgentDepth":0,"description":"Recount files","status":"completed","startTime":1797233002615,"endTime":1797233041192}"#;
+
+fn write_codeagent_store(root: &Path) {
+    let project = root.join("C--Users-dev");
+    let id = "7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f";
+    let subagents = project.join(id).join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    let mut body = CODEAGENT_GOLDEN_JSONL.join("\n");
+    body.push('\n');
+    std::fs::write(project.join(format!("{id}.jsonl")), body).unwrap();
+    let mut sub = CODEAGENT_SUBAGENT_JSONL.join("\n");
+    sub.push('\n');
+    std::fs::write(subagents.join("agent-f0e1d2c3b4a596877.jsonl"), sub).unwrap();
+    std::fs::write(
+        subagents.join("agent-f0e1d2c3b4a596877.meta.json"),
+        CODEAGENT_SUBAGENT_META,
+    )
+    .unwrap();
+}
+
+#[test]
+fn codeagentcli_golden_records_list_and_render() {
+    let root = tempfile::tempdir().unwrap();
+    write_codeagent_store(root.path());
+    let store = ora_session_store::NativeStore::CodeAgentCli {
+        root: root.path().to_path_buf(),
+    };
+    let id = "7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f";
+
+    let sessions = store.list_sessions().unwrap().sessions;
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    assert_eq!(session.harness, HARNESS_CODEAGENTCLI);
+    assert_eq!(session.native_session_id, id);
+    assert_eq!(session.cwd, "C:\\Users\\dev");
+    assert_eq!(
+        session.title.as_deref(),
+        Some("Count files in the directory")
+    );
+    assert_eq!(
+        session.first_prompt.as_deref(),
+        Some("Count the files in this directory")
+    );
+    // The full alias in `_cac_modelId` outranks the short `message.model`.
+    assert_eq!(session.model.as_deref(), Some("test-model-full-alias"));
+    assert_eq!(
+        session.created_at.as_deref(),
+        Some("2026-12-14T07:01:02.67Z")
+    );
+    assert_eq!(
+        session.updated_at.as_deref(),
+        Some("2026-12-14T07:24:22.442Z")
+    );
+    // Usage is the LAST chunk per message.id: 100+200+50+80 in, 20+30+10+15 out,
+    // 50+60+70+90 cache read, 10+0+5+0 cache write. First-chunk counting would yield zeros.
+    assert_eq!(session.usage.input_tokens, 430);
+    assert_eq!(session.usage.output_tokens, 75);
+    assert_eq!(session.usage.cache_read_tokens, 270);
+    assert_eq!(session.usage.cache_write_tokens, 15);
+    // 3 genuine prompts + 4 distinct assistant message ids; tool results do not count.
+    assert_eq!(session.message_count, 7);
+    assert_eq!(session.subagent_count, 1);
+    assert_eq!(session.branch_count, 1);
+    assert!(!session.stats_truncated);
+
+    // The single-session lookup derives the same row without scanning the store.
+    let single = store.session_summary(id).unwrap().unwrap();
+    assert_eq!(&single, session);
+
+    let read = store.read_transcript(id, 0, 50).unwrap();
+    assert_eq!(read.transcript.entries.len(), 13);
+    assert!(!read.has_more);
+    assert!(!read.transcript.truncated);
+    // init + 2 file-history-snapshot + stop_hook_summary + ai-title + last-prompt.
+    assert_eq!(read.transcript.skipped_entries, 6);
+    // Transcript usage includes the subagent's own last-chunk counters.
+    assert_eq!(read.transcript.usage.input_tokens, 480);
+    assert_eq!(read.transcript.usage.output_tokens, 125);
+    assert_eq!(read.transcript.usage.cache_read_tokens, 312);
+    assert_eq!(read.transcript.usage.cache_write_tokens, 17);
+
+    let roles: Vec<&str> = read
+        .transcript
+        .entries
+        .iter()
+        .map(|entry| entry.role.as_str())
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            "user",      // prompt 1
+            "assistant", // turn 1: thinking + text merged
+            "user",      // prompt 2
+            "assistant", // turn 2: thinking + tool_use merged
+            "tool",      // Bash result (top-level toolUseResult)
+            "assistant", // turn 2: thinking + text merged
+            "user",      // prompt 3
+            "assistant", // Agent dispatch
+            "user",      // subagent dispatched prompt (no isUserPrompt flag)
+            "assistant", // subagent thinking + tool_use merged
+            "tool",      // subagent result (content-only detection)
+            "assistant", // subagent final text
+            "tool",      // Agent result in the parent
+        ]
+    );
+    assert_eq!(
+        read.transcript.entries[1].parts,
+        vec![
+            NativePart::Thinking {
+                text: "Let me count.".to_owned()
+            },
+            NativePart::Text {
+                text: "There are 42 files.".to_owned()
+            },
+        ]
+    );
+    assert_eq!(
+        read.transcript.entries[1].model.as_deref(),
+        Some("test-model-full-alias")
+    );
+    assert_eq!(
+        read.transcript.entries[4].parts,
+        vec![NativePart::ToolResult {
+            tool_use_id: "call_1".to_owned(),
+            text: "biggest.txt : 4096".to_owned(),
+            is_error: false,
+        }]
+    );
+    // Subagent entries are interleaved by timestamp and grouped by the file stem.
+    for entry in &read.transcript.entries[8..12] {
+        assert_eq!(
+            entry.subagent_of.as_deref(),
+            Some("agent-f0e1d2c3b4a596877")
+        );
+    }
+    assert!(
+        read.transcript.entries[..8]
+            .iter()
+            .all(|entry| entry.subagent_of.is_none())
+    );
+    assert_eq!(
+        read.transcript.entries[12].parts,
+        vec![NativePart::ToolResult {
+            tool_use_id: "call_2".to_owned(),
+            text: "Recount done: 42 files.".to_owned(),
+            is_error: false,
+        }]
+    );
+
+    // Paging advances by entries and the generation token stays stable across pages.
+    let page1 = store.read_transcript(id, 0, 5).unwrap();
+    assert_eq!(page1.transcript.entries.len(), 5);
+    assert!(page1.has_more);
+    assert_eq!(page1.next_offset, Some(5));
+    let page2 = store.read_transcript(id, 5, 50).unwrap();
+    assert_eq!(page2.transcript.entries.len(), 8);
+    assert!(!page2.has_more);
+    assert_eq!(page1.generation, page2.generation);
+    assert!(page1.generation.starts_with("codeagentcli:"));
+
+    assert_eq!(
+        resume_cli_command(HARNESS_CODEAGENTCLI, id),
+        Some(format!("codeagent --sessions {id}"))
     );
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { OverflowText } from "../../components/overflow-text";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import {
   Button,
@@ -119,10 +120,11 @@ export function WorkflowMcpFields({
                         onSelect={() => addMcp(mcp.value)}
                       >
                         <span className="min-w-0">
-                          <span className="block truncate">{mcp.label}</span>
-                          <span className="block truncate text-xs text-muted-foreground">
-                            {mcp.value}
-                          </span>
+                          <OverflowText text={mcp.label} />
+                          <OverflowText
+                            text={mcp.value}
+                            className="text-xs text-muted-foreground"
+                          />
                           {mcp.unavailableReason && (
                             <span className="block text-xs text-destructive">
                               {t(
@@ -186,10 +188,11 @@ export function WorkflowMcpFields({
               className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 px-2.5 py-2"
             >
               <div className="min-w-0 text-xs">
-                <span className="block truncate">{mcp.label}</span>
-                <span className="block truncate text-muted-foreground">
-                  {mcp.value}
-                </span>
+                <OverflowText text={mcp.label} />
+                <OverflowText
+                  text={mcp.value}
+                  className="text-muted-foreground"
+                />
                 {reason && (
                   <span className="block text-destructive">
                     {t(`settings.workflow.mcp.${reason}`)}

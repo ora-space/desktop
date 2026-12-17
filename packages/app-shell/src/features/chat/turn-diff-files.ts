@@ -1,5 +1,6 @@
 import { diffLines } from "diff";
 import type { ChatToolCall, ChatTurn } from "@ora/chat";
+import { isAbsoluteWorkspacePath } from "../../lib/workspace-path";
 
 export interface TurnDiffFile {
   path: string;
@@ -114,8 +115,11 @@ function stringField(
 
 /** Removes the private managed-worktree prefix from absolute provider paths. */
 export function displayPath(path: string): string {
+  if (!isAbsoluteWorkspacePath(path)) {
+    return path.replaceAll("\\", "/");
+  }
   const managedWorktreePath = path.match(
-    /(?:^|[\\/])worktrees[\\/][^\\/]+[\\/](.+)$/,
+    /[\\/]worktrees[\\/][^\\/]+[\\/](.+)$/,
   )?.[1];
   return managedWorktreePath?.replaceAll("\\", "/") ?? path;
 }

@@ -83,10 +83,14 @@ export {
 } from "./graph-codec";
 export {
   isTerminalRunStatus,
+  latestMemberRoundId,
+  locateNodeRun,
+  memberLoopId,
   projectNodeStatus,
   projectRunStatus,
   toDisplayRunStatus,
   toListRunStatus,
+  type NodeRunRound,
 } from "./run-projection";
 export { workflowPathNodes, workflowPathOrder } from "./workflow-path-order";
 export { computeInactiveNodes } from "./branch-projection";

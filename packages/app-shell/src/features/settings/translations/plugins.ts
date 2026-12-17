@@ -32,6 +32,7 @@ export const pluginTranslations = {
     "errors.pack_no_applicable_members":
       "集合包 {{pluginId}} 没有适用于本次安装的成员。",
     "settings.plugins.packsSection": "已安装集合包",
+    "settings.plugins.providedByPack": "来自集合包「{{name}}」",
     "settings.plugins.packMembersCount": "{{count}} 个成员",
     "settings.plugins.packUninstall": "卸载集合包",
     "settings.plugins.packMemberPreExisting": "预装",
@@ -80,6 +81,8 @@ export const pluginTranslations = {
     "settings.plugins.installed": "已安装",
     "settings.plugins.noneInstalled": "尚未安装任何插件。",
     "settings.plugins.manageInstalled": "管理插件",
+    "settings.plugins.sourcePluginNotFound":
+      "未找到来源插件，可能已被卸载或移除。",
     "settings.plugins.manageActions": "插件管理操作",
     "settings.plugins.manageDescription": "配置或卸载已安装的插件。",
     "settings.plugins.configuration.configure": "配置",
@@ -286,7 +289,7 @@ export const pluginTranslations = {
     "settings.plugins.importReportMissingTitle":
       "{{count}} 项启用依赖尚未就绪。",
     "settings.plugins.importReportMissing":
-      "工作流已经导入。启动前请补齐缺失依赖、修复不可用 Skill，或在编辑器中为歧义 Skill 指定来源。",
+      "工作流已经导入。启动前请补齐缺失依赖、修复不可用 Skill、在编辑器中为歧义 Skill 指定来源，或检查读取失败 Skill 的磁盘与权限后重试读取。",
     "settings.plugins.importReportUnavailable":
       "{{count}} 个 MCP 已安装但当前不可用。启动不受影响，但运行到使用它的节点时会失败，请检查其状态或配置。",
     "settings.plugins.importReportReady":
@@ -493,6 +496,7 @@ export const pluginTranslations = {
     "errors.pack_no_applicable_members":
       "Pack {{pluginId}} has no member that applies to this installation.",
     "settings.plugins.packsSection": "Installed packs",
+    "settings.plugins.providedByPack": "From pack “{{name}}”",
     "settings.plugins.packMembersCount": "{{count}} members",
     "settings.plugins.packUninstall": "Uninstall pack",
     "settings.plugins.packMemberPreExisting": "pre-existing",
@@ -548,6 +552,8 @@ export const pluginTranslations = {
     "settings.plugins.installed": "Installed",
     "settings.plugins.noneInstalled": "No plugins installed yet.",
     "settings.plugins.manageInstalled": "Manage plugins",
+    "settings.plugins.sourcePluginNotFound":
+      "Source plugin not found; it may have been uninstalled or removed.",
     "settings.plugins.manageActions": "Plugin management actions",
     "settings.plugins.manageDescription":
       "Configure or uninstall the plugins you have installed.",
@@ -786,7 +792,7 @@ export const pluginTranslations = {
     "settings.plugins.importReportMissingTitle":
       "{{count}} enabled dependencies are not ready.",
     "settings.plugins.importReportMissing":
-      "The workflows are imported. Before starting, install missing dependencies, fix unavailable Skills, or select a source for ambiguous Skills in the editor.",
+      "The workflows are imported. Before starting, install missing dependencies, fix unavailable Skills, select a source for ambiguous Skills in the editor, or check disk access and retry read-failed Skills.",
     "settings.plugins.importReportUnavailable":
       "{{count}} MCP plugins are installed but unavailable. Launch is unaffected, but nodes using them will fail when reached. Check their status or configuration.",
     "settings.plugins.importReportReady":

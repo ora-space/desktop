@@ -101,6 +101,15 @@ export function NotificationSettings() {
           nested
           onChange={submit}
         />
+        <PreferenceRow
+          field="workflowRunEnded"
+          label={t("settings.notifications.workflowRunEnded")}
+          description={t("settings.notifications.workflowRunEndedDescription")}
+          checked={preferences?.workflowRunEnded ?? true}
+          disabled={categoriesLocked}
+          nested
+          onChange={submit}
+        />
       </section>
       {isLoading && (
         <p role="status" className="text-xs text-muted-foreground">

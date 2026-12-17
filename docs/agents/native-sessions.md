@@ -2,21 +2,22 @@
 
 English | [中文](native-sessions.zh.md)
 
-Ora can show conversations that Claude Code, OpenCode, and Pi Agent stored on this machine,
-including ones that were never started from Ora. The view is read-only: Ora never writes to an
-agent's files, never starts an agent process to read them, and does not adopt a native session
-as an Ora session. From a native session the user can read the formatted transcript and copy
-the command that resumes it in its own agent's CLI — unless Ora created that session itself
-(see below).
+Ora can show conversations that Claude Code, OpenCode, Pi Agent, and CodeAgentCLI stored on
+this machine, including ones that were never started from Ora. The view is read-only: Ora
+never writes to an agent's files, never starts an agent process to read them, and does not
+adopt a native session as an Ora session. From a native session the user can read the
+formatted transcript and copy the command that resumes it in its own agent's CLI — unless
+Ora created that session itself (see below).
 
-The first batch covers the three agents verified on real machines. CodeAgentCLI is not included
-yet: its storage layout and resume command still need verification on a machine with the CLI
-installed, after which it joins through the same open contract without frontend changes.
+All four agents joined after verification on real machines; CodeAgentCLI's storage layout and
+resume command were verified against CodeAgentCLI `1.2615.02.05` on Windows (circus#1726).
+Further agents join through the same open contract without frontend changes.
 
 This is distinct from [Session history](session-history.md), which covers Ora's own recorded
 conversations. Native sessions are identified by `(harness, nativeSessionId)` where `harness`
-is an open stable identifier (`"claude_code"`, `"opencode"`, `"pi"`, and future harnesses),
-paired with dynamic descriptors so adding new agents requires no frontend enum changes.
+is an open stable identifier (`"claude_code"`, `"opencode"`, `"pi"`, `"codeagentcli"`, and
+future harnesses), paired with dynamic descriptors so adding new agents requires no frontend
+enum changes.
 
 ## Where the data comes from
 
@@ -27,6 +28,7 @@ Each agent owns its store. Ora resolves the same locations the agent's CLI uses:
 | Claude Code | `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`               | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<id>.jsonl` directory |
 | OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`                     |
 | Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root   |
+| CodeAgentCLI | `$CODEAGENT3_CONFIG_DIR`, else `~/.cac`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`              | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<agentId>.jsonl` (the `.meta.json` sidecar is not read); oversized tool outputs spill to `<session-uuid>/tool-results/` while the record keeps a pointer plus a 2KB preview, rendered as-is without reading the spill file |
 
 A store is discovered on every request rather than cached, so an agent installed while Desktop
 is running appears without a restart. The list response returns `harnesses[]` descriptors with
@@ -38,8 +40,12 @@ menu stays dynamic and never crowds the header as more agents are added.
 
 ## Reading without disturbing the agent
 
-- **Claude Code and Pi Agent JSONL** are read line by line; a trailing line without a newline
-  is an in-flight write and is skipped until complete.
+- **Claude Code, Pi Agent, and CodeAgentCLI JSONL** are read line by line; a trailing line
+  without a newline is an in-flight write and is skipped until complete. CodeAgentCLI's
+  directory names are a lossy encoding of the working directory and are never decoded: the
+  authoritative `cwd` comes from the records themselves. Streamed assistant chunks sharing one
+  `message.id` merge into a single message, and usage is taken from each message's last chunk
+  (the first chunk carries zero usage on real machines).
 - **OpenCode SQLite** is opened with `immutable=1`, taking no locks and creating no `-shm`
   sidecar; when a non-empty WAL is present, the database and WAL are copied to a private
   snapshot directory for the duration of the read.
@@ -69,6 +75,14 @@ session id for the same harness. Directory shape is never used as evidence.
   an unregistered agent blocks only the sessions whose id equals that binding's session id;
   other sessions stay resumable.
 
+CodeAgentCLI currently **fails closed harness-wide**: the official CodeAgent plugin
+(`official/ora-space.codeagent`) writes Ora-created sessions into the same `~/.cac/projects`
+store on non-managed installs, and the equivalence between its ACP session ids and the store's
+file ids has not been verified with the real plugin. Until that verification registers a
+mapping (circus#1967), every codeagentcli session that cannot be proven Ora-created is marked
+**ownership unverified** (`origin: "unknown"`, never "external"), and the backend refuses
+resume commands for the whole harness rather than risking a double write.
+
 ## Hard limits
 
 Browsing local history is bounded; exceeding a limit degrades explicitly instead of reading
@@ -77,7 +91,7 @@ without bound:
 | Resource                          | Limit                           | Degradation                                                                                                                |
 | --------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncated: true`; sidebar notice                                                           |
-| List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head, last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
+| List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head (`cwd` may fall back to the tail), last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
 | Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncated: true`; sidebar notice                                                      |
 | Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                        |
 | SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                     |
@@ -113,18 +127,23 @@ was dropped: dropped rows and unscanned files are readable only in the owning ag
   sessions. Tool and shell output is folded behind a bounded block (first 400 lines and
   64,000 characters) with an explicit control to show the full output.
 - **Paging with a generation token**: transcripts load page by page, and every page carries a
-  `generation` token (Claude Code main and subagent file stamps, Pi file stamps plus the
-  active leaf id, OpenCode's session-level fingerprint). When a later page reports a
-  different generation than the first one, the reader drops the pages read so far, resets to
-  page 1, and shows a notice that the session was updated while paging.
+  `generation` token (Claude Code and CodeAgentCLI main and subagent file stamps, Pi file
+  stamps plus the active leaf id, OpenCode's session-level fingerprint). When a later page
+  reports a different generation than the first one, the reader drops the pages read so far,
+  resets to page 1, and shows a notice that the session was updated while paging.
 
 ## Resuming in the agent
 
 For sessions Ora did not create, the resume command is rendered by the backend with
 shell-specific quoting: `claude --resume <id>`, `opencode --session <id>`, or
-`pi --session <id>`, preceded by a change to the session's working directory. The header action
-copies the host OS shell command in one click, with a dropdown to inspect the full command or
-switch between PowerShell and POSIX shells.
+`pi --session <id>`, preceded by a change to the session's working directory. The header
+action copies the host OS shell command in one click, with a dropdown to inspect the full
+command or switch between PowerShell and POSIX shells. CodeAgentCLI's resume form is
+`codeagent --sessions <id>` (real-machine verified; it resumes directly in the session's
+original working directory and asks interactively whether to switch when run elsewhere, so
+the command always prefixes the directory change), but until the ownership mapping is
+verified and registered the backend refuses to render it for that harness (see the
+fail-closed note above).
 
 The request names only the session and the shell. The working directory is read from the
 agent's own record for that session, never taken from the caller, and is refused when it is

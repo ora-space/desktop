@@ -68,6 +68,10 @@ import { useStableGroupBy } from "../../lib/use-stable-group-by";
 import { ProjectTreeNode } from "./workspace-project-tree-node";
 import { NativeSessionsSidebar } from "../native-sessions/native-sessions-sidebar";
 import { workflowRunMatchesSidebarFilters } from "./sidebar-workflow-run-filter";
+import {
+  openNativeSessionsPane,
+  openScheduledTasksPane,
+} from "./workspace-pane-navigation";
 import { WorkflowEditorList } from "../workflow-editor/workflow-editor-list";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 
@@ -573,7 +577,7 @@ export function WorkspaceSidebar({
                 type="button"
                 variant="ghost"
                 className="h-9 w-full justify-start gap-2 px-2 text-[13px] font-medium"
-                onClick={() => setScheduledTasksOpen(true)}
+                onClick={() => void openScheduledTasksPane()}
               >
                 <IconCalendarClock className="size-4 text-muted-foreground" />
                 {t("scheduledTask.title")}
@@ -582,7 +586,7 @@ export function WorkspaceSidebar({
                 type="button"
                 variant="ghost"
                 className="h-9 w-full justify-start gap-2 px-2 text-[13px] font-medium"
-                onClick={() => setNativeSessionsOpen(true)}
+                onClick={() => void openNativeSessionsPane()}
               >
                 <IconHistory className="size-4 text-muted-foreground" />
                 {t("nativeSessions.title")}

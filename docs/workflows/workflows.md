@@ -125,6 +125,13 @@ Executable Loop graphs use `schemaVersion: 2`; flat snapshots keep their origina
 
 For non-local workflows, a `workspaceFile` must be valid UTF-8 and at most 64 KiB so its full contents can be reviewed. Each attempt runs a private copy of the confirmed bytes. `ORA_SCRIPT_PATH` holds the original file path. Files created or modified by an upstream node cannot run without a matching confirmation. Non-local workflows, including those with unknown origin, must remove all custom variables from node `scriptConfig.env` before running. Pass business parameters through `scriptConfig.inputs`. Import and save preserve these declarations. Confirmation covers only the entry script. Other files it loads during execution can change independently.
 
+In the editor, use **Run node** to try the current script draft with JSON mock inputs. Select a
+workspace to use a workspace file or working subdirectory. Inline scripts without a selected
+workspace run with a temporary working directory, with the same filesystem permissions as Desktop.
+Imported workflows and workflows with unknown origin can try inline code only, and their
+script nodes cannot declare custom environment variables. To update output definitions, sync a fresh result. Sync
+adds eligible fields and corrects types while keeping fields absent from this sample.
+
 ### Variable aggregator
 
 `data.aggregatorConfig.variables` is an ordered list of root selectors `["nodeId", "root"]`. The
@@ -167,8 +174,11 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   (including unavailable packages) are ambiguous. A plugin ID `namespace/identifier` resolves only
   when that plugin supplies exactly one Skill. Dependency reports and uninstall checks follow the
   same resolution rules as launch preflight; only enabled references count toward launch warnings.
-  Unavailable Skills block launch. Unavailable MCPs remain informational and do not block launch,
-  but nodes using them fail when reached; check their status or configuration.
+  Unavailable Skills block launch. A Skill whose package cannot be read (`unknown`) also prevents
+  launch, and the editor and import reports label it as read failed rather than unavailable so the
+  recovery is retrying the read instead of rebuilding or re-uploading the package. Unavailable MCPs
+  remain informational and do not block launch, but nodes using them fail when reached; check their
+  status or configuration.
   Reports check Ora's global library, so import project-local Skills on the Skills page first.
 - **MCP bindings**: `mcps: [{ mcpId, enabled }]`, where `mcpId` is the installed plugin id. Only
   enabled ids form the node Session's allowlist; no selection (including graphs without `mcps`) means

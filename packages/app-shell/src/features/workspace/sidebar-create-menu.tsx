@@ -16,6 +16,7 @@ import {
   IconSearch,
 } from "@tabler/icons-react";
 import { useWorkflowLibrary } from "../../state/data/workflows";
+import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
 import { useUninstalledWorkflowSources } from "../../state/hooks/use-uninstalled-workflow-sources";
 import { useWorkspaceGitAvailability } from "../../state/hooks/use-workspace-git";
 import { useUiStore } from "../../state/stores/ui-store";
@@ -57,6 +58,11 @@ export function SidebarCreateMenu({
   const offersWorktreeTask =
     scope === "project" && gitAvailability !== "notRepository";
   const uninstalledSources = useUninstalledWorkflowSources(libraryQuery.data);
+  const pluginDisplayName = usePluginDisplayName(
+    (libraryQuery.data ?? []).some(
+      (workflow) => workflow.sourcePluginId !== null,
+    ),
+  );
   // Runs bind to the published snapshot. Drafts are authoring-only and would
   // fail create, so this picker never offers them.
   const workflows = useMemo(
@@ -257,6 +263,13 @@ export function SidebarCreateMenu({
                 const titleParts = [workflow.name];
                 if (workflow.publishedVersion != null) {
                   titleParts.push(workflow.publishedVersion);
+                }
+                if (workflow.sourcePluginId !== null) {
+                  titleParts.push(
+                    t("sidebar.workflowSourcePlugin", {
+                      name: pluginDisplayName(workflow.sourcePluginId),
+                    }),
+                  );
                 }
                 if (sourceUninstalled) {
                   titleParts.push(t("sidebar.workflowSourcePluginUninstalled"));

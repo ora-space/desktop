@@ -17,12 +17,16 @@ use ora_utils::http::ProgressCallback;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod workflow_import_log;
+
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]
 mod install_tests;
 #[cfg(test)]
 mod tests;
+
+use workflow_import_log::{WorkflowImportOperation, log_local_import, log_marketplace_import};
 
 /// Renders one lifecycle level state in the closed wire vocabulary.
 fn plugin_log_level_response(
@@ -461,11 +465,13 @@ impl Plugins {
         self.initialize_hook_landed(&plugin_id, &outcome, acknowledged)
             .await;
         let workflows = self.workflow_import.handle(workflow_documents);
-        Ok(ImportPluginResponse {
+        let response = ImportPluginResponse {
             plugin_id,
             outcome,
             workflows,
-        })
+        };
+        log_local_import(&response.plugin_id, &response.workflows);
+        Ok(response)
     }
 
     /// Builds an install response that reports the installed package's document outcomes.
@@ -480,11 +486,17 @@ impl Plugins {
             MarketplaceImportOperation::Install,
             marketplace_documents(installed.workflow_documents),
         );
-        InstallPluginResponse {
+        let response = InstallPluginResponse {
             plugin_id: installed.plugin_id,
             outcome: installed.outcome,
             workflows,
-        }
+        };
+        log_marketplace_import(
+            WorkflowImportOperation::Install,
+            &response.plugin_id,
+            &response.workflows,
+        );
+        response
     }
 
     /// Builds an update response that reports the new version's document outcomes.
@@ -496,10 +508,16 @@ impl Plugins {
             MarketplaceImportOperation::Update,
             marketplace_documents(updated.workflow_documents),
         );
-        UpdatePluginResponse {
+        let response = UpdatePluginResponse {
             plugin_id: updated.plugin_id,
             workflows,
-        }
+        };
+        log_marketplace_import(
+            WorkflowImportOperation::Update,
+            &response.plugin_id,
+            &response.workflows,
+        );
+        response
     }
 
     /// Retries the workflow document import of one installed plugin.
@@ -530,13 +548,19 @@ impl Plugins {
         let documents = self
             .host
             .contributed_workflow_documents(std::slice::from_ref(&request.plugin_id))?;
-        Ok(RetryWorkflowImportResponse {
+        let response = RetryWorkflowImportResponse {
             plugin_id: request.plugin_id,
             workflows: self.marketplace_workflow_import.handle(
                 MarketplaceImportOperation::Retry,
                 marketplace_documents(documents),
             ),
-        })
+        };
+        log_marketplace_import(
+            WorkflowImportOperation::Retry,
+            &response.plugin_id,
+            &response.workflows,
+        );
+        Ok(response)
     }
 
     /// Lists this session's Hook lifecycle results for the settings surface to merge by plugin.

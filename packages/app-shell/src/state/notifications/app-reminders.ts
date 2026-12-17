@@ -30,8 +30,19 @@ function documentFocus(): FocusSource {
 /** Shows reminders as host notifications and Sonner toasts, the shell's in-app surface. */
 function appChannels(platform: PlatformAdapter | null): ReminderChannels {
   return {
-    system: async (notification) =>
-      platform?.desktopNotifications?.show(notification),
+    system: async (notification) => {
+      const navigable = platform?.navigableNotifications;
+      if (navigable !== undefined) return navigable.show(notification);
+      // Hosts without the navigable path still notify; the pending entry is the way back.
+      return platform?.desktopNotifications?.show({
+        title: notification.title,
+        body: notification.body,
+      });
+    },
+    onSystemActivated: (listener) =>
+      platform?.navigableNotifications?.onActivated((activation) =>
+        listener(activation.target),
+      ) ?? (() => undefined),
     inApp: (reminder) => {
       const options = {
         id: reminder.id,
@@ -47,7 +58,7 @@ function appChannels(platform: PlatformAdapter | null): ReminderChannels {
             // shown again under the same id while it exits is removed with it; the presenter
             // closes it once navigation succeeds instead.
             event.preventDefault();
-            reminder.onView();
+            return reminder.onView();
           },
         },
       };
@@ -64,9 +75,10 @@ function appChannels(platform: PlatformAdapter | null): ReminderChannels {
 export function createAppReminderPresenter(
   platform: PlatformAdapter | null,
   focus: FocusSource = platform?.windowFocus ?? documentFocus(),
-): ReminderPresenter {
   // The host's answer arrives asynchronously; until then the page's focus is the best guess.
-  const initiallyFocused =
-    typeof document === "undefined" ? true : document.hasFocus();
+  initiallyFocused: boolean = typeof document === "undefined"
+    ? true
+    : document.hasFocus(),
+): ReminderPresenter {
   return new ReminderPresenter(appChannels(platform), focus, initiallyFocused);
 }

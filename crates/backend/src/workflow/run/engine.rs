@@ -1,3 +1,4 @@
+use super::attention::run_end_attention;
 use super::executor::WorkflowRunNodeExecutor;
 #[cfg(feature = "test-support")]
 use super::owner_stream_drop::OwnerStreamDropControl;
@@ -9,8 +10,8 @@ use crate::clock::SystemClock;
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
     FileChange, NodeFailure, NodeType, UuidWorkflowNodeRunIdGenerator, WorkflowGraph,
-    WorkflowRunCallback, WorkflowRunControlHandler, WorkflowRunEngine, WorkflowRunEngineRepository,
-    WorkflowRunInvalidationPublisher,
+    WorkflowRunCallback, WorkflowRunControlHandler, WorkflowRunEnded, WorkflowRunEngine,
+    WorkflowRunEngineRepository, WorkflowRunInvalidationPublisher,
 };
 use ora_contracts::AppEvent;
 use ora_db::{
@@ -150,18 +151,20 @@ pub(crate) struct WorkflowRunEngineAssembly {
     pub owner_stream_drop: Arc<OwnerStreamDropControl>,
 }
 
-/// Projects engine run invalidations onto the shared application event stream.
+/// Projects the engine's run events onto the shared application event stream.
 ///
 /// The engine publishes one invalidation after every committed run or node-run state
 /// transition (ADR "node runtime orchestration" D7); the event identifies only which run's
-/// persisted state changed, and observers re-query the authoritative persistence.
+/// persisted state changed, and observers re-query the authoritative persistence. A run end the
+/// engine decided to announce becomes one `AttentionRequired` fact (ADR "workflow run end
+/// attention" D2); this bridge never second-guesses that decision.
 pub(crate) struct WorkflowRunInvalidations {
     events: AppEventPublisher,
 }
 
 impl WorkflowRunInvalidations {
     /// Bridges the engine's invalidation port onto the application event hub.
-    fn new(events: AppEventPublisher) -> Self {
+    pub(super) fn new(events: AppEventPublisher) -> Self {
         Self { events }
     }
 }
@@ -173,6 +176,11 @@ impl WorkflowRunInvalidationPublisher for WorkflowRunInvalidations {
         self.events.try_publish(AppEvent::WorkflowRunInvalidated {
             run_id: run_id.to_string(),
         });
+    }
+
+    fn publish_run_ended(&self, ended: &WorkflowRunEnded) {
+        self.events
+            .try_publish(AppEvent::AttentionRequired(run_end_attention(ended)));
     }
 }
 

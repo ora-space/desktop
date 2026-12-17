@@ -7,6 +7,7 @@ export {
   type DesktopNotificationsCapability,
   type LocationActionsCapability,
   type DesktopUpdateCapability,
+  type DiagnosticExportOptions,
   type DiagnosticLogsCapability,
   type InstallationCapability,
   type DesktopUpdateStatus,
@@ -34,6 +35,9 @@ export {
   type SurfaceTarget,
   type WindowControlsCapability,
   type WindowFocusCapability,
+  type NavigableNotification,
+  type NavigableNotificationsCapability,
+  type NotificationActivation,
   type WindowManagerOs,
   type WorktreeStorageCapability,
 } from "./types";

@@ -208,6 +208,14 @@ export type PromptSessionRequest = {
    * see echoed back). Defaults to `prompt` when omitted.
    */
   recordPrompt?: Array<import("@agentclientprotocol/sdk").ContentBlock>;
+  /**
+   * Skills picked for this message, one per mention and in mention order.
+   *
+   * `prompt` must mark the n-th pick as `[skill n: name]`, while `record_prompt` keeps the
+   * user's `$name`. Namesake Skills share that name, so the pick travels beside it. Desktop
+   * resolves each one to its current `SKILL.md` before the prompt reaches the agent.
+   */
+  selectedSkills?: Array<SelectedSkill>;
 };
 
 /**
@@ -246,6 +254,20 @@ export type ResumeSessionHistoryRequest = { sessionId: string };
  * Returns the session after its history became writable again.
  */
 export type ResumeSessionHistoryResponse = { session: Session };
+
+/**
+ * One Skill the user picked for a message, as opposed to a `$name` they merely typed.
+ */
+export type SelectedSkill = {
+  /**
+   * Catalog identity; the only field that decides which Skill the agent is pointed at.
+   */
+  skillId: string;
+  /**
+   * The name the message mentions it by, which a later rename in the catalog does not change.
+   */
+  name: string;
+};
 
 /**
  * Describes the public session payload without exposing the provider session identifier.

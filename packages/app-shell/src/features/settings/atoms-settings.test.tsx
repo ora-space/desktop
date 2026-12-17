@@ -3,7 +3,13 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@ora/ui";
-import { RemoteContractError, type SkillImportSession } from "@ora/contracts";
+import {
+  RemoteContractError,
+  type CommitSkillImportRequest,
+  type PrepareSkillImportRequest,
+  type SkillImportCandidateStatus,
+  type SkillImportSession,
+} from "@ora/contracts";
 import { PlatformProvider } from "../../platform";
 import { createChatStore } from "@ora/chat";
 import { AppI18nProvider } from "../../i18n/i18n";
@@ -223,7 +229,11 @@ describe("atom settings content", () => {
       items.map(
         (item) => item.querySelector("[data-slot=origin-tag]")?.textContent,
       ),
-    ).toEqual(["用户", "obsismc/marketplace", "本地包"]);
+    ).toEqual([
+      "用户",
+      "review-pack · obsismc/marketplace",
+      "Lint Pack · 本地包",
+    ]);
     // The digest-suffixed namespace is identity only and never reaches the page.
     expect(screen.queryByText(/22222222/)).toBeNull();
 
@@ -234,7 +244,7 @@ describe("atom settings content", () => {
     await user.unhover(within(items[0]!).getByText("用户"));
 
     const localTag = within(items[2]!).getByRole("button", {
-      name: "本地包 · 查看来源插件详情",
+      name: "Lint Pack · 本地包 · 查看来源插件详情",
     });
     await user.hover(localTag);
     await waitFor(() =>
@@ -245,7 +255,7 @@ describe("atom settings content", () => {
 
     await user.click(
       within(items[1]!).getByRole("button", {
-        name: "obsismc/marketplace · 查看来源插件详情",
+        name: "review-pack · obsismc/marketplace · 查看来源插件详情",
       }),
     );
     expect(onOpenPlugin).toHaveBeenCalledWith(marketPluginId);
@@ -727,6 +737,88 @@ describe("atom settings content", () => {
     );
   });
 
+  it("keeps the banner retry when the skill list refetch fails after retrying a read failure", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    state.skills = [
+      {
+        id: "skill-1",
+        name: "locked-skill",
+        namespace: "local",
+        description: "Locked package",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      },
+      {
+        id: "skill-2",
+        name: "kept-skill",
+        namespace: "local",
+        description: "Readable package",
+        source: { kind: "local" } as const,
+        availability: "available",
+      },
+    ];
+    const clientHandlers: TestHandlers = createFixtureHandlers(state);
+    let failList = false;
+    const listSkills = vi.fn(async () => {
+      if (failList) throw new Error("list failed");
+      return { skills: [...state.skills] };
+    });
+    clientHandlers.listSkills = listSkills;
+    const client = createTestClient(clientHandlers);
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+    );
+    render(
+      <Wrapper>
+        <AppI18nProvider>
+          <PlatformProvider adapter={createStubPlatform()}>
+            <TooltipProvider>
+              <SkillsSettings />
+            </TooltipProvider>
+          </PlatformProvider>
+        </AppI18nProvider>
+      </Wrapper>,
+    );
+
+    const lockedRow = (
+      await screen.findByText("locked-skill")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    failList = true;
+    const callsBeforeRetry = listSkills.mock.calls.length;
+    await user.click(within(lockedRow).getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(screen.queryByText("locked-skill")).not.toBeInTheDocument(),
+    );
+    expect(listSkills.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
+    expect(screen.getByText("无法加载技能。")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 个技能的技能包读取失败，请检查磁盘或权限后重试。"),
+    ).toBeInTheDocument();
+    // The failed list hides rows and their inline actions, but the banner keeps retry reachable.
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.queryByText("kept-skill")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "编辑" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "删除" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "处理" }),
+    ).not.toBeInTheDocument();
+    const bannerRetry = screen.getByRole("button", { name: "重试" });
+    expect(bannerRetry).toBeEnabled();
+
+    // The banner retry recovers the list without reopening the pane.
+    failList = false;
+    await user.click(bannerRetry);
+    expect(await screen.findByText("locked-skill")).toBeInTheDocument();
+    expect(screen.getByText("kept-skill")).toBeInTheDocument();
+  });
+
   it("imports one Agent Markdown file with an overwrite decision", async () => {
     const user = userEvent.setup();
     const markdown =
@@ -1005,6 +1097,238 @@ describe("atom settings content", () => {
     }
   });
 
+  it("applies one bulk decision to every conflict and nothing else", async () => {
+    const user = userEvent.setup();
+    const { commitRequests } = renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict", "invalid"]),
+    );
+    const confirm = screen.getByRole("button", { name: "确认导入" });
+
+    expect(screen.getByText("本地同名冲突：已处理 0 / 2")).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "全部跳过" }));
+    await user.click(screen.getByRole("button", { name: "全部覆盖" }));
+    await user.click(confirm);
+
+    expect(commitRequests).toEqual([
+      {
+        sessionId: "import-1",
+        decisions: [
+          { candidateId: "candidate-1", decision: "overwrite" },
+          { candidateId: "candidate-3", decision: "overwrite" },
+        ],
+      },
+    ]);
+    expect(await screen.findByText("导入已完成。")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "全部覆盖" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers the bulk decisions for a picked archive", async () => {
+    const user = userEvent.setup();
+    const archivePath = "/downloads/team-skills.zip";
+    const { prepareRequests, commitRequests } = renderSkillImportDialog(
+      skillImportSession(["conflict", "conflict"]),
+      { archivePath },
+    );
+
+    await user.click(screen.getByRole("button", { name: "选择压缩包" }));
+    await user.click(await screen.findByRole("button", { name: "全部覆盖" }));
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+
+    expect(prepareRequests).toEqual([
+      { source: { kind: "archive", path: archivePath, fileName: archivePath } },
+    ]);
+    expect(commitRequests).toEqual([
+      {
+        sessionId: "import-1",
+        decisions: [
+          { candidateId: "candidate-1", decision: "overwrite" },
+          { candidateId: "candidate-2", decision: "overwrite" },
+        ],
+      },
+    ]);
+    expect(await screen.findByText("导入已完成。")).toBeInTheDocument();
+  });
+
+  it("keeps a single decision changed after a keyboard bulk choice", async () => {
+    const user = userEvent.setup();
+    const { commitRequests } = renderSkillImportDialog(
+      skillImportSession(["conflict", "conflict", "conflict"]),
+    );
+
+    act(() => screen.getByRole("button", { name: "全部跳过" }).focus());
+    await user.keyboard("{Enter}");
+    await user.click(screen.getAllByRole("button", { name: "覆盖" })[1]);
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+
+    expect(commitRequests).toEqual([
+      {
+        sessionId: "import-1",
+        decisions: [
+          { candidateId: "candidate-1", decision: "skip" },
+          { candidateId: "candidate-2", decision: "overwrite" },
+          { candidateId: "candidate-3", decision: "skip" },
+        ],
+      },
+    ]);
+    expect(await screen.findByText("导入已完成。")).toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "a single conflict", statuses: ["conflict", "ready", "invalid"] },
+    { name: "no conflict", statuses: ["ready", "ready", "invalid"] },
+  ] as const)("offers no bulk decision for $name", ({ statuses }) => {
+    renderSkillImportDialog(skillImportSession(statuses));
+
+    expect(
+      screen.queryByRole("button", { name: "全部跳过" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "全部覆盖" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/本地同名冲突/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("marks the bulk choice that matches every single decision", async () => {
+    const user = userEvent.setup();
+    renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict"]),
+    );
+    const pressedStates = () =>
+      ["全部跳过", "全部覆盖", "跳过", "覆盖"].map((name) =>
+        screen
+          .getAllByRole("button", { name })
+          .map((button) => button.getAttribute("aria-pressed") === "true"),
+      );
+    const choose = (name: string, index: number) =>
+      user.click(screen.getAllByRole("button", { name })[index]);
+
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [false, false],
+      [false, false],
+    ]);
+
+    await choose("跳过", 0);
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [true, false],
+      [false, false],
+    ]);
+
+    await choose("跳过", 1);
+    expect(pressedStates()).toEqual([
+      [true],
+      [false],
+      [true, true],
+      [false, false],
+    ]);
+
+    await choose("全部覆盖", 0);
+    expect(pressedStates()).toEqual([
+      [false],
+      [true],
+      [false, false],
+      [true, true],
+    ]);
+
+    await choose("跳过", 1);
+    expect(pressedStates()).toEqual([
+      [false],
+      [false],
+      [false, true],
+      [true, false],
+    ]);
+  });
+
+  it("tracks how many conflicts are decided", async () => {
+    const user = userEvent.setup();
+    renderSkillImportDialog(
+      skillImportSession(["conflict", "ready", "conflict", "invalid"]),
+    );
+    const progress = screen.getByRole("progressbar");
+    const confirm = screen.getByRole("button", { name: "确认导入" });
+
+    expect(progress).toHaveAttribute("aria-valuemax", "2");
+    expect(progress).toHaveAttribute("aria-valuenow", "0");
+
+    await user.click(screen.getAllByRole("button", { name: "覆盖" })[0]);
+    expect(progress).toHaveAttribute("aria-valuenow", "1");
+    expect(progress).toHaveAttribute("aria-valuetext", "1 / 2");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "本地同名冲突：已处理 1 / 2",
+    );
+    expect(confirm).toBeDisabled();
+
+    await user.click(screen.getAllByRole("button", { name: "跳过" })[1]);
+    expect(progress).toHaveAttribute("aria-valuenow", "2");
+    expect(progress).toHaveAttribute("aria-valuetext", "2 / 2");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "本地同名冲突已处理好",
+    );
+    expect(confirm).toBeEnabled();
+  });
+
+  it("shows a cut-off existing description in full from the keyboard", async () => {
+    const description = "Reviews the changes since a fixed point. ".repeat(5);
+    const session = skillImportSession(["conflict", "conflict"]);
+    session.candidates[0].existingSkill!.description = description.trim();
+    const fullText = `现有描述：${description.trim()}`;
+    // jsdom lays nothing out, so state which element the browser would have cut off.
+    const scrollWidth = vi
+      .spyOn(Element.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return this.textContent === fullText ? 900 : 0;
+      });
+    try {
+      const user = userEvent.setup();
+      renderSkillImportDialog(session);
+      const text = screen.getByText(fullText);
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "全部跳过" })).toHaveFocus(),
+      );
+      await user.tab();
+      await user.tab();
+
+      expect(text).toHaveFocus();
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(fullText);
+    } finally {
+      scrollWidth.mockRestore();
+    }
+  });
+
+  it("shows the bulk decisions in English", async () => {
+    const user = userEvent.setup();
+    await act(async () => {
+      await appI18n.changeLanguage("en-US");
+    });
+    try {
+      renderSkillImportDialog(skillImportSession(["conflict", "conflict"]));
+
+      expect(
+        screen.getByText("0 / 2 local conflicts resolved"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Overwrite all" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Skip all" }));
+      expect(
+        screen.getByText("All local conflicts resolved"),
+      ).toBeInTheDocument();
+    } finally {
+      await act(async () => {
+        await appI18n.changeLanguage("zh-CN");
+      });
+    }
+  });
+
   it("blocks confirm when a restore import is missing the target skill", () => {
     renderSkillImportDialog(
       {
@@ -1090,35 +1414,85 @@ describe("atom settings content", () => {
   });
 });
 
-/** Opens the skill import dialog on a frozen session so failure copy can be asserted. */
+/** Builds a prepared session whose candidates are numbered from `candidate-1` in status order. */
+function skillImportSession(
+  statuses: ReadonlyArray<SkillImportCandidateStatus>,
+): SkillImportSession {
+  return {
+    sessionId: "import-1",
+    status: "prepared",
+    createdAt: 1n,
+    candidates: statuses.map((status, index) => ({
+      candidateId: `candidate-${index + 1}`,
+      name: `skill-${index + 1}`,
+      description: "Imported skill",
+      sourcePath: `skill-${index + 1}/SKILL.md`,
+      fileCount: 1,
+      totalSize: 12n,
+      status,
+      errorCode: status === "invalid" ? "name_missing" : null,
+      existingSkill:
+        status === "conflict"
+          ? {
+              skillId: `existing-${index + 1}`,
+              updatedAt: 1n,
+              description: "Existing skill",
+            }
+          : null,
+    })),
+    progress: { total: 0, processed: 0, results: [] },
+  };
+}
+
+/**
+ * Opens the skill import dialog and records what it prepares and commits. It starts on the frozen
+ * session, or on the source picker when `archivePath` names the file the user will choose.
+ */
 function renderSkillImportDialog(
   session: SkillImportSession,
-  extras?: { restoreName?: string },
+  extras?: { restoreName?: string; archivePath?: string },
 ) {
+  const prepareRequests: PrepareSkillImportRequest[] = [];
+  const commitRequests: CommitSkillImportRequest[] = [];
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
   const client = createTestClient(clientHandlers);
   clientHandlers.getSkillImport = async () => ({ session });
+  clientHandlers.prepareSkillImport = async (request) => {
+    prepareRequests.push(request);
+    return { session };
+  };
+  clientHandlers.commitSkillImport = async (request) => {
+    commitRequests.push(request);
+    return {
+      sessionId: request.sessionId,
+      status: "completed",
+      progress: session.progress,
+    };
+  };
   const Wrapper = createHookWrapper(
     client,
     createTestQueryClient(),
     createChatStore(client.session),
   );
-  return render(
+  const platform = createStubPlatform();
+  platform.selectPath = async () => extras?.archivePath ?? null;
+  render(
     <Wrapper>
       <AppI18nProvider>
-        <PlatformProvider adapter={createStubPlatform()}>
+        <PlatformProvider adapter={platform}>
           <SkillImportDialog
             open
             onOpenChange={() => undefined}
             onCompleted={() => undefined}
-            initialSession={session}
+            initialSession={extras?.archivePath ? null : session}
             restoreName={extras?.restoreName}
           />
         </PlatformProvider>
       </AppI18nProvider>
     </Wrapper>,
   );
+  return { prepareRequests, commitRequests };
 }
 
 /** Keeps restoreName in React state so successful restore can drop the name constraint. */

@@ -7,8 +7,9 @@
 //! see the module README for why multi-part extensions such as `.tar.gz` are not special-cased.
 //!
 //! [`refuse_final_link`] opens a hostile path without following a link at its last component,
-//! [`ExclusiveFileLock`] serializes writers across processes through a sidecar lock file, and
-//! [`classify_line_tail`] tells an appender whether a line-oriented file ends mid-line.
+//! [`ExclusiveFileLock`] serializes writers across processes through a sidecar lock file,
+//! [`PathWriteLocks`] rejects overlapping in-process writes to one destination without sidecar
+//! files, and [`classify_line_tail`] tells an appender whether a line-oriented file ends mid-line.
 //! [`own_tree_no_follow`] (Linux) hands a directory tree to one owner without following links or
 //! re-resolving a path (safe while less privileged writers change the tree), and
 //! [`link_tree_no_follow`] mirrors a tree of regular files into a fresh, world-traversable view.
@@ -23,6 +24,7 @@ mod no_follow;
 mod local_filesystem;
 #[cfg(target_os = "linux")]
 mod owned_tree;
+mod path_write_locks;
 mod rename;
 mod trailing_newline;
 mod unique_path;
@@ -36,6 +38,7 @@ pub use local_filesystem::require_local_filesystem;
 pub use no_follow::refuse_final_link;
 #[cfg(target_os = "linux")]
 pub use owned_tree::{MAX_OWN_TREE_DEPTH, OwnTreeError, own_tree_no_follow};
+pub use path_write_locks::{PathWriteGuard, PathWriteLockError, PathWriteLocks};
 pub use rename::rename_with_retry;
 pub use trailing_newline::{LineTail, classify_line_tail};
 pub use unique_path::next_available_file_name;

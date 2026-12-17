@@ -1,4 +1,4 @@
-import { isTerminalRunStatus } from "@ora/workflow-runtime";
+import { isTerminalRunStatus, memberLoopId } from "@ora/workflow-runtime";
 import {
   useEffect,
   useMemo,
@@ -10,6 +10,10 @@ import { useTranslation } from "react-i18next";
 import { Badge, cn } from "@ora/ui";
 import { useContractErrorToast } from "../../i18n/use-contract-error-toast";
 import { useUpdateWorkflowRunInput } from "../../state/data/workflow-runs";
+import {
+  useRunNodeFocusStore,
+  type RunNodeFocusRequest,
+} from "../../state/stores/run-node-focus-store";
 import { filterArtifacts, latestArtifact } from "./artifact-filter";
 import {
   projectLoopRoundNodeStates,
@@ -81,6 +85,13 @@ interface RunTheaterProps {
   onSessionConversationNodeIdChange?: (nodeId: string | null) => void;
   /** Reports a completed interactive node so the workspace can follow its successor. */
   onNodeCompleted?: (nodeId: string) => void;
+  /**
+   * A node a reminder asked to open, with the container round to show. A named round is applied
+   * once it is in `run`; a `null` one drops the round picked earlier, so the container shows its
+   * default again. Either is then reported through `onRequestedRoundApplied`.
+   */
+  requestedRound?: RunNodeFocusRequest | null;
+  onRequestedRoundApplied?: () => void;
 }
 
 /**
@@ -104,6 +115,8 @@ export function RunTheater({
   sessionConversationNodeId = null,
   onSessionConversationNodeIdChange,
   onNodeCompleted,
+  requestedRound = null,
+  onRequestedRoundApplied,
 }: RunTheaterProps) {
   const { t } = useTranslation();
   const updateInput = useUpdateWorkflowRunInput();
@@ -138,6 +151,40 @@ export function RunTheater({
   if (loopRoundSelectionRunId !== run.id) {
     setLoopRoundSelectionRunId(run.id);
     setLoopRoundSelection({});
+    setLoopResultId(null);
+  }
+  // The round can trail the request: the run view may still hold a read from before it began.
+  const requested = requestedRound?.runId === run.id ? requestedRound : null;
+  const requestedLoopRoundId =
+    requested?.round?.kind === "loop" ? requested.round.roundId : null;
+  const requestedLoopRound = run.rounds?.find(
+    (round) => round.id === requestedLoopRoundId,
+  );
+  if (
+    requestedLoopRound !== undefined &&
+    loopRoundSelection[requestedLoopRound.parentLoopNodeId] !==
+      requestedLoopRound.id
+  ) {
+    setLoopRoundSelection((current) => ({
+      ...current,
+      [requestedLoopRound.parentLoopNodeId]: requestedLoopRound.id,
+    }));
+    setLoopResultId(null);
+  }
+
+  // Applied once per request, so a round picked after it is kept.
+  const [defaultedRequest, setDefaultedRequest] =
+    useState<RunNodeFocusRequest | null>(null);
+  const requestedDefaultRound = requested !== null && requested.round === null;
+  if (requestedDefaultRound && requested !== defaultedRequest) {
+    setDefaultedRequest(requested);
+    setSelectedRound(null);
+    const loopId = memberLoopId(run, requested.nodeId) ?? requested.nodeId;
+    setLoopRoundSelection((current) => {
+      const next = { ...current };
+      delete next[loopId];
+      return next;
+    });
     setLoopResultId(null);
   }
 
@@ -231,6 +278,25 @@ export function RunTheater({
   const showParallelCarousel = parallelCarouselFocus;
   const showResultAct = isTerminalRunStatus(run.status) && focusNodeId === null;
 
+  // Publishes what the stage shows, so a reminder for it stays silent while the user looks at
+  // it: an auto-followed node as much as a pinned one, and for a loop member only the round on
+  // screen. The result act shows no node.
+  const stagedNodeId = showResultAct ? null : primaryId;
+  const stagedRoundId =
+    primaryLoopId !== null && primaryLoopId !== primaryId
+      ? (primaryLoopRound?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (stagedNodeId === null) return;
+    const staged = {
+      runId: run.id,
+      nodeId: stagedNodeId,
+      roundId: stagedRoundId,
+    };
+    useRunNodeFocusStore.getState().stage(staged);
+    return () => useRunNodeFocusStore.getState().unstage(staged);
+  }, [run.id, stagedNodeId, stagedRoundId]);
+
   const {
     openHitls,
     primaryHasHitl,
@@ -298,6 +364,26 @@ export function RunTheater({
     setRoundRegionKey(regionSelectionKey);
     setSelectedRound(null);
   }
+  const requestedIteration =
+    requested?.round?.kind === "iteration" &&
+    requested.nodeId === primaryId &&
+    regionRoundNumbers.includes(requested.round.iteration)
+      ? requested.round.iteration
+      : null;
+  if (
+    requestedIteration !== null &&
+    regionSelectionKey === roundRegionKey &&
+    selectedRound !== requestedIteration
+  ) {
+    setSelectedRound(requestedIteration);
+  }
+  const requestedRoundApplied =
+    requestedDefaultRound ||
+    requestedLoopRound !== undefined ||
+    requestedIteration !== null;
+  useEffect(() => {
+    if (requestedRoundApplied) onRequestedRoundApplied?.();
+  }, [requestedRound, requestedRoundApplied, onRequestedRoundApplied]);
   const regionSelectedRound =
     regionSelectionKey === roundRegionKey ? selectedRound : null;
   const effectiveRegionRound =

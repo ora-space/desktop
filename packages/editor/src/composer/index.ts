@@ -14,6 +14,7 @@ export {
   plainTextToComposerContent,
   textblockPlainText,
 } from "./composer-plain-text.ts";
+export { documentSkillPicks, type SkillPicks } from "./composer-skill-picks.ts";
 export { PromptToken } from "./prompt-token.ts";
 export type { PromptTokenKind } from "./prompt-token.ts";
 export {

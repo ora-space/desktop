@@ -40,11 +40,12 @@ restart behavior and security boundaries.
   `SKILL.md`, or a manifest that fails to parse is `unavailable`. Creating or importing a
   Skill with the same name can restore that package and keep its id. An I/O error while
   inspecting or reading the manifest is `unknown` instead. The rest of the list still loads,
-  and the user can retry the read. Creating, importing or updating a Skill with the same name
-  as an `unknown` row is refused until that package can be read again, so a read failure is
-  never repaired by overwriting a package that may still hold content. Known boundary: a
-  disconnected Windows network drive still reports `NotFound`, so its packages read as
-  `unavailable` rather than `unknown`.
+  and the user can retry the read. When the list refetch itself fails, the read-failure banner
+  keeps a retry action so the user does not have to reopen Settings. Creating, importing or
+  updating a Skill with the same name as an `unknown` row is refused until that package can be
+  read again, so a read failure is never repaired by overwriting a package that may still hold
+  content. Known boundary: a disconnected Windows network drive still reports `NotFound`, so its
+  packages read as `unavailable` rather than `unknown`.
 - Session catalogs treat an unreadable package as unknown rather than deleted: while its package
   cannot be read, a Skill already announced to a session is not announced as removed, and an
   unannounced one is not added.
@@ -107,6 +108,17 @@ into any Workspace:
   block) and resends it after cold `session/load`, reopened stopped sessions, or reported
   compaction. Mid-session installs, upgrades, renames, or uninstalls send only a `<available_skills_update>`
   path delta on the next prompt without interrupting turns or restarting agents.
+- A Skill picked from the composer's `/` menu keeps its catalog ID beside the `$name` in the text.
+  The send request carries these picks as `selectedSkills`, in mention order, and the backend
+  appends a `<selected_skills>` block with each one's current `SKILL.md` path to what the agent
+  receives, so same-named Skills stay apart. That copy writes a picked mention as `[skill 1: name]`,
+  because Codex expands `$name` from its own Skill folders first and would follow a namesake there.
+  For the same reason, the transcript sent after switching agents or rebuilding a session writes
+  catalog Skills as `[skill: name]`, including inside code, which Codex expands as well.
+  The recorded turn and the chat keep only the user's own text. If a picked Skill was uninstalled or
+  its package is broken, the whole message is refused with `selected_skill_unavailable` and returns
+  to the composer; Ora never falls back to a namesake. A hand-typed `$name` carries no pick and is
+  sent as plain text.
 - When an agent advertises `sessionCapabilities.additionalDirectories`, `session/new` and
   `session/load` also pass the two readable storage roots plus `_meta["ora/skillDirectories"]`.
 - A workflow Agent node's Skill bindings freeze only `{ node_id, skill_id, invocation_name }` and

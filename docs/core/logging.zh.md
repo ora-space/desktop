@@ -18,14 +18,18 @@ Desktop 在打开存储之前先以 `debug` 初始化临时日志，然后恢复
 
 `ora-runtime-settings` 管理器串行化实时的级别变更：先重载进程过滤器再持久化，持久化失败时回滚过滤器，即使发起请求的 Tauri future 被取消，已开始的提交或补偿也会完成。见[设置](../desktop/settings.zh.md)。
 
-| 项目 | 取值 |
-|---|---|
-| 文件 | `app_data_dir/logs/ora.log` |
-| 轮转 | 每天一个文件，保留三个（文件在 UTC 边界轮转） |
-| stdout | 仅 debug 构建 |
-| 时区 | 启动时读取的操作系统 IANA 时区，在进程内固定；读取失败时使用 UTC 并记录警告 |
+| 项目   | 取值                                                                        |
+| ------ | --------------------------------------------------------------------------- |
+| 文件   | `app_data_dir/logs/ora.log`                                                 |
+| 轮转   | 每天一个文件，保留三个（文件在 UTC 边界轮转）                               |
+| stdout | 仅 debug 构建                                                               |
+| 时区   | 启动时读取的操作系统 IANA 时区，在进程内固定；读取失败时使用 UTC 并记录警告 |
 
-带有 request id 的错误提示提供"前往导出日志"，它会打开 设置 → 数据与隐私，让用户先看到导出按钮旁的说明再保存。Desktop 把 Ora 已保留的全部日志和每个已安装插件的日志打包成一个 ZIP，写到原生保存对话框中选定的位置，不暴露应用数据路径。会话信息面板还能把该会话的原始历史加进诊断包；包内的 `manifest.json` 列出包含、截断和跳过的内容。
+带有 request id 的错误提示提供"前往导出日志"，它会打开 设置 → 开发者选项（导出区位于该页最上方），让用户先看到导出按钮旁的说明再保存。Desktop 把 Ora 已保留的全部日志和每个已安装插件的日志打包成一个 ZIP，写到原生保存对话框中选定的位置，不暴露应用数据路径。会话信息面板还能把该会话的原始历史加进诊断包；包内的 `manifest.json` 列出包含、截断和跳过的内容。导出成功时，提示区分日志包与会话诊断包、展示保存路径，并在宿主支持文件定位（`canRevealInFileManager`）时提供「在文件夹中显示」操作；打包耗时超过短阈值后会弹出进行中提示并在结束后就地替换。导出失败经 `RequestLifecycle` 记录不含目标绝对路径的宿主日志（仅保留 `ErrorKind` 与原始 OS 错误码），并向前端返回可操作的契约错误码（`diagnostic_export_destination_protected`、`diagnostic_export_destination_busy`、`diagnostic_export_in_progress`、`diagnostic_export_destination_unavailable`、`diagnostic_export_permission_denied`、`diagnostic_export_storage_full`、`diagnostic_export_session_unavailable`）或附带 `request_id` 的 `internal_error`。
+
+Desktop 启动失败时，原生错误对话框会显示原因、恢复指引，以及能够确定的数据目录和日志目录。如果启动在日志初始化前失败，日志目录可能尚未创建。
+
+诊断导出、插件日志下载和工作流导出共用 Desktop 宿主的目标路径锁。可解析的符号链接与其目标共用一把锁。如果现有符号链接的目标无法解析，Desktop 会拒绝导出，请选择其他保存位置。不同的硬链接使用各自的锁。
 
 ## JSON 事件契约
 
@@ -39,7 +43,11 @@ Desktop 在打开存储之前先以 `debug` 初始化临时日志，然后恢复
   "message": "request completed",
   "method": "complete_success",
   "request_id": "550e8400-e29b-41d4-a716-446655440000",
-  "context": { "operation": "create_project", "outcome": "success", "duration_ms": 12 }
+  "context": {
+    "operation": "create_project",
+    "outcome": "success",
+    "duration_ms": 12
+  }
 }
 ```
 
@@ -51,12 +59,12 @@ RFC 3339 时间戳使用进程时区并带偏移量。当本地日期与文件�
 
 每个请求恰好记录一条完成事件，包含 `operation`、`request_id`、`outcome` 和 `duration_ms`。失败时再加上公开的 `error.code`，以及来自 `ErrorReport::from_error` 的 `error.message`、`error.chain` 和 `error.chain_depth`。
 
-| 分类 | 级别 |
-|---|---|
-| `Internal` | `ERROR` |
-| `Conflict`、`Forbidden`、`HostUnavailable` | `WARN` |
-| `InvalidRequest`、`NotFound`、`PayloadTooLarge`、`Unprocessable` | `INFO` |
-| 取消、成功的健康检查和就绪检查 | `DEBUG` |
+| 分类                                                             | 级别    |
+| ---------------------------------------------------------------- | ------- |
+| `Internal`                                                       | `ERROR` |
+| `Conflict`、`Forbidden`、`HostUnavailable`                       | `WARN`  |
+| `InvalidRequest`、`NotFound`、`PayloadTooLarge`、`Unprocessable` | `INFO`  |
+| 取消、成功的健康检查和就绪检查                                   | `DEBUG` |
 
 `Forbidden`（宿主拒绝访问，例如文件不可读）高于 `INFO`，避免被淹没在成功请求中；它也不放进 `Conflict`，好让后者保持"状态争用"的含义。`HostUnavailable`（宿主环境没有完成委托给它的操作，例如打开一个未安装的编辑器）不进入 `ERROR`。路由任务时遇到的存储或 Git 故障属于 `Internal`，绝不是 `Conflict`；只有 Git 确认不存在的 worktree 才是真正的冲突。
 

@@ -494,6 +494,7 @@ impl DesktopScheduledRunExecutor {
                     run.snapshot.prompt.clone(),
                 ))],
                 record_prompt: None,
+                selected_skills: Vec::new(),
                 model: None,
             })
             .await

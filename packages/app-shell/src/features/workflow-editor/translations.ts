@@ -91,7 +91,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.missingWarningTitle":
       "{{total}} 项启用依赖尚未就绪。",
     "settings.workflow.transfer.missingWarning":
-      "仍可导入并编辑；启动前请补齐缺失依赖、修复不可用 Skill，或为歧义 Skill 指定来源。",
+      "仍可导入并编辑；启动前请补齐缺失依赖、修复不可用 Skill、为歧义 Skill 指定来源，或检查读取失败 Skill 的磁盘与权限后重试读取。",
     "settings.workflow.transfer.unavailableWarning":
       "{{total}} 个 MCP 已安装但当前不可用。启动不受影响，但运行到使用它的节点时会失败，请检查其状态或配置。",
     "settings.workflow.transfer.allInstalled":
@@ -106,6 +106,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.listSeparator": "、",
     "settings.workflow.transfer.status.installed": "已安装",
     "settings.workflow.transfer.status.unavailable": "不可用",
+    "settings.workflow.transfer.status.unknown": "读取失败",
     "settings.workflow.transfer.status.missing": "未安装",
     "settings.workflow.transfer.status.ambiguous": "来源有歧义",
     "settings.workflow.transfer.chooseSkillSource":
@@ -128,6 +129,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.importAnyway": "仍然导入",
     "settings.workflow.transfer.importDraftSuccess": "已导入「{{name}}」为草稿",
     "settings.workflow.transfer.importedBadge": "新导入",
+    "settings.workflow.sourcePlugin": "来自插件「{{name}}」",
     "settings.workflow.sourcePluginUninstalledBadge": "来源插件已卸载",
     "settings.workflow.transfer.exportMenuItem": "导出…",
     "settings.workflow.transfer.addMenu": "新建或导入工作流",
@@ -474,6 +476,47 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.retryEnabled": "启用自动重试",
     "settings.workflow.script.retryMax": "最大重试次数",
     "settings.workflow.script.retryDelay": "初始退避 (秒)",
+    "settings.workflow.script.dryRunTitle": "单节点 Mock 试跑",
+    "settings.workflow.script.dryRunWorkspace": "试跑工作区",
+    "settings.workflow.script.dryRunTemporaryDirectory":
+      "无工作区（临时工作目录）",
+    "settings.workflow.script.dryRunStaleResult":
+      "设置已变更，请重新试跑后再同步。",
+    "settings.workflow.script.dryRunWorkspaceRequired":
+      "使用工作区文件或工作子目录时必须选择工作区。",
+    "settings.workflow.script.dryRunMockInputs": "Mock 输入 (JSON)",
+    "settings.workflow.script.dryRunResetInputs": "重置模板",
+    "settings.workflow.script.dryRunRun": "试跑节点",
+    "settings.workflow.script.dryRunStop": "停止",
+    "settings.workflow.script.dryRunRunning": "试跑中...",
+    "settings.workflow.script.dryRunStatusSucceeded": "成功",
+    "settings.workflow.script.dryRunStatusSchemaMismatch": "Schema 不匹配",
+    "settings.workflow.script.dryRunStatusFailed": "执行失败",
+    "settings.workflow.script.dryRunStatusTimedOut": "已超时",
+    "settings.workflow.script.dryRunStatusCancelled": "已取消",
+    "settings.workflow.script.dryRunExitCode": "退出码",
+    "settings.workflow.script.dryRunDuration": "耗时",
+    "settings.workflow.script.dryRunStdout": "stdout",
+    "settings.workflow.script.dryRunStderr": "stderr",
+    "settings.workflow.script.dryRunTruncated": "（已截断）",
+    "settings.workflow.script.dryRunRawOutput": "ORA_OUTPUT_FILE 原始输出",
+    "settings.workflow.script.dryRunSchemaCheck": "输出 Schema 对照",
+    "settings.workflow.script.dryRunSchemaValid": "符合声明 Schema",
+    "settings.workflow.script.dryRunSchemaInvalid": "不符合声明 Schema",
+    "settings.workflow.script.dryRunSchemaNotDeclared": "未声明业务输出变量",
+    "settings.workflow.script.dryRunFieldMatched": "匹配",
+    "settings.workflow.script.dryRunFieldMissing":
+      "本次未返回（保留声明，可手动删除）",
+    "settings.workflow.script.dryRunFieldTypeMismatch": "类型不匹配",
+    "settings.workflow.script.dryRunFieldExtra": "新增字段",
+    "settings.workflow.script.dryRunSyncOutputs":
+      "将返回字段同步到输出变量定义",
+    "settings.workflow.script.dryRunSyncedNotice":
+      "已同步 {{count}} 个输出字段",
+    "settings.workflow.script.dryRunSkippedNotice":
+      "已跳过 {{count}} 个不可同步字段（{{names}}）",
+    "settings.workflow.script.dryRunInvalidInputsJson":
+      "Mock 输入必须是合法的 JSON 对象",
     "settings.workflow.searchAvailableAgentModels": "搜索可用 Agent 模型",
     "settings.workflow.noAvailableAgentModels": "没有可用 Agent 模型",
     "settings.workflow.searchAvailableRoles": "搜索可用角色",
@@ -737,7 +780,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.missingWarningTitle":
       "{{total}} enabled dependencies are not ready. ",
     "settings.workflow.transfer.missingWarning":
-      "You can still import and edit. Before starting, install missing dependencies, fix unavailable Skills, or select a source for ambiguous Skills.",
+      "You can still import and edit. Before starting, install missing dependencies, fix unavailable Skills, select a source for ambiguous Skills, or check disk access and retry read-failed Skills.",
     "settings.workflow.transfer.unavailableWarning":
       "{{total}} MCP plugins are installed but unavailable. Launch is unaffected, but nodes using them will fail when reached. Check their status or configuration.",
     "settings.workflow.transfer.allInstalled":
@@ -754,6 +797,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.listSeparator": ", ",
     "settings.workflow.transfer.status.installed": "Installed",
     "settings.workflow.transfer.status.unavailable": "Unavailable",
+    "settings.workflow.transfer.status.unknown": "Read failed",
     "settings.workflow.transfer.status.missing": "Not installed",
     "settings.workflow.transfer.status.ambiguous": "Ambiguous source",
     "settings.workflow.transfer.chooseSkillSource":
@@ -779,6 +823,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.transfer.importDraftSuccess":
       "Imported “{{name}}” as a draft",
     "settings.workflow.transfer.importedBadge": "Imported",
+    "settings.workflow.sourcePlugin": "From plugin “{{name}}”",
     "settings.workflow.sourcePluginUninstalledBadge":
       "Source plugin uninstalled",
     "settings.workflow.transfer.exportMenuItem": "Export…",
@@ -1157,6 +1202,49 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.retryEnabled": "Enable automatic retry",
     "settings.workflow.script.retryMax": "Max retries",
     "settings.workflow.script.retryDelay": "Initial backoff (s)",
+    "settings.workflow.script.dryRunTitle": "Single-node mock dry-run",
+    "settings.workflow.script.dryRunWorkspace": "Dry-run workspace",
+    "settings.workflow.script.dryRunTemporaryDirectory":
+      "No workspace (temporary working directory)",
+    "settings.workflow.script.dryRunStaleResult":
+      "Settings changed. Run the node again to sync.",
+    "settings.workflow.script.dryRunWorkspaceRequired":
+      "Select a workspace to run a workspace file or custom working directory.",
+    "settings.workflow.script.dryRunMockInputs": "Mock inputs (JSON)",
+    "settings.workflow.script.dryRunResetInputs": "Reset template",
+    "settings.workflow.script.dryRunRun": "Run node",
+    "settings.workflow.script.dryRunStop": "Stop",
+    "settings.workflow.script.dryRunRunning": "Running...",
+    "settings.workflow.script.dryRunStatusSucceeded": "Succeeded",
+    "settings.workflow.script.dryRunStatusSchemaMismatch": "Schema mismatch",
+    "settings.workflow.script.dryRunStatusFailed": "Failed",
+    "settings.workflow.script.dryRunStatusTimedOut": "Timed out",
+    "settings.workflow.script.dryRunStatusCancelled": "Cancelled",
+    "settings.workflow.script.dryRunExitCode": "Exit code",
+    "settings.workflow.script.dryRunDuration": "Duration",
+    "settings.workflow.script.dryRunStdout": "stdout",
+    "settings.workflow.script.dryRunStderr": "stderr",
+    "settings.workflow.script.dryRunTruncated": " (truncated)",
+    "settings.workflow.script.dryRunRawOutput": "ORA_OUTPUT_FILE raw output",
+    "settings.workflow.script.dryRunSchemaCheck": "Output schema check",
+    "settings.workflow.script.dryRunSchemaValid": "Matches declared schema",
+    "settings.workflow.script.dryRunSchemaInvalid":
+      "Does not match declared schema",
+    "settings.workflow.script.dryRunSchemaNotDeclared":
+      "No declared business outputs",
+    "settings.workflow.script.dryRunFieldMatched": "Matched",
+    "settings.workflow.script.dryRunFieldMissing":
+      "Missing from this run (kept, can be removed manually)",
+    "settings.workflow.script.dryRunFieldTypeMismatch": "Type mismatch",
+    "settings.workflow.script.dryRunFieldExtra": "Extra field",
+    "settings.workflow.script.dryRunSyncOutputs":
+      "Sync returned fields to output definitions",
+    "settings.workflow.script.dryRunSyncedNotice":
+      "Synced {{count}} output fields",
+    "settings.workflow.script.dryRunSkippedNotice":
+      "Skipped {{count}} non-syncable fields ({{names}})",
+    "settings.workflow.script.dryRunInvalidInputsJson":
+      "Mock inputs must be a valid JSON object",
     "settings.workflow.searchAvailableAgentModels":
       "Search available Agent models",
     "settings.workflow.noAvailableAgentModels": "No available Agent models",

@@ -146,7 +146,7 @@ impl WorkflowRunEngineRepository for InMemoryRepository {
         _scope_id: &ora_domain::WorkflowScopeId,
         _advance: &crate::workflow_run::engine::ports::LoopRoundAdvance,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
         unreachable!("no Loop node in these graphs")
     }
 
@@ -279,24 +279,27 @@ impl WorkflowRunEngineRepository for InMemoryRepository {
         failure: NodeFailure,
         propagation: super::FailurePropagation,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
         let mut state = self.lock();
         let Some(node) = state
             .node_runs
             .iter_mut()
             .find(|node| node.id == *node_run_id)
         else {
-            return Ok(AdvanceWorkflowRunResult::NotFound);
+            return Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotFound);
         };
         if node.status != WorkflowNodeStatus::Running {
-            return Ok(AdvanceWorkflowRunResult::NotRunning);
+            return Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotRunning);
         }
         node.status = WorkflowNodeStatus::Failed;
         node.error = Some(failure.message);
-        if propagation == super::FailurePropagation::Run {
+        let run = if propagation == super::FailurePropagation::Run {
             state.context.run.status = WorkflowRunStatus::Failed;
-        }
-        Ok(AdvanceWorkflowRunResult::Advanced)
+            crate::workflow_run::engine::RunTransition::Ended
+        } else {
+            crate::workflow_run::engine::RunTransition::Unchanged
+        };
+        Ok(crate::workflow_run::engine::RunEndingAdvanceResult::Advanced { run })
     }
 
     fn start_iteration_round(
@@ -319,8 +322,8 @@ impl WorkflowRunEngineRepository for InMemoryRepository {
         _entry: super::RoundOutcome,
         _continuation: super::IterationRoundContinuation,
         _now: i64,
-    ) -> Result<AdvanceWorkflowRunResult, RepositoryError> {
-        Ok(AdvanceWorkflowRunResult::NotFound)
+    ) -> Result<crate::workflow_run::engine::RunEndingAdvanceResult, RepositoryError> {
+        Ok(crate::workflow_run::engine::RunEndingAdvanceResult::NotFound)
     }
 
     fn complete_iteration_node(
@@ -367,9 +370,9 @@ impl WorkflowRunEngineRepository for InMemoryRepository {
         _run_id: &WorkflowRunId,
         _output: Option<String>,
         _now: i64,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<crate::workflow_run::engine::RunTransition, RepositoryError> {
         self.lock().finish_run_calls += 1;
-        Ok(())
+        Ok(crate::workflow_run::engine::RunTransition::Ended)
     }
 
     fn cancel_run(

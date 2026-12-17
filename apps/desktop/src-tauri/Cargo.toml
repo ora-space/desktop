@@ -54,7 +54,7 @@ ora-runtime-settings = { path = "../../../crates/runtime-settings" }
 ora-scheduler = { path = "../../../crates/scheduler" }
 ora-surface = { path = "../../../crates/surface" }
 semver = { workspace = true }
-ora-utils = { path = "../../../crates/utils", features = ["archive", "desktop-proxy", "http-reqwest"] }
+ora-utils = { path = "../../../crates/utils", features = ["archive", "desktop-proxy", "hash", "http-reqwest"] }
 reqwest = { workspace = true, features = ["json"] }
 rustls = { workspace = true }
 sha2 = { workspace = true }
@@ -78,6 +78,9 @@ features = ["async-secret-service", "tokio", "crypto-rust"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Security_Credentials", "Win32_System_Console"] }
+# WinRT toasts with Tag/Group and click callbacks; the version tauri-winrt-notification already
+# brings in, so no new crate is built.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
 [dev-dependencies]
 ora-fs = { workspace = true, features = ["test-support"] }

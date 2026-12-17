@@ -36,18 +36,37 @@ The `ora-runtime-settings` manager serializes live level changes: it reloads the
 before persisting, rolls the filter back if persistence fails, and finishes a started commit or
 compensation even if the requesting Tauri future is cancelled. See [Settings](../desktop/settings.md).
 
-| Item | Value |
-|---|---|
-| File | `app_data_dir/logs/ora.log` |
-| Rotation | Daily, three files retained (files rotate at UTC boundaries) |
-| Stdout | Debug builds only |
+| Item     | Value                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------- |
+| File     | `app_data_dir/logs/ora.log`                                                                             |
+| Rotation | Daily, three files retained (files rotate at UTC boundaries)                                            |
+| Stdout   | Debug builds only                                                                                       |
 | Timezone | The OS IANA timezone read at startup and fixed for the process; UTC with a warning if it cannot be read |
 
-Error toasts that show a request id offer **Go to log export**, which opens Settings → Data &
-privacy so the notice beside the export button is seen before anything is saved. Desktop writes every retained Ora log and every installed plugin's log
+Error toasts that show a request id offer **Go to log export**, which opens Settings → Developer
+options (where the export section sits at the top) so the notice beside the export button is seen before anything is saved. Desktop writes every retained Ora log and every installed plugin's log
 into one ZIP at a destination chosen in the native save dialog, without exposing the
 application-data path. The session information panel can add that session's raw history as a
-diagnostic package; its `manifest.json` lists what was included, truncated or skipped.
+diagnostic package; its `manifest.json` lists what was included, truncated or skipped. On success,
+the toast distinguishes log packages from session diagnostic packages, shows the saved path, and
+offers **Show in folder** when the host supports revealing files (`canRevealInFileManager`); exports that
+run past a short delay show an in-progress toast that is replaced in place on completion. Export
+failures complete through `RequestLifecycle` with path-free `error.chain` entries (`ErrorKind` and
+raw OS code only, never absolute destination paths) and return actionable contract codes
+(`diagnostic_export_destination_protected`, `diagnostic_export_destination_busy`,
+`diagnostic_export_in_progress`,
+`diagnostic_export_destination_unavailable`, `diagnostic_export_permission_denied`,
+`diagnostic_export_storage_full`, `diagnostic_export_session_unavailable`) or `internal_error` with
+the request id.
+
+If Desktop cannot finish starting, its native error dialog shows the cause, recovery instructions,
+and the data and log directory locations when known. The log directory may be absent if startup
+failed before logging was initialized.
+
+The Desktop host shares one destination lock across diagnostic exports, plugin-log downloads,
+and workflow exports. A resolvable symbolic link shares the lock with its target. Desktop
+rejects an export to an existing symbolic link if its target cannot be resolved. Choose
+another destination in that case. Distinct hard links have separate locks.
 
 ## JSON event contract
 
@@ -65,7 +84,11 @@ Empty `context` and `error` objects are omitted.
   "message": "request completed",
   "method": "complete_success",
   "request_id": "550e8400-e29b-41d4-a716-446655440000",
-  "context": { "operation": "create_project", "outcome": "success", "duration_ms": 12 }
+  "context": {
+    "operation": "create_project",
+    "outcome": "success",
+    "duration_ms": 12
+  }
 }
 ```
 
@@ -82,12 +105,12 @@ Each request records exactly one completion event with `operation`, `request_id`
 `duration_ms`. Failures add the public `error.code` plus `error.message`, `error.chain` and
 `error.chain_depth` from `ErrorReport::from_error`.
 
-| Classification | Level |
-|---|---|
-| `Internal` | `ERROR` |
-| `Conflict`, `Forbidden`, `HostUnavailable` | `WARN` |
-| `InvalidRequest`, `NotFound`, `PayloadTooLarge`, `Unprocessable` | `INFO` |
-| Cancellation, successful health and readiness checks | `DEBUG` |
+| Classification                                                   | Level   |
+| ---------------------------------------------------------------- | ------- |
+| `Internal`                                                       | `ERROR` |
+| `Conflict`, `Forbidden`, `HostUnavailable`                       | `WARN`  |
+| `InvalidRequest`, `NotFound`, `PayloadTooLarge`, `Unprocessable` | `INFO`  |
+| Cancellation, successful health and readiness checks             | `DEBUG` |
 
 `Forbidden` (the host refused access, such as an unreadable file) sits above `INFO` so it is not
 buried in successful traffic, and outside `Conflict` so that bucket keeps meaning contended state.

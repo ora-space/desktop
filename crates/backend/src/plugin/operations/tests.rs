@@ -31,6 +31,7 @@ async fn tavily_mcp_local_import_and_configuration() {
         return;
     }
 
+    let _trace = crate::test_backend::trace_logging_guard();
     let temporary = TempDir::new().expect("create temporary backend directory");
     let data_directory = temporary.path().to_path_buf();
     let backend = Backend::open(backend_paths(&data_directory, &data_directory))
@@ -194,6 +195,7 @@ async fn tavily_mcp_marketplace_install_and_configuration() {
         return;
     }
 
+    let _trace = crate::test_backend::trace_logging_guard();
     let temporary = TempDir::new().expect("create temporary backend directory");
     let data_directory = temporary.path().to_path_buf();
     let marketplace_checkout =

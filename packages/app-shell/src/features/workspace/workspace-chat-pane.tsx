@@ -6,6 +6,7 @@ import type {
   SessionHistoryNotice,
   Skill,
 } from "@ora/contracts";
+import type { SkillPicks } from "@ora/editor/composer";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useChatStore } from "../../chat-store-context";
@@ -73,7 +74,11 @@ interface WorkspaceChatPaneProps {
   missingDirectory: string | null;
   targetAgentReadiness: AgentReadiness;
   showContextBar: boolean;
-  onSend: (text: string, images?: acp.ImageContent[]) => void;
+  onSend: (
+    text: string,
+    images?: acp.ImageContent[],
+    skillPicks?: SkillPicks,
+  ) => void;
   onStop: () => void;
   onRespondToPermission: (
     permissionRequestId: string,

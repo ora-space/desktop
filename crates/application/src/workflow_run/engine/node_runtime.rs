@@ -158,7 +158,14 @@ pub enum CompositeContinuation {
         output: Option<String>,
     },
     /// Fail the composite node (and its run) — used when a `fail`-strategy round fails.
-    Fail { error: String },
+    Fail {
+        error: String,
+        /// The member node run whose failure failed the round, so the run's end names that exact
+        /// attempt. `None` when the round failed for the composite's own reason, which attributes
+        /// to the composite's own node run. It travels on the plan rather than in the persisted
+        /// ledger, whose stored shape must stay readable across versions.
+        failed_member: Option<WorkflowNodeRunId>,
+    },
 }
 
 /// A runtime that owns a region and drives it over multiple rounds.

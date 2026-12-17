@@ -188,7 +188,7 @@ pub(super) fn restore(
     tx: &Transaction<'_>,
     preview: &WorkflowDebugPreview,
 ) -> Result<(), ora_db::DatabaseError> {
-    let (run, input) = WorkflowDebugStore::confirmed_foreach_input(tx, preview)?;
+    let (run, input) = WorkflowDebugStore::confirmed_debug_input(tx, preview)?;
     let owner = owner(&input)?;
     let graph = &input.candidate;
     let mut payload = input

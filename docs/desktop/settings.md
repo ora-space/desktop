@@ -29,11 +29,12 @@ With developer mode on, the page reveals the runtime log-level selector; turning
 unmounts it without navigating away. Plugin log levels and plugin log downloads appear in the plugin
 management menu under the same condition, see [Plugin logging](../plugins/plugin-logging.md).
 
-**Export all logs** is not a developer option: it lives in Settings → Data & privacy and is always
-available on hosts that expose the capability. It writes every retained Ora and plugin log into one
-ZIP through the native save dialog, and the notice beside it says the logs can contain local paths,
-proxy addresses, internal IPs, visited URLs and plugin content, and that logs written before the
-redaction fixes may still contain credentials, tokens or signatures.
+**Export all logs** does not require developer mode: it sits at the top of Settings → Developer
+options (above the developer-mode switch and log-level selector) and is always available on hosts
+that expose the capability. It writes every retained Ora and plugin log into one ZIP through the
+native save dialog, and the notice beside it says the logs can contain local paths, proxy addresses,
+internal IPs, visited URLs and plugin content, and that logs written before the redaction fixes may
+still contain credentials, tokens or signatures.
 
 Developer mode controls discoverability only. It grants no permission and changes no transport
 authorization.
@@ -86,12 +87,14 @@ saved settings. In manual mode, a final direct response cannot confirm the proxy
 
 ## Notifications
 
-Desktop reminds you when a chat or a workflow stops and waits for you:
+Desktop reminds you when a chat or a workflow stops and waits for you, or a workflow run ends:
 
 - an ordinary chat session's turn ends: the reply finished, was cut off, was refused, or failed;
-- a workflow node stops to wait for you to continue, confirm, or handle a problem.
+- a workflow node stops to wait for you to continue, confirm, or handle a problem;
+- a workflow run succeeds, or fails with no automatic retry left.
 
-A turn you stopped yourself does not remind you. Sessions that belong to a workflow node or a
+A turn or a run you stopped yourself does not remind you, and neither does a run that Ora marks as
+failed at startup because it was interrupted. Sessions that belong to a workflow node or a
 scheduled run do not remind you as chats either; the node or the scheduled task reminds instead.
 
 How the reminder appears depends on whether Ora's main window is the foreground window, not on
@@ -101,24 +104,47 @@ whether it is visible. A window covered by another application counts as not in 
 |---|---|---|
 | Not in the foreground | Anything | A system notification, and a notice kept for when you return |
 | In the foreground | Something else | An in-app notice with **View** |
-| In the foreground | That session, or that workflow run | None |
+| In the foreground | That session, that node on the workflow run's stage, or, for a run that ended, any view of that run | None |
+
+On Windows, clicking a system notification while it is still on screen brings Ora to the foreground
+and opens the session, or the workflow run with that node on its stage. A run that succeeded opens
+on its result. A run that failed opens the node that ended it, in the loop or iteration round where
+it failed; if the run has been resumed or restarted since, it opens that node's current state. When
+no single node caused the failure, or the node no longer exists, it opens the result. A newer
+notification for the same session or node, or for the end of the same run, replaces the older one on
+screen; a run's end and its nodes do not replace each other. A notification clicked from the
+notification centre after it was put away may not reach Ora; switch back to Ora and use the notice
+in the app. On Linux a system notification never opens its target.
 
 When Ora comes back to the foreground, each kept notice appears in the app unless you are already
-looking at its session or run. Ora keeps at most 20 such notices: a newer one for the same session
-or node replaces the older one, and the oldest is dropped beyond 20. A system notification does not
-open the session or node yet; use the notice in the app. If **View** cannot open the target (it was
-deleted, it could not be read, or the workflow editor could not save its draft), the notice appears
-again.
+looking at its session, node or ended run, or its notification was just clicked. A workflow run's
+overview does not count as looking at a node; the node must be on the run's stage, whether you
+picked it or the stage moved to it on its own. A node inside a loop counts only in the round it is
+waiting in, and clicking its notification opens that round. Ora keeps at most 20 such notices: a
+newer one for the same session, node or run end replaces the older one, and the oldest is dropped
+beyond 20. A click with Settings open closes Settings first, asking about unsaved plugin
+configuration the way closing it by hand does. If a click or **View** cannot open the target (it was
+deleted, it could not be read, the workflow editor could not save its draft, or you kept Settings
+open), the notice appears again. Kept notices and notices shown again stay until you close them or
+open their target.
 
 The notification names the project for a chat, and the run and the node for a workflow. It never
-includes the session title, the reply, tool input or error messages, because system notifications
-can appear on the lock screen and stay in the notification centre. Each fact reminds at most once.
+includes the session title, the reply, tool input, a run's output or error messages, because system
+notifications can appear on the lock screen and stay in the notification centre. Each fact reminds
+at most once.
 
-Settings → Notifications has **Chat and workflow reminders** and, under it, **Chat turn ended** and
-**Workflow waiting for you**. All are on by default. Turning off the first silences both categories
-and keeps their own values for when it is turned back on. These switches do not affect scheduled task
-notifications. Reminders are a convenience, not a record: one missed while Ora was closed or its
-event stream was reconnecting is not shown later.
+Settings → Notifications has **Chat and workflow reminders** and, under it, **Chat turn ended**,
+**Workflow waiting for you** and **Workflow run ended**. All are on by default. Turning off the
+first silences every category and keeps their own values for when it is turned back on. These
+switches do not affect scheduled task notifications. Reminders are a convenience, not a record: one
+missed while Ora was closed or its event stream was reconnecting is not shown later.
+
+Scheduled task notifications (a run started, failed or timed out, or an occurrence was missed)
+follow the same foreground rule and the same click behaviour: a start opens the run's session, the
+others open the task's run history. Unlike chat and workflow reminders they are shown even while
+that session or history is on screen, so no failure goes unannounced. Also unlike them, failures and
+misses recorded while Ora was closed or its event stream was reconnecting are announced once Ora is
+connected again; several for one task leave only the newest notification.
 
 ## Cloud connection
 

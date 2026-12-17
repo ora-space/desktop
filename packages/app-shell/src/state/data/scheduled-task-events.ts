@@ -3,15 +3,37 @@ import type {
   ScheduledTask,
   ScheduledTaskEvent,
 } from "@ora/contracts";
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { appI18n } from "../../i18n/i18n-instance";
-import type { PlatformAdapter } from "../../platform";
-import { toast } from "@ora/ui";
 import { scheduledTaskKeys } from "../hooks/use-scheduled-tasks";
 import { useUiStore } from "../stores/ui-store";
-import { leaveWorkflowEditor } from "../stores/workflow-editor-leave";
+import { leaveForTarget } from "../stores/leave-for-target";
 import { useWorkspaceSelectionStore } from "../stores/workspace-selection-store";
-import { invalidateSessions } from "./sessions";
+import type {
+  Reminder,
+  ReminderSink,
+} from "../notifications/reminder-presenter";
+import { invalidateSessions, sessionKeys } from "./sessions";
+import { workspaceKeys } from "./workspace";
+
+/** What navigation reads to confirm that a reminder's target still exists. */
+export interface ScheduledReminderDeps {
+  client: ContractsClient;
+  queryClient: QueryClient;
+}
+
+/** Identity of one failed run, shared by its live event and its persisted history entry. */
+export function failedRunKey(taskId: string, runId: string): string {
+  return `run:${taskId}:${runId}`;
+}
+
+/** Identity of one missed occurrence, shared by its live event and its history entry. */
+export function missedOccurrenceKey(
+  taskId: string,
+  scheduledAt: bigint,
+): string {
+  return `missed:${taskId}:${scheduledAt}`;
+}
 
 /** Reads the scheduled task name from the definition cache without re-querying. */
 async function taskName(
@@ -31,24 +53,84 @@ async function taskName(
 }
 
 /**
+ * Whether the backend still lists an item. Always read fresh: the runtime discards unmodified
+ * run worktrees by itself, so a cached list can still hold a target that is gone. A failed read
+ * counts as missing, which keeps the reminder as the way to retry (ADR D4).
+ */
+async function stillListed<T extends { id: string }>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  queryFn: () => Promise<T[]>,
+  id: string,
+): Promise<boolean> {
+  try {
+    const items = await queryClient.fetchQuery({
+      queryKey,
+      queryFn,
+      staleTime: 0,
+    });
+    return items.some((item) => item.id === id);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Opens the Scheduled Task pane at one task's run history.
  *
  * Opening the pane unmounts the workflow editor, so the editor leaves through its own
  * save flow first: a draft that cannot be written keeps the editor and blocks navigation
- * instead of being dropped by the unmount's best-effort save.
+ * instead of being dropped by the unmount's best-effort save. Resolves whether it opened;
+ * a deleted task has no history to open.
  */
-export async function openTaskHistory(taskId: string): Promise<void> {
-  if (!(await leaveWorkflowEditor())) return;
-  useUiStore.getState().openScheduledTaskHistory({ taskId });
+async function openTaskHistory(
+  { client, queryClient }: ScheduledReminderDeps,
+  taskId: string,
+  isLatestClick: () => boolean,
+): Promise<boolean> {
+  const target = await leaveForTarget(async () => {
+    const exists = await stillListed(
+      queryClient,
+      scheduledTaskKeys.all,
+      () => client.scheduledTask.list({}).then((r) => r.tasks),
+      taskId,
+    );
+    return exists ? { taskId } : null;
+  }, isLatestClick);
+  if (target === null) return false;
+  useUiStore.getState().openScheduledTaskHistory(target);
+  return true;
 }
 
-/** Leaves any session-only overlay pane and opens the run's session in its worktree. */
+/**
+ * Leaves any session-only overlay pane and opens the run's session in its worktree. Resolves
+ * whether it opened; discarding the worktree deletes both the task and the session.
+ */
 async function openRunSession(
+  { client, queryClient }: ScheduledReminderDeps,
   sessionId: string,
   worktreeTaskId: string,
   projectId: string,
-): Promise<void> {
-  if (!(await leaveWorkflowEditor())) return;
+  isLatestClick: () => boolean,
+): Promise<boolean> {
+  const target = await leaveForTarget(async () => {
+    const [sessionExists, worktreeExists] = await Promise.all([
+      stillListed(
+        queryClient,
+        sessionKeys.sessions,
+        () => client.session.list({}).then((r) => r.sessions),
+        sessionId,
+      ),
+      stillListed(
+        queryClient,
+        workspaceKeys.tasks,
+        () => client.task.list({}).then((r) => r.tasks),
+        worktreeTaskId,
+      ),
+    ]);
+    return sessionExists && worktreeExists ? { sessionId } : null;
+  }, isLatestClick);
+  if (target === null) return false;
   const ui = useUiStore.getState();
   ui.setScheduledTasksOpen(false);
   ui.setNativeSessionsOpen(false);
@@ -57,117 +139,61 @@ async function openRunSession(
   useWorkspaceSelectionStore
     .getState()
     .selectSession(sessionId, worktreeTaskId, projectId);
+  return true;
 }
 
-/** One fact whose navigation entry waits for the window to become visible again. */
-interface PendingFact {
-  variant: "success" | "error";
+/**
+ * A Scheduled Task reminder. Every start, failure and miss is announced, even while its
+ * history is on screen (desktop notification ADR D8), so looking at the target never
+ * silences one.
+ */
+function scheduledReminder(fields: {
+  key: string;
+  target: string;
+  tone: Reminder["tone"];
   title: string;
   body: string;
-  onClick?: () => void | Promise<void>;
+  open: Reminder["open"];
+}): Reminder {
+  return {
+    ...fields,
+    group: "scheduled_task",
+    viewing: "always_remind",
+    isViewing: () => false,
+  };
 }
 
 /**
- * Facts notified while the window was hidden. The OS notification cannot navigate on
- * desktop, so each one keeps its in-app entry here until the window is visible again;
- * without this queue a hidden-window notification would lose its navigation path.
+ * Presents one failed or missed Scheduled Task fact. `key` is the fact's identity; the
+ * reminder opens the task's run history and replaces an older one for the same task.
  */
-const pendingFacts: PendingFact[] = [];
-const MAX_PENDING_FACTS = 20;
-let focusFlushRegistered = false;
-
-function flushPendingFacts(): void {
-  while (pendingFacts.length > 0) {
-    const fact = pendingFacts.shift()!;
-    const action = fact.onClick
-      ? { label: appI18n.t("scheduledTask.view"), onClick: fact.onClick }
-      : undefined;
-    if (fact.variant === "success") {
-      toast.success(fact.title, { description: fact.body, action });
-    } else {
-      toast.error(fact.title, { description: fact.body, action });
-    }
-  }
-}
-
-function registerFocusFlush(): void {
-  if (focusFlushRegistered || typeof document === "undefined") return;
-  focusFlushRegistered = true;
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") flushPendingFacts();
-  });
-}
-
-/**
- * Sends one OS notification while the window cannot show a toast, and retains the fact's
- * navigation entry until the window becomes visible again.
- */
-async function showOsNotification(
-  platform: PlatformAdapter | null,
-  fact: PendingFact,
-): Promise<void> {
-  // The navigation entry is queued before the await: a slow or failing host call must not
-  // leave the fact without its retained in-app entry.
-  pendingFacts.push(fact);
-  if (pendingFacts.length > MAX_PENDING_FACTS) pendingFacts.shift();
-  registerFocusFlush();
-  try {
-    await platform?.desktopNotifications?.show({
+export function presentFailedScheduledFact(
+  deps: ScheduledReminderDeps,
+  reminders: ReminderSink,
+  fact: { key: string; taskId: string; title: string; body: string },
+): void {
+  reminders.present(
+    scheduledReminder({
+      key: fact.key,
+      target: `scheduled-task:${fact.taskId}`,
+      tone: "error",
       title: fact.title,
       body: fact.body,
-    });
-  } catch {
-    // A notification failure never rewrites run facts; the next refresh shows history.
-  }
-}
-
-/** Renders one failed-or-missed fact as an actionable in-app toast right now. */
-function toastFailedFact(
-  title: string,
-  body: string,
-  onClick?: () => void | Promise<void>,
-): void {
-  toast.error(title, {
-    description: body,
-    action: onClick
-      ? { label: appI18n.t("scheduledTask.view"), onClick }
-      : undefined,
-  });
-}
-
-/**
- * Surfaces one failed or missed Scheduled Task fact: an actionable in-app toast while the
- * window is visible; while it is hidden, a best-effort OS notification plus a retained
- * entry that renders the same toast when the window is visible again.
- */
-export async function notifyFailedScheduledFact(
-  platform: PlatformAdapter | null,
-  title: string,
-  body: string,
-  onClick?: () => void | Promise<void>,
-): Promise<void> {
-  if (document.visibilityState === "visible") {
-    toastFailedFact(title, body, onClick);
-    return;
-  }
-  await showOsNotification(platform, {
-    variant: "error",
-    title,
-    body,
-    onClick,
-  });
+      open: (isLatestClick) =>
+        openTaskHistory(deps, fact.taskId, isLatestClick),
+    }),
+  );
 }
 
 /**
  * Surfaces one persisted Scheduled Task fact to the user.
  *
- * Facts arrive only after the backend committed them. While the window is visible an
- * actionable toast offers navigation; while it is hidden a best-effort OS notification is
- * sent — the desktop notification plugin cannot navigate on click — and the navigation
- * entry is retained until the window is visible again.
+ * Facts arrive only after the backend committed them. How the reminder appears (an in-app
+ * toast, or a system notification plus a pending entry while the main window is not in the
+ * foreground) is the presenter's decision (ADR D4, D8).
  */
 export async function surfaceScheduledTaskEvent(
-  platform: PlatformAdapter | null,
+  reminders: ReminderSink,
   event: ScheduledTaskEvent,
   queryClient: QueryClient,
   client: ContractsClient,
@@ -176,27 +202,28 @@ export async function surfaceScheduledTaskEvent(
     queryKey: scheduledTaskKeys.history(event.taskId),
   });
   const t = appI18n.t.bind(appI18n);
+  const deps = { client, queryClient };
   const name = await taskName(queryClient, client, event.taskId);
 
   if (event.kind === "run_started") {
     invalidateSessions(queryClient);
-    const title = t("scheduledTask.notificationStartedTitle");
-    const body = t("scheduledTask.notificationStartedBody", { name });
-    const onClick = () =>
-      openRunSession(event.sessionId, event.worktreeTaskId, event.projectId);
-    if (document.visibilityState === "visible") {
-      toast.success(title, {
-        description: body,
-        action: { label: t("scheduledTask.view"), onClick },
-      });
-      return;
-    }
-    await showOsNotification(platform, {
-      variant: "success",
-      title,
-      body,
-      onClick,
-    });
+    reminders.present(
+      scheduledReminder({
+        key: `scheduled:started:${event.sessionId}`,
+        target: `scheduled-session:${event.sessionId}`,
+        tone: "success",
+        title: t("scheduledTask.notificationStartedTitle"),
+        body: t("scheduledTask.notificationStartedBody", { name }),
+        open: (isLatestClick) =>
+          openRunSession(
+            deps,
+            event.sessionId,
+            event.worktreeTaskId,
+            event.projectId,
+            isLatestClick,
+          ),
+      }),
+    );
     return;
   }
 
@@ -208,20 +235,20 @@ export async function surfaceScheduledTaskEvent(
     const reason = event.failureReason
       ? t(`scheduledTask.failureReason.${event.failureReason}`)
       : t("scheduledTask.failureReason.execution_error");
-    await notifyFailedScheduledFact(
-      platform,
-      t("scheduledTask.notificationFailedTitle"),
-      `${name} · ${reason}`,
-      () => openTaskHistory(event.taskId),
-    );
+    presentFailedScheduledFact(deps, reminders, {
+      key: `scheduled:${failedRunKey(event.taskId, event.runId)}`,
+      taskId: event.taskId,
+      title: t("scheduledTask.notificationFailedTitle"),
+      body: `${name} · ${reason}`,
+    });
     return;
   }
 
   const reason = t(`scheduledTask.historyReason.${event.reason}`);
-  await notifyFailedScheduledFact(
-    platform,
-    t("scheduledTask.notificationMissedTitle"),
-    `${name} · ${reason}`,
-    () => openTaskHistory(event.taskId),
-  );
+  presentFailedScheduledFact(deps, reminders, {
+    key: `scheduled:${missedOccurrenceKey(event.taskId, event.scheduledAt)}`,
+    taskId: event.taskId,
+    title: t("scheduledTask.notificationMissedTitle"),
+    body: `${name} · ${reason}`,
+  });
 }

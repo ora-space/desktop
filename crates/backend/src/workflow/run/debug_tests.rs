@@ -32,6 +32,7 @@ mod lifecycle;
 mod loop_exit_cleanup;
 mod recovery_races;
 mod refusals;
+mod run_end;
 mod while_revisions;
 
 mod foreach;
@@ -82,6 +83,10 @@ impl WorkflowRunInvalidationPublisher for Invalidations {
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
         self.0.lock().unwrap().push(run_id.to_string());
     }
+
+    /// The coordinator's sink never ends runs; the engine's run ends are recorded by
+    /// `Fixture::run_events` instead.
+    fn publish_run_ended(&self, _ended: &ora_application::WorkflowRunEnded) {}
 }
 
 fn dispatched(executor: &RecordingExecutor, node_id: &str) -> usize {
@@ -136,8 +141,11 @@ struct Fixture {
         >,
     >,
     coordinator: WorkflowDebugCoordinator,
+    run_locks: Arc<KeyedResourceLocks>,
     store: WorkflowDebugStore,
     invalidations: Arc<Invalidations>,
+    /// The engine's own run events, including every run end it announced.
+    run_events: Arc<super::test_fixture::RecordingInvalidations>,
 }
 
 impl Fixture {
@@ -171,11 +179,13 @@ impl Fixture {
             invalidations.clone(),
             run_locks.clone(),
         ));
-        let engine = Arc::new(WorkflowRunEngine::new(
+        let run_events = Arc::new(super::test_fixture::RecordingInvalidations::default());
+        let engine = Arc::new(WorkflowRunEngine::with_run_events(
             SqliteWorkflowRunEngineRepository::new(pool.clone()),
             executor.clone(),
             UuidWorkflowNodeRunIdGenerator::new(),
             SystemClock,
+            run_events.clone(),
         ));
         engine.start(&run_id).unwrap();
         let store = WorkflowDebugStore::new(pool.clone());
@@ -197,7 +207,7 @@ impl Fixture {
         }
         let coordinator = WorkflowDebugCoordinator::new(
             pool.clone(),
-            run_locks,
+            run_locks.clone(),
             stopper,
             engine.clone(),
             transitions,
@@ -210,8 +220,10 @@ impl Fixture {
             executor,
             engine,
             coordinator,
+            run_locks,
             store,
             invalidations,
+            run_events,
         }
     }
 
@@ -901,6 +913,51 @@ fn pending_agent_behind_running_predecessor_has_no_preview() {
     assert_eq!(dispatched(&f.executor, "s"), 0);
 }
 
+/// A new claim checks the candidate under the run lock and writes no receipt on rejection.
+#[test]
+fn debug_confirm_checks_effective_configuration_under_run_gate() {
+    run_test(async {
+        let f = Fixture::new(Arc::new(NoSessions));
+        let preview = f.preview(f.row("x").id.as_ref(), 0);
+        let request = f.commit_request(&preview, "check-before-claim");
+        let error = f
+            .coordinator
+            .commit_checked(request.clone(), |graph| {
+                assert!(
+                    f.run_locks
+                        .try_acquire_shared(f.run_id.to_string())
+                        .is_none()
+                );
+                assert_eq!(
+                    graph
+                        .node("x")
+                        .unwrap()
+                        .agent_config
+                        .as_ref()
+                        .unwrap()
+                        .prompt,
+                    "new"
+                );
+                assert!(f.store.history(f.run_id.as_ref()).unwrap().is_empty());
+                Err(BackendError::from(
+                    ora_application::ApplicationError::WorkflowScriptOriginBlocked {
+                        message: "script confirmation expired".to_owned(),
+                    },
+                ))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        assert!(f.store.history(f.run_id.as_ref()).unwrap().is_empty());
+
+        let accepted = f.coordinator.commit(request).await.unwrap();
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+    });
+}
+
 #[test]
 fn duplicate_confirmation_reads_the_same_operation_without_a_second_dispatch() {
     run_test(async {
@@ -915,7 +972,13 @@ fn duplicate_confirmation_reads_the_same_operation_without_a_second_dispatch() {
 
         // A reconnect/duplicate with the same key and credential reads the same operation back and
         // starts nothing new: no second revision, no second dispatch.
-        let second = f.coordinator.commit(request.clone()).await.unwrap();
+        let second = f
+            .coordinator
+            .commit_checked(request.clone(), |_| {
+                panic!("replay must not recheck script confirmation")
+            })
+            .await
+            .unwrap();
         assert_eq!(second, first);
         assert_eq!(dispatched(&f.executor, "x"), dispatches_after_first);
         assert_eq!(f.store.history(f.run_id.as_ref()).unwrap().len(), 1);

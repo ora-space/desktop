@@ -1,5 +1,5 @@
 import { workflowSkillInstallQuery } from "../workflow-editor/workflow-skill-reference";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -48,13 +48,18 @@ import { PackUninstallConfirm } from "./pack-uninstall-confirm";
 import { usePackInstallations } from "../../state/hooks/use-pack-installations";
 import { useInstallPlugin } from "../../state/hooks/use-install-plugin";
 import { useUpdatePlugin } from "../../state/hooks/use-update-plugin";
-import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
+import {
+  useInstalledPlugins,
+  usePluginDisplayName,
+} from "../../state/hooks/use-installed-plugins";
+import { packMemberLabel, packTitle } from "./pack-members";
 import { usePluginImport } from "../../state/hooks/use-plugin-import";
 import { usePluginRegistrySync } from "../../state/hooks/use-plugin-registry-sync";
 import { useMarketplaceSyncStore } from "../../state/stores/marketplace-sync-store";
 import { PluginLogo } from "./plugin-logo";
 import { pluginOriginDisplay } from "./origin-display";
 import { OriginTag } from "./origin-tag";
+import { OverflowText } from "../../components/overflow-text";
 import { PluginSourcesManager } from "./plugin-sources-manager";
 import type { InstalledPluginFilter } from "./filter-discovered-plugins";
 import { PluginManager } from "./plugin-manager";
@@ -107,6 +112,7 @@ const MARKETPLACE_KIND_LABELS: Record<string, string> = {
 };
 
 /** The manager opens on the complete installed list; navigation replaces this with a target. */
+const EMPTY_PACKS: readonly PackInstallationStatus[] = [];
 const EMPTY_MANAGER_FILTER: InstalledPluginFilter = {
   kind: "search",
   text: "",
@@ -324,9 +330,88 @@ export function PluginsSettings({
   const openInstalledPlugin = (pluginId: string) => {
     setImportReport(null);
     setConfigurationPlugin(null);
+    setManagingSources(false);
     setManagerFilter({ kind: "locate", pluginId });
     setManaging(true);
   };
+
+  // When an external jump targets a plugin absent from the marketplace catalog (hidden pack
+  // member, locally imported package, or removed-source plugin), hand it over to the ordinary
+  // installed-manager state once both queries settle so every manager action (search, configure,
+  // import, in-place uninstall) behaves identically to opening the manager directly.
+  const detailResolved =
+    detailPluginId !== null &&
+    !available.isPending &&
+    !installed.isPending &&
+    !available.isFetching &&
+    !installed.isFetching;
+  const detailInstalledFallbackId =
+    detailResolved &&
+    !availableById.has(detailPluginId) &&
+    installedById.has(detailPluginId)
+      ? detailPluginId
+      : null;
+  const detailMissingId =
+    detailResolved &&
+    !availableById.has(detailPluginId) &&
+    !installedById.has(detailPluginId) &&
+    !available.isError &&
+    !installed.isError
+      ? detailPluginId
+      : null;
+
+  const [handedOffDetailPluginId, setHandedOffDetailPluginId] = useState<
+    string | null
+  >(null);
+  if (
+    detailInstalledFallbackId !== null &&
+    handedOffDetailPluginId !== detailInstalledFallbackId
+  ) {
+    setHandedOffDetailPluginId(detailInstalledFallbackId);
+    openInstalledPlugin(detailInstalledFallbackId);
+  }
+  if (detailPluginId === null && handedOffDetailPluginId !== null) {
+    setHandedOffDetailPluginId(null);
+  }
+
+  // Remembers which `detailPluginId` was already resolved (either opened or reported missing) so
+  // uninstalling or delisting a previously opened plugin does not falsely toast "not found", and
+  // missing `onDetailClose` callbacks cannot trigger duplicate toasts.
+  const resolvedDetailPluginIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (detailPluginId === null) {
+      resolvedDetailPluginIdRef.current = null;
+      return;
+    }
+    if (handedOffDetailPluginId === detailPluginId) {
+      resolvedDetailPluginIdRef.current = detailPluginId;
+      onDetailClose?.();
+      return;
+    }
+    if (
+      availableById.has(detailPluginId) ||
+      installedById.has(detailPluginId)
+    ) {
+      resolvedDetailPluginIdRef.current = detailPluginId;
+      return;
+    }
+    if (detailMissingId === null) {
+      return;
+    }
+    if (resolvedDetailPluginIdRef.current !== detailMissingId) {
+      resolvedDetailPluginIdRef.current = detailMissingId;
+      toast.info(t("settings.plugins.sourcePluginNotFound"));
+    }
+    onDetailClose?.();
+  }, [
+    availableById,
+    detailMissingId,
+    detailPluginId,
+    handedOffDetailPluginId,
+    installedById,
+    onDetailClose,
+    t,
+  ]);
 
   const handleImport = async () => {
     setSelecting(true);
@@ -434,6 +519,7 @@ export function PluginsSettings({
           onFilterChange={setManagerFilter}
           onBack={() => setManaging(false)}
           availableById={availableById}
+          packs={packInstallations.data ?? EMPTY_PACKS}
           onImport={() => void handleImport()}
           importing={importPlugin.isPending || selecting}
           onConfigure={(plugin) =>
@@ -599,6 +685,7 @@ export function PluginsSettings({
           <InstalledPacksSection
             packs={packInstallations.data ?? []}
             availableById={availableById}
+            listingsPending={available.isPending}
             onUninstall={(packId) => setUninstallingPack(packId)}
           />
 
@@ -648,13 +735,17 @@ function PluginsScroll({ children }: { children: ReactNode }) {
 function InstalledPacksSection({
   packs,
   availableById,
+  listingsPending,
   onUninstall,
 }: {
   packs: PackInstallationStatus[];
   availableById: Map<string, AvailablePlugin>;
+  /** Until listings load, a pack without one is not yet known to be delisted. */
+  listingsPending: boolean;
   onUninstall: (packId: string) => void;
 }) {
   const { t } = useTranslation();
+  const pluginDisplayName = usePluginDisplayName(packs.length > 0);
   if (packs.length === 0) return null;
 
   return (
@@ -671,10 +762,32 @@ function InstalledPacksSection({
               className="rounded-lg border border-border p-3"
             >
               <div className="flex items-center gap-2">
-                <span className="text-sm font-medium">
-                  {listing?.title ?? pack.packId}
-                </span>
-                <span className="text-xs text-muted-foreground">
+                <div className="min-w-0 flex-1">
+                  <OverflowText
+                    text={packTitle(pack.packId, availableById)}
+                    className="text-sm font-medium"
+                  />
+                  {listing !== undefined ? (
+                    <div className="mt-0.5 flex min-w-0">
+                      <OriginTag
+                        origin={pluginOriginDisplay(
+                          listing.origin,
+                          listing.title,
+                        )}
+                      />
+                    </div>
+                  ) : (
+                    // Only the listing carries a marketplace label. Once it is gone, the journaled
+                    // address is all that separates two packs sharing an identifier.
+                    !listingsPending && (
+                      <OverflowText
+                        text={pack.sourceUrl}
+                        className="mt-0.5 text-xs text-muted-foreground"
+                      />
+                    )
+                  )}
+                </div>
+                <span className="shrink-0 text-xs text-muted-foreground">
                   {t("settings.plugins.packMembersCount", {
                     count: pack.members.length,
                   })}
@@ -682,7 +795,7 @@ function InstalledPacksSection({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="ml-auto"
+                  className="shrink-0"
                   onClick={() => onUninstall(pack.packId)}
                 >
                   {t("settings.plugins.packUninstall")}
@@ -692,13 +805,17 @@ function InstalledPacksSection({
                 {pack.members.map((member) => (
                   <li
                     key={member.memberId}
-                    className="flex items-center justify-between text-xs"
+                    className="flex items-center justify-between gap-2 text-xs"
                   >
-                    <span className="truncate text-muted-foreground">
-                      {member.memberId}
-                      {member.ownership === "pre_existing" &&
-                        ` · ${t("settings.plugins.packMemberPreExisting")}`}
-                    </span>
+                    <OverflowText
+                      text={[
+                        packMemberLabel(member.memberId, pluginDisplayName),
+                        ...(member.ownership === "pre_existing"
+                          ? [t("settings.plugins.packMemberPreExisting")]
+                          : []),
+                      ].join(" · ")}
+                      className="text-muted-foreground"
+                    />
                     <PackMemberStateBadge state={member.state} />
                   </li>
                 ))}
@@ -854,33 +971,35 @@ function AvailablePluginCard({
       >
         <PluginLogo logo={plugin.logo} />
         <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-sm font-medium">
-              {plugin.title || plugin.name}
-            </span>
-            {/* Two sources may publish look-alike cards; the origin tells them apart (ADR 20260831 D6). */}
-            <span id={`marketplace-origin-${plugin.id}`} className="shrink-0">
-              <OriginTag
-                origin={pluginOriginDisplay(
-                  plugin.origin,
-                  plugin.title || plugin.name,
-                )}
-              />
-            </span>
+          <OverflowText
+            text={plugin.title || plugin.name}
+            className="text-sm font-medium"
+          />
+          {/* Two sources may publish look-alike cards; the origin tells them apart (ADR 20260831 D6). */}
+          <span
+            id={`marketplace-origin-${plugin.id}`}
+            className="mt-0.5 flex min-w-0"
+          >
+            <OriginTag
+              origin={pluginOriginDisplay(
+                plugin.origin,
+                plugin.title || plugin.name,
+              )}
+            />
           </span>
           {plugin.description !== "" && (
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              {plugin.description}
-            </span>
+            <OverflowText
+              text={plugin.description}
+              className="mt-0.5 text-xs text-muted-foreground"
+            />
           )}
           {plugin.packMembers !== null && plugin.packMembers !== undefined && (
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              {t("settings.plugins.packMembersCount", {
+            <OverflowText
+              text={`${t("settings.plugins.packMembersCount", {
                 count: plugin.packMembers.length,
-              })}
-              {": "}
-              {plugin.packMembers.join(", ")}
-            </span>
+              })}: ${plugin.packMembers.join(", ")}`}
+              className="mt-0.5 text-xs text-muted-foreground"
+            />
           )}
           {incompatible && (
             <span className="mt-0.5 block text-xs text-muted-foreground">

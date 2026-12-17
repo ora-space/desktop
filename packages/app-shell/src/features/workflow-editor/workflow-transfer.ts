@@ -42,15 +42,18 @@ export type WorkflowDependencyKind = "mcp" | "skill";
 
 /**
  * Local readiness of one referenced plugin.
- * `unavailable` means installed but not usable (invalid package or incomplete configuration).
+ * `unavailable` means installed but confirmed unusable (invalid package or incomplete
+ * configuration). `unknown` means the Skill package could not be read, so readiness is
+ * undetermined rather than a confirmed deletion.
  */
 export type WorkflowDependencyStatus =
-  "installed" | "unavailable" | "missing" | "ambiguous";
+  "installed" | "unavailable" | "unknown" | "missing" | "ambiguous";
 
 /**
  * The action that resolves a non-ready dependency: install a missing MCP or Skill from the
  * marketplace, open an MCP's configuration, inspect an MCP whose package declaration is
- * invalid in the plugin manager, or review an unusable Skill on the Skills page.
+ * invalid in the plugin manager, or review a Skill whose package is unusable or could not be
+ * read on the Skills page.
  */
 export type WorkflowDependencyFix =
   "install" | "configureMcp" | "manageMcp" | "reviewSkill";
@@ -342,8 +345,9 @@ export function collectWorkflowDependencies(
   const rank: Record<WorkflowDependencyStatus, number> = {
     ambiguous: 0,
     missing: 1,
-    unavailable: 2,
-    installed: 3,
+    unknown: 2,
+    unavailable: 3,
+    installed: 4,
   };
   return [...dependencies.values()].sort(
     (left, right) => rank[left.status] - rank[right.status],

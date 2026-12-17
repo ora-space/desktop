@@ -63,6 +63,17 @@ pub enum ZipExportError {
     Poisoned,
 }
 
+impl ZipExportError {
+    /// Returns the underlying I/O error when this failure came from filesystem or ZIP I/O.
+    pub fn io_error(&self) -> Option<&io::Error> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Zip(zip::result::ZipError::Io(error)) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 const FINISHED: &str = "the archive was already finished";
 
 /// Builds one ZIP archive and publishes it atomically.
@@ -143,16 +154,7 @@ impl ZipExport {
     /// Streams the first `copy_len` bytes of `file` into a new entry, failing if it ends sooner.
     fn write_entry(&mut self, entry: &str, file: &mut File, copy_len: u64) -> io::Result<()> {
         let writer = self.writer_mut().map_err(io::Error::other)?;
-        writer
-            .start_file(entry, entry_options())
-            .map_err(io::Error::other)?;
-        if copy_exact(file, writer, copy_len)? < copy_len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the source ended before the length recorded when the copy began",
-            ));
-        }
-        Ok(())
+        write_entry_to(writer, entry, file, copy_len)
     }
 
     /// The open writer; it only goes away inside [`ZipExport::finish`], which consumes `self`.
@@ -212,6 +214,34 @@ impl ZipExport {
     }
 }
 
+/// Starts a new entry on `writer` and streams `copy_len` bytes from `source` into it.
+fn write_entry_to<W: Write + Seek>(
+    writer: &mut zip::ZipWriter<W>,
+    entry: &str,
+    source: &mut impl Read,
+    copy_len: u64,
+) -> io::Result<()> {
+    writer
+        .start_file(entry, entry_options())
+        .map_err(zip_error_to_io)?;
+    if copy_exact(source, writer, copy_len)? < copy_len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the source ended before the length recorded when the copy began",
+        ));
+    }
+    Ok(())
+}
+
+/// Preserves the underlying `io::Error` (its `ErrorKind` and raw OS code) when a ZIP operation
+/// fails due to I/O, such as running out of disk space while flushing the previous entry.
+fn zip_error_to_io(error: zip::result::ZipError) -> io::Error {
+    match error {
+        zip::result::ZipError::Io(io_error) => io_error,
+        other => io::Error::other(other),
+    }
+}
+
 /// Entry options shared by every entry: deflate, with ZIP64 headers so a file or archive past
 /// 4 GiB stays valid even though its size is unknown when the entry starts.
 fn entry_options() -> SimpleFileOptions {
@@ -236,7 +266,7 @@ fn validate_entry_name(entry: &str) -> Result<(), ZipExportError> {
 }
 
 /// Copies exactly `length` bytes unless the source ends first, returning the bytes copied.
-fn copy_exact(source: &mut File, sink: &mut impl Write, length: u64) -> io::Result<u64> {
+fn copy_exact(source: &mut impl Read, sink: &mut impl Write, length: u64) -> io::Result<u64> {
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     let mut remaining = length;
     while remaining > 0 {

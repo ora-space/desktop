@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ChatStore, ChatToolCall, SessionConversation } from "@ora/chat";
 import type { Session } from "@ora/contracts";
@@ -11,6 +11,9 @@ interface ConversationDiffSnapshot {
   isResponding: boolean;
 }
 
+/** Minimal session identity needed to invalidate a workspace's diff when its chat changes files. */
+export type WorkspaceDiffLiveSyncSession = Pick<Session, "id" | "workspaceId">;
+
 /**
  * Invalidates workspace diff snapshots and staging status after each completed file-change item and
  * once more when its turn ends. Applies to any session's workspace checkout — an
@@ -18,9 +21,33 @@ interface ConversationDiffSnapshot {
  */
 export function useWorkspaceDiffLiveSync(
   chatStore: ChatStore,
-  sessions: Session[],
+  sessions: readonly WorkspaceDiffLiveSyncSession[],
 ): void {
   const queryClient = useQueryClient();
+  const workspaceIdBySessionRef = useRef<Map<string, string>>(new Map());
+  const snapshotsRef = useRef<Map<string, ConversationDiffSnapshot>>(new Map());
+
+  // Keep session-to-workspace mapping up to date without tearing down the
+  // chatStore subscription or cancelling pending debounced refreshes.
+  useEffect(() => {
+    const nextWorkspaceIdBySession = new Map<string, string>();
+    const conversations = chatStore.getState().conversations;
+
+    for (const session of sessions) {
+      nextWorkspaceIdBySession.set(session.id, session.workspaceId);
+      const conversation = conversations[session.id];
+      if (conversation !== undefined) {
+        snapshotsRef.current.set(
+          session.id,
+          conversationDiffSnapshot(conversation),
+        );
+      } else {
+        snapshotsRef.current.delete(session.id);
+      }
+    }
+
+    workspaceIdBySessionRef.current = nextWorkspaceIdBySession;
+  }, [chatStore, sessions]);
 
   useEffect(() => {
     const snapshots = new Map<string, ConversationDiffSnapshot>();
@@ -32,6 +59,7 @@ export function useWorkspaceDiffLiveSync(
     )) {
       snapshots.set(sessionId, conversationDiffSnapshot(conversation));
     }
+    snapshotsRef.current = snapshots;
 
     // A short debounce collapses agents that finish several file edits back-to-back
     // into one Git diff computation while retaining operation-level feedback.
@@ -48,12 +76,8 @@ export function useWorkspaceDiffLiveSync(
       }, DIFF_REFRESH_DEBOUNCE_MS);
     };
 
-    const workspaceIdBySession = new Map(
-      sessions.map((session) => [session.id, session.workspaceId]),
-    );
-
     const unsubscribe = chatStore.subscribe((state) => {
-      for (const [sessionId, workspaceId] of workspaceIdBySession) {
+      for (const [sessionId, workspaceId] of workspaceIdBySessionRef.current) {
         const conversation = state.conversations[sessionId];
         if (conversation === undefined) continue;
 
@@ -82,8 +106,9 @@ export function useWorkspaceDiffLiveSync(
     return () => {
       unsubscribe();
       if (refreshTimer !== null) clearTimeout(refreshTimer);
+      pendingWorkspaceIds.clear();
     };
-  }, [chatStore, queryClient, sessions]);
+  }, [chatStore, queryClient]);
 }
 
 /** Captures only the lifecycle facts that can advance the aggregate workspace diff. */

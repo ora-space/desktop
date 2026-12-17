@@ -119,8 +119,9 @@ Keep these stacks separate — shared chrome only where noted.
 - Does not persist definitions in `@ora/workflow-mock` (that package stays
   session-demo + validation).
 - Does not own Task Diff rendering (reuses `WorkspaceReviewLayout` /
-  `TaskDiffView` from chat); the run review surface is scoped to its Workspace
-  and does not infer ownership through a Task.
+  `TaskDiffView` from chat); when a run's `workspaceId` belongs to a Task
+  worktree, the run workspace derives a `task` review context so branch/committed
+  diff and task-scoped Files match the Task chat surface.
 - Does not implement session-scoped Diff for Theater stage mode yet.
 - Does not reuse editor `WorkflowCanvas` (no catalog / reconnect / delete).
 - Does not implement HITL timeout (always waits for submit; `HitlTimeoutPolicy`
@@ -141,10 +142,22 @@ Keep these stacks separate — shared chrome only where noted.
   Workspace before opening the workflow picker, then creates and selects the run.
 - Selection: `useWorkspaceSelectionStore.selectWorkflowRun`.
 - **Changes / Diff**: the run workspace wraps Theater and Overview in the same
-  `WorkspaceReviewLayout` used by chat. The run owns no implicit Task or
-  worktree, so the current generic Workspace review surface does not infer a
-  task diff. Stage-scoped Diff is deferred until a session-level Git Diff API
-  (or turn-level filter) exists; `nodeStates.sessionId` is projected for that
+  `WorkspaceReviewLayout` used by chat, deriving the review context from the
+  run's `workspaceId` (runs in a Task worktree use `kind: "task"` with branch /
+  committed diff baseline and task-scoped Files; main-checkout or non-Task runs
+  use `kind: "project"`). While the task list is still pending on a cold start,
+  the run workspace stays on its loading gate before mounting
+  `WorkspaceReviewLayout` (falling back to `project` if task loading fails), so
+  the layout mounts once with its final context instead of applying the project
+  review snapshot to a Task worktree or remounting the stage through `none`.
+  Clicking a changed file in a node conversation or act inspector
+  jumps straight to its diff preview. Live diff sync tracks the run's node
+  sessions against that `workspaceId`, and persisted node progress/file-change
+  transitions also invalidate workspace review caches for unopened or script
+  nodes. The Result act aggregates deduplicated changed-file counts from
+  recorded node `fileChanges`.
+  Stage-scoped Diff is deferred until a session-level Git Diff API (or
+  turn-level filter) exists; `nodeStates.sessionId` is projected for that
   follow-up.
 - **Iteration rounds**: persisted runs project region-node states grouped by
   `(nodeId, iteration)` into `run.roundStates` — one state per executed round —

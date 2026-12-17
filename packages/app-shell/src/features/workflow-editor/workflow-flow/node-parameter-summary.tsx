@@ -3,6 +3,7 @@ import {
   workflowSkillLabel,
 } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
+import { OverflowText } from "../../../components/overflow-text";
 import { type WorkflowNodeData } from "@ora/workflow-mock";
 import {
   conditionBranchesSummary,
@@ -13,7 +14,10 @@ import {
 } from "../../workflow-node-chrome";
 import { useAgents } from "../../../state/hooks/use-agents";
 import { useSkills } from "../../../state/hooks/use-skills";
-import { useInstalledPlugins } from "../../../state/hooks/use-installed-plugins";
+import {
+  useInstalledPlugins,
+  usePluginSourceName,
+} from "../../../state/hooks/use-installed-plugins";
 import { normalizeWorkflowAgentConfig } from "@ora/workflow-mock";
 
 interface NodeParameter {
@@ -31,6 +35,7 @@ export function WorkflowNodeParameterSummary({
   const agentsQuery = useAgents();
   const skillsQuery = useSkills();
   const pluginsQuery = useInstalledPlugins();
+  const pluginSourceName = usePluginSourceName();
   // Roles remain name-based; Skill references resolve through the shared catalog rules.
   const agentNameById = new Map(
     (agentsQuery.data ?? []).map((agent) => [agent.name, agent.name]),
@@ -42,15 +47,15 @@ export function WorkflowNodeParameterSummary({
         skillsQuery.data ?? [],
         skillsQuery.retiredSkillIds,
       );
+      if (resolved.status === "missing" || resolved.status === "ambiguous") {
+        return [
+          binding.skillId,
+          `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`,
+        ];
+      }
       return [
         binding.skillId,
-        resolved.status === "missing" || resolved.status === "ambiguous"
-          ? `${binding.skillId} · ${t(`settings.workflow.transfer.status.${resolved.status}`)}`
-          : workflowSkillLabel(
-              resolved.skill,
-              pluginsQuery.data ?? [],
-              t("settings.workflow.skillLocal"),
-            ),
+        workflowSkillLabel(resolved.skill, pluginSourceName, t).label,
       ];
     }),
   );
@@ -90,9 +95,9 @@ export function WorkflowNodeParameterSummary({
             {parameter.values.map((value) => (
               <dd
                 key={`${parameter.label}:${value}`}
-                className="m-0 line-clamp-2 break-words rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
+                className="m-0 rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
               >
-                {value}
+                <OverflowText text={value} lines={2} />
               </dd>
             ))}
           </div>

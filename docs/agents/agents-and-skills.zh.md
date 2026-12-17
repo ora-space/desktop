@@ -16,7 +16,7 @@ Skill 是一条目录行加上磁盘上的包 `<数据根目录>/atoms/skills/<n
 
 已安装的 Skill 插件可以为脚本声明公开与敏感字段。声明方式、启动环境快照、重启生效和安全边界见 [Skill 插件配置](skill-configuration.zh.md)。
 
-- `availability` 根据包计算：包目录缺失、根 `SKILL.md` 缺失或 manifest 解析失败时，Skill 标为不可用（`unavailable`），而不是被删除或让请求失败；新建或导入同名 Skill 可以恢复那个包并保留它的 id。检查或读取 manifest 时发生 I/O 错误则标为 `unknown`：列表其余部分照常加载，用户可以重试读取。`unknown` 行在包恢复可读之前拒绝同名的新建、导入和更新，避免用重建覆盖可能仍有内容的包。已知边界：Windows 上断开的网络盘仍映射为 `NotFound`，这类包会读成不可用而不是 `unknown`。
+- `availability` 根据包计算：包目录缺失、根 `SKILL.md` 缺失或 manifest 解析失败时，Skill 标为不可用（`unavailable`），而不是被删除或让请求失败；新建或导入同名 Skill 可以恢复那个包并保留它的 id。检查或读取 manifest 时发生 I/O 错误则标为 `unknown`：列表其余部分照常加载，用户可以重试读取；列表重新请求失败时，读取失败横幅仍提供重试，不必重新打开设置页。`unknown` 行在包恢复可读之前拒绝同名的新建、导入和更新，避免用重建覆盖可能仍有内容的包。已知边界：Windows 上断开的网络盘仍映射为 `NotFound`，这类包会读成不可用而不是 `unknown`。
 - 会话清单把读不了的包当作未知而不是已删除：包读不了期间，已告知会话的 Skill 不宣告移除，未告知的也不新增。
 - 新建时同时写入行和一个最小的 `SKILL.md`。更新时先暂存一份副本，只改写 manifest（保留未知的 front matter 和正文），名称变化时重命名目录，并保留未修改的包文件。删除时软删除行，并把目录移入事务备份。
 
@@ -45,5 +45,6 @@ Ora 直接从存储位置把已安装的 Available Skill 交付给会话，不�
 
 - 本地 Skill 位于 `<数据根目录>/atoms/skills/<name>/SKILL.md`，插件 Skill 位于 `<Ora 主目录>/plugins/installed/<namespace>/<name>/<version>/assets/<skill>/SKILL.md`。同名 Available Skill 按各自的 `SKILL.md` 路径区分并并列呈现。
 - `ora-agent-runtime` 会在活跃会话的第一条用户 prompt 中注入全量 `<available_skills>`（名称、描述和平台原生 `SKILL.md` 绝对路径，若有前导 `/命令` 文本块则放在其后），并在冷启动 `session/load`、重新打开已停止会话或 Agent 报告压缩后重发全量；会话中途安装、升级、改名或卸载 Skill 时，下一条 prompt 只附按路径比较的 `<available_skills_update>` 增量，不打断进行中的回合，也不重启 Agent。
+- 从输入框 `/` 菜单选中的 Skill 会在正文的 `$name` 之外保留目录 ID。发送请求用 `selectedSkills` 按提及顺序携带这些选择，后端在发给 Agent 的内容末尾追加 `<selected_skills>`，写明每个 Skill 当前的 `SKILL.md` 路径，因此同名 Skill 不会混淆。这份内容里选中的提及写成 `[skill 1: name]` 而不是 `$name`，路径用同样的标记对应，因为 Codex 会先用自己的 Skill 目录展开 `$name`，从而执行那里的同名 Skill。出于同样的原因，切换 Agent 或重建会话时附上的历史转录会把目录中的 Skill 写成 `[skill: name]`，代码里的也会改写，因为 Codex 同样会展开代码中的 `$name`。历史记录和聊天界面仍只有用户自己的原文。选中的 Skill 已卸载或包已损坏时，整条消息以 `selected_skill_unavailable` 拒绝并退回输入框，不会改用同名 Skill。手打的 `$name` 不带选择，按普通文本发送。
 - 当 Agent 声明 `sessionCapabilities.additionalDirectories` 时，`session/new` 与 `session/load` 还会传入这两个稳定的可读存储根目录以及 `_meta["ora/skillDirectories"]`。
 - 工作流 Agent 节点的 Skill 绑定只冻结 `{ node_id, skill_id, invocation_name }`，并在节点派发时实时解析正式存储中的 `SKILL.md` 路径作为"必须调用"，不是节点级允许列表。

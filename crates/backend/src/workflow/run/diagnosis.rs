@@ -237,6 +237,7 @@ async fn collect_diagnosis_text(
             session_id: session_id.to_string(),
             prompt: vec![ContentBlock::Text(TextContent::new(prompt))],
             record_prompt: None,
+            selected_skills: Vec::new(),
             model: None,
         })
         .await?;

@@ -77,7 +77,9 @@ export function ScheduledTaskManager() {
     historyRequest === null
       ? null
       : (tasks.find((task) => task.id === historyRequest.taskId) ?? null);
-  const displayedHistoryTask = historyTask ?? requestedHistoryTask;
+  // A request made while another task's history is open replaces it: the notification the user
+  // clicked names the task they asked for last.
+  const displayedHistoryTask = requestedHistoryTask ?? historyTask;
 
   const agentNames = useMemo(
     () => new Map(agents.map((agent) => [agent.agentRef, agent.label])),
@@ -291,6 +293,8 @@ export function ScheduledTaskManager() {
       )}
       {displayedHistoryTask !== null && (
         <ScheduledTaskHistoryDialog
+          // Remounted per task so an open confirmation never carries over to another task.
+          key={displayedHistoryTask.id}
           task={displayedHistoryTask}
           onOpenChange={(open) => {
             if (!open) {

@@ -2,7 +2,7 @@ use crate::surface::DesktopSurfaceService;
 use crate::workspace_files::WorkspaceFileApi;
 use ora_backend::{Backend, BackendPreferredLogLevelStore};
 use ora_runtime_settings::RuntimeLogLevelManager;
-use ora_utils::fs::ExclusiveFileLock;
+use ora_utils::fs::{ExclusiveFileLock, PathWriteLocks};
 use std::path::PathBuf;
 use std::sync::Arc;
 use thiserror::Error;
@@ -135,6 +135,8 @@ pub struct DesktopState {
     pub workspace_files: Arc<WorkspaceFileApi>,
     pub binary_paths: BundledBinaryPaths,
     pub streams: crate::stream_registry::StreamRegistry,
+    /// Rejects overlapping host export/download writes targeting the same destination file.
+    pub export_write_locks: PathWriteLocks,
     /// Plugin surface host: native webviews, download delivery, plugin process linkage.
     pub surfaces: Arc<DesktopSurfaceService>,
 }
@@ -228,10 +230,8 @@ impl DesktopState {
     }
 }
 
-/// Retains process-scoped writer guards and background registrations for the full Tauri
-/// application lifetime.
+/// Retains the instance lock and background registrations for the full Tauri application lifetime.
 pub struct DesktopRuntimeGuard {
-    pub _logging: ora_logging::LoggingGuard,
     /// Dropping this cancels the scheduled marketplace index refreshes.
     pub _marketplace_sync: crate::marketplace_sync::MarketplaceSyncService,
     /// Exclusive ownership of this data directory. Dropping it, or crashing the

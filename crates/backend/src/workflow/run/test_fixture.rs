@@ -516,22 +516,36 @@ fn append_history_record(sessions_root: &Path, session_id: &str, record: History
     .expect("append history line");
 }
 
-/// Captures the run ids each invalidation identified, for tests of the D7 event channel.
+/// Captures the run ids each invalidation identified, for tests of the D7 event channel, and
+/// every run end the engine decided to announce, for tests of the run-end fact.
 pub(crate) struct RecordingInvalidations {
     pub(crate) published: std::sync::Mutex<Vec<String>>,
+    pub(crate) run_ends: std::sync::Mutex<Vec<ora_application::WorkflowRunEnded>>,
 }
 
 impl Default for RecordingInvalidations {
     fn default() -> Self {
         Self {
             published: std::sync::Mutex::new(Vec::new()),
+            run_ends: std::sync::Mutex::new(Vec::new()),
         }
+    }
+}
+
+impl RecordingInvalidations {
+    /// The run ends announced so far, in publication order.
+    pub(crate) fn run_ends(&self) -> Vec<ora_application::WorkflowRunEnded> {
+        self.run_ends.lock().unwrap().clone()
     }
 }
 
 impl WorkflowRunInvalidationPublisher for RecordingInvalidations {
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
         self.published.lock().unwrap().push(run_id.to_string());
+    }
+
+    fn publish_run_ended(&self, ended: &ora_application::WorkflowRunEnded) {
+        self.run_ends.lock().unwrap().push(ended.clone());
     }
 }
 

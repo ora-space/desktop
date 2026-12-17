@@ -47,6 +47,7 @@ import {
 import { WorkflowVariableSelectGroups } from "./workflow-variable-list";
 import { WorkflowStartVariables } from "./workflow-start-variables";
 import { ScriptNodeDetails } from "./script-node-details";
+import type { ScriptDryRunWorkspaceOption } from "./script-dry-run-panel";
 
 const NODE_DESCRIPTION_MAX_LENGTH = 30;
 interface WorkflowNodeDetailsLayoutProps {
@@ -61,6 +62,9 @@ interface WorkflowNodeDetailsLayoutProps {
   /** Workflow-wide declarations used when resolving graph-owned selector types. */
   globalVariables?: WorkflowGlobalVariable[];
   workflowOrigin?: string;
+  /** Active local workspaces available for single-node script dry-run. */
+  workflowId?: string;
+  workspaces?: readonly ScriptDryRunWorkspaceOption[];
 }
 
 /**
@@ -80,6 +84,8 @@ export function WorkflowNodeDetailsLayout({
   graphNodes,
   globalVariables,
   workflowOrigin,
+  workflowId,
+  workspaces,
 }: WorkflowNodeDetailsLayoutProps) {
   switch (node.data.kind) {
     case "start":
@@ -183,6 +189,8 @@ export function WorkflowNodeDetailsLayout({
           }
           onUpdate={onUpdate}
           variableCatalog={variableCatalog}
+          workflowId={workflowId}
+          workspaces={workspaces}
         />
       );
     case "subflow":

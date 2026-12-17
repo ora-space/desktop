@@ -1,12 +1,17 @@
-//! The "node awaiting input" attention fact announced when an interactive node parks.
+//! The workflow attention facts: a node awaiting input, and a run that a transition ended.
 //!
 //! `WorkflowRunTransitions::park_node_run` is the only place a node enters `Pending` to wait for
 //! the user, so the fact is derived there from the committed row and the completion payload that
 //! was committed with it. Restoring a turn that never started does not park, so it never
 //! announces. A park that auto-accept may complete right away defers its fact to the outcome of
 //! that attempt, which is the same code that decides whether the node is still waiting.
+//!
+//! A run end is decided by the application engine (ADR "workflow run end attention" D2): it
+//! reaches the backend through the run-events port only when the ending transaction committed
+//! outside the boot sweep, and [`run_end_attention`] merely maps it onto the contract.
 
-use ora_contracts::{AppEvent, AttentionFact, AttentionKind, AttentionTarget};
+use ora_application::{WorkflowRunEndOutcome, WorkflowRunEnded};
+use ora_contracts::{AppEvent, AttentionFact, AttentionKind, AttentionTarget, FailedNodeRun};
 use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowRunId};
 use serde::Deserialize;
 use serde_json::Value;
@@ -124,10 +129,96 @@ pub(crate) fn parked_node_attention(
     }
 }
 
+/// Maps one announced run end onto its attention fact.
+///
+/// The key pins this end by the `finished_at` its transaction wrote, so a redelivery repeats it
+/// and a later end of the same run (after a resume, restart, or debug) differs. The target holds
+/// identity only: the run, and for an attributable failure the node run that ended it.
+pub(crate) fn run_end_attention(ended: &WorkflowRunEnded) -> AttentionFact {
+    let (kind, failed) = match &ended.outcome {
+        WorkflowRunEndOutcome::Succeeded => (AttentionKind::RunSucceeded, None),
+        WorkflowRunEndOutcome::Failed { failed } => (
+            AttentionKind::RunFailed,
+            failed.as_ref().map(|node_run| FailedNodeRun {
+                node_id: node_run.node_id.clone(),
+                node_run_id: node_run.node_run_id.to_string(),
+            }),
+        ),
+    };
+    AttentionFact {
+        key: format!("run:{}:{}", ended.run_id, ended.finished_at),
+        target: AttentionTarget::WorkflowRun {
+            run_id: ended.run_id.to_string(),
+            failed,
+        },
+        kind,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::AutoAcceptOutcome;
+    use super::{AutoAcceptOutcome, run_end_attention};
+    use ora_application::{EndingNodeRun, WorkflowRunEndOutcome, WorkflowRunEnded};
+    use ora_contracts::{AttentionFact, AttentionKind, AttentionTarget, FailedNodeRun};
+    use ora_domain::{WorkflowNodeRunId, WorkflowRunId};
     use pretty_assertions::assert_eq;
+
+    /// A run end maps to a fact keyed by the run and its end time, carrying only identities.
+    #[test]
+    fn run_ends_map_to_identity_only_facts() {
+        let ended = |finished_at, outcome| WorkflowRunEnded {
+            run_id: WorkflowRunId::new("run-1"),
+            finished_at,
+            outcome,
+        };
+        assert_eq!(
+            [
+                ended(40, WorkflowRunEndOutcome::Succeeded),
+                ended(
+                    90,
+                    WorkflowRunEndOutcome::Failed {
+                        failed: Some(EndingNodeRun {
+                            node_id: "agent".to_string(),
+                            node_run_id: WorkflowNodeRunId::new("node-run-7"),
+                        }),
+                    },
+                ),
+                ended(120, WorkflowRunEndOutcome::Failed { failed: None }),
+            ]
+            .iter()
+            .map(run_end_attention)
+            .collect::<Vec<_>>(),
+            vec![
+                AttentionFact {
+                    key: "run:run-1:40".to_string(),
+                    target: AttentionTarget::WorkflowRun {
+                        run_id: "run-1".to_string(),
+                        failed: None,
+                    },
+                    kind: AttentionKind::RunSucceeded,
+                },
+                AttentionFact {
+                    key: "run:run-1:90".to_string(),
+                    target: AttentionTarget::WorkflowRun {
+                        run_id: "run-1".to_string(),
+                        failed: Some(FailedNodeRun {
+                            node_id: "agent".to_string(),
+                            node_run_id: "node-run-7".to_string(),
+                        }),
+                    },
+                    kind: AttentionKind::RunFailed,
+                },
+                AttentionFact {
+                    key: "run:run-1:120".to_string(),
+                    target: AttentionTarget::WorkflowRun {
+                        run_id: "run-1".to_string(),
+                        failed: None,
+                    },
+                    kind: AttentionKind::RunFailed,
+                },
+            ]
+        );
+    }
 
     /// A deferred fact is announced unless auto-accept completed the node: an ineligible node, a
     /// refused completion, and an attempt that errored all leave it waiting for the user.
