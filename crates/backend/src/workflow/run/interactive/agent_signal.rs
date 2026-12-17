@@ -52,6 +52,7 @@ impl SignalError {
 /// Per-backend store for attempt tokens and pending completion requests.
 #[derive(Default)]
 pub(crate) struct AgentSignalStore {
+    pub(crate) task_verdicts: std::sync::Arc<super::task_verdict::TaskVerdictStore>,
     tokens: Mutex<HashMap<String, TokenRecord>>,
     pending: Mutex<HashMap<(String, String), PendingSignal>>,
     /// Recently revoked tokens and why, so a late call reports the ADR reason instead of looking

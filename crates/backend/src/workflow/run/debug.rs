@@ -28,7 +28,7 @@ use std::sync::Arc;
 pub(super) mod strategy;
 
 /// Maps a debug-store failure onto the backend error surface like the other run use cases.
-fn store_error(error: ora_db::DatabaseError) -> BackendError {
+pub(super) fn store_error(error: ora_db::DatabaseError) -> BackendError {
     BackendError::from_debug_store(error)
 }
 

@@ -108,6 +108,7 @@ fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries(
             app_events: events.publisher(),
             runtime_handle: Default::default(),
             host_mcp_servers: Vec::new(),
+            task_verdict_server: None,
         })
         .unwrap();
         let (transitions, _recording) = recording_transitions(&pool);

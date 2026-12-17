@@ -166,6 +166,14 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "retryBlockedWorkflowNode",
+        namespace: NAMESPACE,
+        member_name: "retryBlockedNode",
+        request_type: "RetryBlockedWorkflowNodeRequest",
+        response_type: "RetryBlockedWorkflowNodeResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "completeWorkflowNode",
         namespace: NAMESPACE,
         member_name: "completeNode",

@@ -11,7 +11,7 @@ use ora_contracts::{
     ResumeWorkflowRunResponse, StartWorkflowRunRequest, StartWorkflowRunResponse,
     UpdateWorkflowRunInputRequest, UpdateWorkflowRunInputResponse,
 };
-use ora_domain::{WorkflowNodeRunId, WorkflowRun, WorkflowRunId};
+use ora_domain::{WorkflowNodeRun, WorkflowNodeRunId, WorkflowRun, WorkflowRunId};
 use std::sync::Arc;
 
 /// Exposes the engine's start/cancel/restart operations as application handlers.
@@ -35,6 +35,13 @@ where
             engine,
             run_repository,
         }
+    }
+
+    /// Continues the run through the exact replacement attempt committed by a task retry.
+    pub fn dispatch_blocked_retry(&self, row: &WorkflowNodeRun) -> Result<(), ApplicationError> {
+        self.engine
+            .dispatch_blocked_retry(&row.run_id, row)
+            .map_err(ApplicationError::from_workflow_engine_error)
     }
 
     /// Starts a run, returning the run in its current state (idempotent when already started).

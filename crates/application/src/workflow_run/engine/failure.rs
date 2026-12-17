@@ -14,6 +14,8 @@ pub enum NodeFailureKind {
     InvalidRunPayload,
     PromptTemplate,
     StructuredOutput,
+    TaskVerdictFailed,
+    TaskVerdictMissing,
     /// Preserves the persisted `"missing_skill_materialization"` wire value for compatibility
     /// with existing node-run failure records and frontend translation keys.
     #[serde(rename = "missing_skill_materialization")]
@@ -58,6 +60,8 @@ impl NodeFailureKind {
             | Self::ScriptTimeout
             | Self::ScriptRuntimeError => true,
             Self::StructuredOutput
+            | Self::TaskVerdictFailed
+            | Self::TaskVerdictMissing
             | Self::AgentRefusal
             | Self::PromptTemplate
             | Self::MissingAgentRef
@@ -82,6 +86,8 @@ impl NodeFailureKind {
     pub const fn inject_into_prompt(self) -> bool {
         match self {
             Self::StructuredOutput
+            | Self::TaskVerdictFailed
+            | Self::TaskVerdictMissing
             | Self::AgentRefusal
             | Self::UnknownStopReason
             | Self::MultipleOutputs => true,
@@ -128,6 +134,8 @@ impl NodeFailureKind {
             | Self::ScriptTimeout
             | Self::ScriptRuntimeError => true,
             Self::PromptTemplate
+            | Self::TaskVerdictFailed
+            | Self::TaskVerdictMissing
             | Self::MissingAgentRef
             | Self::InvalidRunPayload
             | Self::MissingRequiredSkill
@@ -157,6 +165,8 @@ impl NodeFailureKind {
             Self::InvalidRunPayload => "invalid_run_payload",
             Self::PromptTemplate => "prompt_template",
             Self::StructuredOutput => "structured_output",
+            Self::TaskVerdictFailed => "task_verdict_failed",
+            Self::TaskVerdictMissing => "task_verdict_missing",
             Self::MissingRequiredSkill => "missing_skill_materialization",
             Self::SessionEndedWithoutStopReason => "session_ended_without_stop_reason",
             Self::SessionBindingRejected => "session_binding_rejected",

@@ -154,11 +154,20 @@ where
             }
             BeginNodeRetryResult::NotWaiting | BeginNodeRetryResult::NotFound => return Ok(()),
         };
+        self.dispatch_committed_retry(run_id, &node_run)
+    }
+
+    /// Dispatches a replacement already committed by the repository.
+    pub(super) fn dispatch_committed_retry(
+        &self,
+        run_id: &WorkflowRunId,
+        node_run: &WorkflowNodeRun,
+    ) -> Result<(), EngineError> {
         self.run_events.publish_run_invalidated(run_id);
 
         // The attempt is started now, so from here on an error must fail it: returning the error
         // would leave a `Running` row that no executor and no timer will ever finish.
-        let failure = match self.dispatch_started_retry(run_id, &node_run) {
+        let failure = match self.dispatch_started_retry(run_id, node_run) {
             Ok(true) => return Ok(()),
             Ok(false) => NodeFailure::new(
                 NodeFailureKind::InvalidRunPayload,

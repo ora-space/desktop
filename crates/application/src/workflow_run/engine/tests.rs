@@ -322,6 +322,7 @@ fn parses_agent_config_into_the_model() {
             retry: crate::workflow_run::engine::AgentRetryPolicy::default(),
             prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
             completion: None,
+            failure_block_criteria: None,
         }),
         condition_config: None,
         aggregator_config: None,

@@ -146,6 +146,9 @@ pub(crate) async fn begin_human_turn(
             .agent_config
             .as_ref()
             .ok_or_else(|| node_not_awaiting(&node_run.node_id))?;
+        if !config.interactive {
+            return Err(node_not_awaiting(&node_run.node_id));
+        }
         let prompt_inactivity = config.prompt_inactivity;
         let completion_policy = match config.completion_signal {
             ora_application::AgentCompletionSignal::Agent => CompletionPolicy::Agent,

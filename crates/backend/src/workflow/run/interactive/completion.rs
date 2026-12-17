@@ -20,7 +20,8 @@ use super::completion_files::declared_file_blockers;
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    ApplicationError, Clock, FileChange, WorkflowGraph, WorkflowRunEngineRepository,
+    ApplicationError, BlockedTaskOutcome, BlockedTaskVerdict, Clock, FileChange, WorkflowGraph,
+    WorkflowRunEngineRepository,
 };
 use ora_contracts::{
     EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeCompletionBlocker,
@@ -40,6 +41,7 @@ use std::sync::Arc;
 /// The assembled result of validating and preparing one interactive node completion.
 #[derive(Debug)]
 pub(crate) struct PreparedCompletion {
+    pub parked_file_changes: Option<Vec<FileChange>>,
     pub node_run_id: WorkflowNodeRunId,
     pub output: Option<String>,
     pub structured_output: Option<serde_json::Value>,
@@ -169,6 +171,18 @@ pub(crate) fn claim_node_for_completion(
     if completion_is_fenced(&repository, run_id, &attempt)? {
         return Err(rejected().into());
     }
+    if BlockedTaskVerdict::from_payload(node_run.payload.as_deref()).is_some() {
+        ensure_debug_inactive(pool, run_id)?;
+        if observed.is_none()
+            || approval.confirm_initial_turn
+            || approval.confirm_agent_completion.is_some()
+            || approval.auto_confirm
+        {
+            return Err(completion_rejected(PublicError::InvalidRequest(
+                EmptyErrorParams {},
+            )));
+        }
+    }
     if approval.force && approval.confirm_initial_turn {
         validate_first_turn_force_confirmation(&node_run)?;
     }
@@ -242,6 +256,9 @@ pub(crate) fn revalidate_completion(
         .ok_or_else(|| ApplicationError::WorkflowRunNotFound {
             run_id: run_id.to_string(),
         })?;
+    if BlockedTaskVerdict::from_payload(node_run.payload.as_deref()).is_some() {
+        ensure_debug_inactive(pool, run_id)?;
+    }
     if context.run.status != WorkflowRunStatus::Running
         || &node_run.run_id != run_id
         || node_run.node_id != node_id
@@ -308,6 +325,12 @@ pub(crate) fn prepare_completion(
     let agent_config = graph
         .execution_node(&node_run.node_id)
         .and_then(|node| node.agent_config.as_ref());
+    if agent_config
+        .is_some_and(|config| !config.interactive && config.failure_block_criteria.is_some())
+        && let Some(verdict) = BlockedTaskVerdict::from_payload(node_run.payload.as_deref())
+    {
+        return prepare_blocked_completion(node_run, approval, verdict);
+    }
     let interactive = agent_config.is_some_and(|config| config.interactive);
     if !interactive {
         return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
@@ -572,6 +595,7 @@ pub(crate) fn prepare_completion(
     };
 
     Ok(PreparedCompletion {
+        parked_file_changes: None,
         node_run_id: node_run.id,
         output,
         structured_output,
@@ -813,6 +837,61 @@ pub(crate) fn completion_file_changes(
             Vec::new()
         }
     }
+}
+
+/// A blocked automatic node requires a live, valid candidate and explicit human force.
+fn prepare_blocked_completion(
+    node_run: ora_domain::WorkflowNodeRun,
+    approval: CompletionApproval,
+    verdict: BlockedTaskVerdict,
+) -> Result<PreparedCompletion, BackendError> {
+    let kind = match verdict {
+        BlockedTaskVerdict::Failed => WorkflowNodeCompletionBlockerKind::TaskVerdictFailed,
+        BlockedTaskVerdict::Missing => WorkflowNodeCompletionBlockerKind::TaskVerdictMissing,
+    };
+    let blocker = WorkflowNodeCompletionBlocker {
+        kind,
+        message: None,
+        params: None,
+    };
+    let rejected = || {
+        completion_rejected(PublicError::WorkflowNodeIncomplete(
+            WorkflowNodeIncompleteParams {
+                node_id: node_run.node_id.clone(),
+                blockers: vec![blocker.clone()],
+            },
+        ))
+    };
+    if !approval.force {
+        return Err(rejected());
+    }
+    let outcome = BlockedTaskOutcome::from_payload(node_run.payload.as_deref())
+        .filter(|outcome| outcome.output_contract_satisfied)
+        .ok_or_else(rejected)?;
+    Ok(PreparedCompletion {
+        node_run_id: node_run.id,
+        output: outcome.output,
+        structured_output: outcome.structured_output,
+        stop_reason: Some(outcome.stop_reason),
+        session_id: None,
+        payload_patch: Some(serde_json::json!({
+            "completion_forced": { "by": "human", "blockers": [blocker], "output_source": "blocked_outcome" }
+        })),
+        completion: None,
+        confirmation: None,
+        requester: NodeCompletionRequester::Human,
+        parked_file_changes: Some(outcome.file_changes),
+    })
+}
+
+/// Keeps verdict recovery out of a run with an active debug confirmation.
+fn ensure_debug_inactive(
+    pool: &RepositoryPool,
+    run_id: &WorkflowRunId,
+) -> Result<(), BackendError> {
+    ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone())
+        .ensure_debug_operation_inactive(run_id.as_ref())
+        .map_err(super::super::debug::store_error)
 }
 
 /// Maps a workflow engine repository failure onto the public backend error.

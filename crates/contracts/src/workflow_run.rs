@@ -654,6 +654,26 @@ pub struct ConfirmAgentCompletion {
     pub signal_id: String,
 }
 
+/// Starts a new attempt for a blocked automatic Agent node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct RetryBlockedWorkflowNodeRequest {
+    pub run_id: String,
+    pub node_run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub additional_prompt: Option<String>,
+}
+
+/// Identifies the new attempt that replaced the blocked one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct RetryBlockedWorkflowNodeResponse {
+    pub node_run_id: String,
+}
+
 /// Identifies the awaiting interactive node to complete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -777,6 +797,8 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     UpdateWorkflowRunInputResponse::export(config)?;
     NodeCompletionRequester::export(config)?;
     ConfirmAgentCompletion::export(config)?;
+    RetryBlockedWorkflowNodeRequest::export(config)?;
+    RetryBlockedWorkflowNodeResponse::export(config)?;
     CompleteWorkflowNodeRequest::export(config)?;
     CompleteWorkflowNodeResponse::export(config)?;
     DiagnoseWorkflowNodeFailureRequest::export(config)?;

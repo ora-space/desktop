@@ -14,6 +14,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 mod ai_diagnosis;
 mod bind;
+mod blocked_retry;
 mod cancel;
 mod current_nodes;
 mod failure_detail;

@@ -587,6 +587,10 @@ pub(crate) fn render_previous_failure(
 /// Localized labels that mirror the frontend `workflowRun.errorKind.*` copy.
 fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'static str {
     match (locale, kind) {
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::TaskVerdictFailed) => "任务未达标",
+        (WorkflowRunLocale::ZhCn, NodeFailureKind::TaskVerdictMissing) => "智能体未提交任务判定",
+        (WorkflowRunLocale::EnUs, NodeFailureKind::TaskVerdictFailed) => "Task criteria not met",
+        (WorkflowRunLocale::EnUs, NodeFailureKind::TaskVerdictMissing) => "Task verdict missing",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::MissingAgentRef) => "节点未指定智能体",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::WorkflowModelNotFound) => "模型不可用",
         (WorkflowRunLocale::ZhCn, NodeFailureKind::MissingAgentConfig) => "智能体配置缺失",
@@ -765,6 +769,7 @@ mod tests {
                 retry: ora_application::AgentRetryPolicy::default(),
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
+                failure_block_criteria: None,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -874,6 +879,7 @@ mod tests {
                 retry: ora_application::AgentRetryPolicy::default(),
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
+                failure_block_criteria: None,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -977,6 +983,7 @@ mod tests {
                 retry: ora_application::AgentRetryPolicy::default(),
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
+                failure_block_criteria: None,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -1061,6 +1068,7 @@ mod tests {
                 retry: ora_application::AgentRetryPolicy::default(),
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
+                failure_block_criteria: None,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,

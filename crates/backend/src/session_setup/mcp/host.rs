@@ -22,6 +22,7 @@ pub(crate) struct SessionMcpHost {
     pub(crate) selection: SessionMcpSelection,
     /// Host-owned ACP servers injected beside the selected plugin servers.
     host_servers: Vec<McpServer>,
+    task_verdict_server: Option<McpServer>,
 }
 
 impl SessionMcpHost {
@@ -30,6 +31,7 @@ impl SessionMcpHost {
             plugin_host,
             selection: SessionMcpSelection::Automatic,
             host_servers: Vec::new(),
+            task_verdict_server: None,
         }
     }
 
@@ -38,8 +40,9 @@ impl SessionMcpHost {
         Self {
             plugin_host: self.plugin_host.clone(),
             selection,
-            // Ordinary sessions never receive the workflow completion capability.
+            // Ordinary sessions never receive workflow capabilities.
             host_servers: Vec::new(),
+            task_verdict_server: None,
         }
     }
 
@@ -49,13 +52,26 @@ impl SessionMcpHost {
             plugin_host: self.plugin_host.clone(),
             selection,
             host_servers: self.host_servers.clone(),
+            task_verdict_server: None,
         }
     }
 
     /// Returns a copy carrying host-owned servers for this runtime composition.
-    pub(crate) fn with_host_servers(mut self, host_servers: Vec<McpServer>) -> Self {
+    pub(crate) fn with_host_servers(
+        mut self,
+        host_servers: Vec<McpServer>,
+        task_verdict_server: Option<McpServer>,
+    ) -> Self {
         self.host_servers = host_servers;
+        self.task_verdict_server = task_verdict_server;
         self
+    }
+
+    /// Isolates the task-verdict tool from the interactive completion tool.
+    pub(crate) fn task_verdict_view(&self, selection: SessionMcpSelection) -> Self {
+        let mut view = self.with_selection(selection);
+        view.host_servers.extend(self.task_verdict_server.clone());
+        view
     }
 
     /// Host-owned servers delivered beside plugin MCP servers.

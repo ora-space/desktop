@@ -117,6 +117,8 @@ pub enum AttentionKind {
     NodeAwaitingInput,
     /// A node parked abnormally and needs the user to handle it.
     NodeParkedAbnormally,
+    /// An automatic Agent parked because its task verdict failed or was missing.
+    NodeTaskBlocked,
     /// A workflow run reached `Succeeded` through this transition.
     RunSucceeded,
     /// A workflow run reached `Failed` through this transition.

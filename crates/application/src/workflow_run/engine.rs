@@ -7,6 +7,8 @@
 // The design places the run engine in `engine/engine.rs`, so the nested module name matches the
 // containing directory on purpose.
 mod agent_config;
+mod task_verdict;
+pub use task_verdict::{BlockedTaskOutcome, BlockedTaskVerdict};
 mod aggregator;
 mod branch_projection;
 mod condition;

@@ -98,19 +98,21 @@ impl WorkflowRunCallback for WorkflowRunEngineCallback {
         structured_output: Option<serde_json::Value>,
         stop_reason: Option<String>,
         file_changes: Vec<FileChange>,
+        payload_patch: Option<serde_json::Value>,
     ) {
         // Serialize this completion against every other scheduling-affecting mutation for the run
         // before the synchronous engine call runs.
         let _gate = self.run_locks.acquire_exclusive(run_id.as_ref());
         if let Ok(guard) = self.engine.read()
             && let Some(engine) = guard.as_ref()
-            && let Err(error) = engine.complete_node(
+            && let Err(error) = engine.complete_node_with_payload_patch(
                 run_id,
                 node_run_id,
                 output,
                 structured_output,
                 stop_reason,
                 file_changes,
+                payload_patch,
             )
         {
             ora_error!(run_id = %run_id, node_run_id = %node_run_id, error = %error, "node completion callback failed");
@@ -420,12 +422,21 @@ pub(crate) fn reconcile_running_workflow_runs(
 /// graph. Any other `Pending` node is a persistence-integrity failure that must fail closed.
 fn is_awaiting_input(node_run: &WorkflowNodeRun, graph: &WorkflowGraph) -> bool {
     node_run.status == WorkflowNodeStatus::Pending
-        && node_run.session_id.is_some()
         && node_run.node_type == "agent"
         && graph
             .execution_node(&node_run.node_id)
             .and_then(|node| node.agent_config.as_ref())
-            .is_some_and(|config| config.interactive)
+            .is_some_and(|config| {
+                if config.interactive {
+                    node_run.session_id.is_some()
+                } else {
+                    config.failure_block_criteria.is_some()
+                        && ora_application::BlockedTaskVerdict::from_payload(
+                            node_run.payload.as_deref(),
+                        )
+                        .is_some()
+                }
+            })
 }
 
 #[cfg(test)]

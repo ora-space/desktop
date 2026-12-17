@@ -731,6 +731,7 @@ pub(super) async fn drive_script_node(
                     Some(Value::Object(success.outputs)),
                     /*stop_reason*/ None,
                     file_changes,
+                    /*payload_patch*/ None,
                 );
             });
             if let Err(err) = join.await {

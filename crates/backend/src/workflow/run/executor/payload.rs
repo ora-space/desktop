@@ -13,6 +13,41 @@ pub(super) fn parse_workflow_run_payload(
         .ok_or(NodeExecutionError::InvalidRunPayload)
 }
 
+/// Maps normal ACP settlement reasons to the persisted completion vocabulary.
+pub(super) fn completion_stop_reason(stop_reason: &StopReason) -> Option<&'static str> {
+    match stop_reason {
+        StopReason::EndTurn => Some("end_turn"),
+        StopReason::MaxTokens => Some("max_tokens"),
+        StopReason::MaxTurnRequests => Some("max_turn_requests"),
+        _ => None,
+    }
+}
+
+/// Captures the frozen criteria and the last valid report without retaining the token.
+pub(super) fn task_verdict_snapshot(
+    criteria: &str,
+    verdict: Option<&super::super::interactive::Verdict>,
+    evaluated_at: i64,
+) -> serde_json::Value {
+    match verdict {
+        Some(verdict) => serde_json::json!({
+            "status": if verdict.passed { "passed" } else { "failed" },
+            "criteriaSnapshot": criteria,
+            "reason": verdict.reason,
+            "unmetCriteria": verdict.unmet_criteria,
+            "verdictId": verdict.verdict_id,
+            "evaluatedAt": evaluated_at,
+        }),
+        None => serde_json::json!({
+            "status": "missing",
+            "reason": "task_verdict_missing",
+            "unmetCriteria": [],
+            "evaluatedAt": evaluated_at,
+            "criteriaSnapshot": criteria,
+        }),
+    }
+}
+
 /// Reports one finished turn to the engine according to the confirmed stop-reason mapping.
 pub(super) fn report_outcome(
     callback: &Arc<dyn WorkflowRunCallback>,
@@ -25,36 +60,25 @@ pub(super) fn report_outcome(
         structured_output,
         stop_reason,
         file_changes,
+        payload_patch,
     } = outcome
     else {
         // An interactive node parked at `Pending` reports nothing; the human drives completion.
         return;
     };
+    if let Some(reason) = completion_stop_reason(&stop_reason) {
+        callback.complete_node(
+            run_id,
+            node_run_id,
+            output,
+            structured_output,
+            Some(reason.to_owned()),
+            file_changes,
+            payload_patch,
+        );
+        return;
+    }
     match stop_reason {
-        StopReason::EndTurn => callback.complete_node(
-            run_id,
-            node_run_id,
-            output,
-            structured_output,
-            Some("end_turn".to_string()),
-            file_changes,
-        ),
-        StopReason::MaxTokens => callback.complete_node(
-            run_id,
-            node_run_id,
-            output,
-            structured_output,
-            Some("max_tokens".to_string()),
-            file_changes,
-        ),
-        StopReason::MaxTurnRequests => callback.complete_node(
-            run_id,
-            node_run_id,
-            output,
-            structured_output,
-            Some("max_turn_requests".to_string()),
-            file_changes,
-        ),
         StopReason::Refusal => callback.fail_node(
             run_id,
             node_run_id,

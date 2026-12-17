@@ -267,6 +267,8 @@ pub enum WorkflowNodeCompletionBlockerKind {
     AgentSignalPending,
     /// The current turn has an accepted signal, but no human has confirmed it yet.
     AgentConfirmationPending,
+    TaskVerdictFailed,
+    TaskVerdictMissing,
     StructuredInvalid,
     OutputMissing,
     /// No existing workspace file matched a declared `completion.files` entry.

@@ -26,6 +26,7 @@ impl WorkflowRunCallback for RecordingCallback {
         _structured_output: Option<serde_json::Value>,
         _stop_reason: Option<String>,
         file_changes: Vec<FileChange>,
+        _payload_patch: Option<serde_json::Value>,
     ) {
         self.completions
             .lock()
@@ -105,6 +106,7 @@ fn automatic_node_ignores_stale_completion_for_its_file_changes() {
             structured_output: None,
             stop_reason: StopReason::EndTurn,
             file_changes,
+            payload_patch: None,
         },
     );
     assert_eq!(

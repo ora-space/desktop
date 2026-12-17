@@ -1,6 +1,8 @@
 //! Coordination for human interaction with workflow node sessions.
 
 mod agent_signal;
+mod task_verdict;
+pub(crate) use task_verdict::Verdict;
 mod auto_accept_attention;
 #[cfg(test)]
 mod cleanup_tests;

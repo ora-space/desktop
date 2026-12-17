@@ -442,6 +442,20 @@ export type ResumeWorkflowRunResponse = {
 };
 
 /**
+ * Starts a new attempt for a blocked automatic Agent node.
+ */
+export type RetryBlockedWorkflowNodeRequest = {
+  runId: string;
+  nodeRunId: string;
+  additionalPrompt?: string;
+};
+
+/**
+ * Identifies the new attempt that replaced the blocked one.
+ */
+export type RetryBlockedWorkflowNodeResponse = { nodeRunId: string };
+
+/**
  * Per-field Schema comparison status between declared outputs and `ORA_OUTPUT_FILE`.
  */
 export type ScriptDryRunFieldStatus =

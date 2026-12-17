@@ -117,6 +117,8 @@ pub(crate) struct AgentRuntimeSetup {
     pub runtime_handle: LateRuntimeHandle,
     /// Host-owned MCP servers delivered beside the selected plugin servers.
     pub host_mcp_servers: Vec<agent_client_protocol_schema::v1::McpServer>,
+    /// Ephemeral server reserved for automatic task-verdict sessions.
+    pub task_verdict_server: Option<agent_client_protocol_schema::v1::McpServer>,
 }
 
 /// Builds the Desktop runtime, reconciling stale rows and starting one supervisor per agent.
@@ -135,13 +137,14 @@ pub(crate) fn open_agent_runtime(
         app_events,
         runtime_handle,
         host_mcp_servers,
+        task_verdict_server,
     } = setup;
     let skill_catalog =
         DesktopSkillCatalog::new(pool.clone(), skills_root, &home_directory, skill_revision);
     Ok(AgentRuntimeManager::new(
         ora_agent_runtime::AgentRuntimeSetup {
             session_setup: SessionMcpHost::from_plugin_api(plugin_host.clone())
-                .with_host_servers(host_mcp_servers),
+                .with_host_servers(host_mcp_servers, task_verdict_server),
             attach: plugin_host.clone(),
             redactions: plugin_host.lifecycle().redaction_registry(),
             store: DesktopSessionStore { pool: pool.clone() },
@@ -292,6 +295,10 @@ impl SessionSetup for SessionMcpHost {
 
     fn workflow_view(&self, selection: SessionMcpSelection) -> Self {
         SessionMcpHost::workflow_view(self, selection)
+    }
+
+    fn task_verdict_view(&self, selection: SessionMcpSelection) -> Self {
+        SessionMcpHost::task_verdict_view(self, selection)
     }
 
     fn selection(&self) -> &SessionMcpSelection {

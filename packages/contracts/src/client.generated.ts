@@ -202,6 +202,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       rename: (request, options) => executeOperation("renameWorkflowRun", request, transport, options),
       restart: (request, options) => executeOperation("restartWorkflowRun", request, transport, options),
       resumeFromFailure: (request, options) => executeOperation("resumeWorkflowRunFromFailure", request, transport, options),
+      retryBlockedNode: (request, options) => executeOperation("retryBlockedWorkflowNode", request, transport, options),
       start: (request, options) => executeOperation("startWorkflowRun", request, transport, options),
       updateInput: (request, options) => executeOperation("updateWorkflowRunInput", request, transport, options),
     },

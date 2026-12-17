@@ -215,6 +215,12 @@ impl Backend {
                 app_events: app_events.publisher(),
                 runtime_handle: runtime_handle.clone(),
                 host_mcp_servers,
+                task_verdict_server: Some(agent_client_protocol_schema::v1::McpServer::Http(
+                    agent_client_protocol_schema::v1::McpServerHttp::new(
+                        "ora-workflow-task-verdict",
+                        completion_server.verdict_endpoint(),
+                    ),
+                )),
             })
             .map_err(BackendBootstrapError::AgentRuntime)?,
         );
