@@ -234,6 +234,8 @@ export function Composer({
   // Bumped on every submit so an older send's reject cannot restore text over a
   // newer attempt (Stop during handshake, then type and send again).
   const submitGenerationRef = useRef(0);
+  /** Newest submit from each conversation, so a refusal only yields to one sent after it there. */
+  const lastSubmitByConversationRef = useRef(new Map<string, number>());
   const bindFileContextDelivery = useComposerFileContextStore(
     (state) => state.bindDelivery,
   );
@@ -617,6 +619,10 @@ export function Composer({
     const sendDraftId = draftId;
     const sendSessionId = selectedSessionId;
     const submitGeneration = (submitGenerationRef.current += 1);
+    lastSubmitByConversationRef.current.set(
+      sendConversationKey,
+      submitGeneration,
+    );
     // Async wrapping turns a synchronous callback throw into the same rejected
     // promise path used by transport failures, so restoration always runs.
     const sendResult = (async () => {
@@ -648,6 +654,7 @@ export function Composer({
         await sendResult;
       } catch (error: unknown) {
         const selection = useWorkspaceSelectionStore.getState().selection;
+        let superseded = submitGeneration !== submitGenerationRef.current;
         // A refusal is a promise that nothing was sent, so it must not cost the user the message
         // when they have moved on: park it where they will find it. What they typed there since,
         // whether they left or not, is newer and wins.
@@ -666,8 +673,12 @@ export function Composer({
             });
             return;
           }
+          // A message sent from another conversation meanwhile does not replace this one.
+          const newestHere =
+            lastSubmitByConversationRef.current.get(refusedKey) ?? 0;
+          superseded = newestHere > submitGeneration;
         }
-        if (submitGeneration !== submitGenerationRef.current) return;
+        if (superseded) return;
         const onSendSurface =
           conversationKeyFor(selection) === sendConversationKey &&
           selection.draftId === sendDraftId &&

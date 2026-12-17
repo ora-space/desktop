@@ -1052,6 +1052,37 @@ describe("WorkspaceView", () => {
       await waitFor(() => expect(draft("s2")).toBe("$review two"));
       expect(draft("s1")).toBe("$review one");
     });
+
+    it("puts a refused message back when the user returned to it after sending elsewhere", async () => {
+      const user = userEvent.setup();
+      const prompts: PromptSessionRequest[] = [];
+      const refusals: (() => void)[] = [];
+      renderProject(
+        prompts,
+        () =>
+          new Promise((_, reject) => {
+            refusals.push(() => reject(skillRefusal()));
+          }),
+      );
+      const { selectProject, selectSessionBeforeTask } =
+        useWorkspaceSelectionStore.getState();
+      await user.type(await pickReview(user), "one{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(1));
+      act(() => selectProject("p1"));
+      await user.type(await pickReview(user), "two{Enter}");
+      await waitFor(() => expect(prompts).toHaveLength(2));
+      act(() => selectSessionBeforeTask("s1", "p1"));
+
+      refusals[0]!();
+
+      await waitFor(() =>
+        expect(screen.getByRole("textbox")).toHaveTextContent("review one"),
+      );
+      expect(useComposerInputStore.getState().byKey.s1?.text).toBe(
+        "$review one",
+      );
+      expect(useComposerInputStore.getState().byKey.s2).toBeUndefined();
+    });
   });
 
   it("explains a start refused for a vanished folder and reveals the missing-folder banner", async () => {
