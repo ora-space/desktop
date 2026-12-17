@@ -5,16 +5,8 @@
 //! enforces full validation across preview, commit, and recorded replay (D1 / Invariant 4).
 
 use super::{DebugPatchReason, DebugRejection};
-use ora_application::validate_workspace_relative_path;
 use ora_contracts::WorkflowDebugReason as Reason;
 use serde_json::{Value, json};
-use std::collections::HashSet;
-
-const MAX_INLINE_SCRIPT_BYTES: usize = 64 * 1024;
-const MIN_SCRIPT_TIMEOUT_MS: u64 = 1_000;
-const MAX_SCRIPT_TIMEOUT_MS: u64 = 3_600_000;
-const MAX_RETRIES_LIMIT: u32 = 5;
-const INITIAL_DELAY_LIMIT_SECONDS: u32 = 300;
 
 /// Returns whether `parts` matches one of the 7 mutually non-prefix script patch paths.
 pub(super) fn is_allowed_path(parts: &[&str]) -> bool {
@@ -28,310 +20,107 @@ pub(super) fn is_allowed_path(parts: &[&str]) -> bool {
     )
 }
 
-/// Validates a whitelisted script patch value and returns its canonical replacement value.
+/// Enforces patch-only shape restrictions before the application parser validates values.
 pub(super) fn validate_and_canonicalize(
     path: &str,
     field: &str,
     value: &Value,
 ) -> Result<Value, DebugRejection> {
+    let mut canonical = value.clone();
     match field {
-        "runtime" => validate_runtime(path, value),
-        "source" => validate_source(path, value),
-        "inputs" => validate_inputs(path, value),
-        "workingDir" => validate_working_dir(path, value),
-        "timeoutMs" => validate_timeout_ms(path, value),
-        "retry" => validate_retry(path, value),
-        "env" => validate_env(path, value),
-        _ => Err(invalid(path, Reason::FieldNotEditable)),
-    }
-}
-
-fn validate_runtime(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    let Some(runtime) = value.as_str().map(str::trim) else {
-        return Err(invalid(path, Reason::ExpectedText));
-    };
-    if !matches!(runtime, "python" | "javascript" | "bash" | "powershell") {
-        return Err(invalid(
-            path,
-            DebugPatchReason::Validation(format!("unsupported script runtime `{runtime}`")),
-        ));
-    }
-    Ok(Value::String(runtime.to_string()))
-}
-
-fn validate_source(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    let Some(obj) = value.as_object() else {
-        return Err(invalid(path, Reason::ExpectedObject));
-    };
-    let Some(kind) = obj.get("kind").and_then(Value::as_str).map(str::trim) else {
-        return Err(invalid(
-            path,
-            DebugPatchReason::Validation(
-                "scriptConfig.source.kind must be `inline` or `workspaceFile`".into(),
-            ),
-        ));
-    };
-    match kind {
-        "inline" => {
-            for key in obj.keys() {
-                if key != "kind" && key != "code" {
-                    return Err(invalid(
-                        path,
-                        DebugPatchReason::Validation(format!(
-                            "inline script source does not allow field `{key}`"
-                        )),
-                    ));
-                }
+        "runtime" | "workingDir" => {
+            if field == "workingDir" && value.is_null() {
+                return Ok(Value::Null);
             }
-            let Some(code) = obj.get("code").and_then(Value::as_str) else {
-                return Err(invalid(path, Reason::ExpectedText));
+            let text = value
+                .as_str()
+                .ok_or_else(|| invalid(path, Reason::ExpectedText))?
+                .trim();
+            canonical = if field == "workingDir" && text.is_empty() {
+                Value::Null
+            } else {
+                json!(text)
             };
-            if code.trim().is_empty() {
-                return Err(invalid(
-                    path,
-                    DebugPatchReason::Validation("inline script code must not be empty".into()),
-                ));
-            }
-            if code.len() > MAX_INLINE_SCRIPT_BYTES {
-                return Err(invalid(
-                    path,
-                    DebugPatchReason::Validation(format!(
-                        "inline script code exceeds {MAX_INLINE_SCRIPT_BYTES} bytes"
-                    )),
-                ));
-            }
-            Ok(json!({ "kind": "inline", "code": code }))
         }
-        "workspaceFile" => {
-            for key in obj.keys() {
-                if key != "kind" && key != "path" && key != "args" {
-                    return Err(invalid(
-                        path,
-                        DebugPatchReason::Validation(format!(
-                            "workspaceFile script source does not allow field `{key}`"
-                        )),
-                    ));
+        "source" => {
+            let source = canonical
+                .as_object_mut()
+                .ok_or_else(|| invalid(path, Reason::ExpectedObject))?;
+            match source.get("kind").and_then(Value::as_str).map(str::trim) {
+                Some("inline") => {
+                    only_members(path, source, &["kind", "code"])?;
+                    source.insert("kind".into(), json!("inline"));
                 }
-            }
-            let Some(raw_path) = obj.get("path").and_then(Value::as_str) else {
-                return Err(invalid(path, Reason::ExpectedText));
-            };
-            let trimmed = raw_path.trim();
-            validate_workspace_relative_path("script", "source.path", trimmed)
-                .map_err(|err| invalid(path, DebugPatchReason::Validation(err.to_string())))?;
-            let args = match obj.get("args") {
-                None => Vec::new(),
-                Some(raw_args) => {
-                    let Some(items) = raw_args.as_array() else {
-                        return Err(invalid(
-                            path,
-                            DebugPatchReason::Validation(
-                                "scriptConfig.source.args must be an array of strings".into(),
-                            ),
-                        ));
-                    };
-                    let mut out = Vec::with_capacity(items.len());
-                    for item in items {
-                        let Some(arg) = item.as_str() else {
-                            return Err(invalid(
-                                path,
-                                DebugPatchReason::Validation(
-                                    "scriptConfig.source.args must contain only strings".into(),
-                                ),
-                            ));
-                        };
-                        out.push(arg.to_string());
+                Some("workspaceFile") => {
+                    only_members(path, source, &["kind", "path", "args"])?;
+                    if let Some(text) = source.get("path").and_then(Value::as_str) {
+                        source.insert("path".into(), json!(text.trim()));
                     }
-                    out
+                    source.insert("kind".into(), json!("workspaceFile"));
+                    source.entry("args").or_insert_with(|| json!([]));
                 }
-            };
-            Ok(json!({
-                "kind": "workspaceFile",
-                "path": trimmed,
-                "args": args,
-            }))
-        }
-        other => Err(invalid(
-            path,
-            DebugPatchReason::Validation(format!("unsupported script source kind `{other}`")),
-        )),
-    }
-}
-
-fn validate_inputs(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    let Some(items) = value.as_array() else {
-        return Err(invalid(
-            path,
-            DebugPatchReason::Validation("scriptConfig.inputs must be an array".into()),
-        ));
-    };
-    let mut seen = HashSet::new();
-    let mut normalized = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            return Err(invalid(path, Reason::ExpectedObject));
-        };
-        for key in obj.keys() {
-            if key != "name" && key != "variableSelector" {
-                return Err(invalid(
-                    path,
-                    DebugPatchReason::Validation(format!(
-                        "scriptConfig.inputs entry does not allow field `{key}`"
-                    )),
-                ));
+                _ => {
+                    return Err(invalid(
+                        path,
+                        DebugPatchReason::Validation(
+                            "scriptConfig.source.kind must be `inline` or `workspaceFile`".into(),
+                        ),
+                    ));
+                }
             }
         }
-        let Some(name) = obj.get("name").and_then(Value::as_str).map(str::trim) else {
-            return Err(invalid(path, Reason::ExpectedText));
-        };
-        if !is_valid_identifier(name) {
-            return Err(invalid(
-                path,
-                DebugPatchReason::Validation(format!("invalid script input name `{name}`")),
-            ));
+        "inputs" => {
+            let inputs = canonical
+                .as_array_mut()
+                .ok_or_else(|| invalid(path, Reason::ExpectedSelector))?;
+            for entry in inputs {
+                let input = entry
+                    .as_object_mut()
+                    .ok_or_else(|| invalid(path, Reason::ExpectedObject))?;
+                only_members(path, input, &["name", "variableSelector"])?;
+                if let Some(name) = input.get("name").and_then(Value::as_str) {
+                    input.insert("name".into(), json!(name.trim()));
+                }
+            }
         }
-        if !seen.insert(name.to_string()) {
-            return Err(invalid(
-                path,
-                DebugPatchReason::Validation(format!("duplicate script input name `{name}`")),
-            ));
+        "timeoutMs" => {
+            if !value.is_u64() {
+                return Err(invalid(path, Reason::ExpectedInteger));
+            }
         }
-        let Some(parts) = obj.get("variableSelector").and_then(Value::as_array) else {
-            return Err(invalid(path, Reason::ExpectedSelector));
-        };
-        let mut selector = Vec::with_capacity(parts.len());
-        for part in parts {
-            let Some(segment) = part.as_str() else {
-                return Err(invalid(path, Reason::ExpectedSelector));
-            };
-            selector.push(segment.to_string());
+        "retry" | "env" => {
+            let object = value
+                .as_object()
+                .ok_or_else(|| invalid(path, Reason::ExpectedObject))?;
+            if field == "retry" {
+                only_members(
+                    path,
+                    object,
+                    &["enabled", "maxRetries", "initialDelaySeconds"],
+                )?;
+            }
         }
-        if ora_application::VariableSelector::try_from_parts(&selector).is_none() {
-            return Err(invalid(path, Reason::ExpectedSelector));
-        }
-        normalized.push(json!({
-            "name": name,
-            "variableSelector": selector,
-        }));
+        _ => return Err(invalid(path, Reason::FieldNotEditable)),
     }
-    Ok(Value::Array(normalized))
+    Ok(canonical)
 }
 
-fn validate_working_dir(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    if value.is_null() {
-        return Ok(Value::Null);
-    }
-    let Some(raw) = value.as_str() else {
-        return Err(invalid(path, Reason::ExpectedText));
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(Value::Null);
-    }
-    validate_workspace_relative_path("script", "workingDir", trimmed)
-        .map_err(|err| invalid(path, DebugPatchReason::Validation(err.to_string())))?;
-    Ok(Value::String(trimmed.to_string()))
-}
-
-fn validate_timeout_ms(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    let Some(ms) = value.as_u64() else {
-        return Err(invalid(path, Reason::ExpectedInteger));
-    };
-    if !(MIN_SCRIPT_TIMEOUT_MS..=MAX_SCRIPT_TIMEOUT_MS).contains(&ms) {
+/// Rejects members the regular graph parser may ignore for backwards compatibility.
+fn only_members(
+    path: &str,
+    value: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+) -> Result<(), DebugRejection> {
+    if let Some(field) = value.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid(
             path,
-            DebugPatchReason::Validation(format!(
-                "timeoutMs must be between {MIN_SCRIPT_TIMEOUT_MS} and {MAX_SCRIPT_TIMEOUT_MS}"
-            )),
+            DebugPatchReason::Validation(format!("unexpected field `{field}`")),
         ));
     }
-    Ok(json!(ms))
+    Ok(())
 }
 
-fn validate_retry(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    let Some(obj) = value.as_object() else {
-        return Err(invalid(path, Reason::ExpectedObject));
-    };
-    for key in obj.keys() {
-        if key != "enabled" && key != "maxRetries" && key != "initialDelaySeconds" {
-            return Err(invalid(
-                path,
-                DebugPatchReason::Validation(format!(
-                    "scriptConfig.retry does not allow field `{key}`"
-                )),
-            ));
-        }
-    }
-    let Some(enabled) = obj.get("enabled").and_then(Value::as_bool) else {
-        return Err(invalid(
-            path,
-            DebugPatchReason::Validation("scriptConfig.retry.enabled must be a boolean".into()),
-        ));
-    };
-    let Some(max_retries) = obj
-        .get("maxRetries")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok())
-        .filter(|&v| v <= MAX_RETRIES_LIMIT)
-    else {
-        return Err(invalid(
-            path,
-            DebugPatchReason::Validation(format!(
-                "scriptConfig.retry.maxRetries must be an integer between 0 and {MAX_RETRIES_LIMIT}"
-            )),
-        ));
-    };
-    let Some(initial_delay_seconds) = obj
-        .get("initialDelaySeconds")
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok())
-        .filter(|&v| (1..=INITIAL_DELAY_LIMIT_SECONDS).contains(&v))
-    else {
-        return Err(invalid(
-            path,
-            DebugPatchReason::Validation(format!(
-                "scriptConfig.retry.initialDelaySeconds must be an integer between 1 and {INITIAL_DELAY_LIMIT_SECONDS}"
-            )),
-        ));
-    };
-    Ok(json!({
-        "enabled": enabled,
-        "maxRetries": max_retries,
-        "initialDelaySeconds": initial_delay_seconds,
-    }))
-}
-
-fn validate_env(path: &str, value: &Value) -> Result<Value, DebugRejection> {
-    let Some(obj) = value.as_object() else {
-        return Err(invalid(path, Reason::ExpectedObject));
-    };
-    let mut normalized = serde_json::Map::with_capacity(obj.len());
-    for (key, val) in obj {
-        if key.is_empty() || key.contains('=') || key.contains('\0') {
-            return Err(invalid(
-                path,
-                DebugPatchReason::Validation(format!(
-                    "env contains an invalid variable name `{key}`"
-                )),
-            ));
-        }
-        let Some(text) = val.as_str() else {
-            return Err(invalid(path, Reason::ExpectedText));
-        };
-        normalized.insert(key.clone(), Value::String(text.to_string()));
-    }
-    Ok(Value::Object(normalized))
-}
-
-fn is_valid_identifier(value: &str) -> bool {
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-}
-
+/// Attaches a patch validation reason to the edited JSON pointer.
 fn invalid(path: &str, reason: impl Into<DebugPatchReason>) -> DebugRejection {
     DebugRejection::InvalidPatch {
         path: path.into(),

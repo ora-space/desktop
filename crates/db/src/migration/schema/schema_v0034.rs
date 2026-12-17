@@ -373,6 +373,25 @@ mod tests {
         )
         .unwrap();
 
+        // Equality is inactive too: the baseline owns its own revision.
+        seed_run(&db, "run-at-baseline", 2);
+        insert_script_operation(
+            &db,
+            "run-at-baseline",
+            "prev-baseline",
+            "req-baseline",
+            "applied",
+            Some(1),
+            None,
+            0,
+        );
+        db.execute(
+            "INSERT INTO workflow_debug_baselines(run_id, revision, snapshot_id)
+             VALUES ('run-at-baseline', 1, 'snap-1')",
+            [],
+        )
+        .unwrap();
+
         // Run 3: released stop_failed script operation (no active fence).
         seed_run(&db, "run-released", 1);
         insert_script_operation(

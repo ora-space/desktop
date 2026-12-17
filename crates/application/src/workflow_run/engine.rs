@@ -86,9 +86,10 @@ pub use run_end::{
     WorkflowRunEnded,
 };
 pub use script::{
-    ScriptConfig, ScriptEnvironmentError, ScriptInputBinding, ScriptOutputField, ScriptRuntime,
-    ScriptSource, parse_script_config_for_dry_run, validate_script_environment,
-    validate_script_output_name, validate_workspace_relative_path,
+    DEFAULT_SCRIPT_TIMEOUT_MS, ScriptConfig, ScriptEnvironmentError, ScriptInputBinding,
+    ScriptOutputField, ScriptRuntime, ScriptSource, parse_script_config_for_dry_run,
+    validate_script_environment, validate_script_output_name, validate_workflow_script_config,
+    validate_workspace_relative_path,
 };
 pub use script_dry_run::{
     ScriptDryRunFieldCheck, ScriptDryRunFieldStatus, ScriptDryRunSchemaReport,

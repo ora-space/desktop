@@ -1,4 +1,5 @@
 //! Expand editable defaults on a private copy of the frozen graph before replay.
+use ora_application::{DEFAULT_SCRIPT_TIMEOUT_MS, ScriptConfig};
 use serde_json::{Value, json};
 
 pub(super) fn data(data: &mut Value) {
@@ -44,14 +45,17 @@ pub(super) fn data(data: &mut Value) {
                 }
                 config.entry("inputs").or_insert(json!([]));
                 config.entry("workingDir").or_insert(Value::Null);
-                config.entry("timeoutMs").or_insert(json!(60_000));
+                config
+                    .entry("timeoutMs")
+                    .or_insert(json!(DEFAULT_SCRIPT_TIMEOUT_MS));
                 if matches!(config.get("retry"), None | Some(Value::Null)) {
+                    let defaults = ScriptConfig::default_retry_policy();
                     config.insert(
                         "retry".to_string(),
                         json!({
-                            "enabled": false,
-                            "maxRetries": 2,
-                            "initialDelaySeconds": 5,
+                            "enabled": defaults.enabled,
+                            "maxRetries": defaults.max_retries,
+                            "initialDelaySeconds": defaults.initial_delay_seconds,
                         }),
                     );
                 }

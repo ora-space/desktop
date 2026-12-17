@@ -330,6 +330,8 @@ fn replace(
             *data
                 .pointer_mut(path)
                 .ok_or_else(|| invalid(path, Reason::FieldMissing))? = canonical;
+            ora_application::validate_workflow_script_config(&data["scriptConfig"])
+                .map_err(|err| invalid(path, DebugPatchReason::Validation(err.to_string())))?;
             continue;
         }
         // Validate field shapes before graph parsing loses the edited JSON pointer. Condition
@@ -416,6 +418,43 @@ impl From<ConditionError> for DebugPatchReason {
             }
             .into(),
             other => DebugPatchReason::Validation(other.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod script_patch_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Both patch paths accept parser-sized scripts and reject invalid intermediate revisions.
+    #[test]
+    fn preview_and_recorded_script_patches_use_the_graph_parsers_value_rules() {
+        let mut data = json!({"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"return 1;"}}});
+        super::super::normalize::data(&mut data);
+        for source in [PatchSource::Preview, PatchSource::Recorded] {
+            let mut data = data.clone();
+            let long_code = format!("// {}", "a".repeat(100 * 1024));
+            let valid = WorkflowDebugPatch::Replace {
+                path: "/scriptConfig/source".into(),
+                value: json!({"kind":"inline","code":long_code}),
+            };
+            apply_patch(&mut data, "script", &[valid], source).unwrap();
+            assert_eq!(data["scriptConfig"]["source"]["code"], long_code);
+            let invalid_then_valid = [
+                WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/timeoutMs".into(),
+                    value: json!(100),
+                },
+                WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/timeoutMs".into(),
+                    value: json!(60_000),
+                },
+            ];
+            assert!(matches!(
+                apply_patch(&mut data, "script", &invalid_then_valid, source),
+                Err(DebugRejection::InvalidPatch { path, .. }) if path == "/scriptConfig/timeoutMs"
+            ));
         }
     }
 }

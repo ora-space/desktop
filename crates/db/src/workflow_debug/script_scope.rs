@@ -574,3 +574,94 @@ fn format_breakpoint_label(unit: &str, start: u32, next: Option<u32>) -> String 
         None => format!("{unit} {start}+"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ora_application::ScriptSource;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    /// A new body at item three composes with an older timeout override from item four.
+    #[test]
+    fn debug_preview_enumerates_each_suffix_configuration_at_its_breakpoint() {
+        let config = json!({"runtime":"javascript","source":{"kind":"inline","code":"// original"},"outputs":[{"name":"val","valueType":"string"}]});
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","items"],"collectSelector":["script","val"]}}},
+                {"id":"script","parentId":"iter","data":{"kind":"script","scriptConfig":config}},
+                {"id":"independent","data":{"kind":"script","scriptConfig":config}},
+                {"id":"out","data":{"kind":"output","outputs":[{"name":"result","variableSelector":["iter","output"]}]}}
+            ],
+            "edges": [
+                {"source":"start","target":"iter"}, {"source":"iter","target":"script"},
+                {"source":"start","target":"independent"}, {"source":"iter","target":"out"},
+                {"source":"independent","target":"out"}
+            ]
+        });
+        let base = parse_and_normalize_graph(&graph.to_string()).unwrap();
+        let operation = |index, path: &str, value| RecordedOp {
+            node_id: "script".into(),
+            node_type: "script".into(),
+            container_node_run_id: Some("foreach-attempt".into()),
+            index: Some(index),
+            round: None,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: path.into(),
+                value,
+            }],
+        };
+        let ops = [
+            operation(3, "/scriptConfig/timeoutMs", json!(35_000)),
+            operation(
+                2,
+                "/scriptConfig/source",
+                json!({"kind":"inline","code":"// edited"}),
+            ),
+        ];
+        let target = WorkflowDebugTarget {
+            node_run_id: Some("item-three".into()),
+            root_scope_id: None,
+            scope_id: "root".into(),
+            node_id: "script".into(),
+            container_node_run_id: Some("foreach-attempt".into()),
+            round: None,
+            index: Some(2),
+        };
+        let entries =
+            enumerate_preview_scope(&base, &ops, &target, &BTreeSet::from(["script"])).unwrap();
+        let actual = entries
+            .into_iter()
+            .map(|entry| {
+                let config = entry.node.script_config.unwrap();
+                let ScriptSource::Inline { code } = config.source else {
+                    panic!("expected inline source")
+                };
+                (
+                    entry.node.id,
+                    code,
+                    config.timeout_ms,
+                    entry.applicable_scope,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            vec![
+                (
+                    "script".into(),
+                    "// edited".into(),
+                    60_000,
+                    Some("item 2".into())
+                ),
+                (
+                    "script".into(),
+                    "// edited".into(),
+                    35_000,
+                    Some("item 3+".into())
+                ),
+            ]
+        );
+    }
+}
