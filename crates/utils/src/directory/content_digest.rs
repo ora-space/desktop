@@ -43,23 +43,29 @@ pub fn digest_directory_content(root: &Path) -> Result<DirectoryFingerprint, Dir
     reject_link_root(root)?;
     let mut entries = Vec::new();
     collect_entries(root, root, &BTreeSet::new(), &mut entries)?;
-    let mut files = entries
+    let mut portable_entries = entries
         .into_iter()
-        .filter(|entry| entry.kind == EntryKind::File && !is_system_entry(&entry.relative))
-        .map(|entry| (entry.relative.nfc().collect::<String>(), entry.relative))
+        .filter(|entry| !is_system_entry(&entry.relative))
+        .map(|entry| (entry.relative.nfc().collect::<String>(), entry))
         .collect::<Vec<_>>();
-    files.sort();
-    // Two names that only differ in normalization are one path on macOS, so no order between them
-    // would mean the same on every machine.
-    if let Some(pair) = files.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+    portable_entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    // Two names that only differ in normalization are one path on macOS. Directories count too:
+    // merging two of them would give their files the digest of a different tree.
+    if let Some(pair) = portable_entries
+        .windows(2)
+        .find(|pair| pair[0].0 == pair[1].0)
+    {
         return Err(DirectoryTreeError::NonPortablePath {
-            path: root.join(&pair[1].1),
+            path: root.join(&pair[1].1.relative),
         });
     }
 
     let mut digest = Sha256::new();
-    for (portable, relative) in files {
-        let path = root.join(relative);
+    for (portable, entry) in portable_entries {
+        if entry.kind != EntryKind::File {
+            continue;
+        }
+        let path = root.join(entry.relative);
         let bytes = fs::read(&path).map_err(|source| DirectoryTreeError::Io { path, source })?;
         let content = normalized_content(&bytes);
         digest.update((portable.len() as u64).to_le_bytes());

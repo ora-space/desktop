@@ -113,11 +113,17 @@ fn refuses_links() {
 #[cfg(target_os = "linux")]
 #[test]
 fn refuses_names_that_differ_only_in_normalization() {
-    let root = TempDir::new().expect("create package");
-    write_sample(root.path());
-    write(root.path(), "references/e\u{301}tude.md", b"other\n");
-    assert!(matches!(
-        digest_directory_content(root.path()),
-        Err(DirectoryTreeError::NonPortablePath { .. })
-    ));
+    let files = TempDir::new().expect("create package");
+    write_sample(files.path());
+    write(files.path(), "references/e\u{301}tude.md", b"other\n");
+    // The files differ in name, so only their directories collide.
+    let directories = TempDir::new().expect("create package");
+    write(directories.path(), "\u{e9}/one.md", b"one\n");
+    write(directories.path(), "e\u{301}/two.md", b"two\n");
+    for root in [files, directories] {
+        assert!(matches!(
+            digest_directory_content(root.path()),
+            Err(DirectoryTreeError::NonPortablePath { .. })
+        ));
+    }
 }
