@@ -344,13 +344,11 @@ fn settle_round_outcome(
             "collect target {} produced no value this round",
             collect.qualified()
         );
-        if completed.status == WorkflowNodeStatus::FailedHandled {
-            return Ok(SettledRound {
-                outcome: RoundOutcome::Failed { item, error },
-                failed_member: Some(completed.id.clone()),
-            });
-        }
-        return Err(error);
+        return Ok(SettledRound {
+            outcome: RoundOutcome::Failed { item, error },
+            failed_member: (completed.status == WorkflowNodeStatus::FailedHandled)
+                .then(|| completed.id.clone()),
+        });
     };
     Ok(SettledRound {
         outcome: RoundOutcome::Succeeded { item, output },

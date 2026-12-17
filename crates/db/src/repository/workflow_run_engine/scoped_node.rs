@@ -325,7 +325,9 @@ fn commit_failure_route(
         )?;
     }
     transaction.execute(
-        "UPDATE workflow_node_runs SET status = ?2, output = NULL WHERE id = ?1",
+        "UPDATE workflow_node_runs SET status = ?2,
+                output = CASE WHEN node_type = 'script' THEN output ELSE NULL END
+         WHERE id = ?1",
         params![
             node_run_id.as_ref(),
             WorkflowNodeStatus::FailedHandled.database_value()

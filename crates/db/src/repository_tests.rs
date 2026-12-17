@@ -1222,7 +1222,8 @@ fn handled_failure_keeps_run_active_and_commits_only_failure_outputs() {
             30,
         )
         .unwrap();
-    let mut failure = NodeFailure::new(NodeFailureKind::ScriptNonZeroExit, "failed");
+    let mut failure = NodeFailure::new(NodeFailureKind::ScriptNonZeroExit, "failed")
+        .with_output(Some(r#"{"stdout":"process stdout","exitCode":1}"#.into()));
     failure.script_system_outputs = Some(serde_json::Map::from_iter([(
         "stdout".into(),
         "process stdout".into(),
@@ -1237,7 +1238,10 @@ fn handled_failure_keeps_run_active_and_commits_only_failure_outputs() {
         .unwrap();
     let node = repository.find_node_run_by_id(&id).unwrap().unwrap();
     assert_eq!(node.status, WorkflowNodeStatus::FailedHandled);
-    assert_eq!(node.output, None);
+    assert_eq!(
+        node.output.as_deref(),
+        Some(r#"{"stdout":"process stdout","exitCode":1}"#)
+    );
     let (status, payload): (i64, String) = pool
         .with_connection(|connection| {
             Ok(connection.query_row(
