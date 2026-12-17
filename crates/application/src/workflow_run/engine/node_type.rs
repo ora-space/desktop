@@ -79,6 +79,15 @@ impl NodeType {
     pub fn is_composite(self) -> bool {
         matches!(self, Self::Iteration)
     }
+
+    /// Whether the node kind registers an executor that can settle execution failures on an edge.
+    pub fn supports_failure_route(self) -> bool {
+        match self {
+            Self::Agent => super::node_runtime::AGENT_SUPPORTS_FAILURE_ROUTE,
+            Self::Script => super::node_runtime::SCRIPT_SUPPORTS_FAILURE_ROUTE,
+            _ => false,
+        }
+    }
 }
 
 impl FromStr for NodeType {

@@ -28,6 +28,46 @@ const edge: WorkflowDefinitionEdge = {
 };
 
 describe("graph envelope codec", () => {
+  it("wraps and unwraps failure routes without conflating graph versions", () => {
+    const input = {
+      nodes: [
+        node,
+        {
+          ...node,
+          id: "agent-1",
+          data: {
+            ...node.data,
+            kind: "agent" as const,
+            failureStrategy: "failBranch" as const,
+          },
+        },
+      ],
+      edges: [edge],
+      viewport: { x: 0, y: 0, zoom: 1 },
+      description: "Inner description",
+    };
+    const wrapped = JSON.parse(serializeWorkflowGraph(input));
+    expect(wrapped).toEqual({
+      schemaVersion: 3,
+      graph: { ...input, annotations: [], globalVariables: [] },
+    });
+    expect(
+      parseWorkflowGraph(
+        JSON.stringify({ ...wrapped, description: "Exchange description" }),
+      ),
+    ).toMatchObject({
+      nodes: input.nodes,
+      description: "Exchange description",
+    });
+    expect(
+      parseWorkflowGraph(JSON.stringify({ ...wrapped, nodes: [] })).nodes,
+    ).toEqual([]);
+    expect(parseWorkflowGraph(JSON.stringify(wrapped.graph)).nodes).toEqual([]);
+    delete input.nodes[1].data.failureStrategy;
+    expect(JSON.parse(serializeWorkflowGraph(input))).not.toHaveProperty(
+      "graph",
+    );
+  });
   it("round-trips nodes, edges, annotations, viewport, and description", () => {
     const annotation = {
       id: "annotation-1",

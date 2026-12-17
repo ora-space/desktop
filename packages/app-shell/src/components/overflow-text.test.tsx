@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@ora/ui";
 import { OverflowText } from "./overflow-text";
 import { SourceParts } from "./source-parts";
@@ -13,7 +13,17 @@ function setWidths(element: HTMLElement, scroll: number, client: number) {
   });
 }
 
+/** States the widths before mounting, for text that is measured as soon as it renders. */
+function setAllWidths(scroll: number, client: number) {
+  vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(scroll);
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(client);
+}
+
 describe("OverflowText", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("reveals the full text on hover once it is cut off", async () => {
     const user = userEvent.setup();
     render(
@@ -60,5 +70,42 @@ describe("OverflowText", () => {
 
     await user.hover(text);
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("reveals cut-off text on keyboard focus when asked to", async () => {
+    setAllWidths(300, 100);
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <OverflowText text="a-very-long-skill-name" keyboardReachable />
+      </TooltipProvider>,
+    );
+    const text = screen.getByText("a-very-long-skill-name");
+
+    await user.tab();
+    expect(text).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "a-very-long-skill-name",
+    );
+  });
+
+  it.each([
+    { name: "fully visible text", scroll: 40, keyboardReachable: true },
+    {
+      name: "cut-off text by default",
+      scroll: 300,
+      keyboardReachable: false,
+    },
+  ])("adds no tab stop for $name", async ({ scroll, keyboardReachable }) => {
+    setAllWidths(scroll, 100);
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <OverflowText text="lint" keyboardReachable={keyboardReachable} />
+      </TooltipProvider>,
+    );
+
+    await user.tab();
+    expect(screen.getByText("lint")).not.toHaveFocus();
   });
 });

@@ -111,6 +111,21 @@ impl PackRunLedger {
     }
 }
 
+/// Returns the skipped pack members whose canonical id belongs to a marketplace source.
+///
+/// A local `.orax` package lives in the reserved `local` namespace and never writes marketplace
+/// source records, so its documents stay outside the pack's in-cycle re-import and keep the
+/// local import rules even if such an id were ever reported as skipped.
+fn marketplace_skipped_members(skipped: &[String]) -> Vec<String> {
+    skipped
+        .iter()
+        .filter(|member_id| {
+            PluginId::parse(member_id).is_ok_and(|id| id.namespace() != PluginNamespace::LOCAL)
+        })
+        .cloned()
+        .collect()
+}
+
 /// Maps one reconciliation classification onto the frontend member status DTO.
 fn member_status(
     record: &PackInstallationRecord,
@@ -283,23 +298,34 @@ impl PluginApi {
             }
         }
         ora_info!(plugin_id = %request.plugin_id, outcome = ?outcome, "installed marketplace pack");
-        // Only members this run landed contribute documents here: a failed member was rolled
-        // back, and a skipped member was already installed, so this run does not import its
-        // documents. A skipped member's paths are not necessarily all recorded — members installed
-        // before this feature carry no source records, and paths that failed earlier keep no
-        // terminal record — so its unimported documents are left to the member card's retry or
-        // the next upgrade, not to this pack install.
-        let installed_members = match &outcome {
-            InstallOutcome::PackInstalled { members, .. } => members.clone(),
+        // Only members this run landed contribute new-cycle documents here: a failed member was
+        // rolled back, and a skipped member stays in its running cycle. A completed run still
+        // reads its skipped marketplace workflow members so the caller can retry their unrecorded
+        // and conflict-skipped paths inside that cycle; a failed run never scans them.
+        let (installed_members, skipped_members) = match &outcome {
+            InstallOutcome::PackInstalled {
+                members,
+                skipped,
+                failed,
+            } => (
+                members.clone(),
+                match failed {
+                    None => marketplace_skipped_members(skipped),
+                    Some(_) => Vec::new(),
+                },
+            ),
             // A pack never reports the single-package outcome; treating it as no members keeps the
             // document read empty rather than guessing one.
-            InstallOutcome::Installed => Vec::new(),
+            InstallOutcome::Installed => (Vec::new(), Vec::new()),
         };
         let workflow_documents = self.contributed_workflow_documents(&installed_members)?;
+        let skipped_member_workflow_documents =
+            self.contributed_workflow_documents(&skipped_members)?;
         Ok(InstalledPackage {
             plugin_id: request.plugin_id,
             outcome,
             workflow_documents,
+            skipped_member_workflow_documents,
         })
     }
 
@@ -851,5 +877,32 @@ impl PluginApi {
                     format!("no marketplace source owns the namespace {namespace}"),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::marketplace_skipped_members;
+
+    /// The in-cycle document retry considers only marketplace members: a `local/` id from a
+    /// `.orax` import never enters the marketplace source records.
+    #[test]
+    fn keeps_only_marketplace_members_for_the_skipped_document_retry() {
+        let skipped = vec![
+            "official/ora-space.wf-a".to_string(),
+            "local/ora-space.wf-a".to_string(),
+            "market.12345678/ora-space.wf-b".to_string(),
+            "not-a-canonical-id".to_string(),
+        ];
+
+        assert_eq!(
+            marketplace_skipped_members(&skipped),
+            vec![
+                "official/ora-space.wf-a".to_string(),
+                "market.12345678/ora-space.wf-b".to_string(),
+            ]
+        );
     }
 }

@@ -30,6 +30,10 @@ interface SkillBindingNode {
   };
 }
 
+interface SkillBindingGraph {
+  nodes?: SkillBindingNode[];
+}
+
 /** Reports whether a reference names a local Skill this machine does not have. */
 export function isMissingLocalSkill(
   reference: string,
@@ -153,8 +157,22 @@ export function replaceLocalSkillsInGraph(
   graph: string,
   replacements: readonly LocalSkillReplacement[],
 ): string {
-  return rewriteJson<{ nodes: SkillBindingNode[] }>(graph, (envelope) => ({
-    ...envelope,
-    nodes: replaceLocalSkills(envelope.nodes, replacements),
-  }));
+  return rewriteJson<
+    SkillBindingGraph & {
+      schemaVersion?: number;
+      graph?: SkillBindingGraph;
+    }
+  >(graph, (envelope) => {
+    const inner = envelope.schemaVersion === 3 ? envelope.graph : envelope;
+    if (!Array.isArray(inner?.nodes)) {
+      throw new Error("Workflow document is missing its nodes array");
+    }
+    const updated = {
+      ...inner,
+      nodes: replaceLocalSkills(inner.nodes, replacements),
+    };
+    return envelope.schemaVersion === 3
+      ? { ...envelope, graph: updated }
+      : updated;
+  });
 }

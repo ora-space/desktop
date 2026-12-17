@@ -61,6 +61,129 @@ fn iteration_run(graph: &str) -> Harness {
     h
 }
 
+#[test]
+fn fail_branch_missing_foreach_value_respects_the_container_policy() {
+    for (strategy, expected) in [
+        ("continue", WorkflowRunStatus::Succeeded),
+        ("fail", WorkflowRunStatus::Failed),
+    ] {
+        let mut graph: Value =
+            serde_json::from_str(&iteration_graph(strategy, retry(false, 1, 10), None)).unwrap();
+        graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+        let mut fallback = agent("fallback", json!({}));
+        fallback["parentId"] = json!("iter");
+        graph["nodes"].as_array_mut().unwrap().push(fallback);
+        graph["edges"].as_array_mut().unwrap().push(json!({
+            "source":"fix","target":"fallback","sourceHandle":"fail"
+        }));
+        let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+        run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+        run.complete(&run.running("fallback").id, "no collect value", 101);
+        if strategy == "continue" {
+            run.complete(&run.running("fix").id, "second", 102);
+            run.complete(&run.running("fix").id, "third", 103);
+            let output: Value = serde_json::from_str(run.run().output.as_deref().unwrap()).unwrap();
+            assert_eq!(output["failedCount"], 1);
+        }
+        assert_eq!(run.run().status, expected);
+    }
+}
+
+#[test]
+fn fail_branch_absent_error_value_on_success_follows_foreach_continue() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("continue", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] =
+        json!(["fix", "errorMessage"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source":"fix","target":"fallback","sourceHandle":"fail"
+    }));
+    let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+    run.complete(&run.running("fallback").id, "handled", 101);
+    run.complete(&run.running("fix").id, "second", 102);
+    run.complete(&run.running("fix").id, "third", 103);
+    let finished = run.run();
+    assert_eq!(finished.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(finished.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["collected"].as_array().unwrap().len(), 1);
+    assert_eq!(output["failedCount"], 2);
+}
+
+#[test]
+fn fail_branch_collects_mixed_foreach_results_without_stale_errors() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("continue", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["agg", "output"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["nodes"].as_array_mut().unwrap().push(json!({
+        "id":"agg", "parentId":"iter", "data":{"kind":"aggregator",
+            "aggregatorConfig":{"variables":[["fallback","output"],["fix","output"]]}}
+    }));
+    graph["edges"].as_array_mut().unwrap().extend([
+        json!({"source":"fix","target":"agg"}),
+        json!({"source":"fix","target":"fallback","sourceHandle":"fail"}),
+        json!({"source":"fallback","target":"agg"}),
+    ]);
+    let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+    run.complete(&run.running("fallback").id, "first fallback", 101);
+    run.complete(&run.running("fix").id, "second", 102);
+    run.complete(&run.running("fix").id, "third", 103);
+    let result = run.run();
+    assert_eq!(result.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(result.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["collected"][0], "first fallback");
+    assert_eq!(output["collected"][1], "second");
+    assert_eq!(output["collected"][2], "third");
+    assert_eq!(output["failedCount"], 0);
+}
+
+/// The member's failure is handled within its item, and debug admission still finds its owner.
+#[test]
+fn fail_branch_recovers_foreach_items_and_retains_v3_debug_evidence() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("fail", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["fallback", "output"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source":"fix", "target":"fallback", "sourceHandle":"fail",
+    }));
+    let h = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    let owner = h.running("iter").id;
+    for item in 0..3 {
+        let fix = h.running("fix");
+        h.fail(&fix.id, NodeFailureKind::Session, 100 + 2 * item);
+        let fallback = h.running("fallback");
+        let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+        let (container, saw_failure): (String, bool) = db.query_row(
+                "SELECT container_attempt, EXISTS(SELECT 1 FROM json_each(entry_state, '$.completedAttempts') WHERE value=?2)
+                 FROM workflow_debug_attempts WHERE node_run_id=?1",
+                [fallback.id.as_ref(), fix.id.as_ref()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((container.as_str(), saw_failure), (owner.as_ref(), true));
+        h.complete(&fallback.id, "fallback", 101 + 2 * item);
+    }
+    let run = h.run();
+    assert_eq!(run.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(run.output.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        output,
+        json!({"collected":["fallback","fallback","fallback"],"failedCount":0})
+    );
+}
+
 /// A Loop (at most three rounds, until `writer` answers `done`) whose body is `entry → writer`,
 /// optionally next to an outer agent `a`.
 pub(super) fn loop_graph(writer: Value, sibling: Option<Value>) -> String {

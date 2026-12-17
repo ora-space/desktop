@@ -317,10 +317,14 @@ fn settle_round_outcome(
         });
     }
     let collect = &config.collect_selector;
-    let collect_succeeded = round_rows
-        .iter()
-        .any(|row| row.node_id == collect.node_id && row.status == WorkflowNodeStatus::Succeeded);
-    if !collect_succeeded {
+    let completed = round_rows.iter().find(|row| {
+        row.node_id == collect.node_id
+            && matches!(
+                row.status,
+                WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
+            )
+    });
+    let Some(completed) = completed else {
         // No member failed: the round fails for the iteration's own reason.
         return Ok(SettledRound {
             outcome: RoundOutcome::Failed {
@@ -329,18 +333,23 @@ fn settle_round_outcome(
             },
             failed_member: None,
         });
-    }
+    };
     let output = payload
         .variable_pool
         .resolve(collect)
         .map_err(|error| format!("collect target cannot be resolved: {error}"))?
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "collect target {} succeeded but produced no value this round",
-                collect.qualified()
-            )
-        })?;
+        .cloned();
+    let Some(output) = output else {
+        let error = format!(
+            "collect target {} produced no value this round",
+            collect.qualified()
+        );
+        return Ok(SettledRound {
+            outcome: RoundOutcome::Failed { item, error },
+            failed_member: (completed.status == WorkflowNodeStatus::FailedHandled)
+                .then(|| completed.id.clone()),
+        });
+    };
     Ok(SettledRound {
         outcome: RoundOutcome::Succeeded { item, output },
         failed_member: None,

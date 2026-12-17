@@ -433,7 +433,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   toolParameters?: WorkflowToolParameter[];
   waitStrategy?: WorkflowJunctionWaitStrategy;
   waitCount?: number;
-  failureStrategy?: WorkflowJunctionFailureStrategy;
+  failureStrategy?: WorkflowJunctionFailureStrategy | "failBranch";
   maxAttempts?: number;
   exitCondition?: string;
   /** Iteration node: foreach composite configuration (backend `data.iterationConfig`). */

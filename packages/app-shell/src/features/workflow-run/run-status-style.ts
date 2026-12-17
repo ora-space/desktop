@@ -65,6 +65,14 @@ export function runStatusTone(
           "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-300",
         labelKey: "workflowRun.status.failed",
       };
+    case "failed_handled":
+      return {
+        dot: "bg-orange-500",
+        ring: "border-orange-500/45 ring-orange-500/15",
+        badge:
+          "border-orange-500/30 bg-orange-500/10 text-orange-800 dark:text-orange-300",
+        labelKey: "workflowRun.status.failed_handled",
+      };
     case "cancelled":
       return {
         dot: "bg-zinc-400",

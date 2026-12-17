@@ -182,7 +182,7 @@ import {
   importPublishVersion,
   parseWorkflowImportFile,
   workflowExportDocument,
-  workflowExportJson,
+  serializeWorkflowExport,
 } from "./workflow-transfer";
 import { useLocalSkillDigests } from "./use-local-skill-digests";
 import { localSkillNames } from "./workflow-skill-digest";
@@ -934,7 +934,7 @@ function WorkflowEditorContent({
     () =>
       exportDocument === null
         ? null
-        : workflowExportJson(exportDocument, exportSkillDigests),
+        : serializeWorkflowExport(exportDocument, exportSkillDigests),
     [exportDocument, exportSkillDigests],
   );
   /** Plugin references of the previewed import file. */
@@ -2038,7 +2038,7 @@ function WorkflowEditorContent({
         .catch(() => ({ digests: {} }));
       const written = await platform.saveTextFile({
         defaultFileName: fileName,
-        content: workflowExportJson(exported, digests),
+        content: serializeWorkflowExport(exported, digests),
       });
       if (written) {
         toast.success(
@@ -3577,6 +3577,18 @@ function WorkflowEditorContent({
                       nodes: current.nodes.map((node) =>
                         node.id === updatedNode.id ? updatedNode : node,
                       ),
+                      edges:
+                        current.nodes.some(
+                          (node) =>
+                            node.id === updatedNode.id &&
+                            node.data.failureStrategy === "failBranch",
+                        ) && updatedNode.data.failureStrategy !== "failBranch"
+                          ? current.edges.filter(
+                              (edge) =>
+                                edge.source !== updatedNode.id ||
+                                edge.sourceHandle !== "fail",
+                            )
+                          : current.edges,
                     }),
                     {
                       history: {

@@ -61,6 +61,7 @@ pub enum WorkflowNodeStatus {
     Succeeded,
     Failed,
     Cancelled,
+    FailedHandled,
 }
 
 /// Lifecycle of one durable Loop round scope.
@@ -120,6 +121,7 @@ impl WorkflowNodeStatus {
             Self::Succeeded => 2,
             Self::Failed => 3,
             Self::Cancelled => 4,
+            Self::FailedHandled => 5,
         }
     }
 
@@ -131,6 +133,7 @@ impl WorkflowNodeStatus {
             2 => Ok(Self::Succeeded),
             3 => Ok(Self::Failed),
             4 => Ok(Self::Cancelled),
+            5 => Ok(Self::FailedHandled),
             _ => Err(DomainModelError::InvalidWorkflowNodeStatus(value)),
         }
     }

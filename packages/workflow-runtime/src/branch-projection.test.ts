@@ -46,6 +46,34 @@ function statuses(map: Record<string, GraphWorkflowNodeStatus>) {
 }
 
 describe("computeInactiveNodes", () => {
+  it("selects only one edge when a failure route settles", () => {
+    const graph = definition(
+      [
+        { id: "work", kind: "agent" },
+        { id: "done", kind: "agent" },
+        { id: "fallback", kind: "agent" },
+      ],
+      [
+        { id: "ok", source: "work", target: "done" },
+        {
+          id: "fail",
+          source: "work",
+          target: "fallback",
+          sourceHandle: "fail",
+        },
+      ],
+    );
+    graph.nodes[0].data.failureStrategy = "failBranch";
+    expect(computeInactiveNodes(graph, { work: "succeeded" }, {})).toEqual(
+      new Set(["fallback"]),
+    );
+    expect(computeInactiveNodes(graph, { work: "failed_handled" }, {})).toEqual(
+      new Set(["done"]),
+    );
+    expect(computeInactiveNodes(graph, { work: "retry_waiting" }, {})).toEqual(
+      new Set(),
+    );
+  });
   it("activates only the selected branch and deactivates its downstream nodes", () => {
     const def = branchDefinition([
       { id: "e1", source: "start", target: "c" },

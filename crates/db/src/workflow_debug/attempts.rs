@@ -62,6 +62,7 @@ impl WorkflowDebugStore {
                             2 => WorkflowNodeStatus::Succeeded,
                             3 => WorkflowNodeStatus::Failed,
                             4 => WorkflowNodeStatus::Cancelled,
+                            5 => WorkflowNodeStatus::FailedHandled,
                             _ => return Err(rusqlite::Error::InvalidQuery),
                         };
                         Ok(GetWorkflowDebugAttemptResponse {
@@ -82,8 +83,9 @@ impl WorkflowDebugStore {
                 .optional()?
                 .ok_or(DebugRejection::InvalidTarget)?;
             if let (Some(snapshot), Some(revision)) = (&attempt.snapshot_id, attempt.revision) {
-                let graph = bound_graph(&tx, &request.run_id, &attempt.target, snapshot, revision)?;
-                attempt.configuration = graph["nodes"]
+                let mut graph =
+                    bound_graph(&tx, &request.run_id, &attempt.target, snapshot, revision)?;
+                attempt.configuration = configuration::document_graph(&mut graph)?["nodes"]
                     .as_array()
                     .and_then(|nodes| nodes.iter().find(|n| n["id"] == attempt.target.node_id))
                     .and_then(|node| node.get("data"))

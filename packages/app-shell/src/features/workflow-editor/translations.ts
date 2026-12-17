@@ -694,6 +694,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.outputContractSchemaPlaceholder":
       '如 {"type":"object","properties":{...}}',
     "settings.workflow.field.outputBindings": "输出结果",
+    "settings.workflow.field.failureRoute": "执行失败时走失败分支",
+    "settings.workflow.failurePort": "失败分支",
     "settings.workflow.field.outputBindingName": "结果名 {{index}}",
     "settings.workflow.field.outputBindingNamePlaceholder": "结果名",
     "settings.workflow.field.outputBindingSelector": "结果变量 {{index}}",
@@ -1469,6 +1471,9 @@ export const workflowEditorTranslations = {
     "settings.workflow.field.outputContractSchemaPlaceholder":
       'e.g. {"type":"object","properties":{...}}',
     "settings.workflow.field.outputBindings": "Output results",
+    "settings.workflow.field.failureRoute":
+      "Route execution failures to a failure branch",
+    "settings.workflow.failurePort": "Failure branch",
     "settings.workflow.field.outputBindingName": "Result name {{index}}",
     "settings.workflow.field.outputBindingNamePlaceholder": "Result name",
     "settings.workflow.field.outputBindingSelector":

@@ -26,12 +26,18 @@ pub fn plan_snapshot_switch(
     pool: &WorkflowVariablePool,
 ) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
     for node_run in node_runs {
-        let Some(new_node) = new_graph.node(&node_run.node_id) else {
+        let Some(new_node) = new_graph.execution_node(&node_run.node_id) else {
             return Err(incompatible(format!("node_missing:{}", node_run.node_id)));
         };
         if new_node.node_type.as_str() != node_run.node_type {
             return Err(incompatible(format!(
                 "node_type_changed:{}",
+                node_run.node_id
+            )));
+        }
+        if node_run.status == WorkflowNodeStatus::FailedHandled && !new_node.routes_failures {
+            return Err(incompatible(format!(
+                "failure_route_removed:{}",
                 node_run.node_id
             )));
         }
@@ -52,7 +58,12 @@ pub fn plan_snapshot_switch(
 
     let succeeded_writers: HashSet<&str> = node_runs
         .iter()
-        .filter(|node_run| node_run.status == WorkflowNodeStatus::Succeeded)
+        .filter(|node_run| {
+            matches!(
+                node_run.status,
+                WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
+            )
+        })
         .map(|node_run| node_run.node_id.as_str())
         .collect();
     let start_id = old_start.map(|node| node.id.as_str());
@@ -284,6 +295,27 @@ mod tests {
             Some(2),
             AuditFields::new(1, 1, false),
         )
+    }
+
+    #[test]
+    fn handled_failure_requires_a_retained_route_and_carries_its_variables() {
+        let mut body: serde_json::Value = serde_json::from_str(IDENTICAL).unwrap();
+        body["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
+        body["edges"][1]["sourceHandle"] = json!("fail");
+        let old = parse(&json!({"schemaVersion":3,"graph":body}).to_string());
+        let rows = [node_run("a", "agent", WorkflowNodeStatus::FailedHandled)];
+        let mut pool = WorkflowVariablePool::from_graph(&old);
+        let without = parse(IDENTICAL);
+        assert_eq!(
+            plan_snapshot_switch(&old, &without, &rows, &pool)
+                .unwrap_err()
+                .reason,
+            "failure_route_removed:a"
+        );
+        pool.values
+            .insert("a.errorMessage".into(), json!("kept failure"));
+        let plan = plan_snapshot_switch(&old, &old, &rows, &pool).unwrap();
+        assert_eq!(plan.variable_pool.values["a.errorMessage"], "kept failure");
     }
 
     /// (a) Identical graphs keep carried values and only bump the pool revision.

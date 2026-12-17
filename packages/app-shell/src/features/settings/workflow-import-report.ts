@@ -83,6 +83,12 @@ export interface DeletedWorkflowCopyEntry {
   pluginId: string;
   /** Package-relative path whose copy was deleted. */
   sourceFile: string;
+  /**
+   * Whether the copy belongs to a Pack member the install skipped. Its recovery is to uninstall
+   * and reinstall that member, not to retry from the card or to reinstall the Pack, so the report
+   * names that path instead of the ordinary package reinstall hint.
+   */
+  skippedMember?: true;
 }
 
 /** The outcomes one import returned, plus the archive or plugin name to show for them. */
@@ -160,12 +166,15 @@ export function marketplaceReportOutcomes(
  * document is left unimported by a name conflict, because the user asked for those documents now;
  * an upgrade opens it only for a conflict it is reporting for the first time, and keeps a known
  * conflict in its neutral summary otherwise. Whenever the dialog does open, every conflict of the
- * batch is listed, with the known ones marked as still unresolved.
+ * batch is listed, with the known ones marked as still unresolved. A Pack install passes its
+ * skipped member ids, so a deleted copy of one of those members carries the recovery that works
+ * for it (uninstall and reinstall that member) rather than the ordinary package reinstall hint.
  */
 export function marketplaceWorkflowReportInput(
   pluginId: string,
   workflows: readonly MarketplaceWorkflowOutcome[],
   trigger: MarketplaceImportTrigger,
+  skippedMemberIds: ReadonlySet<string> = new Set(),
 ): WorkflowImportReportInput | null {
   const outcomes = marketplaceReportOutcomes(workflows);
   const unresolved = workflows.flatMap((outcome) =>
@@ -189,9 +198,17 @@ export function marketplaceWorkflowReportInput(
   const deletedCopies =
     trigger === "update"
       ? []
-      : workflows.flatMap((outcome) =>
+      : workflows.flatMap((outcome): DeletedWorkflowCopyEntry[] =>
           outcome.state === "skipped_deleted_copy"
-            ? [{ pluginId: outcome.pluginId, sourceFile: outcome.sourceFile }]
+            ? [
+                {
+                  pluginId: outcome.pluginId,
+                  sourceFile: outcome.sourceFile,
+                  ...(skippedMemberIds.has(outcome.pluginId)
+                    ? { skippedMember: true as const }
+                    : {}),
+                },
+              ]
             : [],
         );
   if (outcomes.length === 0 && !opensForConflict) return null;
