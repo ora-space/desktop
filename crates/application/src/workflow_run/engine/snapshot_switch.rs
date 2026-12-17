@@ -95,9 +95,11 @@ pub fn plan_snapshot_switch(
         .filter_map(|node_run| super::region::resume_unit_owner_id(old_graph, &node_run.node_id))
         .collect();
     for node in old_graph.nodes() {
-        let Some(old_region) = old_graph.region(&node.id) else {
+        let old_loop_config = old_graph.loop_body(&node.id).map(|(config, _)| config);
+        if old_graph.region(&node.id).is_none() && old_loop_config.is_none() {
             continue;
-        };
+        }
+        // A composite that will restart does not reuse its completed result.
         if resume_unit_owners.contains(&node.id) {
             continue;
         }
@@ -109,19 +111,24 @@ pub fn plan_snapshot_switch(
         if !succeeded {
             continue;
         }
-        let old_members: HashSet<&str> = old_region.member_ids.iter().map(String::as_str).collect();
-        let new_members: HashSet<&str> = new_graph
-            .region(&node.id)
-            .map(|region| region.member_ids.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let old_config = node.iteration_config.as_ref();
-        let new_config = new_graph
+        let old_members: HashSet<_> = super::region::resume_unit_member_ids(old_graph, &node.id)
+            .into_iter()
+            .collect();
+        let new_members: HashSet<_> = super::region::resume_unit_member_ids(new_graph, &node.id)
+            .into_iter()
+            .collect();
+        let new_iteration_config = new_graph
             .node(&node.id)
             .and_then(|node| node.iteration_config.as_ref());
-        if old_config != new_config || old_members != new_members {
+        let new_loop_config = new_graph.loop_body(&node.id).map(|(config, _)| config);
+        if node.iteration_config.as_ref() != new_iteration_config
+            || old_loop_config != new_loop_config
+            || old_members != new_members
+        {
+            let kind = node.node_type.as_str();
+            let id = &node.id;
             return Err(incompatible(format!(
-                "iteration node {} changed after it completed",
-                node.id
+                "{kind} node {id} changed after it completed"
             )));
         }
     }
@@ -587,5 +594,66 @@ mod tests {
         ];
         let plan = plan_snapshot_switch(&old_graph, &new_graph, &node_runs, &pool);
         assert!(plan.is_ok(), "{plan:?}");
+    }
+
+    /// Builds a published Loop followed by a node that can fail after the Loop completes.
+    fn loop_snapshot(max_iterations: u32) -> crate::workflow_run::engine::graph::WorkflowGraph {
+        parse(
+            &json!({
+                "schemaVersion": 2,
+                "nodes": [
+                    {"id": "start", "data": {"kind": "start"}},
+                    {"id": "loop", "data": {"kind": "loop", "loopConfig": {
+                        "maxIterations": max_iterations,
+                        "variables": [],
+                        "until": {"logic": "and", "conditions": [{
+                            "variableSelector": ["writer", "output"],
+                            "operator": "equals", "value": "done"
+                        }]},
+                        "outputs": [{"name": "result", "variableSelector": ["writer", "output"]}]
+                    }}},
+                    {"id": "entry", "parentId": "loop", "data": {"kind": "start", "containerId": "loop"}},
+                    {"id": "writer", "data": {"kind": "agent", "containerId": "loop", "agentConfig": {
+                        "executor": {"agentCli": "c", "modelId": "m"}, "prompt": "Write"
+                    }}},
+                    {"id": "out", "data": {"kind": "output"}}
+                ],
+                "edges": [
+                    {"source": "start", "target": "loop"},
+                    {"source": "entry", "target": "writer"},
+                    {"source": "loop", "target": "out"}
+                ]
+            })
+            .to_string(),
+        )
+    }
+
+    /// Reusing a completed Loop requires the candidate to retain its frozen configuration.
+    #[test]
+    fn succeeded_loop_config_must_match_for_snapshot_switch() {
+        let old_graph = loop_snapshot(5);
+        let same_config = loop_snapshot(5);
+        let changed_config = loop_snapshot(6);
+        let mut pool = WorkflowVariablePool::from_graph(&old_graph);
+        pool.values.insert("loop.result".to_string(), json!("done"));
+        let node_runs = [
+            node_run("start", "start", WorkflowNodeStatus::Succeeded),
+            node_run("loop", "loop", WorkflowNodeStatus::Succeeded),
+            node_run("out", "output", WorkflowNodeStatus::Failed),
+        ];
+
+        assert_eq!(
+            plan_snapshot_switch(&old_graph, &same_config, &node_runs, &pool)
+                .unwrap()
+                .variable_pool
+                .values,
+            pool.values
+        );
+        assert_eq!(
+            plan_snapshot_switch(&old_graph, &changed_config, &node_runs, &pool).unwrap_err(),
+            SnapshotIncompatibility {
+                reason: "loop node loop changed after it completed".to_string(),
+            }
+        );
     }
 }
