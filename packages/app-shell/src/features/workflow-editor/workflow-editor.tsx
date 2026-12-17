@@ -5,6 +5,7 @@ import {
   workflowSkillLabel,
 } from "./workflow-skill-reference";
 import {
+  isMissingLocalSkill,
   bindsLocalSkill,
   localSkillReplacementCandidates,
   localSkillReplacementsStillValid,
@@ -3565,6 +3566,13 @@ function WorkflowEditorContent({
                   )
                 }
                 skillReplacement={{
+                  isMissing: (reference) =>
+                    skillsQuery.data !== undefined &&
+                    isMissingLocalSkill(
+                      reference,
+                      skillsQuery.data,
+                      skillsQuery.retiredSkillIds,
+                    ),
                   candidates: (reference) =>
                     localSkillReplacementCandidates(
                       reference,

@@ -185,7 +185,8 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   Reports check Ora's global library, so import project-local Skills on the Skills page first.
 - **Replacing a missing local Skill**: when available plugin Skills share its name, the import preview,
   the import result and the Agent inspector offer them, preselecting a single candidate. One
-  confirmation rewrites every node that binds the Skill, including disabled bindings. The preview
+  confirmation rewrites every node that binds the Skill, including disabled bindings. Without a
+  candidate, all three link to the Skills page to import the local Skill. The preview
   applies it before the workflow is created; the inspector changes only the draft, as one undo step;
   the import result updates the draft and publishes a new version, unless the draft already differs
   from the published version, in which case it changes nothing and points to the editor. An open

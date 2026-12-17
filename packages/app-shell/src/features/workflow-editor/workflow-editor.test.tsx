@@ -4901,6 +4901,33 @@ describe("WorkflowEditor", () => {
       );
     });
 
+    it("leads to importing a missing local Skill that no plugin can replace", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      renderEditor(undefined, state, () => {
+        const draft = state.workflows[0]!.draft;
+        const graph = JSON.parse(draft.graph);
+        const agent = graph.nodes.find(
+          (node: { data: WorkflowNodeData }) =>
+            node.data.title === "审查 Agent",
+        );
+        agent.data.agentConfig.skills = [
+          { skillId: "local:only-mine", enabled: true },
+        ];
+        draft.graph = JSON.stringify(graph);
+      });
+      const agent = await screen.findByLabelText("Agent节点: 审查 Agent");
+      await user.click(agent.closest(".react-flow__node") ?? agent);
+      await user.click(
+        await screen.findByRole("button", { name: "去导入 Skill" }),
+      );
+      expect(useUiStore.getState()).toMatchObject({
+        settingsOpen: true,
+        settingsCategory: "skills",
+      });
+      act(() => useUiStore.setState({ settingsOpen: false }));
+    });
+
     it("replaces the Skill on every node from one inspector as one undo step", async () => {
       const user = userEvent.setup();
       const state = createFixtureState();

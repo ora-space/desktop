@@ -29,6 +29,18 @@ interface SkillBindingNode {
   };
 }
 
+/** Reports whether a reference names a local Skill this machine does not have. */
+export function isMissingLocalSkill(
+  reference: string,
+  skills: readonly Skill[],
+  retiredIds: readonly string[] = [],
+): boolean {
+  return (
+    localSkillReferenceName(reference) !== null &&
+    resolveWorkflowSkill(reference, skills, retiredIds).status === "missing"
+  );
+}
+
 /**
  * Lists the plugin Skills that may stand in for a missing local Skill.
  *
@@ -40,13 +52,7 @@ export function localSkillReplacementCandidates(
   skills: readonly Skill[],
   retiredIds: readonly string[] = [],
 ): Skill[] {
-  const name = localSkillReferenceName(reference);
-  if (
-    name === null ||
-    resolveWorkflowSkill(reference, skills, retiredIds).status !== "missing"
-  ) {
-    return [];
-  }
+  if (!isMissingLocalSkill(reference, skills, retiredIds)) return [];
   const key = workflowSkillReferenceKey(reference);
   return skills.filter(
     (skill) =>

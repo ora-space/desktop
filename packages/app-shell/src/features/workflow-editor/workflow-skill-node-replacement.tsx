@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Skill } from "@ora/contracts";
 import { Button } from "@ora/ui";
+import { useUiStore } from "../../state/stores/ui-store";
 import {
   localSkillReferenceName,
   workflowSkillReferenceKey,
@@ -15,6 +16,8 @@ import { WorkflowSkillReplacementField } from "./workflow-skill-replacement-fiel
 
 /** Whole-draft replacement of a missing local Skill, offered from any node that binds it. */
 export interface WorkflowSkillReplacementActions {
+  /** False while the catalog is unknown, so a Skill still loading is not called missing. */
+  isMissing: (reference: string) => boolean;
   candidates: (reference: string) => readonly Skill[];
   /** How many nodes of the draft a confirmation changes. */
   nodeCount: (reference: string) => number;
@@ -22,7 +25,8 @@ export interface WorkflowSkillReplacementActions {
 }
 
 /**
- * Offers the replacement under a missing local Skill in the Agent inspector.
+ * Offers the way out under a missing local Skill in the Agent inspector: replacing it with a plugin
+ * Skill of the same name, or importing it when there is none.
  *
  * Every other inspector control edits the selected node only, so the button states how many nodes
  * it changes.
@@ -37,8 +41,22 @@ export function WorkflowSkillNodeReplacement({
   const { t } = useTranslation();
   const [choices, setChoices] = useState<LocalSkillChoices>({});
   const [busy, setBusy] = useState(false);
+  const openSettingsAt = useUiStore((state) => state.openSettingsAt);
+  if (!actions.isMissing(reference)) return null;
   const candidates = actions.candidates(reference);
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="col-span-full justify-self-start"
+        onClick={() => openSettingsAt("skills")}
+      >
+        {t("settings.workflow.transfer.goImportSkill")}
+      </Button>
+    );
+  }
   const catalogId = chosenLocalSkillReplacement(reference, candidates, choices);
 
   /** Keeps the controls disabled while the catalog is reread, so one choice applies once. */
