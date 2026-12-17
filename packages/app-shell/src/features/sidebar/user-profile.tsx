@@ -2,6 +2,7 @@ import { IconChevronDown } from "@tabler/icons-react";
 import { Button, cn } from "@ora/ui";
 import { useTranslation } from "react-i18next";
 import { InitialsAvatar } from "../../components/initials-avatar";
+import { firstCharacter } from "../../lib/avatar";
 import type { SidebarAccountAction, SidebarIdentity } from "./sidebar-identity";
 
 interface UserProfileProps {
@@ -33,6 +34,8 @@ export function UserProfile({
   const { t } = useTranslation();
   const accountLabel = t("account.label", { name: identity.name });
   const { action } = identity;
+  // The account avatar is the first character of the name (login ADR, D5).
+  const avatar = firstCharacter(identity.name);
   const invitesSignIn = action !== null && action.kind !== "cancel";
 
   if (compact) {
@@ -46,7 +49,7 @@ export function UserProfile({
         onClick={onOpenSettings}
         className="relative rounded-full"
       >
-        <InitialsAvatar name={identity.name} size="sm" />
+        <InitialsAvatar name={identity.name} initials={avatar} size="sm" />
         {invitesSignIn && (
           <span
             aria-hidden
@@ -66,7 +69,7 @@ export function UserProfile({
         onClick={onOpenSettings}
         className="h-auto min-w-0 flex-1 justify-start gap-2.5 px-2 py-2"
       >
-        <InitialsAvatar name={identity.name} size="default" />
+        <InitialsAvatar name={identity.name} initials={avatar} size="default" />
         <span className="flex min-w-0 flex-1 flex-col text-left">
           <span className="truncate text-[15px] font-semibold text-foreground">
             {identity.name}
