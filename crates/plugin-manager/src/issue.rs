@@ -13,6 +13,7 @@ pub enum PluginDiscoveryIssueKind {
     ManifestUnreadable,
     InvalidToml,
     InvalidManifest,
+    UnsupportedResolver,
 }
 
 impl PluginDiscoveryIssueKind {
@@ -28,6 +29,7 @@ impl PluginDiscoveryIssueKind {
             Self::ManifestUnreadable => "manifest_unreadable",
             Self::InvalidToml => "invalid_toml",
             Self::InvalidManifest => "invalid_manifest",
+            Self::UnsupportedResolver => "unsupported_resolver",
         }
     }
 }

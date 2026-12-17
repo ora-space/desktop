@@ -341,7 +341,10 @@ fn isolates_malformed_and_unsupported_packages() {
             .collect::<Vec<_>>(),
         vec![
             (PluginDiscoveryIssueKind::InvalidToml, None),
-            (PluginDiscoveryIssueKind::InvalidManifest, Some("resolver")),
+            (
+                PluginDiscoveryIssueKind::UnsupportedResolver,
+                Some("resolver")
+            ),
             (PluginDiscoveryIssueKind::InvalidManifest, Some("workbench")),
         ]
     );

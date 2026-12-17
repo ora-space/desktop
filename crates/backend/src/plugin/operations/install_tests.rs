@@ -730,6 +730,36 @@ async fn pack_install_records_created_members_as_managed_and_skips_as_pre_existi
     );
 }
 
+/// Reinstall restores a member hidden by a bad newer version without changing its ownership.
+#[tokio::test]
+async fn pack_reinstall_preserves_ownership_of_a_reused_member() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let host = pack_test_host(data_dir.path(), &pool);
+    let members = member_table(HIDDEN_MEMBER);
+    install_and_record_pack(data_dir.path(), &host, &members)
+        .await
+        .expect("install and record pack");
+    let previous = host.pack_installation(PACK_ID).expect("load pack journal");
+    let higher = ora_plugin_manager::installed_root(data_dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("2.0.0");
+    std::fs::create_dir_all(&higher).expect("create broken higher version");
+    std::fs::write(higher.join("orax.toml"), "invalid TOML").expect("write broken manifest");
+
+    install_and_record_pack(data_dir.path(), &host, &members)
+        .await
+        .expect("reinstall pack");
+    assert_eq!(
+        host.pack_installation(PACK_ID).expect("load pack journal"),
+        previous
+    );
+    assert!(member_installed(data_dir.path(), HIDDEN_MEMBER, "1.0.0"));
+    assert!(!higher.exists());
+}
+
 /// The D4 presentation queries project the journal and reconciliation for the frontend: the
 /// installed-packs list carries reconciled member states, and the uninstall plan separates
 /// removable members from preserved ones with structured reasons.
@@ -1849,6 +1879,14 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
     )
     .await
     .expect("install and record the pack");
+    use ora_application::SkillRepository;
+    let skills = ora_db::SqliteSkillRepository::new(pool.clone());
+    assert!(
+        !skills
+            .list_skills()
+            .expect("query Skills before uninstall")
+            .is_empty()
+    );
     std::fs::remove_dir_all(
         data_dir
             .path()

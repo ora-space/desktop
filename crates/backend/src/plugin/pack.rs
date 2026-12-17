@@ -487,29 +487,19 @@ impl PluginApi {
                     });
                 }) as ProgressCallback
             });
-            let install_result = match member_progress {
-                Some(member_progress) => {
-                    installer
-                        .install_with_progress(
-                            &member.manifest,
-                            namespace,
-                            member.release,
-                            &self.home_directory,
-                            member_progress,
-                        )
-                        .await
-                }
-                None => {
-                    installer
-                        .install(
-                            &member.manifest,
-                            namespace,
-                            member.release,
-                            &self.home_directory,
-                        )
-                        .await
-                }
-            };
+            let install_result = installer
+                .install_package(
+                    &member.manifest,
+                    namespace,
+                    member.release,
+                    &self.home_directory,
+                    member_progress,
+                )
+                .await;
+            let reused = matches!(
+                &install_result,
+                Ok(ora_plugin_manager::PackageInstallOutcome::Reused(_))
+            );
             if let Err(error) = install_result {
                 let mapped = map_install_error("failed to install pack member", error);
                 ora_info!(
@@ -586,6 +576,12 @@ impl PluginApi {
                     },
                     ledger,
                 ));
+            }
+            if reused {
+                // The package became discoverable again without a new commit. It remains
+                // pre-existing to this run and is never included in its rollback ledger.
+                skipped.push(member.plugin_id.canonical());
+                continue;
             }
             // This run created the member, so the durable relationship records it as
             // pack-managed (D3-A).

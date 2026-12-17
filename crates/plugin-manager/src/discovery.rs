@@ -310,7 +310,7 @@ fn read_and_validate_manifest(
         ),
         ManifestError::UnsupportedResolver { found } => PluginDiscoveryIssue::new(
             manifest_path.to_path_buf(),
-            PluginDiscoveryIssueKind::InvalidManifest,
+            PluginDiscoveryIssueKind::UnsupportedResolver,
             Some("resolver".to_string()),
             format!("unsupported plugin manifest resolver {found}"),
         ),
@@ -325,7 +325,11 @@ fn read_and_validate_manifest(
     let plugin = validate(package_root, &manifest, &location.namespace, logo).map_err(|error| {
         PluginDiscoveryIssue::new(
             manifest_path.to_path_buf(),
-            PluginDiscoveryIssueKind::InvalidManifest,
+            if error.access_error().is_some() {
+                PluginDiscoveryIssueKind::EntryUnreadable
+            } else {
+                PluginDiscoveryIssueKind::InvalidManifest
+            },
             Some(error.field_path().to_string()),
             error.to_string(),
         )

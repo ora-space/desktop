@@ -237,6 +237,7 @@ impl PluginApi {
         settings: Arc<Settings>,
         skill_revision: SkillRevision,
     ) -> Result<Self, BackendError> {
+        Installer::<ReqwestDownloader>::sweep_corrupt_staging(&home_directory);
         let plugins_directory = home_directory.join("plugins");
         let marketplace_sources = MarketplaceSourceStore::open(
             SqlitePluginMarketplaceSourceRepository::new(pool.clone()),
