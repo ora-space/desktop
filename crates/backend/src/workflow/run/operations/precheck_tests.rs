@@ -53,6 +53,16 @@ async fn asset_impact_reads_frozen_skill_and_agent_identity() {
     fixture.start_and_settle(&cancelled).await;
     let pending = fixture.create_run();
     fixture.publish_target(MCP_GRAPH);
+    let same_named_local = fixture
+        .backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: "code_review".into(),
+            description: "Same name, different identity".into(),
+            content: Some("Local review instructions".into()),
+        })
+        .unwrap()
+        .skill;
 
     let response = fixture
         .runs
@@ -78,6 +88,20 @@ async fn asset_impact_reads_frozen_skill_and_agent_identity() {
         })
         .unwrap();
     assert_eq!(skill_only, response);
+    let local_only = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec![],
+            skill_ids: vec![same_named_local.id],
+        })
+        .unwrap();
+    assert_eq!(
+        local_only,
+        ora_contracts::GetWorkflowAssetImpactResponse {
+            runs: vec![],
+            unreadable: 0,
+        },
+    );
 }
 
 /// MCP selections and local Skill IDs remain visible for a running workflow.
