@@ -19,6 +19,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "digestLocalSkills",
+        handler: "commands::skill::digest_local_skills",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "updateSkill",
         handler: "commands::skill::update_skill",
         permission: Permission::MainWebview,

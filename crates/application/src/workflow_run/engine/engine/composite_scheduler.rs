@@ -196,6 +196,10 @@ where
                         round,
                         item,
                         node_runs: materialize(Some(round), &node_ids),
+                        member_ids: graph
+                            .region(&node_run.node_id)
+                            .map(|region| region.member_ids.clone())
+                            .unwrap_or_default(),
                     },
                     CompositeContinuation::Complete { exposed, output } => {
                         IterationRoundContinuation::Complete { exposed, output }

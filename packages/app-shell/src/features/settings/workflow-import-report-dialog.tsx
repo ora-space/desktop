@@ -319,6 +319,7 @@ function WorkflowImportDependencies({
             workflowId={outcome.workflowId}
             name={outcome.name}
             dependencies={workflow.dependencies}
+            skillDigests={workflow.skillDigests}
             onOpenEditor={() => {
               const editor = useWorkflowEditorStore.getState();
               const ui = useUiStore.getState();

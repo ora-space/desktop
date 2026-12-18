@@ -5795,6 +5795,29 @@ describe("replacing a missing local Skill after import", () => {
     );
   });
 
+  it("still offers the replacement beside a disabled binding that names no Skill", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const { draft, published } = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      for (const snapshot of [draft, published[0]!]) {
+        const graph = JSON.parse(snapshot.graph);
+        graph.nodes[0].data.agentConfig.skills.unshift({ enabled: false });
+        snapshot.graph = JSON.stringify(graph);
+      }
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(
+      JSON.parse(record.draft.graph).nodes[0].data.agentConfig.skills,
+    ).toEqual([
+      { enabled: false },
+      { skillId: pluginReview.id, enabled: true },
+    ]);
+  });
+
   it("keeps numbers beyond the JavaScript range in the draft and the new version", async () => {
     const { user, report, record, references } = await openReport((state) => {
       const { draft, published } = state.workflows.workflows.find(
@@ -5967,5 +5990,32 @@ describe("replacing a missing local Skill after import", () => {
     expect(record.draft.graph).toBe(before);
     expect(record.published).toHaveLength(1);
     act(() => useWorkflowEditorStore.getState().registerActions(null));
+  });
+
+  it("reminds that the local Skill differs from the one the package was made with", async () => {
+    const { report } = await openReport((state) => {
+      state.skills.skills = [
+        {
+          id: "local-review",
+          namespace: "local",
+          name: "review",
+          description: "",
+          source: { kind: "local" },
+          availability: "available",
+        },
+      ];
+      state.skills.localDigests = { review: `sha256:${"b".repeat(64)}` };
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      record.draft.graph = JSON.stringify({
+        ...JSON.parse(record.draft.graph),
+        skillDigests: { "local:review": `sha256:${"a".repeat(64)}` },
+      });
+    });
+    expect(
+      await within(report).findByText(/本地的内容和作者的不同/),
+    ).toBeVisible();
+    expect(within(report).queryByText(/项启用依赖尚未就绪/)).toBeNull();
   });
 });

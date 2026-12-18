@@ -50,6 +50,19 @@ a reachable node whose configuration the parser rejects fails publish with
 `workflow_run_graph_parse` and creates no snapshot, while spare nodes off that path may stay
 incomplete. Run creation parses the frozen snapshot again.
 
+### Failure branches and compatibility
+
+Enable **Route execution failures to a failure branch** on an Agent or Script node, then connect its
+failure port. A successful attempt follows the normal output. An execution failure follows the
+failure port after any applicable automatic retries. The failed node is shown as **Failure handled**.
+Cancellation, restart interruption, and errors detected before execution keep their existing behavior.
+The failure path can use `errorType`, `errorMessage`, and any collected Script system outputs.
+
+Saving a graph with a failure branch uses the v3 document wrapper. To return to an older build,
+restore a compatible backup or remove the routes, save and activate compatible versions, and
+delete the remaining v3 versions and their runs in the newer build. A database with a live v3 draft,
+published version, or run snapshot blocks downgrade before the older build can open the graph.
+
 ### Loading in the editor
 
 Every load path (draft hydration, version preview, export and the run view) parses through one
@@ -191,6 +204,14 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   the import result updates the draft and publishes a new version, unless the draft already differs
   from the published version, in which case it changes nothing and points to the editor. An open
   editor saves its pending edits first and unloads the draft until the write ends.
+- **Local Skill digests**: export records the content digest of each local Skill under the top-level
+  `skillDigests`, keyed by its `local:<name>` reference. When the recipient's local Skill has another
+  digest, the import preview and the import result say that its content differs from the author's. It
+  is only a reminder: the Skill stays `installed` and launch is unaffected. A Skill that cannot be
+  digested is left out, the whole field is left out when it would push the file over the 5 MB import
+  limit, and the editor does not keep the field once it saves the draft. The digest
+  covers the whole Skill directory; its rules live in `ora_utils::directory::digest_directory_content`
+  and must not change, or unchanged Skills would look different from older exports.
 - **MCP bindings**: `mcps: [{ mcpId, enabled }]`, where `mcpId` is the installed plugin id. Only
   enabled ids form the node Session's allowlist; no selection (including graphs without `mcps`) means
   no MCP servers. The inspector lists installed `kind: "mcp"` plugins; missing plugins stay visible by

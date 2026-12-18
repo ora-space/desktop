@@ -41,8 +41,10 @@ export function WorkflowNodeParameterSummary({
   const agentNameById = new Map(
     (agentsQuery.data ?? []).map((agent) => [agent.name, agent.name]),
   );
+  // A version preview hands over the stored graph, where a disabled binding may lack a `skillId`.
+  const { skills } = normalizeWorkflowAgentConfig(data.agentConfig ?? null);
   const skillNameById = new Map(
-    (data.agentConfig?.skills ?? []).map((binding) => {
+    skills.map((binding) => {
       const resolved = resolveWorkflowSkill(
         binding.skillId,
         skillsQuery.data ?? [],
@@ -224,7 +226,12 @@ function configuredParameters(
     appendParameter(
       parameters,
       t("settings.workflow.field.failureStrategy"),
-      junctionFailureStrategyLabel(data.failureStrategy, t),
+      junctionFailureStrategyLabel(
+        data.failureStrategy === "failBranch"
+          ? undefined
+          : data.failureStrategy,
+        t,
+      ),
     );
     return parameters;
   }

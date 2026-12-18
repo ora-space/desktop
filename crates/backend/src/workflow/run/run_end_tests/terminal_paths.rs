@@ -221,6 +221,7 @@ fn a_replayed_failed_round_names_the_iteration() {
                     round: 1,
                     item: json!({ "id": 1 }),
                     node_runs: Vec::new(),
+                    member_ids: vec!["agent".into()],
                 },
                 /*now*/ 50,
             )

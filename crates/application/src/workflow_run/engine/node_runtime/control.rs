@@ -436,6 +436,7 @@ mod tests {
         let unconfigured = WorkflowGraphNode {
             id: "c".to_string(),
             node_type: NodeType::Condition,
+            routes_failures: false,
             title: String::new(),
             description: String::new(),
             instruction: None,
