@@ -47,6 +47,7 @@ import {
 } from "./workflow-run-retry";
 import type {
   ContractsClient,
+  GetWorkflowAssetImpactRequest,
   ResumeRollbackMode,
   WorkflowRunSummary,
 } from "@ora/contracts";
@@ -59,7 +60,27 @@ export const workflowRunKeys = {
   detail: (runId: string) => ["workflowRun", "detail", runId] as const,
   projectLists: ["workflowRun", "byProject"] as const,
   workflowLists: ["workflowRun", "byWorkflow"] as const,
+  assetImpact: ["workflowRun", "assetImpact"] as const,
 };
+
+/** Reads active dependency warnings afresh whenever a removal confirmation opens. */
+export function useWorkflowAssetImpact(
+  request: GetWorkflowAssetImpactRequest,
+  enabled: boolean,
+) {
+  const client = useContractsClient();
+  return useQuery({
+    queryKey: [...workflowRunKeys.assetImpact, request],
+    queryFn: ({ signal }) =>
+      client.workflowRun.assetImpact(request, { signal }),
+    enabled,
+    networkMode: "always",
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchInterval: 5000,
+    retry: false,
+  });
+}
 
 /** Refreshes the open Theater view and every project sidebar list after a run mutates. */
 function invalidateRunViews(queryClient: QueryClient, runId: string) {
@@ -91,6 +112,7 @@ function hasActiveRun(runs: WorkflowRunSummary[] | undefined): boolean {
  * event or the polling fallback converges it.
  */
 export function invalidateWorkflowRun(queryClient: QueryClient, runId: string) {
+  void queryClient.invalidateQueries({ queryKey: workflowRunKeys.assetImpact });
   void queryClient.invalidateQueries({
     queryKey: workflowRunKeys.detail(runId),
   });

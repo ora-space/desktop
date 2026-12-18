@@ -47,6 +47,8 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
   return {
     ...agentHandlers(state),
     ...skillHandlers(state),
+    getWorkflowAssetImpact: async () => ({ runs: [], unreadable: 0 }),
+    ...workflowHandlers(createWorkflowMemory()),
   };
 }
 
@@ -150,6 +152,65 @@ describe("atom settings content", () => {
         undefined,
       ),
     );
+  });
+
+  it("warns about active runs before deleting a local Skill", async () => {
+    const user = userEvent.setup();
+    const workflows = createWorkflowMemory();
+    const workflow = {
+      id: "workflow-local",
+      namespace: "local",
+      name: "Review workflow",
+      publishedSnapshotId: null,
+      createdAt: 1n,
+      updatedAt: 1n,
+    };
+    workflows.workflows.push({
+      workflow,
+      draft: {
+        id: "draft-local",
+        workflowId: workflow.id,
+        version: "draft",
+        graph: JSON.stringify({
+          nodes: [
+            {
+              id: "reviewer",
+              position: { x: 0, y: 0 },
+              data: {
+                kind: "agent",
+                title: "Review node",
+                agentConfig: {
+                  skills: [{ skillId: "skill-1", enabled: true }],
+                },
+              },
+            },
+          ],
+          edges: [],
+        }),
+        createdAt: 1n,
+        updatedAt: 1n,
+      },
+      published: [],
+    });
+    renderSettings("skill", (handlers) => {
+      Object.assign(handlers, workflowHandlers(workflows));
+      handlers.getWorkflowAssetImpact = async (request) => ({
+        runs: request.skillIds.includes("skill-1")
+          ? [{ runId: "run-1", name: "Review task", nodeTitles: ["Reviewer"] }]
+          : [],
+        unreadable: 0,
+      });
+    });
+    await user.click(await screen.findByRole("button", { name: "删除" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "删除“review-skill”？",
+    });
+    expect(
+      await within(dialog).findByText("Review task · Reviewer"),
+    ).toBeVisible();
+    expect(within(dialog).getByText("Review workflow")).toBeVisible();
+    expect(within(dialog).getByText(/Review node/)).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "删除" })).toBeEnabled();
   });
 
   it("labels every Skill with its origin and opens a plugin Skill's plugin from the tag", async () => {
@@ -427,7 +488,7 @@ describe("atom settings content", () => {
       name: `卸载“${pluginId}”？`,
     });
     expect(
-      await within(dialog).findByText(/正在检查引用该插件的工作流/),
+      await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
     ).toBeVisible();
     expect(
       within(dialog).getByRole("button", { name: "卸载并删除 Skills" }),
@@ -439,7 +500,7 @@ describe("atom settings content", () => {
     });
 
     expect(
-      await within(dialog).findByText(/1 个工作流依赖该插件/),
+      await within(dialog).findByText(/1 个工作流依赖待移除资产/),
     ).toBeVisible();
     expect(within(dialog).getByText("发布流程")).toBeVisible();
     expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();

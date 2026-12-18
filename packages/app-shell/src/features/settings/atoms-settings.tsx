@@ -396,6 +396,7 @@ export function SkillsSettings({
       <DeleteAtomDialog
         tPrefix="settings.skills"
         target={deleteTarget}
+        checkWorkflowImpact
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         onDelete={(item) =>
           deleteSkill.mutateAsync({ skillId: item.id }).then(() => undefined)
@@ -802,6 +803,7 @@ function AtomManager({
       <DeleteAtomDialog
         tPrefix={tPrefix}
         target={deleteTarget}
+        checkWorkflowImpact={tPrefix === "settings.skills"}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         onDelete={onDelete}
       />
@@ -1724,18 +1726,25 @@ function DeleteAtomDialog({
   target,
   onOpenChange,
   onDelete,
+  checkWorkflowImpact = false,
 }: {
   tPrefix: string;
   target: AtomRecord | null;
   onOpenChange: (open: boolean) => void;
   onDelete: (target: AtomRecord) => Promise<void>;
+  checkWorkflowImpact?: boolean;
 }) {
   const { t } = useTranslation();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const impact = useWorkflowUninstallImpact(
+    [],
+    checkWorkflowImpact && target !== null,
+    checkWorkflowImpact ? target?.id : undefined,
+  );
 
   const confirm = async () => {
-    if (!target || deleting) return;
+    if (!target || deleting || impact.checking) return;
     setDeleting(true);
     setError(null);
     try {
@@ -1762,6 +1771,7 @@ function DeleteAtomDialog({
             {t(`${tPrefix}.deleteDescription`)}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <WorkflowUninstallImpact state={impact} />
         {error && <p className="text-xs text-destructive">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={deleting}>
@@ -1769,7 +1779,7 @@ function DeleteAtomDialog({
           </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || impact.checking}
             onClick={() => void confirm()}
           >
             <IconTrash />

@@ -54,7 +54,7 @@ function skillOwnedBy(name: string, pluginId: string): Skill {
 
 /** One Agent node graph envelope binding the given Skills and MCPs. */
 function graph(
-  bindings: { skills?: string[]; mcps?: string[] } = {},
+  bindings: { skills?: string[]; mcps?: string[]; agentCli?: string } = {},
   title = "发布说明",
 ): string {
   return JSON.stringify({
@@ -68,6 +68,11 @@ function graph(
           kind: "agent",
           title,
           agentConfig: {
+            ...(bindings.agentCli === undefined
+              ? {}
+              : {
+                  executor: { agentCli: bindings.agentCli, modelId: "model" },
+                }),
             skills: (bindings.skills ?? []).map((skillId) => ({
               skillId,
               enabled: true,
@@ -110,11 +115,45 @@ describe("uninstallDependencyTargets", () => {
 
   it("keeps a package the installed catalog no longer describes reachable", () => {
     const targets = uninstallDependencyTargets(["official/gone"], [], []);
-    expect(targets).toEqual([{ kind: "mcp", id: "official/gone" }]);
+    expect(targets).toEqual([
+      { kind: "mcp", id: "official/gone" },
+      { kind: "agent", id: "official/gone" },
+    ]);
   });
 });
 
 describe("findWorkflowDependents", () => {
+  it("finds an Agent plugin bound by the published snapshot", () => {
+    const agent: InstalledPlugin = {
+      ...mcpPlugin("official/agent"),
+      kind: "agent",
+      agentDisplayName: "Agent",
+    };
+    expect(
+      findWorkflowDependents({
+        workflows: [
+          {
+            workflowId: "workflow-1",
+            name: "Release",
+            draftGraph: graph({ agentCli: "other/agent" }),
+            publishedGraph: graph({ agentCli: agent.id }, "Release agent"),
+          },
+        ],
+        plugins: [agent],
+        skills: [],
+        targets: uninstallDependencyTargets([agent.id], [agent], []),
+      }),
+    ).toEqual({
+      dependents: [
+        {
+          workflowId: "workflow-1",
+          name: "Release",
+          nodeTitles: ["Release agent"],
+        },
+      ],
+      unreadable: 0,
+    });
+  });
   it("names each workflow and node that binds the Skill being removed", () => {
     const skills = [skillOwnedBy("release-notes", "official/release")];
     const impact = findWorkflowDependents({

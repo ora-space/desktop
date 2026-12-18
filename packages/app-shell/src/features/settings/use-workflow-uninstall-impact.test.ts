@@ -37,6 +37,30 @@ function createWarmQueryClient(): QueryClient {
 }
 
 describe("useWorkflowUninstallImpact", () => {
+  it("checks active runs for the exact local Skill deletion target", async () => {
+    const getWorkflowAssetImpact = vi.fn(async () => ({
+      runs: [{ runId: "run-1", name: "Review run", nodeTitles: ["Reviewer"] }],
+      unreadable: 0,
+    }));
+    const client = createTestClient({
+      listWorkflows: async () => ({ workflows: [] }),
+      listSkills: async () => ({ skills: [] }),
+      getWorkflowAssetImpact,
+    });
+    const { result } = renderHookWithClient(
+      () => useWorkflowUninstallImpact([], true, "local-skill"),
+      client,
+      createWarmQueryClient(),
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(getWorkflowAssetImpact).toHaveBeenCalledWith(
+      { pluginIds: [], skillIds: ["local-skill"] },
+      expect.anything(),
+    );
+    expect(result.current.activeRuns?.runs).toEqual([
+      { runId: "run-1", name: "Review run", nodeTitles: ["Reviewer"] },
+    ]);
+  });
   it("skips the workflow library when the catalogs resolve no bindable target", async () => {
     const listWorkflows = vi.fn(async () => ({ workflows: [] }));
     const client = createTestClient({ listWorkflows });

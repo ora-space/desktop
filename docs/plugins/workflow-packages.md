@@ -145,6 +145,11 @@ as that document's failure.
 
 ### Uninstalling a workflow plugin
 
+Before uninstalling Agent, MCP or Skill plugins, uninstalling a Pack, or deleting a local Skill,
+the confirmation lists affected workflows and nodes. It also warns about active runs whose frozen
+graph or Skill bindings depend on the removed assets, so users can wait for completion or cancel
+the runs first. Users can confirm removal after the check, including when impact is uncertain.
+
 The uninstall dialog lists the surviving workflows imported from that marketplace plugin. For a
 Pack it lists copies from members being removed. The library and the create-run menu mark those
 copies “Source plugin uninstalled”. The mark allows editing and running a copy. Running it still

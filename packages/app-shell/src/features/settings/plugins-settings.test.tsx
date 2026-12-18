@@ -105,7 +105,10 @@ type FixtureState = ReturnType<typeof createFixtureState>;
 
 /** Explicit domain composition for the behaviors exercised by this test file. */
 function createFixtureHandlers(state: FixtureState): TestHandlers {
-  return pluginHandlers(state);
+  return {
+    ...pluginHandlers(state),
+    getWorkflowAssetImpact: async () => ({ runs: [], unreadable: 0 }),
+  };
 }
 
 /** Workflow imports explicitly compose the graph and Skill catalogs their report reads. */
@@ -2515,10 +2518,12 @@ it("names the workflows that depend on a plugin before uninstalling it", async (
   await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
-  expect(within(dialog).getByText(/卸载后这些工作流会缺依赖/)).toBeVisible();
+  expect(within(dialog).getByText(/移除后这些工作流会缺依赖/)).toBeVisible();
 
   // The warning reports the impact; it does not take the decision away from the user.
   await user.click(within(dialog).getByRole("button", { name: "卸载" }));
@@ -2545,9 +2550,11 @@ it("leaves the uninstall confirmation unchanged when no workflow depends on it",
 
   const dialog = await screen.findByRole("alertdialog");
   await waitFor(() =>
-    expect(within(dialog).queryByText(/正在检查引用该插件的工作流/)).toBeNull(),
+    expect(
+      within(dialog).queryByText(/正在检查引用待移除资产的工作流/),
+    ).toBeNull(),
   );
-  expect(within(dialog).queryByText(/依赖该插件/)).toBeNull();
+  expect(within(dialog).queryByText(/依赖待移除资产/)).toBeNull();
 });
 
 /** Uninstalling from the plugin detail page surfaces dependent workflows just like the manager. */
@@ -2583,7 +2590,7 @@ it("names affected workflows before uninstalling from the detail page", async ()
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    await within(dialog).findByText(/正在检查引用该插件的工作流/),
+    await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeDisabled();
 
@@ -2592,7 +2599,9 @@ it("names affected workflows before uninstalling from the detail page", async ()
     await Promise.resolve();
   });
 
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled();
@@ -2638,7 +2647,9 @@ it("names workflows whose published snapshot still binds a removed plugin", asyn
   await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
 });
@@ -2690,7 +2701,7 @@ it("disables uninstall confirmation until the workflow impact check finishes", a
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    await within(dialog).findByText(/正在检查引用该插件的工作流/),
+    await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeDisabled();
 
@@ -2699,7 +2710,9 @@ it("disables uninstall confirmation until the workflow impact check finishes", a
     await Promise.resolve();
   });
 
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled();
 });
 
@@ -2742,7 +2755,7 @@ it("re-checks and disables uninstall confirmation while cached workflow data ref
       within(firstDialog).getByRole("button", { name: "卸载" }),
     ).toBeEnabled(),
   );
-  expect(within(firstDialog).queryByText(/依赖该插件/)).toBeNull();
+  expect(within(firstDialog).queryByText(/依赖待移除资产/)).toBeNull();
   await user.click(within(firstDialog).getByRole("button", { name: "取消" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 
@@ -2767,12 +2780,14 @@ it("re-checks and disables uninstall confirmation while cached workflow data ref
 
   const secondDialog = await screen.findByRole("alertdialog");
   expect(
-    await within(secondDialog).findByText(/正在检查引用该插件的工作流/),
+    await within(secondDialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(
     within(secondDialog).getByRole("button", { name: "卸载" }),
   ).toBeDisabled();
-  expect(within(secondDialog).queryByText(/1 个工作流依赖该插件/)).toBeNull();
+  expect(
+    within(secondDialog).queryByText(/1 个工作流依赖待移除资产/),
+  ).toBeNull();
 
   await act(async () => {
     releaseRefetch?.();
@@ -2780,7 +2795,7 @@ it("re-checks and disables uninstall confirmation while cached workflow data ref
   });
 
   expect(
-    await within(secondDialog).findByText(/1 个工作流依赖该插件/),
+    await within(secondDialog).findByText(/1 个工作流依赖待移除资产/),
   ).toBeVisible();
   expect(
     within(secondDialog).getByRole("button", { name: "卸载" }),
@@ -2822,7 +2837,7 @@ it("allows uninstall with an explicit warning when workflow catalogs fail to loa
   const dialog = await screen.findByRole("alertdialog");
   expect(
     await within(dialog).findByText(
-      /无法读取工作流或插件目录，暂时无法确认卸载影响；现在卸载会跳过这项检查/,
+      /无法读取工作流或资产目录，暂时无法确认移除影响；现在移除会跳过这项检查/,
     ),
   ).toBeVisible();
   expect(within(dialog).queryByText(/无法读取工作流库/)).toBeNull();
@@ -2872,7 +2887,9 @@ it("keeps confirmed dependents visible when another workflow draft fails to load
   await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(
     within(dialog).getByText(/1 个工作流的图无法读取，未能确认它们的依赖/),
@@ -2902,7 +2919,7 @@ it("skips fetching workflow drafts when the removed plugin owns no Skill or MCP 
   await waitFor(() =>
     expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled(),
   );
-  expect(within(dialog).queryByText(/依赖该插件/)).toBeNull();
+  expect(within(dialog).queryByText(/依赖待移除资产/)).toBeNull();
   expect(getWorkflowSpy).not.toHaveBeenCalled();
 });
 
@@ -2946,7 +2963,7 @@ it("does not reuse cached draft graphs when the refresh fails", async () => {
 
   const firstDialog = await screen.findByRole("alertdialog");
   expect(
-    await within(firstDialog).findByText(/1 个工作流依赖该插件/),
+    await within(firstDialog).findByText(/1 个工作流依赖待移除资产/),
   ).toBeVisible();
   await user.click(within(firstDialog).getByRole("button", { name: "取消" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -3069,7 +3086,7 @@ it("names the workflows a Pack uninstall would break", async () => {
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    await within(dialog).findByText(/正在检查引用该插件的工作流/),
+    await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(
     within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
@@ -3080,7 +3097,9 @@ it("names the workflows a Pack uninstall would break", async () => {
     await Promise.resolve();
   });
 
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(
     within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
@@ -3278,7 +3297,18 @@ it("warns that retained imported workflows are unknown when the library fails du
  */
 it("lists removable workflow members' surviving copies alongside Pack dependency warnings", async () => {
   const user = userEvent.setup();
-  const { state, client } = packClientWithWorkflowPackage();
+  const { state, handlers, client } = packClientWithWorkflowPackage();
+  const getWorkflowAssetImpact = vi.fn(async () => ({
+    runs: [
+      {
+        runId: "active-pack-run",
+        name: "Pack active run",
+        nodeTitles: ["Builder"],
+      },
+    ],
+    unreadable: 0,
+  }));
+  handlers.getWorkflowAssetImpact = getWorkflowAssetImpact;
   const REMOVABLE_WORKFLOW_ID = "official/ora-space.workflow-removable";
   const PRESERVED_WORKFLOW_ID = "official/ora-space.workflow-preserved";
   state.installedPlugins = [
@@ -3339,12 +3369,19 @@ it("lists removable workflow members' surviving copies alongside Pack dependency
   await user.click(await screen.findByRole("button", { name: /卸载集合包/ }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(
     await within(dialog).findByText(/已导入的 1 个工作流会保留/),
   ).toBeVisible();
   expect(within(dialog).getAllByText("随包移除来源的工作流")).toHaveLength(2);
   expect(within(dialog).queryByText("保留来源的工作流")).toBeNull();
+  expect(within(dialog).getByText("Pack active run · Builder")).toBeVisible();
+  expect(getWorkflowAssetImpact).toHaveBeenCalledWith(
+    { pluginIds: [], skillIds: ["skill-python-core"] },
+    expect.anything(),
+  );
 });
 
 /** A path picker that rejects surfaces an error toast without touching the backend. */

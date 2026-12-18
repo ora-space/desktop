@@ -17,12 +17,45 @@ export function WorkflowUninstallImpact({
   const { t } = useTranslation();
 
   if (state.status === "idle") return null;
+  const activeWarning = (
+    <>
+      {state.activeRunsUnknown || (state.activeRuns?.unreadable ?? 0) > 0 ? (
+        <p className="text-xs text-destructive">
+          {t("settings.plugins.activeRunImpactUnknown")}
+        </p>
+      ) : null}
+      {state.activeRuns && state.activeRuns.runs.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-md bg-destructive/10 p-3 text-xs text-destructive"
+        >
+          <p className="font-semibold">
+            {t("settings.plugins.activeRunImpactTitle")}
+          </p>
+          <p className="mt-1">
+            {t("settings.plugins.activeRunImpactDescription")}
+          </p>
+          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+            {state.activeRuns.runs.map((run) => (
+              <li key={run.runId}>
+                {run.name} ·{" "}
+                {run.nodeTitles.join(
+                  t("settings.workflow.transfer.listSeparator"),
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
 
   if (state.status === "failed") {
     // A workflow plugin uninstall must never read an unreadable library as "no imported
     // workflows": the retention notice names exactly what stays unknown.
     return (
       <div className="space-y-2.5">
+        {activeWarning}
         {state.dependencyImpactUnknown && (
           <p className="text-[12px] text-muted-foreground">
             {t("settings.plugins.uninstallDependencyUnknown")}
@@ -52,10 +85,18 @@ export function WorkflowUninstallImpact({
   const hasDependencyWarning =
     impact.dependents.length > 0 || impact.unreadable > 0;
   const hasImportedWorkflows = importedWorkflows.length > 0;
-  if (!hasDependencyWarning && !hasImportedWorkflows) return null;
+  if (
+    !hasDependencyWarning &&
+    !hasImportedWorkflows &&
+    !state.activeRunsUnknown &&
+    !state.activeRuns?.unreadable &&
+    !state.activeRuns?.runs.length
+  )
+    return null;
 
   return (
     <div className="space-y-2.5">
+      {activeWarning}
       {impact.dependents.length === 0 ? (
         impact.unreadable > 0 ? (
           <p className="text-[12px] text-muted-foreground">

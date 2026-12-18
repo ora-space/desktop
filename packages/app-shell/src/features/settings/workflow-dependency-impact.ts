@@ -6,10 +6,10 @@ import { collectWorkflowDependencies } from "../workflow-editor/workflow-transfe
 /**
  * The identity a workflow graph binds when it references a plugin that is about to leave.
  *
- * MCP targets are plugin IDs; Skill targets are the exact catalog IDs removed from resolution.
+ * Agent and MCP targets are plugin IDs; Skill targets are the exact catalog IDs removed from resolution.
  */
 export type WorkflowDependencyTarget =
-  { kind: "mcp"; id: string } | { kind: "skill"; id: string };
+  { kind: "agent" | "mcp"; id: string } | { kind: "skill"; id: string };
 
 /** One workflow whose graph references a plugin the user is about to uninstall. */
 export interface WorkflowDependent {
@@ -71,8 +71,8 @@ export function findImportedWorkflowsFromPlugins(
 /**
  * Resolves the plugins an uninstall would remove to the identities workflows reference.
  *
- * Skill targets remove catalog IDs before resolving the graph again; MCP references keep their
- * plugin ID identity. Missing package records still retain their known MCP and Skill targets.
+ * Skill targets remove catalog IDs before resolving the graph again; Agent and MCP references
+ * keep their plugin ID identity. Missing package records still retain candidate targets.
  */
 export function uninstallDependencyTargets(
   pluginIds: readonly string[],
@@ -93,8 +93,11 @@ export function uninstallDependencyTargets(
     const plugin = plugins.find((candidate) => candidate.id === pluginId);
     if (plugin === undefined) {
       add({ kind: "mcp", id: pluginId });
+      add({ kind: "agent", id: pluginId });
     } else if (plugin.kind === "mcp") {
       add({ kind: "mcp", id: pluginId });
+    } else if (plugin.kind === "agent") {
+      add({ kind: "agent", id: pluginId });
     }
     if (plugin === undefined || plugin.kind === "skill") {
       for (const skill of skills) {
@@ -186,10 +189,24 @@ export function findWorkflowDependents(input: {
       }
       let dependencies: ReturnType<typeof collectWorkflowDependencies>;
       try {
+        const nodes = parseWorkflowGraph(rawGraph).nodes;
+        for (const node of nodes) {
+          if (
+            node.data.kind === "agent" &&
+            input.targets.some(
+              (target) =>
+                target.kind === "agent" &&
+                target.id === node.data.agentConfig?.executor?.agentCli,
+            ) &&
+            !nodeTitles.includes(node.data.title)
+          ) {
+            nodeTitles.push(node.data.title);
+          }
+        }
         dependencies = collectWorkflowDependencies(
           // Disabled Skill bindings do not affect launch, including their node titles when the
           // same reference is enabled on another node. MCP warnings retain their existing scope.
-          parseWorkflowGraph(rawGraph).nodes.map((node) => ({
+          nodes.map((node) => ({
             ...node,
             data: {
               ...node.data,
