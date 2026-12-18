@@ -272,6 +272,7 @@ describe("ScriptConfirmationDialog", () => {
         <ResumeRunDialog
           open
           runId="run-1"
+          workflowId="workflow-1"
           onOpenChange={vi.fn()}
           onResumed={onResumed}
         />
