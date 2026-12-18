@@ -104,12 +104,17 @@ impl Plugins {
             }
             Ok(ids)
         };
-        loop {
+        for _ in 0..2 {
             let guard = self.begin_mutation(keys()?)?;
             if guard.covers(&keys()?) {
                 return Ok(guard);
             }
         }
+        Err(BackendError::new(
+            ErrorClassification::Conflict,
+            PublicError::PluginOperationBusy(EmptyErrorParams {}),
+            "pack membership changed during mutation admission",
+        ))
     }
 
     /// Returns the plugin data-plane gateway the desktop surface layer drives.
