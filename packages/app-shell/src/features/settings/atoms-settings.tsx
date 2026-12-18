@@ -19,7 +19,6 @@ import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
-  AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -78,7 +77,7 @@ import {
 import { SettingsHeading } from "./settings-heading";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
-import { RemovalDialogBody } from "./removal-dialog-body";
+import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
 import { invalidateAgents } from "../../state/data/agents";
 import { invalidateSkills } from "../../state/data/skills";
 
@@ -462,7 +461,7 @@ function DeletePluginSkillsDialog({
 
   return (
     <AlertDialog open={pluginId !== null} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <RemovalDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t("settings.skills.deletePluginTitle", {
@@ -510,7 +509,7 @@ function DeletePluginSkillsDialog({
             {t("settings.skills.deletePluginConfirm")}
           </Button>
         </AlertDialogFooter>
-      </AlertDialogContent>
+      </RemovalDialogContent>
     </AlertDialog>
   );
 }
@@ -1954,7 +1953,7 @@ function DeleteAtomDialog({
       open={target !== null}
       onOpenChange={(open) => !deleting && onOpenChange(open)}
     >
-      <AlertDialogContent>
+      <RemovalDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t(`${tPrefix}.deleteTitle`, { name: target?.name ?? "" })}
@@ -1980,7 +1979,7 @@ function DeleteAtomDialog({
             {deleting ? t("delete.deleting") : t("common.delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
-      </AlertDialogContent>
+      </RemovalDialogContent>
     </AlertDialog>
   );
 }

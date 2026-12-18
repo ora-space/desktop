@@ -12,7 +12,6 @@ import type {
 import {
   AlertDialog,
   AlertDialogCancel,
-  AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -61,7 +60,7 @@ import {
 import { marketplaceWorkflowReportInput } from "./workflow-import-report";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
-import { RemovalDialogBody } from "./removal-dialog-body";
+import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
 import type {
   WorkflowDependency,
   WorkflowDependencyFix,
@@ -439,7 +438,7 @@ function PluginDetailAction({
             if (open) setDeleteData(true);
           }}
         >
-          <AlertDialogContent>
+          <RemovalDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {t("settings.plugins.uninstallTitle", {
@@ -485,7 +484,7 @@ function PluginDetailAction({
                 {t("settings.plugins.uninstall")}
               </Button>
             </AlertDialogFooter>
-          </AlertDialogContent>
+          </RemovalDialogContent>
         </AlertDialog>
       </>
     );

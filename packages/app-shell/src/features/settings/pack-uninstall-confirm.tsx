@@ -4,7 +4,6 @@ import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
-  AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -17,7 +16,7 @@ import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
-import { RemovalDialogBody } from "./removal-dialog-body";
+import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
 
 /**
  * Ownership-aware pack uninstall confirmation: the plan's remove/preserve/already-missing
@@ -60,7 +59,7 @@ export function PackUninstallConfirm({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <RemovalDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t("settings.plugins.packUninstallTitle")}
@@ -155,7 +154,7 @@ export function PackUninstallConfirm({
             {t("settings.plugins.packUninstallConfirm")}
           </AlertDialogAction>
         </AlertDialogFooter>
-      </AlertDialogContent>
+      </RemovalDialogContent>
     </AlertDialog>
   );
 }
