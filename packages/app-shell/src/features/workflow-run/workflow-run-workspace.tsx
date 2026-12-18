@@ -965,6 +965,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         <ResumeRunDialog
           open={resumeOpen}
           runId={run.id}
+          workflowId={run.definitionId}
           onOpenChange={setResumeOpen}
           onResumed={() => selectWorkflowRun(run.id, run.projectId)}
         />

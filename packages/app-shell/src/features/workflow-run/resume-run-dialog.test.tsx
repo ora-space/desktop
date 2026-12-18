@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
@@ -15,6 +15,8 @@ import {
 } from "../../test/contracts-transport";
 import { appI18n, translationResources } from "../../i18n/i18n-instance";
 import { ResumeRunDialog } from "./resume-run-dialog";
+import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
+import { useUiStore } from "../../state/stores/ui-store";
 import {
   RESUME_ROLLBACK_UNAVAILABLE_REASONS,
   ROLLBACK_UNAVAILABLE_KEYS,
@@ -76,11 +78,13 @@ function renderDialog(
     },
     preRollbackCheckpoint: null,
   })),
+  inspect?: TestHandlers["inspectWorkflowSkillAmbiguities"],
 ) {
   const previewResume = vi.fn(async () => preview);
   const handlers: TestHandlers = {
     previewWorkflowRunResume: previewResume,
     resumeWorkflowRunFromFailure: resumeFromFailure,
+    ...(inspect ? { inspectWorkflowSkillAmbiguities: inspect } : {}),
   };
   const client = createTestClient(handlers);
   const runtime = createMemoryWorkflowRuntime();
@@ -97,6 +101,7 @@ function renderDialog(
       <ResumeRunDialog
         open
         runId="run-1"
+        workflowId="workflow-1"
         onOpenChange={onOpenChange}
         onResumed={onResumed}
       />
@@ -108,7 +113,93 @@ function renderDialog(
 describe("ResumeRunDialog", () => {
   beforeEach(async () => {
     await appI18n.changeLanguage("zh-CN");
+    act(() => {
+      useWorkflowEditorStore.setState({
+        selectedWorkflowId: null,
+        nodeFocusRequest: null,
+        actions: null,
+      });
+      useUiStore.getState().setWorkflowEditorOpen(false);
+    });
   });
+
+  it.each([false, true])(
+    "locates ambiguities from the exact resume snapshot (use published: %s)",
+    async (usePublished) => {
+      const user = userEvent.setup();
+      const resume = vi.fn().mockRejectedValue(
+        new RemoteContractError(
+          {
+            requestId: "req-ambiguous",
+            code: "workflow_skill_ambiguous",
+            params: {
+              nodeId: "failed",
+              nodeTitle: "失败节点",
+              skillRef: "review",
+              candidates: [],
+            },
+          },
+          "resumeWorkflowRunFromFailure",
+        ),
+      );
+      const inspect = vi.fn<
+        NonNullable<TestHandlers["inspectWorkflowSkillAmbiguities"]>
+      >(async (request) => ({
+        snapshotId: request.snapshotId ?? "unexpected",
+        isCurrentPublished: usePublished,
+        draftMatchesPublished: true,
+        blockingNodes: [{ nodeId: "blocked", nodeTitle: "阻塞节点" }],
+        groups: [
+          {
+            groupKey: "review",
+            displayName: "review",
+            oldReferences: ["review"],
+            affectedNodes: [
+              { nodeId: "failed", nodeTitle: "失败节点" },
+              { nodeId: "other", nodeTitle: "失败节点" },
+            ],
+            candidates: [],
+          },
+        ],
+      }));
+      const { onOpenChange, onResumed, runtime } = renderDialog(
+        {
+          ...PREVIEW,
+          publishedSnapshotId: "snap-2",
+          publishedSnapshotVersion: "v2",
+          publishedSnapshotSwitchable: true,
+        },
+        resume,
+        inspect,
+      );
+      await screen.findByText(/改用当前发布版本/);
+      if (usePublished) await user.click(screen.getByRole("checkbox"));
+      await user.click(screen.getByRole("button", { name: "从失败处继续" }));
+      const editor = await screen.findByRole("button", { name: "前往编辑器" });
+      expect(inspect).toHaveBeenCalledWith(
+        {
+          workflowId: "workflow-1",
+          snapshotId: usePublished ? "snap-2" : "snap-1",
+        },
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "续跑不会自动改写或发布",
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "包含多个 Skill 的插件",
+      );
+      await user.click(editor);
+      expect(useWorkflowEditorStore.getState().nodeFocusRequest).toEqual({
+        workflowId: "workflow-1",
+        nodeIds: ["failed", "blocked", "other"],
+      });
+      expect(onResumed).not.toHaveBeenCalled();
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(resume).toHaveBeenCalledTimes(1);
+      runtime.dispose();
+    },
+  );
 
   it("renders the preview summary with M/N/K computed from the mocked preview", async () => {
     const { runtime } = renderDialog(PREVIEW);
