@@ -17,10 +17,18 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 pub struct SnapshotResumeBasis {
     revision: i64,
     root: ora_domain::WorkflowScopeId,
+    node_ids_to_clear: Vec<String>,
     row_versions: String,
     scopes: String,
     round_replays: String,
     handled_history: bool,
+}
+
+impl SnapshotResumeBasis {
+    /// Returns the target-graph clear plan that is revalidated inside the commit transaction.
+    pub fn node_ids_to_clear(&self) -> &[String] {
+        &self.node_ids_to_clear
+    }
 }
 
 /// Replans recovery against the latest rows, scopes and replay state while holding the write
@@ -81,6 +89,7 @@ pub(super) fn snapshot_resume(
                 WorkflowRunPayload::new(ora_contracts::WorkflowRunLocale::ZhCn, Default::default())
             });
         let root = super::super::workflow_scope::current_root_scope(&tx, &run.id)?;
+        let node_ids_to_clear = resume_with_parked_foreach(&graph, &rows, &payload, &root);
         let basis = SnapshotResumeBasis {
             revision: tx.query_row(
                 "SELECT COALESCE(MAX(revision),0) FROM workflow_debug_revisions WHERE run_id=?1",
@@ -105,13 +114,15 @@ pub(super) fn snapshot_resume(
                 [run.id.as_ref()], |row| row.get(0),
             )?,
             root,
+            node_ids_to_clear,
             handled_history: has_handled_history,
         };
         if commit.is_some_and(|(expected, _)| expected != &basis) {
             return reject("snapshot_resume_changed");
         }
-        let clear = resume_with_parked_foreach(&graph, &rows, &payload, &basis.root);
-        let (result, restored) = super::resume::resume_in_transaction(&tx, &run.id, &clear, now)?;
+        let (result, restored) = super::resume::resume_in_transaction(
+            &tx, &run.id, basis.node_ids_to_clear(), now,
+        )?;
         if result != ResumeWorkflowRunResult::Resumed {
             return reject("snapshot_resume_not_resumable");
         }
@@ -132,7 +143,7 @@ pub(super) fn snapshot_resume(
         if let Some((_, receipt)) = commit {
             resumed.skill_receipt = receipt.clone();
             resumed.start_node_id = graph.start_node().map(|node| node.id.clone());
-            resumed.variable_pool = plan.variable_pool.clone();
+            resumed.variable_pool = plan.variable_pool;
             tx.execute(
                 "UPDATE workflow_runs SET snapshot_id=?2,payload=?3 WHERE id=?1",
                 params![run.id.as_ref(), target.id.as_ref(), serde_json::to_string(&resumed)?],

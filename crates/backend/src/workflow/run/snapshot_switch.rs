@@ -84,7 +84,13 @@ pub(super) fn check_switch(
         })?;
     }
     SqliteWorkflowRunEngineRepository::new(pool.clone())
-        .snapshot_resume(&context.run, &context.current, target, None, 0)
+        .snapshot_resume(
+            &context.run,
+            &context.current,
+            target,
+            /*commit*/ None,
+            /*now*/ 0,
+        )
         .map_err(|error| {
             BackendError::from_debug_repository("failed to preview snapshot resume", error)
         })?
