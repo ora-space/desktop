@@ -154,8 +154,13 @@ pub struct NativeTranscriptEntry {
     pub timestamp: Option<String>,
     pub model: Option<String>,
     pub parts: Vec<NativePart>,
-    /// Set when a subagent produced this entry; groups entries per subagent.
+    /// Set when a subagent produced this entry; groups entries per subagent. This is the stable
+    /// grouping id (the subagent file stem for JSONL stores, e.g. `agent-<agentId>`).
     pub subagent_of: Option<String>,
+    /// Display label for the subagent block: the `.meta.json` description when readable, else the
+    /// same stable file stem as `subagent_of`. Never used as a grouping key, because two
+    /// subagents may carry the same description.
+    pub subagent_label: Option<String>,
 }
 
 /// Requests one page of a native transcript.
@@ -341,6 +346,30 @@ mod tests {
             })
             .expect("image"),
             json!({"kind": "image", "mimeType": "image/png", "data": "AAAA"})
+        );
+    }
+
+    /// Verifies transcript entries keep the stable subagent grouping id separate from the display label.
+    #[test]
+    fn serializes_transcript_entry_subagent_fields_wire_shape() {
+        assert_eq!(
+            serde_json::to_value(NativeTranscriptEntry {
+                role: "assistant".to_owned(),
+                timestamp: None,
+                model: None,
+                parts: Vec::new(),
+                subagent_of: Some("agent-a".to_owned()),
+                subagent_label: Some("Recount files".to_owned()),
+            })
+            .expect("entry"),
+            json!({
+                "role": "assistant",
+                "timestamp": null,
+                "model": null,
+                "parts": [],
+                "subagentOf": "agent-a",
+                "subagentLabel": "Recount files",
+            })
         );
     }
 

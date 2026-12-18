@@ -582,6 +582,7 @@ fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
                 model: entry.model,
                 parts: entry.parts.into_iter().map(part_dto).collect(),
                 subagent_of: entry.subagent_of,
+                subagent_label: entry.subagent_label,
             })
             .collect(),
         usage: usage_dto(read.transcript.usage),
