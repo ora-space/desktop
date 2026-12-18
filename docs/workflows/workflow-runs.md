@@ -329,8 +329,8 @@ restarts from round 1; partial in-container resume is not supported. A run may r
 published snapshot when the graphs are compatible; removed nodes, changed node types and Start
 contract changes are reported (`node_missing:<id>`, `node_type_changed:<id>`, `start_node_changed`,
 `start_variables_changed`, `variable_type_changed:<selector>`, `variable_missing:<selector>`), and a
-completed Iteration outside the resume unit cannot change its configuration or members. The snapshot a
-node last ran is recorded as `payload.snapshot_id`.
+completed Loop or Iteration outside the resume unit must retain its configuration and members. The
+snapshot a node last ran is recorded as `payload.snapshot_id`.
 
 ### Rollback
 
