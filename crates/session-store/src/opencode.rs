@@ -328,17 +328,7 @@ fn read_v2(
     max_entries: usize,
 ) -> Result<(Vec<NativeTranscriptEntry>, bool, Option<usize>, String), SessionStoreError> {
     let sqlite = sqlite_error(db_path);
-    let (row_count, max_seq, max_updated, total_bytes): (i64, i64, i64, i64) = connection
-        .query_row(
-            "SELECT COUNT(*), COALESCE(MAX(seq), -1), COALESCE(MAX(time_updated), 0),
-                    COALESCE(SUM(LENGTH(data)), 0)
-             FROM session_message
-             WHERE session_id = ?1 AND type NOT IN ('system', 'idle', 'model-switched', 'synthetic')",
-            [native_session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .map_err(sqlite)?;
-    let generation = format!("opencode:v2:{row_count}:{max_seq}:{max_updated}:{total_bytes}");
+    let generation = v2_generation(connection, native_session_id).map_err(sqlite)?;
     // Ask for one extra row so `has_more` is known without a second count query. The type
     // filter keeps the offset stable: it counts conversation rows, matching what the
     // caller has already consumed.
@@ -383,6 +373,29 @@ fn read_v2(
     }
     let next_offset = has_more.then_some(offset_entries + consumed);
     Ok((entries, has_more, next_offset, generation))
+}
+
+/// Builds the 2.x transcript generation token from indexed revision columns, never from
+/// message JSON bodies.
+///
+/// The earlier aggregate scanned every matching message row with `SUM(LENGTH(data))` before
+/// each page's `LIMIT`, so the first page of a long read-only session cost as much as its whole
+/// history. The session row is a primary-key lookup, and `MAX(seq)` / the newest row's
+/// `time_updated` use OpenCode's `session_message(session_id, seq)` index, keeping the token
+/// lookup constant-work as the session grows. Appending a message changes `max_seq`; updating
+/// the newest message or the session row changes the matching `time_updated`.
+fn v2_generation(connection: &Connection, native_session_id: &str) -> rusqlite::Result<String> {
+    let (session_updated, max_seq, latest_updated): (i64, i64, i64) = connection.query_row(
+        "SELECT COALESCE((SELECT time_updated FROM session_v2 WHERE id = ?1), 0),
+                COALESCE((SELECT MAX(seq) FROM session_message WHERE session_id = ?1), -1),
+                COALESCE((SELECT time_updated FROM session_message
+                          WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1), 0)",
+        [native_session_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(format!(
+        "opencode:v2:{session_updated}:{max_seq}:{latest_updated}"
+    ))
 }
 
 /// Converts one 2.x message into a transcript entry. The role is the row's `type`; user rows
@@ -667,8 +680,11 @@ fn millis_to_rfc3339(millis: i64) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{database_path, list_sessions, model_id, read_transcript, user_prompt_line};
+    use crate::sqlite::UntouchedConnection;
     use crate::{HARNESS_OPENCODE, NativePart, NativeUsage, SessionStoreError};
     use pretty_assertions::assert_eq;
     use rusqlite::Connection;
@@ -682,7 +698,11 @@ mod tests {
                     tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
                     tokens_cache_write INTEGER, cost REAL, model TEXT);
                  CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
-                    seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);";
+                    seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+                 CREATE UNIQUE INDEX session_message_session_seq_idx
+                    ON session_message(session_id, seq);
+                 CREATE INDEX session_message_session_type_seq_idx
+                    ON session_message(session_id, type, seq);";
 
     /// Builds a 2.x database whose rows use the shapes observed in a real 2.x store.
     fn v2_database(path: &Path) {
@@ -949,6 +969,140 @@ mod tests {
         let second = read_transcript(&path, "ses_alt", 3, 3).unwrap();
         assert_eq!(second.transcript.entries[0].role, "assistant");
         assert!(!second.has_more);
+    }
+
+    /// Writes a realistic indexed 2.x database with one session holding `message_count`
+    /// conversation rows, each carrying a JSON body of `payload_bytes` characters.
+    fn v2_long_database(path: &Path, message_count: usize, payload_bytes: usize) {
+        let connection = Connection::open(path).unwrap();
+        connection.execute_batch(V2_SCHEMA).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_v2 VALUES ('ses_long', NULL, '/home/u/proj', 'Long',
+                    ?1, ?1, 0, 0, 0, 0, 0, NULL, NULL)",
+                [T0],
+            )
+            .unwrap();
+        let data = serde_json::json!({ "text": "x".repeat(payload_bytes) }).to_string();
+        connection.execute_batch("BEGIN").unwrap();
+        for seq in 0..message_count {
+            connection
+                .execute(
+                    "INSERT INTO session_message VALUES (?1, 'ses_long', 'user', ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        format!("msg_{seq}"),
+                        seq as i64,
+                        T0 + seq as i64,
+                        T0 + seq as i64,
+                        data.as_str()
+                    ],
+                )
+                .unwrap();
+        }
+        connection.execute_batch("COMMIT").unwrap();
+    }
+
+    /// Counts the SQLite VM instructions used by one first-page `read_v2` call on the
+    /// immutable no-WAL read-only connection, asserting the page rendered in full.
+    fn first_page_instructions(path: &Path, session_id: &str, page_size: usize) -> usize {
+        let untouched = UntouchedConnection::open(path).unwrap();
+        assert!(
+            untouched.snapshot_db_path().is_none(),
+            "a no-WAL fixture must take the immutable read-only path"
+        );
+        untouched
+            .with(|connection| {
+                let steps = Arc::new(AtomicUsize::new(0));
+                let counter = Arc::clone(&steps);
+                connection
+                    .progress_handler(
+                        1,
+                        Some(move || {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                            false
+                        }),
+                    )
+                    .unwrap();
+                let (entries, has_more, next_offset, _) =
+                    super::read_v2(connection, session_id, path, 0, page_size)?;
+                assert_eq!(entries.len(), page_size);
+                assert!(has_more);
+                assert_eq!(next_offset, Some(page_size));
+                Ok(steps.load(Ordering::Relaxed))
+            })
+            .unwrap()
+    }
+
+    /// Counts the SQLite VM instructions used by only `v2_generation` on the immutable
+    /// no-WAL read-only connection.
+    fn generation_instructions(path: &Path, session_id: &str) -> usize {
+        let untouched = UntouchedConnection::open(path).unwrap();
+        assert!(
+            untouched.snapshot_db_path().is_none(),
+            "a no-WAL fixture must take the immutable read-only path"
+        );
+        untouched
+            .with(|connection| {
+                let steps = Arc::new(AtomicUsize::new(0));
+                let counter = Arc::clone(&steps);
+                connection
+                    .progress_handler(
+                        1,
+                        Some(move || {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                            false
+                        }),
+                    )
+                    .unwrap();
+                let generation = super::v2_generation(connection, session_id)
+                    .map_err(super::sqlite_error(path))?;
+                assert!(generation.starts_with("opencode:v2:"));
+                Ok(steps.load(Ordering::Relaxed))
+            })
+            .unwrap()
+    }
+
+    /// A long no-WAL session opened read-only keeps first-page work tied to the page width
+    /// rather than the transcript length: 64 and 512 large messages execute nearly the same
+    /// SQLite VM instruction count for the token and for a fixed page width, while a wider
+    /// page costs more.
+    #[test]
+    fn long_v2_first_page_read_cost_scales_with_page_width_not_session_length() {
+        let root = tempfile::tempdir().unwrap();
+        let short_path = root.path().join("short.db");
+        let long_path = root.path().join("long.db");
+        v2_long_database(&short_path, 64, 4096);
+        v2_long_database(&long_path, 512, 4096);
+        for path in [&short_path, &long_path] {
+            assert!(
+                !path.with_extension("db-wal").exists(),
+                "fixture must stay without a WAL sidecar"
+            );
+        }
+
+        let short_token = generation_instructions(&short_path, "ses_long");
+        let long_token = generation_instructions(&long_path, "ses_long");
+        assert!(
+            long_token <= short_token + 64,
+            "token query must not grow with session length: short={short_token}, long={long_token}"
+        );
+
+        let short_two = first_page_instructions(&short_path, "ses_long", 2);
+        let long_two = first_page_instructions(&long_path, "ses_long", 2);
+        let short_twenty = first_page_instructions(&short_path, "ses_long", 20);
+        let long_twenty = first_page_instructions(&long_path, "ses_long", 20);
+        assert!(
+            long_two <= short_two + 128,
+            "first-page work must not grow with session length: short={short_two}, long={long_two}"
+        );
+        assert!(
+            long_twenty <= short_twenty + 128,
+            "wide first-page work must not grow with session length: short={short_twenty}, long={long_twenty}"
+        );
+        assert!(
+            long_twenty > long_two,
+            "page width must drive the page query: two={long_two}, twenty={long_twenty}"
+        );
     }
 
     /// Extracting the model id from a 2.x model object tolerates null and malformed JSON.
@@ -1264,5 +1418,28 @@ mod tests {
             .unwrap();
         let after_self = read_transcript(&path, "ses_1", 0, 1).unwrap();
         assert_ne!(page1.generation, after_self.generation);
+
+        // Rewriting the newest message with a newer revision timestamp changes the generation
+        // even though its seq is unchanged.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE session_message SET time_updated = ?1 WHERE id = 'msg_3_s1'",
+                [T0 + 40_000],
+            )
+            .unwrap();
+        let after_edit = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        assert_ne!(after_self.generation, after_edit.generation);
+
+        // Updating only the session revision row also changes the generation.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE session_v2 SET time_updated = ?1 WHERE id = 'ses_1'",
+                [T0 + 50_000],
+            )
+            .unwrap();
+        let after_session = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        assert_ne!(after_edit.generation, after_session.generation);
     }
 }
