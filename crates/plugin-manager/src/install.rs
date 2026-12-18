@@ -166,6 +166,25 @@ impl From<ora_utils::http::DownloadError> for InstallError {
 }
 
 impl InstallError {
+    /// Reports paths using the caller's configured root, even when containment uses its target.
+    fn with_configured_path(mut self, trusted: &Path, configured: &Path) -> Self {
+        match &mut self {
+            Self::Extract { path, .. }
+            | Self::AlreadyInstalled { path, .. }
+            | Self::InstalledPackageUnreadable { path, .. }
+            | Self::Io { path, .. } => {
+                *path = configured_path(path, trusted, configured);
+            }
+            Self::Download(error) => {
+                if let ora_utils::http::DownloadError::Io { path, .. } = error.as_mut() {
+                    *path = configured_path(path, trusted, configured);
+                }
+            }
+            _ => {}
+        }
+        self
+    }
+
     pub(crate) fn invalid_package(source: crate::validation::ManifestValidationError) -> Self {
         Self::invalid_field(source.field_path(), source.to_string())
     }
@@ -428,6 +447,28 @@ where
         progress: Option<ProgressCallback>,
     ) -> Result<PackageInstallOutcome, InstallError> {
         let trusted_root = prepare_data_root(data_dir)?;
+        self.install_package_at(
+            manifest,
+            namespace,
+            source,
+            data_dir,
+            &trusted_root,
+            progress,
+        )
+        .await
+        .map_err(|error| error.with_configured_path(&trusted_root, data_dir))
+    }
+
+    /// Installs below the trusted root while constructing receipts from the configured root.
+    async fn install_package_at(
+        &self,
+        manifest: &PluginManifest,
+        namespace: &PluginNamespace,
+        source: ResolvedReleaseSource,
+        data_dir: &Path,
+        trusted_root: &Path,
+        progress: Option<ProgressCallback>,
+    ) -> Result<PackageInstallOutcome, InstallError> {
         let name = manifest.name();
         let version = manifest.version().to_string();
         let relative_parent = PathBuf::from(namespace.as_str()).join(name.as_str());
@@ -436,7 +477,7 @@ where
         let reported_dir = installed_root(data_dir)
             .join(&relative_parent)
             .join(&version);
-        let data_dir = trusted_root.as_path();
+        let data_dir = trusted_root;
         cache::sweep_leftovers(data_dir)?;
         let package_parent = installed_root(data_dir).join(relative_parent);
         let package_dir = package_parent.join(&version);
@@ -549,7 +590,7 @@ where
             Err(source) => {
                 return Err(UpdateError::Retire {
                     id: id.canonical(),
-                    path: plugin_root.clone(),
+                    path: configured_path(&plugin_root, &trusted_root, data_dir),
                     source,
                 });
             }
@@ -612,6 +653,18 @@ where
         host_target: HostTarget<'_>,
     ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
         let trusted_root = prepare_data_root(data_dir)?;
+        self.install_local_at(archive_path, data_dir, &trusted_root, host_target)
+            .map_err(|error| error.with_configured_path(&trusted_root, data_dir))
+    }
+
+    /// Imports below the trusted root while reporting paths relative to the configured root.
+    fn install_local_at(
+        &self,
+        archive_path: &Path,
+        data_dir: &Path,
+        trusted_root: &Path,
+        host_target: HostTarget<'_>,
+    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
         let plugins_dir = trusted_root.join("plugins");
         // Importing may target a profile that never synced the marketplace, so the plugins
         // root is created here; a missing `plugins/` directory would otherwise fail the
@@ -667,7 +720,7 @@ where
             .join(name.as_str())
             .join(&version);
         let reported_dir = installed_root(data_dir).join(&relative_dir);
-        let data_dir = trusted_root.as_path();
+        let data_dir = trusted_root;
         let destination = installed_root(data_dir).join(relative_dir);
         crate::validation::validate(staging.path(), &manifest, &namespace, /*logo*/ None)
             .map_err(InstallError::invalid_package)?;
@@ -785,6 +838,12 @@ fn latest_installed_version(plugin_root: &Path) -> std::io::Result<Option<Versio
         }
     }
     Ok(latest)
+}
+
+/// Maps a path below the trusted profile to the spelling supplied by the caller.
+fn configured_path(path: &Path, trusted: &Path, configured: &Path) -> PathBuf {
+    path.strip_prefix(trusted)
+        .map_or_else(|_| path.to_path_buf(), |relative| configured.join(relative))
 }
 
 /// Resolves the caller-owned data root before checking paths below it.
@@ -1089,6 +1148,21 @@ mod tests {
                 .join("1.0.0")
         );
         assert!(package.join("orax.toml").is_file());
+        let duplicate = install_weather_release(
+            &linked,
+            "agent",
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "1.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(duplicate, InstallError::AlreadyInstalled { path, .. } if path == package)
+        );
         let installer = Installer::new(LocalFileDownloader);
         let local = installer
             .install_local(&linked.join("pkg.orax"), &linked, HostTarget::Unsupported)
