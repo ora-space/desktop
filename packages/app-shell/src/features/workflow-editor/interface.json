@@ -48,9 +48,14 @@
         "resolveWorkflowSkill",
         "unresolvedWorkflowSkillLabel",
         "workflowSkillLabel",
+        "workflowSkillNameAndSource",
         "workflowSkillInstallQuery"
       ],
-      "purpose": "The run inspector and Settings use the editor-owned workflow Skill reference rules and source labels."
+      "purpose": "The run inspector and Settings use the editor-owned workflow Skill reference rules, source labels, and the name-and-source text that leaves out a status shown as its own badge."
+    },
+    "./workflow-skill-status-badge": {
+      "exports": ["WorkflowSkillStatusBadge"],
+      "purpose": "The run view shows a Skill's problem state as the same badge the editor uses, so a long name or source cannot truncate the status away."
     }
   }
 }
