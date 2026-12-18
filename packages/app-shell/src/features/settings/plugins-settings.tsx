@@ -204,9 +204,9 @@ export function PluginsSettings({
         dataDisposition: "delete" as const,
         hookExecutionAcknowledged: false,
       }),
-    onSuccess: () => {
+    onSuccess: (_data, packId) => {
       toast.success(t("settings.plugins.packUninstallSuccess"));
-      setUninstallingPack(null);
+      setUninstallingPack((current) => (current === packId ? null : current));
     },
     onError: (cause) => {
       showContractError(cause, t("settings.plugins.packUninstallRetry"));
