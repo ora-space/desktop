@@ -1,11 +1,13 @@
 import type { WorkflowChoice } from "@ora/workflow-mock";
 import { OverflowText } from "../../components/overflow-text";
 import { SourceParts } from "../../components/source-parts";
+import { WorkflowSkillStatusBadge } from "./workflow-skill-status-badge";
 
 /**
  * A Skill in the inspector's narrow lists: its name, then where it comes from.
  *
  * A reference that resolves to no Skill has no source to show, so it keeps its single line.
+ * A problem state is a badge of its own, which the name and the source give way to.
  */
 export function WorkflowSkillName({
   skill,
@@ -19,19 +21,12 @@ export function WorkflowSkillName({
   return (
     <span className="block min-w-0 flex-1">
       <OverflowText text={name} className="text-xs" />
-      <OverflowText
-        text={[...source, ...(status === undefined ? [] : [status])].join(
-          " · ",
-        )}
-        className="text-[11px] text-muted-foreground"
-      >
-        <span className="flex min-w-0">
+      <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+        <OverflowText text={source.join(" · ")} className="min-w-0 flex-1">
           <SourceParts parts={source} />
-          {status !== undefined && (
-            <span className="shrink-0 whitespace-pre"> · {status}</span>
-          )}
-        </span>
-      </OverflowText>
+        </OverflowText>
+        {status !== undefined && <WorkflowSkillStatusBadge status={status} />}
+      </span>
     </span>
   );
 }

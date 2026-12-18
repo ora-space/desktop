@@ -2,6 +2,7 @@ import {
   resolveWorkflowSkill,
   unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
+  workflowSkillNameAndSource,
 } from "../workflow-editor/workflow-skill-reference";
 import { useTranslation } from "react-i18next";
 import { cn } from "@ora/ui";
@@ -25,6 +26,7 @@ import {
 } from "./agent-config-display";
 import { RunBriefPopover } from "./run-brief-popover";
 import { RunSelectableText, RunTextBlock } from "./run-text";
+import { WorkflowSkillStatusBadge } from "../workflow-editor/workflow-skill-status-badge";
 
 const STATIC_FIELD_CLASS =
   "rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground/90";
@@ -151,29 +153,36 @@ export function RunActAgentConfig({
                 skillsQuery.retiredSkillIds,
               );
               const skill = "skill" in resolved ? resolved.skill : undefined;
-              const name =
+              const choice =
                 "skill" in resolved
                   ? workflowSkillLabel(resolved.skill, pluginSourceName, t)
-                      .label
                   : unresolvedWorkflowSkillLabel(
                       binding.skillId,
                       resolved.status,
                       t,
-                    ).label;
+                    );
+              const status = choice.parts?.status;
               const description = skill?.description?.trim() ?? "";
               return (
                 <li key={binding.skillId}>
                   <RunBriefPopover
-                    title={name}
+                    title={choice.label}
                     body={
                       description === ""
                         ? t("workflowRun.inspector.catalogNoDescription")
                         : description
                     }
-                    openLabel={t("workflowRun.inspector.skillOpen", { name })}
+                    openLabel={t("workflowRun.inspector.skillOpen", {
+                      name: choice.label,
+                    })}
                   >
-                    <span className="line-clamp-2 text-xs leading-4">
-                      {name}
+                    <span className="flex min-w-0 items-start gap-1 text-xs leading-4">
+                      <span className="line-clamp-2 min-w-0 flex-1">
+                        {workflowSkillNameAndSource(choice)}
+                      </span>
+                      {status !== undefined && (
+                        <WorkflowSkillStatusBadge status={status} />
+                      )}
                     </span>
                   </RunBriefPopover>
                 </li>

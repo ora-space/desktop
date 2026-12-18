@@ -152,6 +152,20 @@ export function unresolvedWorkflowSkillLabel(
   };
 }
 
+/**
+ * The name and source of a labelled Skill, leaving out the status a surface shows as its own badge.
+ *
+ * The status stays out of this text so a long name or source truncates on its own; `label` keeps
+ * it for accessible names and search.
+ */
+export function workflowSkillNameAndSource(
+  choice: Pick<WorkflowChoice, "label" | "parts">,
+): string {
+  return choice.parts === undefined
+    ? choice.label
+    : [choice.parts.name, ...choice.parts.source].join(" · ");
+}
+
 /** Extracts the install identity instead of searching the market for a catalog ID. */
 export function workflowSkillInstallQuery(reference: string): string {
   if (!reference.startsWith("plugin:")) return reference;

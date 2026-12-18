@@ -299,6 +299,11 @@ describe("RunActInspector agent config", () => {
         name: "查看 Skill「openspec-explore · 本地 · 读取失败」简介",
       }),
     ).toBeInTheDocument();
+    // The status is a badge of its own, so the clamped name cannot carry it out of sight.
+    expect(screen.getByText("读取失败")).toHaveClass(
+      "shrink-0",
+      "whitespace-nowrap",
+    );
   });
 
   it("safely renders an agent config when optional fields like skills, mcps, or roleId are undefined", async () => {

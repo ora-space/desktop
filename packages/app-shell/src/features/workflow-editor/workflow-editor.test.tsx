@@ -180,6 +180,22 @@ function activeToastTitles(): string[] {
     .filter((title): title is string => title !== null);
 }
 
+/**
+ * Fails when an ancestor before `boundary` would cut the element's own text off, which is how a
+ * long name used to hide a status that rode along with it.
+ */
+function expectUnclipped(element: HTMLElement, boundary: HTMLElement): void {
+  for (
+    let ancestor = element.parentElement;
+    ancestor !== null && ancestor !== boundary;
+    ancestor = ancestor.parentElement
+  ) {
+    expect(ancestor.getAttribute("class") ?? "").not.toMatch(
+      /truncate|line-clamp/,
+    );
+  }
+}
+
 /** Shell providers required by the workspace workflow editor (runtime + react-query). */
 function renderEditor(
   ui?: ReactElement,
@@ -3547,8 +3563,11 @@ describe("WorkflowEditor", () => {
     const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
     await waitFor(() =>
       expect(within(reviewNode).getByLabelText("配置参数")).toHaveTextContent(
-        "code-defect-scan · 本地 · 读取失败",
+        "code-defect-scan · 本地",
       ),
+    );
+    expect(within(reviewNode).getByLabelText("配置参数")).toHaveTextContent(
+      "读取失败",
     );
     await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
     const skillSwitch = await screen.findByRole("switch", {
@@ -3560,6 +3579,46 @@ describe("WorkflowEditor", () => {
         name: "启用或禁用 code-defect-scan · 本地 · 不可用",
       }),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps a read-failed Skill badge visible when the name is long", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    const longName =
+      "code-defect-scan-with-an-extremely-long-skill-name-that-a-narrow-node-card-cannot-show-in-full";
+    renderEditor(undefined, state, () => {
+      state.skills.push({
+        id: "code-defect-scan",
+        namespace: "local",
+        name: longName,
+        description: "skill",
+        source: { kind: "local" } as const,
+        availability: "unknown",
+      });
+    });
+
+    const reviewNode = await screen.findByLabelText("Agent节点: 审查 Agent");
+    // The node summary truncates the name and source, so the status has to stand on its own.
+    const summaryBadge = await within(reviewNode).findByText("读取失败");
+    expect(summaryBadge).toHaveClass("shrink-0", "whitespace-nowrap");
+    const summary = summaryBadge.closest("dl");
+    if (summary === null) {
+      throw new Error("the badge is not rendered inside the parameter summary");
+    }
+    expectUnclipped(summaryBadge, summary);
+    expect(summary).toHaveTextContent(`${longName} · 本地`);
+
+    await user.click(reviewNode.closest(".react-flow__node") ?? reviewNode);
+    await screen.findByRole("switch", {
+      name: `启用或禁用 ${longName} · 本地 · 读取失败`,
+    });
+    const inspector = document.querySelector("[data-workflow-inspector]");
+    if (!(inspector instanceof HTMLElement)) {
+      throw new Error("the inspector did not open");
+    }
+    const inspectorBadge = within(inspector).getByText("读取失败");
+    expect(inspectorBadge).toHaveClass("shrink-0", "whitespace-nowrap");
+    expectUnclipped(inspectorBadge, inspector);
   });
 
   it("adds, disables, and removes configured Agent Skills", async () => {

@@ -193,6 +193,61 @@ describe("WorkflowInspector layout", () => {
 
     host.remove();
   });
+
+  it("keeps a read-failed Skill badge visible beside a long name", async () => {
+    await appI18n.changeLanguage("zh-CN");
+    const name =
+      "openspec-explore-with-an-extremely-long-skill-name-that-a-narrow-rail-cannot-show-in-full";
+    const capabilities = {
+      ...createMockWorkflowCapabilities("zh-CN"),
+      resolveSkill: (reference: string) => ({
+        value: reference,
+        label: `${name} · 本地 · 读取失败`,
+        parts: { name, source: ["本地"], status: "读取失败" },
+        status: "unknown" as const,
+      }),
+    };
+    render(
+      <AppI18nProvider>
+        <WorkflowInspector
+          variableCatalog={[]}
+          node={createAgentNode()}
+          capabilities={capabilities}
+          onUpdate={() => undefined}
+          onDelete={() => undefined}
+          onCloseNode={() => undefined}
+        />
+      </AppI18nProvider>,
+    );
+
+    // The name truncates on its own line, so the status cannot ride along with it.
+    const badge = screen.getByText("读取失败");
+    expect(badge).toHaveClass("shrink-0", "whitespace-nowrap");
+    const inspector = document.querySelector("[data-workflow-inspector]");
+    if (!(inspector instanceof HTMLElement)) {
+      throw new Error("the inspector is not rendered");
+    }
+    for (
+      let ancestor = badge.parentElement;
+      ancestor !== null && ancestor !== inspector;
+      ancestor = ancestor.parentElement
+    ) {
+      expect(ancestor.getAttribute("class") ?? "").not.toMatch(
+        /truncate|line-clamp/,
+      );
+    }
+    // The accessible names keep the complete label, status included.
+    expect(
+      screen.getByRole("switch", {
+        name: `启用或禁用 ${name} · 本地 · 读取失败`,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: `移除 ${name} · 本地 · 读取失败`,
+      }),
+    ).toBeInTheDocument();
+  });
 });
 
 /** Applies inspector updates to local state so interactions like adding rows take effect. */
