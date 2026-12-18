@@ -30,6 +30,10 @@ const TIGHT_LINE_LIMITS: BindingLimits = BindingLimits {
 /// Upper bound on the validator's parser-side allocation estimate, from the reader-enforced caps.
 const VALIDATOR_PEAK_BOUND: usize = MAX_TOP_LEVEL_STRING_BYTES + MAX_NESTING_DEPTH;
 
+/// Mirrors the private `MAX_HEADER_TIMESTAMP_BYTES` cap in `bindings/oversized.rs`, which bounds
+/// `at` only on the oversized streaming path.
+const HEADER_TIMESTAMP_CAP_BYTES: usize = 128;
+
 /// Fixture with a Claude-bound `session-1`, its history path, the serialized `Meta` line, and a
 /// native handle holding one unrelated external Claude session.
 fn validator_fixture() -> (Fixture, PathBuf, String, NativeSessions) {
@@ -544,4 +548,119 @@ fn oversized_validator_caps_are_exact_at_the_declared_boundaries() {
             assert_resume_fail_closed(&native, TIGHT_LINE_LIMITS).await;
         }
     });
+}
+
+/// The oversized streaming validator enforces the `at` timestamp cap exactly at 128 bytes: a
+/// 128-byte `at` stays Readable, while 129 bytes fails the line closed and blocks native resume.
+/// Trailing whitespace pushes both lines past the 512 B single-line cap without adding any other
+/// token, so `validator_peak_bytes` reflects the `at` string itself.
+#[test]
+fn oversized_validator_enforces_at_timestamp_boundary() {
+    run_test(async {
+        let (fixture, path, meta_line, native) = validator_fixture();
+        let session_row = fixture
+            .sessions
+            .repository
+            .find_session(&SessionId::new("session-1"))
+            .unwrap()
+            .unwrap();
+        let at_line = |at_len: usize| {
+            format!(
+                "{{\"at\":\"{}\",\"seq\":1,\"type\":\"update\"}}{}\n",
+                "t".repeat(at_len),
+                " ".repeat(400)
+            )
+            .into_bytes()
+        };
+        let scan_bytes = |line: &[u8]| {
+            let mut bytes = format!("{meta_line}\n").into_bytes();
+            bytes.extend_from_slice(line);
+            std::fs::write(&path, bytes).unwrap();
+            scan_history_file(&path, &session_row, TIGHT_LINE_LIMITS)
+        };
+
+        let at_cap_line = at_line(HEADER_TIMESTAMP_CAP_BYTES);
+        assert!(at_cap_line.len() > TIGHT_LINE_LIMITS.max_line_bytes);
+        let at_cap = scan_bytes(&at_cap_line);
+        assert_eq!(at_cap.state, BindingHistoryState::Readable);
+        assert_eq!(at_cap.file_limit_exceeded, None);
+        assert!(
+            at_cap.stats.validator_peak_bytes >= HEADER_TIMESTAMP_CAP_BYTES,
+            "oversized path must measure the {HEADER_TIMESTAMP_CAP_BYTES}-byte at token, got {}",
+            at_cap.stats.validator_peak_bytes
+        );
+        assert!(at_cap.stats.validator_peak_bytes <= VALIDATOR_PEAK_BOUND);
+
+        let past_cap_line = at_line(HEADER_TIMESTAMP_CAP_BYTES + 1);
+        assert!(past_cap_line.len() > TIGHT_LINE_LIMITS.max_line_bytes);
+        let past_cap = scan_bytes(&past_cap_line);
+        assert_eq!(past_cap.state, BindingHistoryState::Incomplete);
+        assert_eq!(past_cap.file_limit_exceeded, None);
+        assert!(past_cap.stats.validator_peak_bytes <= VALIDATOR_PEAK_BOUND);
+        assert_resume_fail_closed(&native, TIGHT_LINE_LIMITS).await;
+    });
+}
+
+/// Short lines within the single-line buffer cap never reach the oversized validator, so its
+/// nesting, top-level string, number token, and `at` caps do not restrict them: lines past each
+/// cap are classified by the short-line rules and stay Readable with no validator peak reported.
+#[test]
+fn short_lines_within_buffer_cap_ignore_oversized_validator_caps() {
+    let (fixture, path, meta_line, _native) = validator_fixture();
+    let session_row = fixture
+        .sessions
+        .repository
+        .find_session(&SessionId::new("session-1"))
+        .unwrap()
+        .unwrap();
+    let header = "{\"at\":\"2026-12-10T10:01:00+08:00\",\"seq\":1,\"type\":\"update\",";
+    let nested = MAX_NESTING_DEPTH + 72;
+    let short_lines = [
+        (
+            format!(
+                "{header}\"payload\":{}{}}}\n",
+                "[".repeat(nested),
+                "]".repeat(nested)
+            ),
+            "nesting past the oversized depth cap",
+        ),
+        (
+            format!(
+                "{header}\"padding\":\"{}\"}}\n",
+                "p".repeat(MAX_TOP_LEVEL_STRING_BYTES + 1024)
+            ),
+            "top-level string past the oversized cap",
+        ),
+        (
+            format!(
+                "{header}\"padding\":{}}}\n",
+                "9".repeat(MAX_NUMBER_TOKEN_BYTES + 1024)
+            ),
+            "number token past the oversized cap",
+        ),
+        (
+            format!(
+                "{{\"at\":\"{}\",\"seq\":1,\"type\":\"update\"}}\n",
+                "t".repeat(HEADER_TIMESTAMP_CAP_BYTES + 1)
+            ),
+            "at timestamp past the oversized cap",
+        ),
+    ];
+
+    for (line, label) in short_lines {
+        assert!(
+            line.len() < BindingLimits::DEFAULT.max_line_bytes,
+            "{label}: short-line control must fit in one line buffer"
+        );
+        let bytes = format!("{meta_line}\n{line}");
+        std::fs::write(&path, &bytes).unwrap();
+        let scan = scan_history_file(&path, &session_row, BindingLimits::DEFAULT);
+        assert_eq!(scan.state, BindingHistoryState::Readable, "{label}");
+        assert_eq!(scan.file_limit_exceeded, None, "{label}");
+        assert_eq!(
+            scan.stats.validator_peak_bytes, 0,
+            "{label}: short line must not reach the oversized validator"
+        );
+        assert_eq!(scan.stats.scanned_bytes, bytes.len() as u64, "{label}");
+    }
 }
