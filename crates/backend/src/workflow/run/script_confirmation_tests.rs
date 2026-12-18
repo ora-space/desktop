@@ -2,6 +2,8 @@
 //! invalidation across content/config mutations, restart persistence, and non-script external
 //! workflow passthrough (ADR `20261208-script-execution-node.md` D4 / Invariant 3, #1869).
 
+mod resume;
+
 use super::script::{
     ConfirmedScriptExecutionGate, RawProcessOutput, ScriptBackendError, ScriptBackendRequest,
     ScriptExecutionBackend, prepare_confirmed_script,
@@ -1177,10 +1179,10 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
             .run
             .id;
         let confirm_preview = |intent, snapshot_id: Option<String>, expected: &[&str]| {
+            let rollback = (intent == Resume).then_some(ora_contracts::ResumeRollbackMode::Keep);
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
-                    rollback: None,
-
+                    rollback,
                     run_id: run_id.clone(),
                     intent: Some(intent),
                     snapshot_id: snapshot_id.clone(),
@@ -1195,9 +1197,10 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
                     .collect::<Vec<_>>(),
                 expected
             );
+            let fingerprint = preview.resume_plan_fingerprint.clone();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
-                rollback: None,
-                resume_plan_fingerprint: None,
+                rollback,
+                resume_plan_fingerprint: fingerprint.clone(),
 
                 run_id: run_id.clone(),
                 intent: Some(intent),
@@ -1213,6 +1216,7 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
                     .collect(),
             })
             .unwrap();
+            fingerprint
         };
         confirm_preview(Start, None, &["s1", "s2"]);
         runs.start(StartWorkflowRunRequest {
@@ -1243,9 +1247,9 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
             .unwrap()
             .snapshot
             .id;
-        confirm_preview(Resume, Some(snapshot_id.clone()), &["s2"]);
+        let fingerprint = confirm_preview(Resume, Some(snapshot_id.clone()), &["s2"]);
         runs.resume_from_failure(ResumeWorkflowRunRequest {
-            script_confirmation_fingerprint: None,
+            script_confirmation_fingerprint: fingerprint,
 
             run_id: run_id.clone(),
             rollback: None,

@@ -3,21 +3,19 @@
 use super::super::super::rollback::{self, PreparedRollback};
 use super::super::adapter::{resolve_workspace_file, strip_windows_verbatim};
 use super::{
-    MAX_PREVIEW_FILE_BYTES, ScriptFingerprintError, WorkspaceScriptSnapshot,
-    capture_source, check_script_environments, compute_config_fingerprint,
-    load_run_context, load_target_graph,
+    MAX_PREVIEW_FILE_BYTES, ScriptFingerprintError, WorkspaceScriptSnapshot, capture_source,
+    check_script_environments, compute_config_fingerprint, load_run_context, load_target_graph,
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::BackendError;
 use ora_application::{
-    ApplicationError, ExecutionContext, ScriptConfig, ScriptSource, WorkflowGraphNode, script_origin_blocked_message,
+    ApplicationError, ExecutionContext, ScriptConfig, ScriptSource, WorkflowGraphNode,
+    script_origin_blocked_message,
 };
 use ora_contracts::{ResumeRollbackMode, ResumeWorkflowRunRequest};
-use ora_db::{
-    RepositoryPool, SqliteWorkflowScriptConfirmationRepository,
-};
-use ora_domain::WorkflowRunId;
 use ora_db::workflow_debug::EffectiveScriptEntry;
+use ora_db::{RepositoryPool, SqliteWorkflowScriptConfirmationRepository};
+use ora_domain::WorkflowRunId;
 use serde_json::json;
 use std::path::Path;
 /// Captures either the planned restored bytes or the unchanged workspace entry.
@@ -134,8 +132,10 @@ pub(in crate::workflow::run) fn ensure_rollback_scripts_confirmed(
             .map_err(|_| origin_blocked(&context))?;
         let fp = compute_config_fingerprint(&node.id, config, snapshot.as_ref())
             .map_err(|_| origin_blocked(&context))?;
-        if !repo.is_confirmed(&context.run.workflow_id, &node.id, &fp)
-            .map_err(|source| ApplicationError::WorkflowRunRepository { source })? {
+        if !repo
+            .is_confirmed(&context.run.workflow_id, &node.id, &fp)
+            .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
+        {
             return Err(origin_blocked(&context));
         }
         fingerprints.push((node.id.clone(), fp, entry.applicable_scope.clone()));
@@ -144,7 +144,8 @@ pub(in crate::workflow::run) fn ensure_rollback_scripts_confirmed(
     let snapshot_id = request.snapshot_id.as_deref();
     let expected = resume_plan_fingerprint(pool, &context, snapshot_id, sources, &fingerprints)?;
     if (mode != ResumeRollbackMode::Keep || snapshot_id.is_some() || confirmation.is_some())
-        && confirmation != Some(expected.as_str()) {
+        && confirmation != Some(expected.as_str())
+    {
         return Err(origin_blocked(&context));
     }
     Ok(())
@@ -169,7 +170,8 @@ pub(super) fn resume_plan_fingerprint(
 pub(super) fn origin_blocked(context: &ExecutionContext) -> BackendError {
     ApplicationError::WorkflowScriptOriginBlocked {
         message: script_origin_blocked_message(&context.run.workflow_id, context.workflow_origin),
-    }.into()
+    }
+    .into()
 }
 
 /// Resolves an optional failure-resume rollback before reviewing any file bytes.

@@ -16,8 +16,7 @@ pub use backend::{
 pub(super) use confirmation::ensure_rollback_scripts_confirmed;
 pub(crate) use confirmation::{
     ConfirmedScriptExecutionGate, confirm_script_execution, ensure_debug_scripts_confirmed,
-    ensure_effective_scripts_confirmed, ensure_run_scripts_confirmed, ensure_scripts_confirmed,
-    preview_script_confirmation,
+    ensure_effective_scripts_confirmed, ensure_scripts_confirmed, preview_script_confirmation,
 };
 
 #[cfg(test)]
