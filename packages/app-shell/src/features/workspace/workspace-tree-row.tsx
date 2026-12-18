@@ -1,3 +1,4 @@
+import { useUiStore } from "../../state/stores/ui-store";
 import {
   Fragment,
   memo,
@@ -26,11 +27,8 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { toDisplayRunStatus } from "@ora/workflow-runtime";
-import {
-  useRenameWorkflowRun,
-  useWorkflowRunsByProject,
-} from "../../state/data/workflow-runs";
-import { useUiStore } from "../../state/stores/ui-store";
+import { useRenameWorkflowRun } from "../../state/data/workflow-runs";
+import type { WorkflowRunSummary } from "@ora/contracts";
 import { runStatusTone } from "../workflow-run/run-status-style";
 import { SidebarSectionEmpty } from "./sidebar-section-header";
 import { workflowRunMatchesSidebarFilters } from "./sidebar-workflow-run-filter";
@@ -316,7 +314,7 @@ export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
   activeRunId,
   onSelectRun,
   onDeleteRun,
-  listEnabled = true,
+  projectRuns,
   searchNeedle,
   emptyLabel,
   emptyFilteredLabel,
@@ -327,8 +325,7 @@ export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
   activeRunId: string | null;
   onSelectRun: (runId: string) => void;
   onDeleteRun: (run: { id: string; name: string }) => void;
-  /** False while the branch is collapsed so sticky keep-mount does not keep polling. */
-  listEnabled?: boolean;
+  projectRuns: readonly WorkflowRunSummary[];
   /** Lowercased sidebar search; empty string means no title filter. */
   searchNeedle: string;
   emptyLabel?: string;
@@ -338,11 +335,9 @@ export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
   const statusFilter = useUiStore(
     (state) => state.workflowRunStatusFilterByProjectId[projectId] ?? "all",
   );
-  const runsQuery = useWorkflowRunsByProject(projectId, {
-    enabled: listEnabled,
-  });
+
   const renameWorkflowRun = useRenameWorkflowRun();
-  const runs = (runsQuery.data ?? []).filter(
+  const runs = projectRuns.filter(
     (run) =>
       run.workspaceId === workspaceId &&
       workflowRunMatchesSidebarFilters(run, statusFilter, searchNeedle),
