@@ -2096,9 +2096,7 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
                 intent: Some(WorkflowRunScriptConfirmationIntent::Start),
                 preview_id: None,
                 run_id: run_id.clone(),
-                intent: None,
                 snapshot_id: None,
-                preview_id: None,
             })
             .unwrap();
         assert_eq!(preview.scripts.len(), 2);
@@ -2106,9 +2104,7 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
             intent: Some(WorkflowRunScriptConfirmationIntent::Start),
             preview_id: None,
             run_id: run_id.clone(),
-            intent: None,
             snapshot_id: None,
-            preview_id: None,
             confirmations: preview
                 .scripts
                 .into_iter()
