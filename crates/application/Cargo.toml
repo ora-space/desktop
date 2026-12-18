@@ -2,6 +2,7 @@
 name = "ora-application"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 name = "ora_application"

@@ -2,6 +2,7 @@
 name = "ora-plugin-manifest"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 name = "ora_plugin_manifest"

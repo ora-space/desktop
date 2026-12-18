@@ -2,6 +2,7 @@
 name = "ora-session-store"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 name = "ora_session_store"

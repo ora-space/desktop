@@ -92,15 +92,15 @@ tasks:
   build:
     desc: Build all Rust workspace packages
     cmds:
-      - cargo build --workspace
+      - cargo build --locked --workspace
 
   build:test:
     desc: Precompile Rust workspace checks and test targets
     env:
       CARGO_INCREMENTAL: "0"
     cmds:
-      - cargo clippy --workspace --exclude ora-desktop --exclude ora-desktop-tests -- -D warnings
-      - cargo test --workspace --exclude ora-desktop --exclude ora-desktop-tests --no-run
+      - cargo clippy --locked --workspace --exclude ora-desktop --exclude ora-desktop-tests -- -D warnings
+      - cargo test --locked --workspace --exclude ora-desktop --exclude ora-desktop-tests --no-run
 
   build:reaper:
     desc: Build the debug process reaper sidecar for the current target
@@ -196,7 +196,7 @@ tasks:
       - cargo fmt --all -- --check
       - task: check:rust-size
       - task: proto:check
-      - cargo clippy --workspace --exclude ora-desktop --exclude ora-desktop-tests -- -D warnings
+      - cargo clippy --locked --workspace --exclude ora-desktop --exclude ora-desktop-tests -- -D warnings
 
   lint:tauri:
     desc: Run linters on the Tauri desktop package
@@ -204,7 +204,7 @@ tasks:
       CARGO_INCREMENTAL: "0"
     silent: true
     cmds:
-      - cargo clippy --package ora-desktop -- -D warnings
+      - cargo clippy --locked --package ora-desktop -- -D warnings
 
   lint:e2e:
     desc: Run linters on the Desktop E2E package
@@ -212,7 +212,7 @@ tasks:
       CARGO_INCREMENTAL: "0"
     silent: true
     cmds:
-      - cargo clippy --package ora-desktop-tests --tests -- -D warnings
+      - cargo clippy --locked --package ora-desktop-tests --tests -- -D warnings
 
   test:
     desc: Run all frontend and Rust workspace checks (may take a long time)
@@ -249,8 +249,8 @@ tasks:
         msg: "Deno is not available on PATH. Install it before running Rust tests."
     cmds:
       - task: lint:crates
-      - cargo build --package ora-node --example loopback-transport-fixture
-      - cargo test --workspace --exclude ora-desktop --exclude ora-desktop-tests
+      - cargo build --locked --package ora-node --example loopback-transport-fixture
+      - cargo test --locked --workspace --exclude ora-desktop --exclude ora-desktop-tests
 
   test:tauri:
     desc: Run the Tauri desktop package test suite
@@ -258,7 +258,7 @@ tasks:
       CARGO_INCREMENTAL: "0"
     cmds:
       - task: lint:tauri
-      - cargo test --package ora-desktop
+      - cargo test --locked --package ora-desktop
 
   test:e2e:
     desc: Run the Desktop E2E test suite
@@ -266,7 +266,7 @@ tasks:
       CARGO_INCREMENTAL: "0"
     cmds:
       - task: lint:e2e
-      - cargo test --package ora-desktop-tests
+      - cargo test --locked --package ora-desktop-tests
 
   ###################################################
   ############# Run Development Servers #############

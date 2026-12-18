@@ -2,6 +2,7 @@
 name = "ora-skill-package"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 name = "ora_skill_package"
