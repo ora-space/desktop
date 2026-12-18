@@ -83,14 +83,17 @@ impl SkillImportProgressPublisher for NoopSkillImportProgressPublisher {
 pub enum CandidateStatus {
     Ready,
     Conflict,
+    PluginConflict,
     Invalid,
 }
 
 /// The frozen user decision applied to one conflict candidate at commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CandidateDecision {
     Skip,
     Overwrite,
+    ImportLocal,
+    Rename { new_name: String },
 }
 
 /// The per-candidate outcome produced by the background commit task.
@@ -118,6 +121,8 @@ pub struct ImportCandidate {
     pub error_code: Option<String>,
     /// Present only for `Conflict` candidates.
     pub existing_skill: Option<ConflictSkillInfo>,
+    pub plugin_matches: Vec<super::plugin_matches::PluginMatch>,
+    pub source_digest: Option<ora_utils::directory::DirectoryFingerprint>,
 }
 
 /// The visible skill a conflict candidate would overwrite, for commit-time revalidation.

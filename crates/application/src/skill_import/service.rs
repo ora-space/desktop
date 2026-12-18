@@ -1,6 +1,7 @@
 use super::commit::run_commit;
 use super::errors::{DuplicateSkillName, SkillImportError};
 use super::mapper::{project_progress, project_session, to_internal_decision};
+use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
     CandidateDecision, CandidateStatus, ConflictSkillInfo, ImportCandidate, ImportSessionState,
     SkillImportConfig, SkillImportIdGenerator, SkillImportProgressPublisher,
@@ -19,7 +20,7 @@ use ora_skill_package::{
     scan_skill_boundaries,
 };
 use ora_utils::path::StrictRelativePath;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -367,17 +368,38 @@ where
         state: &ImportSessionState,
         decisions: &[ora_contracts::SkillImportConflictDecision],
     ) -> Result<Vec<(String, CandidateDecision)>, ApplicationError> {
-        let provided: HashSet<&str> = decisions
-            .iter()
-            .map(|decision| decision.candidate_id.as_str())
-            .collect();
         let missing = state
             .candidates
             .iter()
-            .filter(|candidate| candidate.status == CandidateStatus::Conflict)
-            .map(|candidate| candidate.candidate_id.as_str())
-            .filter(|candidate_id| !provided.contains(candidate_id))
-            .map(ToString::to_string)
+            .filter(|candidate| {
+                matches!(
+                    candidate.status,
+                    CandidateStatus::Conflict | CandidateStatus::PluginConflict
+                )
+            })
+            .filter(|candidate| {
+                let mut matching = decisions
+                    .iter()
+                    .filter(|decision| decision.candidate_id == candidate.candidate_id);
+                let decision = matching.next();
+                matching.next().is_some()
+                    || !decision.is_some_and(|decision| {
+                        matches!(
+                            (&candidate.status, &decision.decision),
+                            (
+                                CandidateStatus::Conflict,
+                                ora_contracts::SkillImportDecision::Skip
+                                    | ora_contracts::SkillImportDecision::Overwrite
+                            ) | (
+                                CandidateStatus::PluginConflict,
+                                ora_contracts::SkillImportDecision::Skip
+                                    | ora_contracts::SkillImportDecision::ImportLocal
+                                    | ora_contracts::SkillImportDecision::Rename { .. }
+                            )
+                        )
+                    })
+            })
+            .map(|candidate| candidate.candidate_id.clone())
             .collect::<Vec<_>>();
         if !missing.is_empty() {
             return Err(ApplicationError::SkillImport(
@@ -529,8 +551,16 @@ where
                 updated_at: skill.audit_fields.updated_at,
                 description: skill.description,
             });
+            let plugin_matches = plugin_matches(repository, storage, &manifest.name)?;
+            let source_digest = if plugin_matches.is_empty() {
+                None
+            } else {
+                boundary_digest(snapshot.root(), boundary)
+            };
             let status = if existing_skill.is_some() {
                 CandidateStatus::Conflict
+            } else if !plugin_matches.is_empty() {
+                CandidateStatus::PluginConflict
             } else {
                 CandidateStatus::Ready
             };
@@ -543,6 +573,8 @@ where
                 status,
                 error_code: None,
                 existing_skill,
+                plugin_matches,
+                source_digest,
             })
         }
         Err(error) => Ok(ImportCandidate {
@@ -554,6 +586,8 @@ where
             status: CandidateStatus::Invalid,
             error_code: Some(manifest_error_code(&error)),
             existing_skill: None,
+            plugin_matches: Vec::new(),
+            source_digest: None,
         }),
     }
 }
