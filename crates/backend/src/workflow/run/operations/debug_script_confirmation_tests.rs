@@ -36,6 +36,13 @@ fn always_available_interpreter(
     })
 }
 
+/// Simulates an interpreter that disappears between preview and commit.
+fn missing_interpreter(runtime: ScriptRuntime) -> Result<ResolvedInterpreter, AdapterError> {
+    Err(AdapterError::InterpreterNotFound {
+        runtime: runtime.as_str(),
+    })
+}
+
 /// Real backend fixture with a non-local workflow containing a `condition` before a
 /// `workspaceFile` script node.
 struct ScriptDebugFixture {
@@ -384,6 +391,74 @@ fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_in
             "workflow_script_origin_blocked"
         );
         assert_eq!(fixture.history_len(), 1);
+    });
+}
+
+/// Rechecks the interpreter before claim, permits retry once restored, and preserves receipt replay.
+#[test]
+fn debug_commit_rechecks_interpreter_before_claim() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run().await;
+        let preview = fixture.preview_condition_edit(0, "go");
+        let request = fixture.commit_request(&preview, "interpreter-precheck");
+        let before = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("read run before confirmation");
+
+        fixture
+            .runs
+            .set_interpreter_probe_for_test(missing_interpreter);
+        let error = fixture
+            .runs
+            .debug_commit(request.clone())
+            .await
+            .expect_err("missing interpreter must block confirmation");
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                ora_contracts::WorkflowScriptInterpreterNotFoundParams {
+                    node_id: "s1".to_string(),
+                    node_title: "Workspace Script".to_string(),
+                    runtime: "javascript".to_string(),
+                }
+            ))
+        );
+        assert_eq!(fixture.history_len(), 0);
+        assert_eq!(
+            fixture
+                .runs
+                .get(GetWorkflowRunRequest {
+                    run_id: fixture.run_id.clone(),
+                })
+                .expect("read unchanged run"),
+            before
+        );
+
+        fixture
+            .runs
+            .set_interpreter_probe_for_test(always_available_interpreter);
+        let accepted = fixture
+            .runs
+            .debug_commit(request.clone())
+            .await
+            .expect("restoring the interpreter must allow the same confirmation");
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(fixture.history_len(), 1);
+
+        fixture
+            .runs
+            .set_interpreter_probe_for_test(missing_interpreter);
+        assert_eq!(
+            fixture
+                .runs
+                .debug_commit(request)
+                .await
+                .expect("replay returns the accepted receipt"),
+            accepted
+        );
     });
 }
 
