@@ -1741,6 +1741,87 @@ async fn pack_uninstall_removes_every_managed_member_and_clears_the_journal() {
     );
 }
 
+/// A Windows-occupied second member retains only its own journal row and can be retried.
+#[cfg(windows)]
+#[tokio::test]
+async fn pack_uninstall_continues_after_directory_contention() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    install_and_record_pack(
+        data_dir.path(),
+        &host,
+        &format!(
+            "{}{}",
+            member_table(HIDDEN_MEMBER),
+            member_table(VISIBLE_MEMBER)
+        ),
+    )
+    .await
+    .expect("install and record the pack");
+    let plan = host.pack_uninstall_plan_internal(PACK_ID).unwrap().unwrap();
+    let [first_member, blocked_member] = plan.remove.as_slice() else {
+        panic!("expected two removable members");
+    };
+    let blocked_id = ora_domain::PluginId::parse(blocked_member).unwrap();
+    let log_directory =
+        ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path()).path_for(&blocked_id);
+    fs::create_dir_all(&log_directory).unwrap();
+    let log_path = log_directory.join("plugin.log");
+    fs::write(&log_path, "{}").unwrap();
+    let held_open = File::open(&log_path).unwrap();
+
+    let request = UninstallPluginRequest {
+        hook_execution_acknowledged: false,
+        plugin_id: PACK_ID.to_string(),
+        data_disposition: PluginDataDisposition::Delete,
+    };
+    let error = plugins.uninstall(request.clone()).await.unwrap_err();
+    assert_eq!(
+        error.public_error(),
+        &PublicError::PluginUninstallDirectoryOccupied(ora_contracts::EmptyErrorParams {}),
+    );
+    let source = std::error::Error::source(&error).unwrap();
+    let lifecycle = source
+        .source()
+        .unwrap()
+        .downcast_ref::<ora_plugin_lifecycle::PluginLifecycleError>()
+        .unwrap();
+    assert!(
+        matches!(lifecycle, ora_plugin_lifecycle::PluginLifecycleError::UninstallDirectoryOccupied { path, source } if path == &log_directory && ora_utils::fs::is_windows_rename_contention(source))
+    );
+    let remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
+    assert_eq!(
+        remaining
+            .members
+            .iter()
+            .map(|member| member.member_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![blocked_member.as_str()],
+    );
+    assert!(!member_installed(
+        data_dir.path(),
+        first_member.split_once('/').unwrap().1,
+        "1.0.0"
+    ));
+    assert!(member_installed(
+        data_dir.path(),
+        blocked_id.name(),
+        "1.0.0"
+    ));
+
+    drop(held_open);
+    plugins.uninstall(request).await.expect("retry uninstall");
+    assert!(!member_installed(
+        data_dir.path(),
+        blocked_id.name(),
+        "1.0.0"
+    ));
+    assert!(!log_directory.exists());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+}
+
 /// A pre-existing member survives the pack uninstall: the pack never created it, so it never
 /// touches it, and the relationship is simply released.
 #[tokio::test]

@@ -2,8 +2,13 @@ import { useState } from "react";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteContractError } from "@ora/contracts";
 import type {
   AvailablePlugin,
   ContractsClient,
@@ -334,7 +339,7 @@ function renderSettings(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <ContractsClientContext.Provider value={client}>
         <PlatformProvider adapter={platform}>
@@ -347,6 +352,7 @@ function renderSettings(
       </ContractsClientContext.Provider>
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 }
 
 /** Opens the header management menu and picks "Manage plugins" from the marketplace. */
@@ -1043,36 +1049,112 @@ it("shows a Pack uninstall plan error and keeps confirmation disabled", async ()
 });
 
 /** Backend uninstall failure remains visible and leaves the Pack presentation intact. */
-it("reports a Pack uninstall failure without dismissing the dialog", async () => {
-  const user = userEvent.setup();
-  const { state, handlers, client } = clientWithPack();
-  seedInstalledPack(state, [
-    {
-      memberId: CORE_MEMBER_ID,
-      versionAtInstall: "1.0.0",
-      ownership: "managed_by_pack",
-      state: { state: "expected_and_present" },
-    },
-  ]);
-  vi.spyOn(handlers, "uninstallPlugin").mockRejectedValue(
-    new Error("member is locked"),
-  );
-  const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "toast");
-  renderSettings(client);
-  await user.click(
-    await screen.findByRole("button", { name: /卸载集合包|Uninstall pack/ }),
-  );
-  const dialog = await screen.findByRole("alertdialog");
-  await user.click(
-    await within(dialog).findByRole("button", {
-      name: /确认卸载|Uninstall/,
-    }),
-  );
+it.each([false, true])(
+  "reports a Pack uninstall failure and refreshes the retry plan (offline: %s)",
+  async (offline) => {
+    const user = userEvent.setup();
+    const { state, handlers, client } = clientWithPack();
+    seedInstalledPack(state, [
+      {
+        memberId: CORE_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+      {
+        memberId: LINT_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+    ]);
+    vi.spyOn(handlers, "uninstallPlugin").mockImplementationOnce(async () => {
+      seedInstalledPack(state, state.packInstallations[0].members.slice(1));
+      if (offline) act(() => onlineManager.setOnline(false));
+      throw new RemoteContractError(
+        {
+          code: "plugin_uninstall_directory_occupied",
+          params: {},
+          requestId: "pack-uninstall",
+        },
+        null,
+      );
+    });
+    const errorToast = vi
+      .spyOn(toast, "error")
+      .mockImplementation(() => "toast");
+    const { queryClient } = renderSettings(client);
+    await user.click(
+      await screen.findByRole("button", { name: /卸载集合包|Uninstall pack/ }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      await within(dialog).findByText(/ora-space.python-core/),
+    ).toBeInTheDocument();
+    try {
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: /确认卸载|Uninstall/,
+        }),
+      );
 
-  await waitFor(() => expect(errorToast).toHaveBeenCalled());
-  expect(dialog).toBeInTheDocument();
-  expect(state.packInstallations).toHaveLength(1);
-});
+      await waitFor(() =>
+        expect(errorToast).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /部分成员可能已卸载|Some members may already have been removed/,
+          ),
+          expect.objectContaining({
+            description: expect.stringMatching(
+              /目录被占用|directory is occupied/,
+            ),
+          }),
+        ),
+      );
+      expect(dialog).toBeInTheDocument();
+      expect(state.packInstallations).toHaveLength(1);
+      if (offline) {
+        await waitFor(() => {
+          expect(
+            queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+              ?.fetchStatus,
+          ).toBe("paused");
+          expect(queryClient.isMutating()).toBe(0);
+        });
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeDisabled();
+        expect(
+          within(dialog).getByText(/ora-space.python-core/),
+        ).toBeInTheDocument();
+        expect(
+          within(dialog).getByText(
+            /等待网络恢复|Waiting for the network to reconnect/,
+          ),
+        ).toBeInTheDocument();
+        await act(async () => onlineManager.setOnline(true));
+      }
+      await waitFor(() =>
+        expect(
+          within(dialog).queryByText(/ora-space.python-core/),
+        ).not.toBeInTheDocument(),
+      );
+      expect(
+        within(dialog).getByText(/ora-space.python-lint/),
+      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeEnabled(),
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+      );
+      await waitFor(() => expect(state.packInstallations).toHaveLength(0));
+    } finally {
+      if (offline) await act(async () => onlineManager.setOnline(true));
+    }
+  },
+);
 
 /** Pack uninstall removes managed members but preserves packages that predate the relationship. */
 it("preserves a pre-existing member when uninstalling a Pack", async () => {

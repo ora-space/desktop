@@ -80,6 +80,7 @@ async fn delete_uninstall_fails_and_rolls_back_while_the_log_is_open() {
     let lifecycle = open_without_runtime(temp_dir.path());
     let held_open = fs::File::open(log_directory.join("plugin.log")).expect("hold log open");
 
+    let started = std::time::Instant::now();
     let error = lifecycle
         .uninstall_plugin(UninstallPluginRequest {
             hook_execution_acknowledged: false,
@@ -90,10 +91,15 @@ async fn delete_uninstall_fails_and_rolls_back_while_the_log_is_open() {
         .err()
         .expect("uninstall reports the blocked log directory");
     drop(held_open);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(900));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 
     assert_eq!(
         (
-            matches!(error, PluginLifecycleError::UninstallStaging { .. }),
+            matches!(
+                error,
+                PluginLifecycleError::UninstallDirectoryOccupied { .. }
+            ),
             package_root.join("main.js").is_file(),
             data_directory.join("store.json").is_file(),
             log_directory.join("plugin.log").is_file(),
@@ -102,6 +108,34 @@ async fn delete_uninstall_fails_and_rolls_back_while_the_log_is_open() {
         (true, true, true, true, 1),
         "{error}"
     );
+}
+
+/// A transient Windows log handle is released within the staging retry window.
+#[cfg(windows)]
+#[tokio::test]
+async fn delete_uninstall_retries_a_transient_log_handle() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let log_directory = seed_log(temp_dir.path());
+    let lifecycle = open_without_runtime(temp_dir.path());
+    let held_open = fs::File::open(log_directory.join("plugin.log")).expect("hold log open");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held_open);
+    });
+
+    let result = lifecycle
+        .uninstall_plugin(UninstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: "official/ora.example".to_string(),
+            data_disposition: PluginDataDisposition::Delete,
+        })
+        .await;
+    release.join().expect("release log handle");
+    result.expect("uninstall succeeds after the log handle is released");
+    assert!(!log_directory.exists());
+    assert!(lifecycle.list_installed_plugins().plugins.is_empty());
 }
 
 /// While a writer — a generation that missed its teardown deadline, or another host sharing the
