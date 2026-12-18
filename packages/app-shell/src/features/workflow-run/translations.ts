@@ -577,8 +577,14 @@ export const workflowRunTranslations = {
       "以下技能名称同时匹配多个来源。请为每个技能选择一个可用来源，确认后将改写草稿并发布新版本以启动运行。",
     "workflowRun.disambiguation.editorOnlyDescription":
       "以下技能名称同时匹配多个来源。当前草稿存在未发布改动或目标不是最新已发布版本，为避免误发未确认改动，请前往编辑器处理。",
-    "workflowRun.disambiguation.unresolvable":
-      "以下节点存在无法一键消歧的技能：{{nodes}}。请前往编辑器选择可用技能。",
+    "workflowRun.disambiguation.multiSkillPlugin":
+      "以下节点引用了包含多个 Skill 的插件，无法自动选择具体 Skill：{{nodes}}。请前往编辑器处理。",
+    "workflowRun.disambiguation.noAvailableCandidate":
+      "以下节点的同名 Skill 没有可用候选：{{nodes}}。请前往编辑器处理。",
+    "workflowRun.disambiguation.historicalSnapshot":
+      "目标是历史快照，请前往编辑器处理当前草稿。",
+    "workflowRun.disambiguation.unpublishedDraft":
+      "当前草稿存在未发布改动，请前往编辑器处理。",
     "workflowRun.disambiguation.affectedNodes":
       "涉及 {{count}} 个节点：{{nodes}}",
     "workflowRun.disambiguation.sourceLocal": "本地技能",
@@ -1373,8 +1379,14 @@ export const workflowRunTranslations = {
       "The following Skill names match more than one source. Choose an available source for each Skill to rewrite the draft, publish a new version, and create the run.",
     "workflowRun.disambiguation.editorOnlyDescription":
       "The following Skill names match more than one source. Because the draft has unpublished edits or the target is not the latest published version, open the editor to resolve them without publishing unfinished changes.",
-    "workflowRun.disambiguation.unresolvable":
-      "These nodes contain Skill ambiguities that cannot be resolved automatically: {{nodes}}. Open the editor to choose an available Skill.",
+    "workflowRun.disambiguation.multiSkillPlugin":
+      "These nodes reference a plugin containing multiple Skills, so a specific Skill cannot be selected automatically: {{nodes}}. Open the editor to resolve them.",
+    "workflowRun.disambiguation.noAvailableCandidate":
+      "These nodes have ambiguous Skill names with no available candidate: {{nodes}}. Open the editor to resolve them.",
+    "workflowRun.disambiguation.historicalSnapshot":
+      "The target is a historical snapshot. Open the editor to resolve the current draft.",
+    "workflowRun.disambiguation.unpublishedDraft":
+      "The current draft has unpublished changes. Open the editor to resolve them.",
     "workflowRun.disambiguation.affectedNodes":
       "Affects {{count}} node(s): {{nodes}}",
     "workflowRun.disambiguation.sourceLocal": "Local Skill",

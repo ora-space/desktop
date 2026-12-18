@@ -624,9 +624,29 @@ function openWorkflowActions(name: string): void {
 }
 
 describe("WorkflowEditor", () => {
+  it("selects surviving ambiguity node IDs after loading the requested draft", async () => {
+    const editor = useWorkflowEditorStore.getState();
+    act(() => {
+      editor.setSelectedWorkflowId("code-review");
+      editor.requestNodeFocus("code-review", [
+        "understand",
+        "review",
+        "deleted-node",
+      ]);
+    });
+    renderEditor();
+    const canvas = await screen.findByLabelText("工作流画布");
+    await waitFor(() => {
+      const selected = [
+        ...canvas.querySelectorAll(".react-flow__node.selected"),
+      ].map((node) => node.getAttribute("data-id"));
+      expect(selected.sort()).toEqual(["review", "understand"]);
+    });
+  });
   beforeEach(() => {
     useWorkflowEditorStore.setState({
       selectedWorkflowId: null,
+      nodeFocusRequest: null,
       managerError: null,
       actions: null,
       importedWorkflowIds: [],

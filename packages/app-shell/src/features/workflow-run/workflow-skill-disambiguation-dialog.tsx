@@ -246,7 +246,18 @@ export function WorkflowSkillDisambiguationDialog({
           <DialogDescription>
             {canAutoPublish
               ? t("workflowRun.disambiguation.description")
-              : t("workflowRun.disambiguation.editorOnlyDescription")}
+              : inspection &&
+                  (!inspection.isCurrentPublished ||
+                    !inspection.draftMatchesPublished)
+                ? [
+                    !inspection.isCurrentPublished &&
+                      t("workflowRun.disambiguation.historicalSnapshot"),
+                    !inspection.draftMatchesPublished &&
+                      t("workflowRun.disambiguation.unpublishedDraft"),
+                  ]
+                    .filter(Boolean)
+                    .join(" ")
+                : t("workflowRun.disambiguation.editorOnlyDescription")}
           </DialogDescription>
         </DialogHeader>
 

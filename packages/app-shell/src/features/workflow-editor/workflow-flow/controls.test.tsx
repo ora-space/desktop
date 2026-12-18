@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../../i18n/i18n";
@@ -47,6 +47,28 @@ describe("workflow canvas viewport controls", () => {
     flow.getViewport.mockReturnValue({ x: 10, y: 20, zoom: 0.8 });
     flow.addSelectedNodes.mockReset();
     document.body.replaceChildren();
+  });
+
+  it("reveals and frames only surviving requested nodes", async () => {
+    const request = { workflowId: "wf", nodeIds: ["a", "deleted", "b"] };
+    const reveal = vi.fn();
+    const complete = vi.fn();
+    fitView.mockResolvedValue(true);
+    render(
+      <AppI18nProvider>
+        <WorkflowScrollSelectedNode
+          focusRequest={request}
+          focusNodeIds={["a", "b"]}
+          onRevealHiddenSelection={reveal}
+          onFocusComplete={complete}
+        />
+      </AppI18nProvider>,
+    );
+    expect(reveal).toHaveBeenCalledWith(["a", "b"]);
+    await waitFor(() => expect(complete).toHaveBeenCalledWith(request));
+    expect(fitView).toHaveBeenCalledWith(
+      expect.objectContaining({ nodes: [{ id: "a" }, { id: "b" }] }),
+    );
   });
 
   it("uses the compact Dify-style bottom-right control group", async () => {

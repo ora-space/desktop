@@ -564,6 +564,11 @@ function WorkflowEditorContent({
   const activateWorkflowMutation = useActivateWorkflow();
   const deleteSnapshotMutation = useDeleteWorkflowSnapshot();
 
+  const nodeFocusRequest = useWorkflowEditorStore(
+    (state) => state.nodeFocusRequest,
+  );
+  const [appliedFocusRequest, setAppliedFocusRequest] =
+    useState<typeof nodeFocusRequest>(null);
   const [workflow, setWorkflow] = useState<DemoWorkflow | null>(null);
   /** Selected workflow id whose draft is currently mounted in the editor. */
   const [hydratedWorkflowId, setHydratedWorkflowId] = useState<string | null>(
@@ -970,6 +975,40 @@ function WorkflowEditorContent({
       second: "2-digit",
     }).format(new Date(Number(updatedAt)));
   }, [draftQuery.data?.draft.updatedAt, i18n.resolvedLanguage]);
+
+  // Focus only after the requested draft is hydrated. Historical node IDs that have
+  // since been removed are ignored, and selection itself does not write the draft.
+  if (
+    nodeFocusRequest &&
+    nodeFocusRequest !== appliedFocusRequest &&
+    workflow?.id === nodeFocusRequest.workflowId &&
+    hydratedWorkflowId === workflow.id &&
+    !draftRewriting
+  ) {
+    const ids = new Set(nodeFocusRequest.nodeIds);
+    if (workflow.nodes.some((node) => ids.has(node.id))) {
+      setWorkflow({
+        ...workflow,
+        nodes: workflow.nodes.map((node) => ({
+          ...node,
+          selected: ids.has(node.id),
+        })),
+        annotations: workflow.annotations?.map((annotation) => ({
+          ...annotation,
+          selected: false,
+        })),
+        edges: workflow.edges.map((edge) => ({ ...edge, selected: false })),
+      });
+    }
+    setPreviewedVersion(null);
+    setAppliedFocusRequest(nodeFocusRequest);
+  }
+  const requestedFocus =
+    nodeFocusRequest === appliedFocusRequest &&
+    nodeFocusRequest?.workflowId === workflow?.id &&
+    previewedVersion === null
+      ? nodeFocusRequest
+      : null;
 
   const displayedWorkflow = useMemo(
     () =>
@@ -3343,6 +3382,15 @@ function WorkflowEditorContent({
                   </div>
                   <div className="pointer-events-auto absolute left-1/2 top-1 z-10 -translate-x-1/2">
                     <WorkflowScrollSelectedNode
+                      focusRequest={requestedFocus}
+                      focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
+                        workflow?.nodes.some((node) => node.id === id),
+                      )}
+                      onFocusComplete={(request) =>
+                        useWorkflowEditorStore
+                          .getState()
+                          .clearNodeFocus(request)
+                      }
                       onRevealHiddenSelection={(ids) => {
                         const current = workflowRef.current ?? workflow;
                         if (current === null) {

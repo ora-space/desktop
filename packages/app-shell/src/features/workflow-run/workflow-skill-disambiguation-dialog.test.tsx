@@ -23,6 +23,7 @@ afterEach(() => {
   act(() => {
     useWorkflowEditorStore.getState().registerActions(null);
     useWorkflowEditorStore.getState().setSelectedWorkflowId(null);
+    useWorkflowEditorStore.setState({ nodeFocusRequest: null });
     useUiStore.getState().setWorkflowEditorOpen(false);
   });
 });
@@ -317,6 +318,10 @@ describe("workflow skill disambiguation on run creation", () => {
       expect(useWorkflowEditorStore.getState().selectedWorkflowId).toBe("wf-1"),
     );
     expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+    expect(useWorkflowEditorStore.getState().nodeFocusRequest).toEqual({
+      workflowId: "wf-1",
+      nodeIds: ["agent-1"],
+    });
   });
   it("retries the original snapshot without rewriting when the second scan finds no ambiguity", async () => {
     const user = userEvent.setup();
@@ -421,7 +426,9 @@ describe("workflow skill disambiguation on run creation", () => {
       handlers.rewriteWorkflowSkillReferences = rewrite;
     });
     await user.click(screen.getByRole("button", { name: "创建运行" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("评审节点");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "包含多个 Skill 的插件",
+    );
     expect(
       screen.queryByText("工作流存在同名 Skill 歧义"),
     ).not.toBeInTheDocument();
@@ -429,6 +436,11 @@ describe("workflow skill disambiguation on run creation", () => {
       screen.getByRole("button", { name: "前往编辑器" }),
     ).toBeInTheDocument();
     expect(rewrite).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "前往编辑器" }));
+    expect(useWorkflowEditorStore.getState().nodeFocusRequest).toEqual({
+      workflowId: "wf-1",
+      nodeIds: ["agent-1"],
+    });
   });
   it("does not open source selection when an ambiguity group has no available candidate", async () => {
     const user = userEvent.setup();
@@ -475,7 +487,7 @@ describe("workflow skill disambiguation on run creation", () => {
       handlers.rewriteWorkflowSkillReferences = rewrite;
     });
     await user.click(screen.getByRole("button", { name: "创建运行" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("评审节点");
+    expect(await screen.findByRole("alert")).toHaveTextContent("没有可用候选");
     expect(
       screen.queryByText("工作流存在同名 Skill 歧义"),
     ).not.toBeInTheDocument();

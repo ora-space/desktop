@@ -53,6 +53,7 @@ export function RunWorkflowDialog({
   const activeAttempt = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editorRequired, setEditorRequired] = useState(false);
+  const [blockedNodeIds, setBlockedNodeIds] = useState<string[]>([]);
   const [ambiguityInspection, setAmbiguityInspection] =
     useState<InspectWorkflowSkillAmbiguitiesResponse | null>(null);
   const resolvedRunName = name.trim() || (workflow?.name.trim() ?? "");
@@ -79,6 +80,7 @@ export function RunWorkflowDialog({
     setSubmitting(false);
     setError(null);
     setEditorRequired(false);
+    setBlockedNodeIds([]);
     setAmbiguityInspection(null);
   }
   if (!open && seedKey !== null) {
@@ -124,17 +126,40 @@ export function RunWorkflowDialog({
         ),
     );
     if (inspection.blockingNodes.length > 0 || unavailableGroups.length > 0) {
-      const nodes = [
-        ...inspection.blockingNodes,
-        ...unavailableGroups.flatMap((group) => group.affectedNodes),
-      ];
+      const unavailableNodes = unavailableGroups.flatMap(
+        (group) => group.affectedNodes,
+      );
+      setBlockedNodeIds([
+        ...new Set(
+          [...inspection.blockingNodes, ...unavailableNodes].map(
+            (node) => node.nodeId,
+          ),
+        ),
+      ]);
       setAmbiguityInspection(null);
       setEditorRequired(true);
-      setError(
-        t("workflowRun.disambiguation.unresolvable", {
-          nodes: [...new Set(nodes.map((node) => node.nodeTitle))].join("、"),
-        }),
-      );
+      const reasons = [];
+      if (inspection.blockingNodes.length > 0) {
+        reasons.push(
+          t("workflowRun.disambiguation.multiSkillPlugin", {
+            nodes: [
+              ...new Set(
+                inspection.blockingNodes.map((node) => node.nodeTitle),
+              ),
+            ].join("、"),
+          }),
+        );
+      }
+      if (unavailableNodes.length > 0) {
+        reasons.push(
+          t("workflowRun.disambiguation.noAvailableCandidate", {
+            nodes: [
+              ...new Set(unavailableNodes.map((node) => node.nodeTitle)),
+            ].join("、"),
+          }),
+        );
+      }
+      setError(reasons.join("\n"));
     } else if (inspection.groups.length === 0) {
       setAmbiguityInspection(null);
       await createRunForSnapshot(inspection.snapshotId, signal);
@@ -147,6 +172,14 @@ export function RunWorkflowDialog({
     if (workflow === null) return;
     const editor = useWorkflowEditorStore.getState();
     const ui = useUiStore.getState();
+    const nodeIds =
+      ambiguityInspection?.groups.flatMap((group) =>
+        group.affectedNodes.map((node) => node.nodeId),
+      ) ?? blockedNodeIds;
+    const focusAndOpen = () => {
+      useWorkflowEditorStore.getState().requestNodeFocus(workflow.id, nodeIds);
+      ui.setWorkflowEditorOpen(true);
+    };
     const closeDialogs = () => {
       setAmbiguityInspection(null);
       onOpenChange(false);
@@ -158,12 +191,12 @@ export function RunWorkflowDialog({
           useWorkflowEditorStore.getState().selectedWorkflowId !== workflow.id
         )
           return;
-        ui.setWorkflowEditorOpen(true);
+        focusAndOpen();
         closeDialogs();
       });
     } else {
       editor.setSelectedWorkflowId(workflow.id);
-      ui.setWorkflowEditorOpen(true);
+      focusAndOpen();
       closeDialogs();
     }
   }
@@ -176,6 +209,7 @@ export function RunWorkflowDialog({
     }
     setError(null);
     setEditorRequired(false);
+    setBlockedNodeIds([]);
     const controller = new AbortController();
     activeAttempt.current = controller;
     setSubmitting(true);
@@ -219,6 +253,7 @@ export function RunWorkflowDialog({
     setAttemptedSubmit(false);
     setError(null);
     setEditorRequired(false);
+    setBlockedNodeIds([]);
     setAmbiguityInspection(null);
   }
 
@@ -287,7 +322,10 @@ export function RunWorkflowDialog({
           </label>
 
           {error && (
-            <p className="mt-2 text-xs text-destructive" role="alert">
+            <p
+              className="mt-2 whitespace-pre-line text-xs text-destructive"
+              role="alert"
+            >
               {error}
             </p>
           )}
