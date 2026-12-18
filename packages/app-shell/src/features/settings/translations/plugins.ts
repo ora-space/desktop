@@ -245,10 +245,10 @@ export const pluginTranslations = {
     "settings.plugins.uninstallDependencyTitle":
       "{{count}} 个工作流依赖待移除资产",
     "settings.plugins.uninstallDependencyDescription":
-      "移除后这些工作流会缺依赖；缺少 Skill 时，启动会被拒绝。",
+      "移除后这些工作流会缺依赖。缺少 Agent 时，对应节点创建会话会失败；缺少已启用的 MCP 或 Skill 时，启动会被拒绝。",
     "settings.plugins.activeRunImpactTitle": "有活跃工作流运行依赖待移除资产",
     "settings.plugins.activeRunImpactDescription":
-      "继续可能中断当前运行或导致后续节点失败。建议等待运行完成或先取消。",
+      "移除 Agent 或 MCP 可能中断正在执行的节点；缺少 Agent、MCP 或 Skill 可能导致后续节点失败。建议等待运行完成或先取消。",
     "settings.plugins.activeRunImpactUnknown":
       "部分活跃运行的影响无法确认，请谨慎继续。",
     "settings.plugins.uninstallDependencyUnreadable":
@@ -752,11 +752,11 @@ export const pluginTranslations = {
     "settings.plugins.uninstallDependencyTitle_other":
       "{{count}} workflows depend on the assets being removed",
     "settings.plugins.uninstallDependencyDescription":
-      "Removing these assets leaves workflows with missing dependencies. Missing Skills prevent them from starting.",
+      "Removing these assets leaves workflows with missing dependencies. A missing Agent causes session creation to fail at its node. Missing enabled MCP or Skill bindings prevent the run from starting.",
     "settings.plugins.activeRunImpactTitle":
       "Active runs depend on these assets",
     "settings.plugins.activeRunImpactDescription":
-      "Continuing may interrupt active runs or cause later nodes to fail. Wait for the runs to finish or cancel them first.",
+      "Removing an Agent or MCP may interrupt executing nodes. Missing Agents, MCPs or Skills may cause later nodes to fail. Wait for the runs to finish or cancel them first.",
     "settings.plugins.activeRunImpactUnknown":
       "The impact on some active runs could not be confirmed. Continue with care.",
     "settings.plugins.uninstallDependencyUnreadable_one":
