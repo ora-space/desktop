@@ -246,6 +246,104 @@ fn discards_a_final_line_left_unfinished_by_an_interrupted_write() {
     assert_eq!(history.integrity, HistoryIntegrity::Complete);
 }
 
+/// Verifies an append after a crash-cut trailing line starts a fresh line, so the new record stays
+/// readable and the torn bytes do not turn the history `Damaged`.
+#[test]
+fn appends_after_a_torn_line_without_merging_it_into_the_new_record() {
+    let root = tempfile::tempdir().expect("create history root");
+    let first = writer(root.path());
+    first
+        .append_record(0, message("before crash"))
+        .expect("append first");
+    let path = first.path().to_path_buf();
+    let durable_after_first = first.durable_bytes();
+    drop(first);
+    // Emulate a process killed midway through the second line, cutting it inside
+    // a multi-byte character so the trailing segment cannot decode.
+    let mut torn = std::fs::read(&path).expect("read history file");
+    torn.extend_from_slice(
+        b"{\"at\":\"2026-08-03T14:22:31.418+08:00\",\"seq\":1,\"type\":\"update\",\"upd\xe4\xbd",
+    );
+    std::fs::write(&path, torn).expect("write torn history file");
+
+    let writer = writer(root.path());
+    // The torn bytes were never a durable record, so the cutoff stays at the last complete line.
+    assert_eq!(writer.durable_bytes(), durable_after_first);
+    writer
+        .append_record(1, message("after crash"))
+        .expect("append after torn line");
+
+    let history = read_session_history(root.path(), SESSION_ID).expect("read history");
+    assert_eq!(
+        history.lines,
+        vec![
+            HistoryLine::new(expected_timestamp(), 0, message("before crash")),
+            HistoryLine::new(expected_timestamp(), 1, message("after crash")),
+        ],
+    );
+    assert_eq!(history.integrity, HistoryIntegrity::Complete);
+    assert_eq!(history.next_seq, 2);
+
+    let bytes = std::fs::read(&path).expect("read history file");
+    let raw_lines: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(raw_lines.len(), 2);
+    for line in raw_lines {
+        serde_json::from_slice::<HistoryLine>(line).expect("every line is a complete record");
+    }
+    assert_eq!(writer.durable_bytes(), bytes.len() as u64);
+    let durable = read_session_history_up_to(root.path(), SESSION_ID, writer.durable_bytes())
+        .expect("read durable prefix");
+    assert_eq!(durable.lines, history.lines);
+    assert_eq!(durable.integrity, HistoryIntegrity::Complete);
+}
+
+/// Verifies a fully written record that lost only its terminating newline is kept and terminated
+/// before the next append instead of becoming one line with it.
+#[test]
+fn terminates_a_complete_final_line_missing_its_newline_before_appending() {
+    let root = tempfile::tempdir().expect("create history root");
+    let first = writer(root.path());
+    first
+        .append_record(0, message("kept"))
+        .expect("append first");
+    let path = first.path().to_path_buf();
+    drop(first);
+    let mut bytes = std::fs::read(&path).expect("read history file");
+    assert_eq!(bytes.pop(), Some(b'\n'));
+    std::fs::write(&path, &bytes).expect("write unterminated history file");
+
+    let writer = writer(root.path());
+    assert_eq!(writer.durable_bytes(), bytes.len() as u64);
+    writer
+        .append_record(1, message("after"))
+        .expect("append after missing newline");
+
+    let history = read_session_history(root.path(), SESSION_ID).expect("read history");
+    assert_eq!(
+        history.lines,
+        vec![
+            HistoryLine::new(expected_timestamp(), 0, message("kept")),
+            HistoryLine::new(expected_timestamp(), 1, message("after")),
+        ],
+    );
+    assert_eq!(history.integrity, HistoryIntegrity::Complete);
+    assert_eq!(history.next_seq, 2);
+
+    let bytes = std::fs::read(&path).expect("read history file");
+    let raw_lines: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(raw_lines.len(), 2);
+    for line in raw_lines {
+        serde_json::from_slice::<HistoryLine>(line).expect("every line is a complete record");
+    }
+    assert_eq!(writer.durable_bytes(), bytes.len() as u64);
+}
+
 #[test]
 fn counts_a_damaged_line_that_is_not_the_interrupted_tail() {
     let root = tempfile::tempdir().expect("create history root");
