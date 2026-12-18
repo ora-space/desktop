@@ -113,9 +113,11 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
   // The project owns the query even when every section is hidden or collapsed.
   const runs = useWorkflowRunsByProject(project.id, { enabled: projectOpen });
   const projectRuns = runs.data ?? EMPTY_RUNS;
-  const showMain =
-    !runs.isSuccess ||
-    projectRuns.some((run) => run.workspaceId === mainWorkspaceId);
+  const hasMainRuns = projectRuns.some(
+    (run) => run.workspaceId === mainWorkspaceId,
+  );
+  // A failed background refresh can still have usable cached rows.
+  const showMain = !runs.isSuccess || hasMainRuns;
   const filter = <WorkflowRunStatusFilterMenu projectId={project.id} />;
   const section = { projectId: project.id, forceExpanded };
   const projectSelected = useWorkspaceSelectionStore(
@@ -236,7 +238,7 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
                 <span role="alert">{localizeContractError(runs.error, t)}</span>
               </SidebarSectionEmpty>
             )}
-            {runs.isSuccess && (
+            {hasMainRuns && (
               <ProjectWorkflowRunRows
                 projectId={project.id}
                 workspaceId={mainWorkspaceId}

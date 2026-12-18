@@ -1208,6 +1208,47 @@ describe("WorkspaceSidebar", () => {
     expect(await section.findByRole("alert")).toBeInTheDocument();
   });
 
+  it("keeps cached runs searchable and filterable until a failed refresh recovers", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    state.workflowRuns = [{ ...run, status: "succeeded" }];
+    const handlers = createFixtureHandlers(state);
+    const list = vi.spyOn(handlers, "listWorkflowRuns");
+    const client = createTestQueryClient();
+    const refresh = () =>
+      act(async () => {
+        await client.invalidateQueries({
+          queryKey: workflowRunKeys.byProject(PROJECT.id),
+        });
+      });
+    renderSidebar(state, undefined, createTestClient(handlers), client);
+    await waitFor(() => expect(treeRow(run.name)).not.toBeNull());
+    list.mockRejectedValue(
+      new LocalTransportError("tauri_invoke_failure", "offline"),
+    );
+    await refresh();
+    await screen.findByRole("alert");
+    expect(treeRow(run.name)).not.toBeNull();
+    const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+    await user.type(search, run.name);
+    expect(treeRow(run.name)).not.toBeNull();
+    await user.clear(search);
+    act(() =>
+      useUiStore.getState().setWorkflowRunStatusFilter(PROJECT.id, "failed"),
+    );
+    expect(treeRow(run.name)).toBeNull();
+    act(() =>
+      useUiStore.getState().setWorkflowRunStatusFilter(PROJECT.id, "all"),
+    );
+    expect(treeRow(run.name)).not.toBeNull();
+    list.mockReset();
+    state.workflowRuns = [{ ...run, name: "Recovered" }];
+    await refresh();
+    await waitFor(() => expect(treeRow("Recovered")).not.toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(treeRow(run.name)).toBeNull();
+  });
+
   it("updates on the first and last main run even while folded", async () => {
     const state = workspaceWithOneSession();
     const client = createTestQueryClient();
