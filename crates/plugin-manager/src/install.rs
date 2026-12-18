@@ -428,20 +428,24 @@ where
         progress: Option<ProgressCallback>,
     ) -> Result<PackageInstallOutcome, InstallError> {
         let trusted_root = prepare_data_root(data_dir)?;
-        let data_dir = trusted_root.as_path();
-        cache::sweep_leftovers(data_dir)?;
         let name = manifest.name();
         let version = manifest.version().to_string();
-        let package_parent = installed_root(data_dir)
-            .join(namespace.as_str())
-            .join(name.as_str());
+        let relative_parent = PathBuf::from(namespace.as_str()).join(name.as_str());
+        // Keep the caller's profile spelling in reported paths while using the resolved root
+        // for filesystem containment. A short Windows path or symlink may refer to that root.
+        let reported_dir = installed_root(data_dir)
+            .join(&relative_parent)
+            .join(&version);
+        let data_dir = trusted_root.as_path();
+        cache::sweep_leftovers(data_dir)?;
+        let package_parent = installed_root(data_dir).join(relative_parent);
         let package_dir = package_parent.join(&version);
         if recovery::reuse_target(&package_dir, data_dir, namespace, manifest)? {
-            return Ok(PackageInstallOutcome::Reused(package_dir));
+            return Ok(PackageInstallOutcome::Reused(reported_dir));
         }
         let receipt = CommittedPluginVersion::capture(
             data_dir,
-            package_dir.clone(),
+            reported_dir,
             installed_id(namespace, name.as_str()),
             manifest.version().clone(),
         );
@@ -532,10 +536,9 @@ where
         progress: Option<ProgressCallback>,
     ) -> Result<InstalledPackage, UpdateError> {
         let trusted_root = prepare_data_root(data_dir)?;
-        let data_dir = trusted_root.as_path();
         let name = manifest.name();
         let id = installed_id(namespace, name.as_str());
-        let plugin_root = installed_root(data_dir)
+        let plugin_root = installed_root(&trusted_root)
             .join(namespace.as_str())
             .join(name.as_str());
         let latest_installed = match latest_installed_version(&plugin_root) {
@@ -609,8 +612,7 @@ where
         host_target: HostTarget<'_>,
     ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
         let trusted_root = prepare_data_root(data_dir)?;
-        let data_dir = trusted_root.as_path();
-        let plugins_dir = data_dir.join("plugins");
+        let plugins_dir = trusted_root.join("plugins");
         // Importing may target a profile that never synced the marketplace, so the plugins
         // root is created here; a missing `plugins/` directory would otherwise fail the
         // staging temp-dir reservation below with a confusing NotFound.
@@ -661,10 +663,12 @@ where
         let namespace = PluginNamespace::local();
         let name = manifest.name();
         let version = manifest.version().to_string();
-        let destination = installed_root(data_dir)
-            .join(namespace.as_str())
+        let relative_dir = PathBuf::from(namespace.as_str())
             .join(name.as_str())
             .join(&version);
+        let reported_dir = installed_root(data_dir).join(&relative_dir);
+        let data_dir = trusted_root.as_path();
+        let destination = installed_root(data_dir).join(relative_dir);
         crate::validation::validate(staging.path(), &manifest, &namespace, /*logo*/ None)
             .map_err(InstallError::invalid_package)?;
         // Any package that self-declares a target must match the host it is imported onto, and an
@@ -687,7 +691,7 @@ where
         let id = installed_id(&namespace, name.as_str());
         let receipt = CommittedPluginVersion::capture(
             data_dir,
-            destination.clone(),
+            reported_dir.clone(),
             id.clone(),
             manifest.version().clone(),
         );
@@ -715,7 +719,7 @@ where
         };
         Ok((
             InstalledPackage {
-                package_dir: destination,
+                package_dir: reported_dir,
                 id,
             },
             receipt,
@@ -1077,11 +1081,25 @@ mod tests {
             ],
         )
         .unwrap();
+        assert_eq!(
+            package,
+            crate::installed_root(&linked)
+                .join("official")
+                .join("weather")
+                .join("1.0.0")
+        );
         assert!(package.join("orax.toml").is_file());
         let installer = Installer::new(LocalFileDownloader);
         let local = installer
             .install_local(&linked.join("pkg.orax"), &linked, HostTarget::Unsupported)
             .unwrap();
+        assert_eq!(
+            local.package_dir,
+            crate::installed_root(&linked)
+                .join("local")
+                .join("weather")
+                .join("1.0.0")
+        );
         assert!(local.package_dir.join("main.js").is_file());
         let path = linked.join("update.orax");
         write_orax_zip(
@@ -1104,6 +1122,13 @@ mod tests {
             &linked,
         ))
         .unwrap();
+        assert_eq!(
+            updated.package_dir,
+            crate::installed_root(&linked)
+                .join("official")
+                .join("weather")
+                .join("2.0.0")
+        );
         assert!(updated.package_dir.join("main.js").is_file());
         assert!(!package.exists());
     }
