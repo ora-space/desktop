@@ -9,6 +9,7 @@ mod permissions;
 mod ports;
 mod redactions;
 mod registration;
+mod rollback;
 mod runtime;
 mod scan;
 mod state;
@@ -42,6 +43,7 @@ pub use ports::{
 };
 pub use redactions::RedactionRegistry;
 pub use registration::validate_registration;
+pub use rollback::RollbackSurvivor;
 #[cfg(test)]
 pub(crate) use runtime::PLUGIN_DATA_DIR_ENV;
 pub use runtime::{DenoPluginRuntime, DenoPluginRuntimeLauncher, PluginRuntimeTimeouts};
@@ -152,6 +154,7 @@ where
     scan_lock: AsyncMutex<()>,
     operation_locks: Mutex<BTreeMap<PluginId, Arc<AsyncMutex<()>>>>,
     pending_uninstall_cleanup: Mutex<Vec<StagedUninstall>>,
+    pending_runtime_stops: tokio::sync::Mutex<Vec<(PluginId, RuntimeLauncher::Runtime)>>,
     pub(crate) launcher: RuntimeLauncher,
     pub(crate) publisher: StatusPublisher,
     pub(crate) sink: NotificationSink,
@@ -214,6 +217,7 @@ where
                 scan_lock: AsyncMutex::new(()),
                 operation_locks: Mutex::new(BTreeMap::new()),
                 pending_uninstall_cleanup: Mutex::new(Vec::new()),
+                pending_runtime_stops: tokio::sync::Mutex::new(Vec::new()),
                 launcher,
                 publisher,
                 sink,
@@ -474,19 +478,26 @@ where
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, PluginLifecycleError> {
+        let (response, ()) = self.uninstall_plugin_with(request, |_| ()).await?;
+        Ok(response)
+    }
+
+    /// Reconciles caller-owned contributions after uninstall commits and before publishing status.
+    /// Returns the callback result separately so a projection failure cannot hide the committed
+    /// uninstall from other windows.
+    pub async fn uninstall_plugin_with<T>(
+        &self,
+        request: UninstallPluginRequest,
+        reconcile: impl FnOnce(&PluginId) -> T,
+    ) -> Result<(UninstallPluginResponse, T), PluginLifecycleError> {
         let plugin_id = parse_request_id(&request.plugin_id)?;
         let _operation = self.acquire_operation(&plugin_id).await;
-        let plugin = self.installed_plugin(&plugin_id);
-        if plugin.is_none() {
-            return Err(PluginLifecycleError::PluginNotFound {
-                plugin_id: request.plugin_id,
-            });
-        }
+        self.retry_pending_runtime_stops(Some(&plugin_id)).await?;
 
         // Surfaces close before the process stops and before the package disappears, all under
         // the same operation lock, so "uninstall while open" needs no extra coordination.
         self.inner.surface_closer.close_all(&plugin_id).await;
-        if let Some((attempt, runtime)) = self.running_runtime(&plugin_id) {
+        let stopped_attempt = if let Some((attempt, runtime)) = self.running_runtime(&plugin_id) {
             runtime
                 .stop()
                 .await
@@ -494,87 +505,63 @@ where
                     plugin_id: request.plugin_id.clone(),
                     source,
                 })?;
-            transition_to_stopped(Arc::clone(&self.inner), plugin_id.clone(), attempt);
-        }
+            Some(attempt)
+        } else {
+            None
+        };
 
-        // The stop above returned only after the generation's log teardown, but a writer that
-        // missed its deadline is still running and still holds the file. Deleting data moves the
-        // log directory, so that writer must be proven gone first; otherwise the uninstall would
-        // report success while lines keep landing in a moved (soon deleted) directory.
-        if matches!(request.data_disposition, PluginDataDisposition::Delete) {
-            self.inner
-                .log_directories
-                .confirm_writer_released(&plugin_id)
-                .map_err(|source| PluginLifecycleError::LogWriterActive {
+        let staged = (|| {
+            // The stop above returned only after the generation's log teardown, but a writer that
+            // missed its deadline is still running and still holds the file. Deleting data moves the
+            // log directory, so that writer must be proven gone first; otherwise the uninstall would
+            // report success while lines keep landing in a moved (soon deleted) directory.
+            if matches!(request.data_disposition, PluginDataDisposition::Delete) {
+                self.inner
+                    .log_directories
+                    .confirm_writer_released(&plugin_id)
+                    .map_err(|source| PluginLifecycleError::LogWriterActive {
+                        plugin_id: request.plugin_id.clone(),
+                        source,
+                    })?;
+            }
+
+            let staged = stage_uninstall(
+                &self.inner.config.data_directory,
+                &plugin_id,
+                request.data_disposition,
+            )?;
+            // The log level follows the data disposition: deleting data means the identity starts
+            // over on reinstall. It is cleared while the trees are still only staged, so a failed
+            // clear rolls package, data, and logs back to their exact paths and the setting stays;
+            // nothing is then reported as cleaned up.
+            if matches!(request.data_disposition, PluginDataDisposition::Delete)
+                && let Err(source) = self.inner.log_levels.clear(&plugin_id)
+            {
+                if let Err(rollback_error) = staged.rollback() {
+                    ora_warn!(
+                        plugin_id = %request.plugin_id,
+                        %source,
+                        %rollback_error,
+                        "plugin log level clear failed and the staged uninstall could not be rolled back"
+                    );
+                    return Err(rollback_error);
+                }
+                return Err(PluginLifecycleError::LogLevelPersistence {
                     plugin_id: request.plugin_id.clone(),
                     source,
-                })?;
-        }
-
-        let staged = match &plugin {
-            Some(plugin) => Some(stage_uninstall(
-                &self.inner.config.data_directory,
-                plugin,
-                request.data_disposition,
-            )?),
-            None => None,
-        };
-        // The log level follows the data disposition: deleting data means the identity starts
-        // over on reinstall. It is cleared while the trees are still only staged, so a failed
-        // clear rolls package, data, and logs back to their exact paths and the setting stays;
-        // nothing is then reported as cleaned up.
-        if matches!(request.data_disposition, PluginDataDisposition::Delete)
-            && let Err(source) = self.inner.log_levels.clear(&plugin_id)
-        {
-            if let Some(staged) = staged
-                && let Err(rollback_error) = staged.rollback()
-            {
-                ora_warn!(
-                    plugin_id = %request.plugin_id,
-                    %source,
-                    %rollback_error,
-                    "plugin log level clear failed and the staged uninstall could not be rolled back"
-                );
-                return Err(rollback_error);
+                });
             }
-            return Err(PluginLifecycleError::LogLevelPersistence {
-                plugin_id: request.plugin_id,
-                source,
-            });
-        }
-        if plugin.is_none() && matches!(request.data_disposition, PluginDataDisposition::Delete) {
-            self.inner
-                .data_directories
-                .remove(&plugin_id)
-                .map_err(|source| PluginLifecycleError::PackageRemoval {
-                    path: self.inner.data_directories.path_for(&plugin_id),
-                    source,
-                })?;
-            self.inner
-                .log_directories
-                .remove(&plugin_id)
-                .map_err(|source| PluginLifecycleError::PackageRemoval {
-                    path: self.inner.log_directories.path_for(&plugin_id),
-                    source,
-                })?;
-        }
-        let attempt = match self.read_state().managed(&plugin_id) {
-            Some(ManagedPluginState::Starting { attempt, .. }) => Some(*attempt),
-            _ => None,
-        };
-        {
-            let mut state = self.write_state();
-            state.installed.retain(|plugin| plugin.id != plugin_id);
-            state.remove_managed(&plugin_id);
-        }
-        if let Some(attempt) = attempt {
-            self.inner.redactions.end_generation(&plugin_id, attempt);
-        }
-        self.inner.publisher.publish_status_changed(&plugin_id);
+            Ok(staged)
+        })()
+        .inspect_err(|_| {
+            // A failed filesystem operation leaves the package available with its runtime stopped.
+            if let Some(attempt) = stopped_attempt {
+                transition_to_stopped(Arc::clone(&self.inner), plugin_id.clone(), attempt);
+            }
+        })?;
+        let projection = self.finish_removal(&plugin_id, /*survivor*/ None, reconcile);
 
-        if let Some(staged) = staged
-            && let Err(error) = staged.cleanup()
-        {
+        if let Err(error) = staged.cleanup() {
             ora_warn!(
                 plugin_id = %request.plugin_id,
                 %error,
@@ -586,20 +573,21 @@ where
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(staged);
         }
-        if let Some(plugin) = &plugin
-            && let Some(namespace_root) = plugin.package_root.parent().and_then(Path::parent)
-        {
-            remove_empty_namespace_directory(namespace_root);
-        }
+        let namespace_root = ora_plugin_manager::installed_root(&self.inner.config.data_directory)
+            .join(plugin_id.namespace());
+        remove_empty_namespace_directory(&namespace_root);
         if matches!(request.data_disposition, PluginDataDisposition::Delete)
             && let Some(namespace_root) = self.inner.log_directories.path_for(&plugin_id).parent()
         {
             remove_empty_namespace_directory(namespace_root);
         }
 
-        Ok(UninstallPluginResponse {
-            plugin_id: request.plugin_id,
-        })
+        Ok((
+            UninstallPluginResponse {
+                plugin_id: request.plugin_id,
+            },
+            projection,
+        ))
     }
 
     /// Loads one installed package from the cached discovery snapshot or fails with not-found.
@@ -611,6 +599,76 @@ where
             .ok_or_else(|| PluginLifecycleError::PluginNotFound {
                 plugin_id: plugin_id.to_string(),
             })
+    }
+
+    /// Reconciles a proven absent package for a collection uninstall without staging disk data.
+    pub async fn reconcile_absent_plugin<T>(
+        &self,
+        plugin_id: &PluginId,
+        reconcile: impl FnOnce(&PluginId) -> T,
+    ) -> Result<T, PluginLifecycleError> {
+        let _operation = self.acquire_operation(plugin_id).await;
+        self.retry_pending_runtime_stops(Some(plugin_id)).await?;
+        let data_dir = &self.inner.config.data_directory;
+        let discovery = ora_plugin_manager::PluginManager::discover(data_dir);
+        if discovery.package_blocker(data_dir, plugin_id).is_some()
+            || discovery
+                .installed_plugins()
+                .iter()
+                .any(|plugin| &plugin.id == plugin_id)
+        {
+            return Err(PluginLifecycleError::UninstallStaging {
+                path: ora_plugin_manager::installed_root(data_dir)
+                    .join(plugin_id.namespace())
+                    .join(plugin_id.name()),
+                source: std::io::Error::other("package is no longer confirmed missing or invalid"),
+            });
+        }
+        self.inner.surface_closer.close_all(plugin_id).await;
+        if let Some((_, runtime)) = self.running_runtime(plugin_id) {
+            runtime
+                .stop()
+                .await
+                .map_err(|source| PluginLifecycleError::RuntimeStop {
+                    plugin_id: plugin_id.canonical(),
+                    source,
+                })?;
+        }
+        Ok(self.finish_removal(plugin_id, /*survivor*/ None, reconcile))
+    }
+
+    /// Clears the cached package and publishes its invalidation after contribution reconciliation.
+    fn finish_removal<T>(
+        &self,
+        plugin_id: &PluginId,
+        survivor: Option<DiscoveredPlugin>,
+        reconcile: impl FnOnce(&PluginId) -> T,
+    ) -> T {
+        let attempt = {
+            let mut state = self.write_state();
+            let attempt = match state.managed(plugin_id) {
+                Some(
+                    ManagedPluginState::Starting { attempt, .. }
+                    | ManagedPluginState::Running { attempt, .. },
+                ) => Some(*attempt),
+                _ => None,
+            };
+            state.installed.retain(|plugin| &plugin.id != plugin_id);
+            state.remove_managed(plugin_id);
+            if let Some(survivor) = survivor {
+                state.installed.push(survivor);
+                state
+                    .installed
+                    .sort_by(|left, right| left.id.cmp(&right.id));
+            }
+            attempt
+        };
+        if let Some(attempt) = attempt {
+            self.inner.redactions.end_generation(plugin_id, attempt);
+        }
+        let result = reconcile(plugin_id);
+        self.inner.publisher.publish_status_changed(plugin_id);
+        result
     }
 
     /// Returns the running attempt and runtime handle of one plugin, if it is running.
@@ -625,6 +683,22 @@ where
             | Some(ManagedPluginState::Starting { .. })
             | Some(ManagedPluginState::Failed { .. })
             | None => None,
+        }
+    }
+
+    /// Confirms cleanup before an exit observer drops the active runtime state.
+    /// Called under the identity's operation lock; stale observers leave newer instances alone.
+    async fn retain_unconfirmed_runtime(&self, id: &PluginId, attempt: u64) {
+        if let Some((current, runtime)) = self.running_runtime(id)
+            && current == attempt
+            && let Err(error) = runtime.stop().await
+        {
+            ora_warn!(plugin_id = %id, %error, "runtime exit left cleanup pending");
+            self.inner
+                .pending_runtime_stops
+                .lock()
+                .await
+                .push((id.clone(), runtime));
         }
     }
 

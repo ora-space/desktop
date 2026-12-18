@@ -237,6 +237,7 @@ impl PluginApi {
         settings: Arc<Settings>,
         skill_revision: SkillRevision,
     ) -> Result<Self, BackendError> {
+        Installer::<ReqwestDownloader>::sweep_corrupt_staging(&home_directory);
         let plugins_directory = home_directory.join("plugins");
         let marketplace_sources = MarketplaceSourceStore::open(
             SqlitePluginMarketplaceSourceRepository::new(pool.clone()),
@@ -594,16 +595,21 @@ impl PluginApi {
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, BackendError> {
-        let plugin_id = request.plugin_id.clone();
-        let response = self.lifecycle.uninstall_plugin(request).await?;
-        let plugin_id = PluginId::parse(&plugin_id)
-            .map_err(|error| BackendError::internal("uninstalled plugin id is invalid", error))?;
-        self.skill_repository
-            .remove_plugin_skills(&plugin_id, self.clock.now_timestamp_millis())
-            .map_err(|error| BackendError::internal("failed to remove plugin Skills", error))?;
+        let (response, projection) = self
+            .lifecycle
+            .uninstall_plugin_with(request, |plugin_id| self.remove_skill_projection(plugin_id))
+            .await?;
         self.notify_mcp_desired_changed();
+        projection?;
         Ok(response)
     }
+    /// Removes catalog entries owned by an uninstalled plugin.
+    fn remove_skill_projection(&self, plugin_id: &PluginId) -> Result<(), BackendError> {
+        self.skill_repository
+            .remove_plugin_skills(plugin_id, self.clock.now_timestamp_millis())
+            .map_err(|error| BackendError::internal("failed to remove plugin Skills", error))
+    }
+
     /// Imports a local `.orax` release archive: verifies and extracts it, refreshes the installed
     /// snapshot so the plugin is immediately usable without a restart, and returns the workflow
     /// documents it carries for the caller to turn into workflows.
@@ -619,8 +625,8 @@ impl PluginApi {
         let installer = self.installer.clone();
         let home_directory = self.home_directory.clone();
         let host_target = ora_plugin_registry::current_host_target();
-        let package = tokio::task::spawn_blocking(move || {
-            installer.install_local(
+        let (package, receipt) = tokio::task::spawn_blocking(move || {
+            installer.install_local_with_outcome(
                 &archive_path,
                 &home_directory,
                 ora_plugin_manager::HostTarget::from_option(host_target.as_ref()),
@@ -635,12 +641,19 @@ impl PluginApi {
             marketplace::map_install_error("failed to import plugin archive", error)
         })?;
         let plugin_id = package.id.canonical();
-        self.finalize_new_install(&plugin_id).await?;
         let outcome = InstallOutcome::Installed;
-        // Read after the snapshot refresh, because the documents are located through the
-        // discovered contribution rather than guessed from the package layout.
-        let workflow_documents =
-            workflow_documents::read_workflow_documents(&self.home_directory, &plugin_id)?;
+        // Read the documents before publishing the committed snapshot, so failure can retract
+        // the version without exposing an installation that did not finish.
+        let result = async {
+            let documents =
+                workflow_documents::read_workflow_documents(&self.home_directory, &plugin_id)?;
+            self.finalize_new_install(&plugin_id).await?;
+            Ok(documents)
+        }
+        .await;
+        let workflow_documents = self
+            .finalize_or_retract(&plugin_id, receipt.as_ref(), result)
+            .await?;
         ora_info!(
             plugin_id = %plugin_id,
             outcome = ?outcome,
@@ -654,6 +667,52 @@ impl PluginApi {
         })
     }
 
+    /// Rolls back a newly committed version and restores the surviving catalog projection.
+    async fn retract_install(
+        &self,
+        receipt: &ora_plugin_manager::CommittedPluginVersion,
+    ) -> Result<(), BackendError> {
+        let projection = self
+            .lifecycle
+            .rollback_version(receipt, |survivor| match survivor {
+                ora_plugin_lifecycle::RollbackSurvivor::Installed(plugin) => {
+                    self.persist_discovered_plugin_skills(plugin)
+                }
+                ora_plugin_lifecycle::RollbackSurvivor::Undetermined => Ok(()),
+                ora_plugin_lifecycle::RollbackSurvivor::Missing => {
+                    self.remove_skill_projection(receipt.plugin_id())
+                }
+            })
+            .await?;
+        self.notify_mcp_desired_changed();
+        projection
+    }
+
+    /// Preserves the original installation failure and records a failed rollback alongside it.
+    async fn finalize_or_retract<T>(
+        &self,
+        plugin_id: &str,
+        receipt: Option<&ora_plugin_manager::CommittedPluginVersion>,
+        result: Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        match (result, receipt) {
+            (Err(error), Some(receipt)) => match self.retract_install(receipt).await {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(BackendError::with_source(
+                    error.classification(),
+                    error.public_error().clone(),
+                    "plugin installation failed and its version could not be fully rolled back",
+                    std::io::Error::other(format!("{error}; rollback: {rollback}")),
+                )),
+            },
+            (Err(error), None) => {
+                self.refresh_plugin_snapshot(plugin_id).await;
+                Err(error)
+            }
+            (result, _) => result,
+        }
+    }
+
     /// Refreshes the installed-plugin snapshot after a new package lands.
     ///
     /// Installing a Hook package performs no execution: a Hook's lifecycle commands run only on
@@ -661,11 +720,16 @@ impl PluginApi {
     /// package.
     async fn finalize_new_install(&self, plugin_id: &str) -> Result<(), BackendError> {
         self.sync_plugin_skills(plugin_id)?;
+        self.refresh_plugin_snapshot(plugin_id).await;
+        Ok(())
+    }
+
+    /// Reconciles the snapshot even if a non-retractable update's catalog projection failed.
+    async fn refresh_plugin_snapshot(&self, plugin_id: &str) {
         if let Err(error) = self.lifecycle.scan_plugins(ScanPluginsRequest {}).await {
             ora_warn!(plugin_id = %plugin_id, %error, "installed the package but failed to refresh the installed-plugin snapshot");
         }
         self.notify_mcp_desired_changed();
-        Ok(())
     }
 
     /// Reads the workflow documents every plugin in `plugin_ids` currently contributes.

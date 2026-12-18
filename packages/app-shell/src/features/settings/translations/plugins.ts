@@ -22,6 +22,21 @@ export const pluginTranslations = {
     "errors.plugin_host_incompatible": "当前主机不支持此插件的发布制品。",
     "errors.proxy_authentication_failed":
       "代理认证失败（HTTP 407）。请检查代理凭据。",
+    "settings.plugins.packMemberUnreadable":
+      "无法判定 · 文件不可读 · {{version}}",
+    "settings.plugins.packMemberResolverUnsupported":
+      "无法判定 · Desktop 版本不支持 · {{version}}",
+    "errors.plugin_operation_busy":
+      "另一个插件操作正在进行，请在操作完成后重试。",
+    "errors.plugin_package_unreadable":
+      "无法读取已安装插件包中的文件。请在文件可访问后重试。",
+    "errors.plugin_resolver_unsupported":
+      "此插件需要更新或兼容的 Desktop 版本。",
+    "errors.plugin_version_already_installed": "此插件的这个版本已安装。",
+    "errors.pack_member_unreadable":
+      "无法读取 {{pluginId}}。请在文件可访问后重试。",
+    "errors.pack_member_resolver_unsupported":
+      "{{pluginId}} 需要更新或兼容的 Desktop 版本。",
     "errors.plugin_package_invalid":
       "插件包内容不合法（{{field}}）：{{message}}",
     "errors.pack_member_duplicate": "集合包重复声明了成员 {{pluginId}}。",
@@ -497,6 +512,22 @@ export const pluginTranslations = {
       "This plugin's release artifact is not supported on the current host.",
     "errors.proxy_authentication_failed":
       "The proxy rejected authentication (HTTP 407). Check your proxy credentials.",
+    "settings.plugins.packMemberUnreadable":
+      "Status unknown · Files unreadable · {{version}}",
+    "settings.plugins.packMemberResolverUnsupported":
+      "Status unknown · Desktop version unsupported · {{version}}",
+    "errors.plugin_operation_busy":
+      "Another plugin operation is in progress. Try again when it finishes.",
+    "errors.plugin_package_unreadable":
+      "A file in the installed package could not be read. Try again after it becomes accessible.",
+    "errors.plugin_resolver_unsupported":
+      "This plugin requires a newer or compatible version of Desktop.",
+    "errors.plugin_version_already_installed":
+      "This version of the plugin is already installed.",
+    "errors.pack_member_unreadable":
+      "Could not read {{pluginId}}. Try again after its files become accessible.",
+    "errors.pack_member_resolver_unsupported":
+      "{{pluginId}} requires a newer or compatible version of Desktop.",
     "errors.plugin_package_invalid":
       "The plugin package is invalid at {{field}}: {{message}}",
     "errors.pack_member_duplicate":

@@ -1,4 +1,4 @@
-use crate::validation::{INSTALLED_ENTRYPOINT, ManifestValidationError, invalid};
+use crate::validation::{INSTALLED_ENTRYPOINT, ManifestValidationError, access_error, invalid};
 use ora_plugin_manifest::{DownloadPolicy, Origin, PluginWebview, StartUrl};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -27,7 +27,17 @@ pub(crate) fn validate_webview(
 ) -> Result<InstalledWebviewDescriptor, ManifestValidationError> {
     // A webview package must not look runnable: an entrypoint would suggest a process the host
     // will never start, and would be a silent way to smuggle code into a config-only kind.
-    if package_root.join(INSTALLED_ENTRYPOINT).exists() {
+    if package_root
+        .join(INSTALLED_ENTRYPOINT)
+        .try_exists()
+        .map_err(|error| {
+            access_error(
+                "kind",
+                format!("cannot inspect the package entrypoint: {error}"),
+                &error,
+            )
+        })?
+    {
         return Err(invalid(
             "kind",
             format!("a webview plugin must not ship `{INSTALLED_ENTRYPOINT}`"),

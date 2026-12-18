@@ -156,6 +156,7 @@ impl PluginRuntime {
         let mut spec = ProcessSpec::new(config.deno_path.as_os_str())
             .arg("run")
             .arg("--no-prompt")
+            .kill_tree_on_exit()
             .remove_env_prefix("ORA_SKILL_")
             .remove_env("ORA_PLUGIN_DATA_DIR")
             .args(config.permissions.iter().map(String::as_str))
@@ -425,6 +426,29 @@ impl PluginRuntime {
         self.wait_for_exit().await
     }
 
+    /// Retries process-tree cleanup and reports whether termination and reaping are confirmed.
+    pub async fn confirm_stop(&self) -> Result<(), String> {
+        if *self.inner.exited_tx.borrow() {
+            return Ok(());
+        }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        self.notify_shutdown();
+        if self
+            .inner
+            .supervisor_tx
+            .send(SupervisorCommand::ConfirmStop(reply))
+            .is_ok()
+            && let Ok(result) = result.await
+        {
+            return result;
+        }
+        if *self.inner.exited_tx.borrow() {
+            Ok(())
+        } else {
+            Err("plugin process supervisor stopped before confirming exit".to_owned())
+        }
+    }
+
     /// Waits for process exit and classifies intentional shutdown separately from failure.
     pub async fn wait_for_exit(&self) -> PluginProcessExit {
         let mut exited = self.inner.exited_tx.subscribe();
@@ -438,10 +462,15 @@ impl PluginRuntime {
     }
 
     fn request_shutdown(&self) {
+        self.notify_shutdown();
+        let _ = self.inner.supervisor_tx.send(SupervisorCommand::Shutdown);
+    }
+
+    /// Sends the graceful protocol request independently of the supervisor command.
+    fn notify_shutdown(&self) {
         let _ = self.inner.writer_tx.try_send(json!({
             "jsonrpc": JSON_RPC_VERSION,
             "method": SHUTDOWN_METHOD,
         }));
-        let _ = self.inner.supervisor_tx.send(SupervisorCommand::Shutdown);
     }
 }

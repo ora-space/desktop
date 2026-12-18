@@ -107,6 +107,28 @@ it.each([undefined, { code: "future_reason" }])(
 );
 
 describe("plugin package failures", () => {
+  it.each([
+    ["zh-CN", "另一个插件操作正在进行，请在操作完成后重试。"],
+    [
+      "en-US",
+      "Another plugin operation is in progress. Try again when it finishes.",
+    ],
+  ])(
+    "explains a competing plugin mutation in %s",
+    async (language, message) => {
+      await appI18n.changeLanguage(language);
+      const error = new RemoteContractError(
+        {
+          code: "plugin_operation_busy",
+          requestId: "00000000-0000-4000-8000-000000000004",
+          params: {},
+        },
+        {},
+      );
+      expect(localizeContractError(error, appI18n.t)).toBe(message);
+    },
+  );
+
   it("renders the rejected field and reason instead of a bare request ID", () => {
     const error = new RemoteContractError(
       {

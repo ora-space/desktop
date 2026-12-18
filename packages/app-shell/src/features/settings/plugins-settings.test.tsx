@@ -834,6 +834,36 @@ it("refreshes Pack installations after a reinstall fills a missing member", asyn
   ).toBeInTheDocument();
 });
 
+/** Displays the journaled version even when disk evidence cannot determine a member's state. */
+it("shows separate reasons and recorded versions for undetermined Pack members", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.4.2",
+      ownership: "managed_by_pack",
+      state: { state: "unreadable" },
+    },
+    {
+      memberId: "official/ora-space.python-lint",
+      versionAtInstall: "2.3.1",
+      ownership: "pre_existing",
+      state: { state: "resolver_unsupported" },
+    },
+  ]);
+  renderSettings(client);
+
+  expect(
+    await screen.findByText(/(?:Files unreadable|文件不可读).*1\.4\.2/),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByText(
+      /(?:Desktop version unsupported|Desktop 版本不支持).*2\.3\.1/,
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/^(?:missing|缺失)$/i)).not.toBeInTheDocument();
+});
+
 /** Delisted packs keep their journaled address, which is all that separates two namesakes. */
 it("shows the journaled source of installed Packs that are no longer listed", async () => {
   const { state, client } = clientWithPack();

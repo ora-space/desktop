@@ -9,7 +9,8 @@
 
 use super::PluginApi;
 use crate::error::BackendError;
-use ora_plugin_manager::PluginManager;
+use ora_domain::PluginId;
+use ora_plugin_manager::{PluginDiscoveryIssueKind, PluginManager};
 
 /// How one recorded pack member compares against the currently installed tree.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,6 +28,12 @@ pub(super) enum PackMemberReconciliation {
         version_at_install: String,
         current_version: String,
         ownership: ora_db::PackMemberOwnership,
+    },
+    /// The local evidence is inconclusive and must not authorize cleanup.
+    Undetermined {
+        member_id: String,
+        ownership: ora_db::PackMemberOwnership,
+        resolver_unsupported: bool,
     },
     /// The member is not installed at all — deleted externally or lost to a failed operation.
     Missing {
@@ -80,6 +87,17 @@ impl PluginApi {
             .members
             .iter()
             .map(|member| {
+                if let Ok(plugin_id) = PluginId::parse(&member.member_id)
+                    && let Some(reason) =
+                        installed.package_blocker(&self.home_directory, &plugin_id)
+                {
+                    return PackMemberReconciliation::Undetermined {
+                        member_id: member.member_id.clone(),
+                        ownership: member.ownership,
+                        resolver_unsupported: reason
+                            == PluginDiscoveryIssueKind::UnsupportedResolver,
+                    };
+                }
                 let current = installed
                     .installed_plugins()
                     .iter()

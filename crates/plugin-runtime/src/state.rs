@@ -82,10 +82,11 @@ pub(crate) enum RuntimeStatus {
 }
 
 /// Commands the process supervisor accepts from the protocol tasks and the public handle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum SupervisorCommand {
     Shutdown,
     ProtocolFailure,
+    ConfirmStop(oneshot::Sender<Result<(), String>>),
 }
 
 /// Holds the state every protocol task shares for one launched plugin process.
