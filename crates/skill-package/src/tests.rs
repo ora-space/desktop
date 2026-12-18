@@ -197,3 +197,23 @@ fn reads_snapshot_files_through_validated_paths() {
     let missing = snapshot.read_file(&StrictRelativePath::parse("nope/SKILL.md").unwrap());
     assert!(missing.is_err());
 }
+
+#[test]
+fn rewriting_a_bom_manifest_preserves_the_body_bytes() {
+    let body = "第一行\r\n# Markdown\r\nท้าย\n";
+    let original = format!("\u{feff}---\r\nname: before\r\ndescription: Example\r\n---\r\n{body}");
+    let rewritten =
+        crate::manifest::rewrite_manifest(original.as_bytes(), "after", "Example").unwrap();
+    assert!(rewritten.starts_with('\u{feff}'));
+    assert_eq!(
+        rewritten
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .as_bytes(),
+        body.as_bytes()
+    );
+}

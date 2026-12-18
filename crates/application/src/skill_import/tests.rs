@@ -1739,11 +1739,13 @@ fn plugin_import_choices_skip_or_create_local_copy_and_duplicate_renames_do_not_
         "rename-a",
         "rename-b",
         "rename-c",
+        "rename-d",
         "set-drift",
     ] {
         seed_plugin_skill(&repository, &temp, name, name, "Existing");
         write_manifest(&source, &format!("{name}/SKILL.md"), name, "New");
     }
+    write_manifest(&source, "ready-extra/SKILL.md", "ready-extra", "Ready");
     let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
     let session = prepare_folder(&service, &source);
     repository.push_skill("claimed", "taken", "Occupied", 1, 1);
@@ -1763,6 +1765,9 @@ fn plugin_import_choices_skip_or_create_local_copy_and_duplicate_renames_do_not_
                 },
                 "rename-c" => SkillImportDecision::Rename {
                     new_name: "TAKEN".to_string(),
+                },
+                "rename-d" | "ready-extra" => SkillImportDecision::Rename {
+                    new_name: "free-target".to_string(),
                 },
                 name => panic!("unexpected candidate {name}"),
             };
@@ -1790,6 +1795,8 @@ fn plugin_import_choices_skip_or_create_local_copy_and_duplicate_renames_do_not_
         results,
         std::collections::BTreeMap::from([
             ("copy", Imported),
+            ("free-target", Imported),
+            ("ready-extra", Imported),
             ("skip", Skipped),
             ("rename-a", StaleConflict),
             ("rename-b", StaleConflict),
@@ -1814,5 +1821,47 @@ fn plugin_import_choices_skip_or_create_local_copy_and_duplicate_renames_do_not_
             .find_skill_by_name(&Namespace::local(), "duplicate")
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn renaming_a_skill_preserves_bom_manifest_body_bytes() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    seed_plugin_skill(&repository, &temp, "review", "review", "Plugin");
+    let source = temp.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    let body = "第一行\r\n# Body\r\nท้าย\n";
+    let original = format!("\u{feff}---\r\nname: review\r\ndescription: Example\r\n---\r\n{body}");
+    fs::write(source.join("SKILL.md"), original.as_bytes()).unwrap();
+    let (service, _) = test_service(repository, &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: session.candidates[0].candidate_id.clone(),
+                decision: SkillImportDecision::Rename {
+                    new_name: "review-new".into(),
+                },
+            }],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    let written = fs::read_to_string(temp.path().join("atoms/skills/review-new/SKILL.md")).unwrap();
+    assert_eq!(
+        written
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .as_bytes(),
+        body.as_bytes()
     );
 }

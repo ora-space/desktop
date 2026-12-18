@@ -104,7 +104,8 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
     ordered.sort_by(|left, right| left.source_path.cmp(&right.source_path));
 
     for candidate in &ordered {
-        let outcome = if matches!(decisions.get(&candidate.candidate_id), Some(CandidateDecision::Rename { new_name }) if duplicate_renames.contains(&new_name.to_ascii_lowercase()))
+        let outcome = if candidate.status == super::ports::CandidateStatus::PluginConflict
+            && matches!(decisions.get(&candidate.candidate_id), Some(CandidateDecision::Rename { new_name }) if duplicate_renames.contains(&new_name.to_ascii_lowercase()))
         {
             CandidateOutcome::StaleConflict
         } else {
@@ -119,7 +120,8 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
             )
         };
         let mut result = outcome.into_result(candidate);
-        if result.status == CandidateResultStatus::Imported
+        if candidate.status == super::ports::CandidateStatus::PluginConflict
+            && result.status == CandidateResultStatus::Imported
             && let Some(CandidateDecision::Rename { new_name }) =
                 decisions.get(&candidate.candidate_id)
         {
