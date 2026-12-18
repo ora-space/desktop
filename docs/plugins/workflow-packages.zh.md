@@ -59,7 +59,7 @@ my-workflows/
 
 ### marketplace 安装与升级
 
-通过 marketplace 安装工作流包会导入包内文档，装完即可使用；Pack 只对本次实际新装的工作流成员开启新周期并导入文档。未发生成员安装失败的 Pack 安装还会在当前周期内重判被跳过的市场 workflow 成员：无记录路径与 `conflict_skipped` 路径重新判定并可以补导入，存活副本返回 `skipped_processed`，用户已删除的副本返回 `skipped_deleted_copy`、绝不复活。保留的 `local` 命名空间（本地 `.orax` 导入）不参与这次重判，安装失败回滚时也不读取被跳过成员的文档；重读这些文档时若发生真正的 IO 错误，与新装成员一样让整次 Pack 安装响应报错，而不是降级成单文档结果。导入出的副本是用户数据，marketplace 为每条来源路径（`(来源命名空间, 插件标识, 包内文档路径)`）保留持久记录，并按当前记录、关联副本存活状态与操作类型（安装、升级、卡片重试）判定导入，规则见[市场工作流冲突与重装恢复 ADR](https://github.com/ora-space/specs/blob/main/decisions/desktop/plugin/category/workflow/20261124-marketplace-workflow-conflict-recovery.md)：
+通过 marketplace 安装工作流包会导入包内文档，装完即可使用；Pack 只对本次实际新装的工作流成员开启新周期并导入文档。按[重判被跳过 Pack 工作流成员的 ADR](https://github.com/ora-space/specs/blob/main/decisions/desktop/plugin/category/workflow/20261216-pack-skipped-workflow-reimport.md)，未发生成员安装失败的 Pack 安装还会在当前周期内重判被跳过的市场 workflow 成员：无记录路径与 `conflict_skipped` 路径重新判定并可以补导入，存活副本返回 `skipped_processed`，用户已删除的副本返回 `skipped_deleted_copy`、绝不复活。保留的 `local` 命名空间（本地 `.orax` 导入）不参与这次重判，安装失败回滚时也不读取被跳过成员的文档；重读这些文档时若发生真正的 IO 错误，与新装成员一样让整次 Pack 安装响应报错，而不是降级成单文档结果。导入出的副本是用户数据，marketplace 为每条来源路径（`(来源命名空间, 插件标识, 包内文档路径)`）保留持久记录，并按当前记录、关联副本存活状态与操作类型（安装、升级、卡片重试）判定导入，规则见[市场工作流冲突与重装恢复 ADR](https://github.com/ora-space/specs/blob/main/decisions/desktop/plugin/category/workflow/20261124-marketplace-workflow-conflict-recovery.md)：
 
 - **存活副本保持不动**：`imported` 记录关联的副本仍然存活（`is_deleted = 0`）时，无论用户是否编辑或改名、也无论插件是否升级或卸载重装，后续安装、升级和重试都返回 `skipped_processed` 并保留该副本。
 - **同名冲突可持续重试**：工作流名称按 SQLite `COLLATE NOCASE`（ASCII 大小写不敏感）查重。遇到同名时保留用户的现有工作流，来源路径写入或保留 `conflict_skipped`，并返回 `skipped_conflict`（带挡住导入的现有工作流名称以及是否为先前已知的冲突 `knownConflict`）。之后的每次安装、升级和卡片重试都会重新检查工作流库；只要把同名工作流改名或删除，再重试、升级或重装即可导入。
