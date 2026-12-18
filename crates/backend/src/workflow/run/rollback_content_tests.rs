@@ -109,6 +109,11 @@ fn rollback_script_sources_follow_restore_order_and_unchanged_paths() {
         );
         assert!(root.join("created.js").exists());
     }
+    std::fs::write(root.join(".gitattributes"), "*.js text eol=crlf\n").unwrap();
+    let changing_attributes =
+        prepare_rollback(Some(&root), &plan, ResumeRollbackMode::Checkpoint).unwrap();
+    assert!(changing_attributes.read("entry.js", 64).is_err());
+    std::fs::remove_file(root.join(".gitattributes")).unwrap();
     apply_rollback(
         &root,
         &plan,

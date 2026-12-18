@@ -377,7 +377,8 @@ dispatch on the selected snapshot. A retained completed node does not need its o
 that the selected rollback will restore, or current content for unaffected paths. A missing or
 unreviewable entry blocks resume. Confirmation binds the target snapshot, rollback plan and script
 fingerprints; changes require a fresh review before applying rollback. Dispatch independently verifies
-the actual entry bytes.
+the actual entry bytes. If the rollback also alters the entry's governing Git attributes or an
+ancestor path so the restored bytes cannot be accurately previewed, choose another rollback mode.
 
 ## Editing and resuming from a selected execution
 

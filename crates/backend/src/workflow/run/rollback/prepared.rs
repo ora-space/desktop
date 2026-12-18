@@ -36,6 +36,23 @@ impl PreparedRollback {
         let Some((restore_path, checkpoint)) = self.sources.get(&rollback_script_path(path)) else {
             return Ok(None);
         };
+        // Git applies working-tree attributes when restoring a blob. A plan that also rewrites
+        // governing attributes cannot safely preview the later filtered bytes using today's rules.
+        if Path::new(restore_path)
+            .ancestors()
+            .skip(1)
+            .any(|directory| {
+                self.sources.contains_key(&rollback_script_path(
+                    &directory.join(".gitattributes").to_string_lossy(),
+                ))
+            })
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "rollback changes the entry's Git attributes",
+            )
+            .into());
+        }
         let git = self
             .git
             .as_ref()

@@ -375,6 +375,10 @@ function ScriptConfirmationCard({
         <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {t("workflowRun.scriptConfirm.fileInvalidPath")}
         </p>
+      ) : item.fileStatus === "restore_unreviewable" ? (
+        <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {t("workflowRun.scriptConfirm.restoreUnreviewable")}
+        </p>
       ) : (
         <div className="space-y-1">
           <pre className="max-h-56 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-xs leading-5 whitespace-pre-wrap break-all text-foreground">

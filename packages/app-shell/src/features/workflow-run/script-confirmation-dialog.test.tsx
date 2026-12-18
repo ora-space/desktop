@@ -167,50 +167,57 @@ describe("ScriptConfirmationDialog", () => {
     runtime.dispose();
   });
 
-  it("disables confirm when a workspaceFile script is missing", async () => {
-    const missingPreview: PreviewWorkflowRunScriptConfirmationResponse = {
-      ...PREVIEW_WITH_SCRIPTS,
-      scripts: [
-        {
-          ...PREVIEW_WITH_SCRIPTS.scripts[1]!,
-          fileContent: null,
-          fileStatus: "missing",
-          fingerprint: null,
-        },
-      ],
-    };
-    const handlers: TestHandlers = {
-      previewWorkflowRunScriptConfirmation: vi.fn(async () => missingPreview),
-      confirmWorkflowRunScripts: vi.fn(async () => ({ confirmedCount: 0 })),
-    };
-    const client = createTestClient(handlers);
-    const runtime = createMemoryWorkflowRuntime();
-    const Wrapper = createHookWrapper(
-      client,
-      createTestQueryClient(),
-      createChatStore(client.session),
-      runtime,
-    );
+  it.each([
+    ["missing", /Target script file was not found/i],
+    [
+      "restore_unreviewable",
+      /restored content cannot be accurately previewed/i,
+    ],
+  ] as const)(
+    "disables confirm for workspaceFile status %s",
+    async (fileStatus, message) => {
+      const missingPreview: PreviewWorkflowRunScriptConfirmationResponse = {
+        ...PREVIEW_WITH_SCRIPTS,
+        scripts: [
+          {
+            ...PREVIEW_WITH_SCRIPTS.scripts[1]!,
+            fileContent: null,
+            fileStatus,
+            fingerprint: null,
+          },
+        ],
+      };
+      const handlers: TestHandlers = {
+        previewWorkflowRunScriptConfirmation: vi.fn(async () => missingPreview),
+        confirmWorkflowRunScripts: vi.fn(async () => ({ confirmedCount: 0 })),
+      };
+      const client = createTestClient(handlers);
+      const runtime = createMemoryWorkflowRuntime();
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+        runtime,
+      );
 
-    render(
-      <Wrapper>
-        <ScriptConfirmationDialog
-          open
-          runId="run-1"
-          onOpenChange={vi.fn()}
-          onConfirmed={vi.fn()}
-        />
-      </Wrapper>,
-    );
+      render(
+        <Wrapper>
+          <ScriptConfirmationDialog
+            open
+            runId="run-1"
+            onOpenChange={vi.fn()}
+            onConfirmed={vi.fn()}
+          />
+        </Wrapper>,
+      );
 
-    expect(
-      await screen.findByText(/Target script file was not found/i),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Confirm & Continue" }),
-    ).toBeDisabled();
-    runtime.dispose();
-  });
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Confirm & Continue" }),
+      ).toBeDisabled();
+      runtime.dispose();
+    },
+  );
 
   it("opens from ResumeRunDialog on workflow_script_origin_blocked and retries resume after confirming", async () => {
     const user = userEvent.setup();
