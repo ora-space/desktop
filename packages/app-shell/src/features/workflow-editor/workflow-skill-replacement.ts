@@ -1,5 +1,4 @@
 import type { Skill } from "@ora/contracts";
-import { rewriteJson } from "../../lib/exact-json";
 import {
   localSkillReferenceName,
   rebindWorkflowSkills,
@@ -28,10 +27,6 @@ interface SkillBindingNode {
       skills?: readonly { skillId: string; enabled: boolean }[];
     } | null;
   };
-}
-
-interface SkillBindingGraph {
-  nodes?: SkillBindingNode[];
 }
 
 /** Reports whether a reference names a local Skill this machine does not have. */
@@ -149,30 +144,5 @@ export function replaceLocalSkills<T extends SkillBindingNode>(
         agentConfig: { ...node.data.agentConfig, skills },
       },
     };
-  });
-}
-
-/** Applies replacements to a persisted graph, leaving every field it does not own untouched. */
-export function replaceLocalSkillsInGraph(
-  graph: string,
-  replacements: readonly LocalSkillReplacement[],
-): string {
-  return rewriteJson<
-    SkillBindingGraph & {
-      schemaVersion?: number;
-      graph?: SkillBindingGraph;
-    }
-  >(graph, (envelope) => {
-    const inner = envelope.schemaVersion === 3 ? envelope.graph : envelope;
-    if (!Array.isArray(inner?.nodes)) {
-      throw new Error("Workflow document is missing its nodes array");
-    }
-    const updated = {
-      ...inner,
-      nodes: replaceLocalSkills(inner.nodes, replacements),
-    };
-    return envelope.schemaVersion === 3
-      ? { ...envelope, graph: updated }
-      : updated;
   });
 }
