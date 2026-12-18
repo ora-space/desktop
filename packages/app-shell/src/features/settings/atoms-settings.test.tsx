@@ -1123,6 +1123,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "invalid",
           errorCode: "name_missing",
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1148,6 +1149,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "ready",
           errorCode: null,
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1187,6 +1189,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "ready",
           errorCode: null,
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1218,6 +1221,7 @@ describe("atom settings content", () => {
             totalSize: 12n,
             status: "ready",
             errorCode: null,
+            pluginMatches: [],
             existingSkill: null,
           },
         ],
@@ -1499,6 +1503,7 @@ describe("atom settings content", () => {
             totalSize: 12n,
             status: "ready",
             errorCode: null,
+            pluginMatches: [],
             existingSkill: null,
           },
         ],
@@ -1532,6 +1537,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "ready",
           errorCode: null,
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1566,6 +1572,73 @@ describe("atom settings content", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/请导入名为/)).not.toBeInTheDocument();
   });
+  it("displays the matching plugin and isolates plugin bulk choices from local conflict decisions", async () => {
+    const user = userEvent.setup();
+    const session = skillImportSession([
+      "conflict",
+      "plugin_conflict",
+      "plugin_conflict",
+    ]);
+    session.candidates[0]!.pluginMatches = [
+      { pluginId: "official/local-collision", contentMatches: false },
+    ];
+    session.candidates[1]!.pluginMatches = [
+      { pluginId: "official/different", contentMatches: false },
+      { pluginId: "official/matching", contentMatches: true },
+    ];
+    session.candidates[2]!.pluginMatches = [
+      { pluginId: "official/other", contentMatches: false },
+    ];
+    const { commitRequests } = renderSkillImportDialog(session);
+    expect(
+      screen.getByText(/插件 matching 已提供相同技能/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/同时与插件 local-collision 同名/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "插件同名项全部导入本地" }),
+    );
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "覆盖" }));
+    await user.click(
+      screen.getAllByRole("button", { name: "另存为新名称" })[1]!,
+    );
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+    await user.type(
+      screen.getByRole("textbox", { name: "skill-3 的新名称" }),
+      "renamed",
+    );
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+    expect(commitRequests).toEqual([
+      {
+        sessionId: "import-1",
+        decisions: [
+          { candidateId: "candidate-1", decision: "overwrite" },
+          { candidateId: "candidate-2", decision: "import_local" },
+          {
+            candidateId: "candidate-3",
+            decision: { rename: { newName: "renamed" } },
+          },
+        ],
+      },
+    ]);
+  });
+  it("defaults same-name plugin conflicts to skipping even when the local conflict requires a choice", async () => {
+    const user = userEvent.setup();
+    const session = skillImportSession(["conflict", "plugin_conflict"]);
+    session.candidates[1]!.pluginMatches = [
+      { pluginId: "official/other", contentMatches: true },
+    ];
+    const { commitRequests } = renderSkillImportDialog(session);
+    await user.click(screen.getByRole("button", { name: "跳过" }));
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+    expect(commitRequests[0]?.decisions).toEqual([
+      { candidateId: "candidate-1", decision: "skip" },
+      { candidateId: "candidate-2", decision: "skip" },
+    ]);
+  });
 });
 
 /** Builds a prepared session whose candidates are numbered from `candidate-1` in status order. */
@@ -1585,6 +1658,7 @@ function skillImportSession(
       totalSize: 12n,
       status,
       errorCode: status === "invalid" ? "name_missing" : null,
+      pluginMatches: [],
       existingSkill:
         status === "conflict"
           ? {

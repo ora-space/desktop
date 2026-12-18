@@ -121,6 +121,25 @@ export const skillTranslations = {
     "settings.skills.deletePluginConfirm": "卸载并删除 Skills",
     "settings.skills.importStatus.ready": "待导入",
     "settings.skills.importStatus.conflict": "同名冲突",
+    "settings.skills.importStatus.plugin_conflict": "与插件同名",
+    "settings.skills.importPluginSection": "仅与已安装插件同名",
+    "settings.skills.importPluginSkipAll": "插件同名项全部跳过",
+    "settings.skills.importPluginLocalAll": "插件同名项全部导入本地",
+    "settings.skills.importAlsoPlugin": "同时与插件 {{plugins}} 同名。",
+    "settings.skills.importPluginSame":
+      "插件 {{plugins}} 已提供相同技能，推荐跳过。",
+    "settings.skills.importPluginDifferent":
+      "已安装插件 {{plugins}} 提供同名技能，推荐继续使用插件版。",
+    "settings.skills.importPluginSkip": "跳过（推荐）",
+    "settings.skills.importPluginLocal": "仍导入为本地副本",
+    "settings.skills.importPluginRename": "另存为新名称",
+    "settings.skills.importPluginLocalHint":
+      "导入后将与插件版并存；使用原名称的旧工作流启动时需要指定技能来源。",
+    "settings.skills.importPluginNewName": "{{name}} 的新名称",
+    "settings.skills.importPluginRenameHint":
+      "如果工作流仍引用原名称，请同步更新引用。",
+    "settings.skills.importPluginNameInvalid":
+      "请输入合法且未在本批次使用的新名称。",
     "settings.skills.importStatus.invalid": "无效",
     "settings.skills.importStatus.imported": "已导入",
     "settings.skills.importStatus.overwritten": "已覆盖",
@@ -288,6 +307,27 @@ export const skillTranslations = {
     "settings.skills.deletePluginConfirm": "Uninstall and delete Skills",
     "settings.skills.importStatus.ready": "Ready",
     "settings.skills.importStatus.conflict": "Name conflict",
+    "settings.skills.importStatus.plugin_conflict": "Plugin name conflict",
+    "settings.skills.importPluginSection": "Same name in installed plugins",
+    "settings.skills.importPluginSkipAll": "Skip all plugin conflicts",
+    "settings.skills.importPluginLocalAll":
+      "Import all plugin conflicts locally",
+    "settings.skills.importAlsoPlugin":
+      "Also has the same name as a Skill in {{plugins}}.",
+    "settings.skills.importPluginSame":
+      "Plugin {{plugins}} already provides identical content. Skipping is recommended.",
+    "settings.skills.importPluginDifferent":
+      "Installed plugin {{plugins}} provides a Skill with the same name. Keeping the plugin version is recommended.",
+    "settings.skills.importPluginSkip": "Skip (recommended)",
+    "settings.skills.importPluginLocal": "Import a local copy",
+    "settings.skills.importPluginRename": "Save under a new name",
+    "settings.skills.importPluginLocalHint":
+      "Both copies will exist. Older workflows using the original name will need a source selected when starting.",
+    "settings.skills.importPluginNewName": "New name for {{name}}",
+    "settings.skills.importPluginRenameHint":
+      "Update any workflow that still refers to the original name.",
+    "settings.skills.importPluginNameInvalid":
+      "Enter a valid new name that is not already used in this batch.",
     "settings.skills.importStatus.invalid": "Invalid",
     "settings.skills.importStatus.imported": "Imported",
     "settings.skills.importStatus.overwritten": "Overwritten",
