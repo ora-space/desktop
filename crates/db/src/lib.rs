@@ -35,7 +35,7 @@ pub use migration::{
 pub use repository::{
     CascadeDeleteOutcome, PackInstallationMemberRecord, PackInstallationRecord,
     PackMemberOwnership, PluginMarketplaceSourceRecord, PluginSkillProjection,
-    PluginSourceNamespaceBinding, RepositoryPool, RewriteAndPublishResult,
+    PluginSourceNamespaceBinding, RepositoryPool, RewriteAndPublishResult, SnapshotResumeBasis,
     SqliteAgentDefinitionRepository, SqliteCascadeRepository, SqliteGitCleanupJobRepository,
     SqlitePackInstallationRepository, SqlitePluginMarketplaceSourceRepository,
     SqlitePluginSourceNamespaceRepository, SqliteProjectRepository, SqliteScheduledRunRepository,

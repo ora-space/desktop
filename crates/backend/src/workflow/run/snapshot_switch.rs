@@ -2,14 +2,12 @@
 
 use crate::error::BackendError;
 use ora_application::{
-    ApplicationError, SnapshotIncompatibility, SnapshotSwitchPlan, WorkflowGraph,
-    WorkflowRepository, WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowRunRepository,
-    WorkflowSkillReceipt, plan_snapshot_switch,
+    ApplicationError, SnapshotIncompatibility, WorkflowGraph, WorkflowRepository,
+    WorkflowRunPayload, WorkflowRunRepository, WorkflowSkillReceipt,
 };
-use ora_contracts::WorkflowRunLocale;
 use ora_db::{
-    RepositoryPool, SqliteWorkflowRepository, SqliteWorkflowRunEngineRepository,
-    SqliteWorkflowRunRepository,
+    RepositoryPool, SnapshotResumeBasis, SqliteWorkflowRepository,
+    SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository,
 };
 use ora_domain::{Workflow, WorkflowRun, WorkflowRunId, WorkflowSnapshot, WorkflowSnapshotId};
 use ora_logging::ora_info;
@@ -75,47 +73,55 @@ pub(super) fn check_switch(
     pool: &RepositoryPool,
     context: &SnapshotSwitchContext,
     target: &WorkflowSnapshot,
-) -> Result<SnapshotSwitchPlan, BackendError> {
-    let old_graph = WorkflowGraph::parse(&context.current.graph).map_err(ApplicationError::from)?;
-    let new_graph = WorkflowGraph::parse(&target.graph).map_err(ApplicationError::from)?;
-    let node_runs = SqliteWorkflowRunEngineRepository::new(pool.clone())
-        .list_node_runs(&context.run.id)
-        .map_err(|error| {
-            BackendError::internal("failed to list node runs for snapshot switch", error)
+) -> Result<SnapshotResumeBasis, BackendError> {
+    WorkflowGraph::parse(&context.current.graph).map_err(ApplicationError::from)?;
+    WorkflowGraph::parse(&target.graph).map_err(ApplicationError::from)?;
+    if let Some(raw) = context.run.payload.as_deref() {
+        serde_json::from_str::<WorkflowRunPayload>(raw).map_err(|error| {
+            ApplicationError::WorkflowRunStartFailed {
+                message: format!("failed to parse frozen workflow run payload: {error}"),
+            }
         })?;
-    let variable_pool = parse_existing_payload(context.run.payload.as_deref())?.variable_pool;
-    plan_snapshot_switch(&old_graph, &new_graph, &node_runs, &variable_pool).map_err(
-        |SnapshotIncompatibility { reason }| {
+    }
+    SqliteWorkflowRunEngineRepository::new(pool.clone())
+        .snapshot_resume(
+            &context.run,
+            &context.current,
+            target,
+            /*commit*/ None,
+            /*now*/ 0,
+        )
+        .map_err(|error| {
+            BackendError::from_debug_repository("failed to preview snapshot resume", error)
+        })?
+        .map_err(|SnapshotIncompatibility { reason }| {
             BackendError::from(ApplicationError::WorkflowSnapshotIncompatibleWithResume { reason })
-        },
-    )
+        })
 }
 
 /// The exact validated snapshot and receipt that may be committed after rollback succeeds.
 pub(super) struct PreparedSwitch {
     context: SnapshotSwitchContext,
     target: WorkflowSnapshot,
-    payload_json: String,
+    basis: SnapshotResumeBasis,
+    receipt: WorkflowSkillReceipt,
 }
 
 impl PreparedSwitch {
-    /// Commits the prevalidated payload without re-reading plugins after the worktree changes.
+    /// Replans and atomically commits recovery without re-reading plugins after the worktree changes.
     pub(super) fn apply(self, pool: &RepositoryPool, now: i64) -> Result<(), BackendError> {
-        let switched = SqliteWorkflowRunEngineRepository::new(pool.clone())
-            .switch_run_snapshot(
-                &self.context.run.id,
-                &self.target.id,
-                &self.payload_json,
+        SqliteWorkflowRunEngineRepository::new(pool.clone())
+            .snapshot_resume(
+                &self.context.run,
+                &self.context.current,
+                &self.target,
+                Some((&self.basis, &self.receipt)),
                 now,
             )
             .map_err(|error| {
                 BackendError::from_debug_repository("failed to switch workflow run snapshot", error)
-            })?;
-        if !switched {
-            return Err(BackendError::from(
-                ApplicationError::WorkflowRunNotResumable,
-            ));
-        }
+            })?
+            .map_err(|error| incompatible(&error.reason))?;
         ora_info!(
             run_id = %self.context.run.id,
             old_snapshot_id = %self.context.current.id,
@@ -168,22 +174,14 @@ pub(super) fn prepare_resume(
     if target.workflow_id != context.workflow.id {
         return Err(incompatible("snapshot_not_in_workflow"));
     }
-    let plan = check_switch(pool, &context, &target)?;
+    let basis = check_switch(pool, &context, &target)?;
     let new_graph = WorkflowGraph::parse(&target.graph).map_err(ApplicationError::from)?;
     let receipt = resolve(&new_graph, /*frozen_receipt*/ None)?;
-    let mut payload = parse_existing_payload(context.run.payload.as_deref())?;
-    payload.skill_receipt = receipt;
-    payload.variable_pool = plan.variable_pool;
-    payload.start_node_id = new_graph.start_node().map(|node| node.id.clone());
-    let payload_json = serde_json::to_string(&payload).map_err(|error| {
-        ApplicationError::WorkflowRunStartFailed {
-            message: format!("failed to serialize switched workflow run payload: {error}"),
-        }
-    })?;
     Ok(Some(PreparedSwitch {
         context,
         target,
-        payload_json,
+        basis,
+        receipt,
     }))
 }
 
@@ -191,18 +189,4 @@ fn incompatible(reason: &str) -> BackendError {
     BackendError::from(ApplicationError::WorkflowSnapshotIncompatibleWithResume {
         reason: reason.to_string(),
     })
-}
-
-fn parse_existing_payload(payload: Option<&str>) -> Result<WorkflowRunPayload, BackendError> {
-    match payload {
-        Some(raw) => serde_json::from_str(raw).map_err(|error| {
-            BackendError::from(ApplicationError::WorkflowRunStartFailed {
-                message: format!("failed to parse frozen workflow run payload: {error}"),
-            })
-        }),
-        None => Ok(WorkflowRunPayload::new(
-            WorkflowRunLocale::ZhCn,
-            Default::default(),
-        )),
-    }
 }

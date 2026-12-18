@@ -6,9 +6,11 @@ use ora_application::{
     RunInputRejection, RunTransition, StartWorkflowRunResult, UpdateWorkflowRunInputResult,
     WorkflowRunEngineRepository, WorkflowRunPayload,
 };
+#[cfg(test)]
+use ora_domain::WorkflowSnapshotId;
 use ora_domain::{
     SessionId, SessionStatus, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus, WorkflowSnapshotId,
+    WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -28,6 +30,7 @@ mod resume;
 mod retry;
 mod scoped_node;
 mod snapshot_switch;
+pub use snapshot_switch::SnapshotResumeBasis;
 
 use super::workflow_run::map_run_row;
 use super::workspace::{map_workspace_row, workspace_select_sql};
@@ -53,6 +56,34 @@ impl SqliteWorkflowRunEngineRepository {
     /// Builds an engine repository from the shared repository pool.
     pub fn new(pool: RepositoryPool) -> Self {
         Self { pool }
+    }
+
+    /// Runs the same recovery and compatibility checks for preview and commit. Only a commit
+    /// supplies the resolved skill receipt and persists the resulting state.
+    pub fn snapshot_resume(
+        &self,
+        run: &ora_domain::WorkflowRun,
+        source: &ora_domain::WorkflowSnapshot,
+        target: &ora_domain::WorkflowSnapshot,
+        commit: Option<(&SnapshotResumeBasis, &ora_application::WorkflowSkillReceipt)>,
+        now: i64,
+    ) -> Result<
+        Result<SnapshotResumeBasis, ora_application::SnapshotIncompatibility>,
+        RepositoryError,
+    > {
+        snapshot_switch::snapshot_resume(&self.pool, run, source, target, commit, now)
+    }
+
+    /// Recreates the pre-atomic switch for archive and historical migration fixtures.
+    #[cfg(test)]
+    pub(crate) fn switch_run_snapshot(
+        &self,
+        run_id: &WorkflowRunId,
+        snapshot_id: &WorkflowSnapshotId,
+        payload_json: &str,
+        now: i64,
+    ) -> Result<bool, RepositoryError> {
+        snapshot_switch::switch_run_snapshot(&self.pool, run_id, snapshot_id, payload_json, now)
     }
 
     /// Includes retired rows when proving a node-only request has just one possible attempt.
@@ -638,16 +669,6 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         now: i64,
     ) -> Result<ResumeWorkflowRunResult, RepositoryError> {
         resume::resume_from_failure(&self.pool, run_id, node_ids_to_clear, now)
-    }
-
-    fn switch_run_snapshot(
-        &self,
-        run_id: &WorkflowRunId,
-        snapshot_id: &WorkflowSnapshotId,
-        payload_json: &str,
-        now: i64,
-    ) -> Result<bool, RepositoryError> {
-        snapshot_switch::switch_run_snapshot(&self.pool, run_id, snapshot_id, payload_json, now)
     }
 
     fn update_run_input(

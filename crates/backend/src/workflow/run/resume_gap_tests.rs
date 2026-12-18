@@ -424,7 +424,7 @@ fn prompt_template_failure_is_not_injected_after_snapshot_switch() {
             90,
         )
         .unwrap();
-        engine.resume_from_failure(&run_id).unwrap();
+        engine.resume(&run_id).unwrap();
         let previous = repository(&pool)
             .find_last_failed_attempt(&run_id, "c", None)
             .unwrap();

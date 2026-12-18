@@ -97,7 +97,7 @@ pub fn resume_clear_node_ids(graph: &WorkflowGraph, node_runs: &[WorkflowNodeRun
 
 /// Preserve settled items only for foreach owners carrying a pending debug replay.
 /// All other containers retain the ordinary whole-container recovery boundary.
-pub(super) fn resume_with_parked_foreach(
+pub fn resume_with_parked_foreach(
     graph: &WorkflowGraph,
     rows: &[WorkflowNodeRun],
     payload: &WorkflowRunPayload,

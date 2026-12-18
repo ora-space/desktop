@@ -255,6 +255,10 @@ export const workflowRunTranslations = {
       "变量 {{id}} 的类型变了",
     "workflowRun.resume.snapshotReason.variable_missing":
       "新版本没有变量 {{id}}",
+    "workflowRun.resume.snapshotReason.failed_handled_requires_v3":
+      "此运行包含已处理失败的历史记录，只能切换到 v3 快照",
+    "workflowRun.resume.snapshotReason.snapshot_resume_changed":
+      "运行或快照在预检后发生变化，请重新预览",
     "workflowRun.stopAction": "终止",
     "workflowRun.stopTitle": "终止此次运行？",
     "workflowRun.stopDescription":
@@ -1019,6 +1023,10 @@ export const workflowRunTranslations = {
       "Variable {{id}} changed type",
     "workflowRun.resume.snapshotReason.variable_missing":
       "Variable {{id}} no longer exists",
+    "workflowRun.resume.snapshotReason.failed_handled_requires_v3":
+      "This run has handled-failure history and requires a v3 snapshot",
+    "workflowRun.resume.snapshotReason.snapshot_resume_changed":
+      "The run or snapshot changed after the precheck. Preview again",
     "workflowRun.stopAction": "Stop",
     "workflowRun.stopTitle": "Stop this run?",
     "workflowRun.stopDescription":
