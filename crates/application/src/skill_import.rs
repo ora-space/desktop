@@ -8,6 +8,7 @@
 mod commit;
 mod errors;
 mod mapper;
+mod plugin_matches;
 mod ports;
 mod service;
 

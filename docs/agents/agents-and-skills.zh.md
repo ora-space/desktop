@@ -33,8 +33,8 @@ SQLite 与文件系统之间的原子性来自日志和启动恢复，而不是�
 Skill 导入是一个两阶段会话，来源是一个文件夹树或一个归档（`.zip`、`.skill`、`.tar.gz`、`.tgz`）：
 
 1. `prepareSkillImport` 接收系统选择器选中的本地路径（由 Desktop 读取文件，所以最多 200 MiB 的内容从不经过 IPC），在操作系统临时目录中物化一个经过校验的快照，找出互不重叠的 `SKILL.md` 边界并解析每个 manifest。它从不改动正式存储。
-2. `getSkillImport` 预览每个候选：`ready`、`conflict`（已有包可用的 Skill，提供 `skip` 或 `overwrite`）或 `invalid`。
-3. `commitSkillImport` 要求每个冲突都有决定，冻结这些决定后按稳定的路径顺序在后台导入。每个 Skill 与它的行一起原子地提升，一个失败从不回滚其他 Skill。已接受的提交不能取消；用相同的决定重试会回放已存的结果。
+2. `getSkillImport` 预览每个候选：`ready`、`conflict`（与可用的本地 Skill 同名，提供 `skip` 或 `overwrite`）、`plugin_conflict`（仅与已安装插件同名，提供 `skip`、`import_local` 或 `rename`）或 `invalid`。预检逐个返回同名插件的目录内容摘要匹配结果，推荐跳过插件同名项；同时与本地和插件同名的候选仅属于本地冲突区。
+3. `commitSkillImport` 要求每个冲突都有所属分区的决定，冻结这些决定后按稳定的路径顺序在后台导入。仅插件同名项的插件集合或摘要发生变化、原 `ready` 项出现同名插件，或重命名目标被占用时，该候选返回 `staleconflict`。重命名会同步更新落盘的 `SKILL.md` 名称。每个 Skill 与它的行一起原子地提升，一个失败从不回滚其他 Skill。已接受的提交不能取消；用相同的决定重试会回放已存的结果。
 4. `cancelSkillImport` 结束尚未提交的会话。
 
 会话只存在于内存中并会过期；已完成的会话在保留期内保存轻量的结果。归档安全（zip-slip、加密和特殊条目、可移植的大小写冲突、条目和字节预算）由 `ora-utils::archive` 和 `ora-utils::path` 负责；Skill 的上限和 manifest 解析由 `ora-skill-package` 负责。插件 surface 可以从一次下载触发同样的导入，见 [Surface](../plugins/surfaces.zh.md#下载)。

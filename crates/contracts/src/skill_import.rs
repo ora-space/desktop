@@ -127,16 +127,28 @@ pub struct SkillImportCandidate {
     pub error_code: Option<String>,
     /// Present only for `conflict` candidates.
     pub existing_skill: Option<SkillConflictInfo>,
+    /// Each same-name installed plugin and its content comparison result.
+    pub plugin_matches: Vec<SkillImportPluginMatch>,
 }
 
 /// Classifies one candidate's readiness for commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 #[ts(export_to = "skill-import.ts")]
 pub enum SkillImportCandidateStatus {
     Ready,
     Conflict,
+    PluginConflict,
     Invalid,
+}
+
+/// Reports the individual source comparison, allowing the UI to identify matching plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "skill-import.ts")]
+pub struct SkillImportPluginMatch {
+    pub plugin_id: String,
+    pub content_matches: bool,
 }
 
 /// Describes the existing visible skill a `conflict` candidate would overwrite.
@@ -160,11 +172,13 @@ pub struct SkillImportConflictDecision {
 
 /// The user-selected handling for one conflict candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[ts(export_to = "skill-import.ts")]
 pub enum SkillImportDecision {
     Skip,
     Overwrite,
+    ImportLocal,
+    Rename { new_name: String },
 }
 
 /// One per-candidate outcome after the commit task processes it.
@@ -216,6 +230,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SkillImportSessionStatus::export(config)?;
     SkillImportCandidate::export(config)?;
     SkillImportCandidateStatus::export(config)?;
+    SkillImportPluginMatch::export(config)?;
     SkillConflictInfo::export(config)?;
     SkillImportConflictDecision::export(config)?;
     SkillImportDecision::export(config)?;
@@ -267,6 +282,7 @@ mod tests {
                 total_size: 2048,
                 status: SkillImportCandidateStatus::Conflict,
                 error_code: None,
+                plugin_matches: Vec::new(),
                 existing_skill: Some(SkillConflictInfo {
                     skill_id: "skill-1".to_string(),
                     updated_at: 1_700_000_000_500,
@@ -291,6 +307,7 @@ mod tests {
                     "totalSize": 2048,
                     "status": "conflict",
                     "errorCode": null,
+                    "pluginMatches": [],
                     "existingSkill": {
                         "skillId": "skill-1",
                         "updatedAt": 1_700_000_000_500_i64,
