@@ -53,6 +53,9 @@ pub(crate) fn read_contributed_workflow_documents(
     home_directory: &Path,
     plugin_ids: &[String],
 ) -> Result<Vec<ContributedWorkflowDocument>, BackendError> {
+    if plugin_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let manager = PluginManager::discover(home_directory);
     let installed = manager.installed_plugins();
     let mut contributed = Vec::new();

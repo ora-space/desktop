@@ -4794,6 +4794,48 @@ it("attributes Pack workflow conflicts to each member and navigates to its insta
 });
 
 /**
+ * A Pack whose members both fail under the same package path names each member in the refused
+ * list, so the user can tell which installed member to inspect.
+ */
+it("names each Pack member on failed workflow documents that share a path", async () => {
+  const user = userEvent.setup();
+  const { state, client } = packClientWithWorkflowPackage();
+  const WORKFLOW_A_ID = "official/ora-space.workflow-a";
+  const WORKFLOW_B_ID = "official/ora-space.workflow-b";
+  state.packMemberPlugins.set(PACK_ID, [
+    { ...packMember(WORKFLOW_A_ID), kind: "workflow" },
+    { ...packMember(WORKFLOW_B_ID), kind: "workflow" },
+  ]);
+  state.installedWorkflows = [
+    {
+      state: "failed",
+      pluginId: WORKFLOW_A_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      reason: "document is not valid JSON",
+    },
+    {
+      state: "failed",
+      pluginId: WORKFLOW_B_ID,
+      sourceFile: "assets/workflows/1.0.0.json",
+      reason: "workflow graph is invalid",
+    },
+  ];
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: "安装" }));
+
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("2 个文档未导入")).toBeVisible();
+  expect(within(report).getByText(WORKFLOW_A_ID)).toBeVisible();
+  expect(within(report).getByText(WORKFLOW_B_ID)).toBeVisible();
+  expect(
+    within(report).getAllByText("assets/workflows/1.0.0.json"),
+  ).toHaveLength(2);
+  expect(within(report).getByText("document is not valid JSON")).toBeVisible();
+  expect(within(report).getByText("workflow graph is invalid")).toBeVisible();
+});
+
+/**
  * A Pack reinstall revisits its skipped members inside their running cycle: a surviving copy is
  * the normal answer there, so it stays out of the document summary, the warning Toast, and the
  * report instead of making a plain success look like document news.

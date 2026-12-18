@@ -85,12 +85,14 @@ data directory fails the operation itself.
 
 A marketplace install of a Workflow package imports the documents it carries, so the package is
 usable as soon as it lands; a pack imports what each newly installed workflow member carries, and
-only those members enter a new install cycle. A pack run that completed without a failed member
-also revisits its skipped marketplace workflow members inside their running cycle: unrecorded
-paths and `conflict_skipped` paths are re-judged and can import, surviving copies answer
-`skipped_processed`, and a copy the user deleted stays deleted with `skipped_deleted_copy` — the
-pack run never revives it. Local `.orax` packages under the reserved `local` namespace are never
-part of this retry, and a failed pack run performs no skipped-member retry at all. A genuine IO
+only those members enter a new install cycle. Under the
+[ADR on retrying skipped Pack workflow members](https://github.com/ora-space/specs/blob/main/decisions/desktop/plugin/category/workflow/20261216-pack-skipped-workflow-reimport.md),
+a pack run that completed without a failed member also revisits its skipped marketplace workflow
+members inside their running cycle: unrecorded paths and `conflict_skipped` paths are re-judged and
+can import, surviving copies answer `skipped_processed`, and a copy the user deleted stays deleted
+with `skipped_deleted_copy` — the pack run never revives it. Local `.orax` packages under the
+reserved `local` namespace are never part of this retry, and a failed pack run performs no
+skipped-member retry at all. A genuine IO
 error while re-reading one of those documents fails the pack response, exactly as it does for a
 newly installed member. The copy
 that results is the user's data, so the marketplace keeps a durable record per source path

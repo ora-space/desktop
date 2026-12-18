@@ -6954,6 +6954,13 @@ async fn pack_reinstall_propagates_a_real_io_error_from_a_skipped_member_documen
             .mode();
         fs::set_permissions(&document, fs::Permissions::from_mode(0o000))
             .expect("make the skipped member document unreadable");
+        // Root or a user with permission-bypass capabilities can still read a 0o000 file, so only
+        // assert when the OS actually denies the read.
+        if fs::read(&document).is_ok() {
+            fs::set_permissions(&document, fs::Permissions::from_mode(mode))
+                .expect("restore the document's read permission");
+            return;
+        }
         mode
     };
 

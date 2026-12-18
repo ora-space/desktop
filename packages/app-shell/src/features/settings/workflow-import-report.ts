@@ -33,9 +33,26 @@ export interface ImportedWorkflowReport {
 
 /** One document the import refused, named by the package-relative path it was read from. */
 export interface RefusedWorkflowReport {
+  /**
+   * Canonical identifier of the Pack member that carried the document, when a marketplace
+   * response reported it. Absent for a local `.orax` import, which has no member to name.
+   */
+  pluginId?: string;
   sourceFile: string;
   reason: string;
 }
+
+/**
+ * One document outcome as the import report presents it.
+ *
+ * Marketplace outcomes name the member plugin that carried the document, while a local `.orax`
+ * import has no member to name, so a failed entry keeps the backend's `pluginId` when present.
+ */
+export type WorkflowImportReportOutcome =
+  | Exclude<ImportedWorkflowOutcome, { state: "failed" }>
+  | (Extract<ImportedWorkflowOutcome, { state: "failed" }> & {
+      pluginId?: string;
+    });
 
 /** How many distinct plugin references of one readiness state the import brought in. */
 export interface WorkflowImportDependencyCounts {
@@ -94,7 +111,7 @@ export interface DeletedWorkflowCopyEntry {
 /** The outcomes one import returned, plus the archive or plugin name to show for them. */
 export interface WorkflowImportReportInput {
   fileName: string;
-  outcomes: readonly ImportedWorkflowOutcome[];
+  outcomes: readonly WorkflowImportReportOutcome[];
   /**
    * Documents the operation left unimported because of a name conflict, listed under the report's
    * "not imported" group with the recovery the user can take.
@@ -129,8 +146,8 @@ export function importedArchiveName(path: string): string {
  */
 export function marketplaceReportOutcomes(
   outcomes: readonly MarketplaceWorkflowOutcome[],
-): ImportedWorkflowOutcome[] {
-  const converted: ImportedWorkflowOutcome[] = [];
+): WorkflowImportReportOutcome[] {
+  const converted: WorkflowImportReportOutcome[] = [];
   for (const outcome of outcomes) {
     switch (outcome.state) {
       case "imported":
@@ -145,6 +162,7 @@ export function marketplaceReportOutcomes(
       case "failed":
         converted.push({
           state: "failed",
+          pluginId: outcome.pluginId,
           sourceFile: outcome.sourceFile,
           reason: outcome.reason,
         });
@@ -231,7 +249,7 @@ export function marketplaceWorkflowReportInput(
  */
 export function buildWorkflowImportReport(input: {
   fileName: string;
-  outcomes: readonly ImportedWorkflowOutcome[];
+  outcomes: readonly WorkflowImportReportOutcome[];
   /** Graph JSON of each created workflow, keyed by the workflow id the import returned. */
   graphs: ReadonlyMap<string, string>;
   plugins: readonly InstalledPlugin[];
@@ -245,7 +263,13 @@ export function buildWorkflowImportReport(input: {
 
   for (const outcome of input.outcomes) {
     if (outcome.state === "failed") {
-      refused.push({ sourceFile: outcome.sourceFile, reason: outcome.reason });
+      refused.push({
+        ...(outcome.pluginId !== undefined
+          ? { pluginId: outcome.pluginId }
+          : {}),
+        sourceFile: outcome.sourceFile,
+        reason: outcome.reason,
+      });
       continue;
     }
     const graph = input.graphs.get(outcome.workflowId);
