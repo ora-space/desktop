@@ -23,12 +23,12 @@ enum changes.
 
 Each agent owns its store. Ora resolves the same locations the agent's CLI uses:
 
-| Agent       | Location                                                                                                 | Format                                                                                                     |
-| ----------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Claude Code | `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`               | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<id>.jsonl` directory |
-| OpenCode    | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`                     |
-| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root   |
-| CodeAgentCLI | `$CODEAGENT3_CONFIG_DIR`, else `~/.cac`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`              | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<agentId>.jsonl` (the `.meta.json` sidecar is not read); oversized tool outputs spill to `<session-uuid>/tool-results/` while the record keeps a pointer plus a 2KB preview, rendered as-is without reading the spill file |
+| Agent        | Location                                                                                                 | Format                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude Code  | `$CLAUDE_CONFIG_DIR`, else `~/.claude`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`               | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<id>.jsonl` directory                                                                                                                                                                                                                                                                                             |
+| OpenCode     | `$OPENCODE_DB`, else `$XDG_DATA_HOME/opencode/opencode.db` (XDG on every platform, including Windows)    | SQLite in WAL mode; 1.x `session`/`message`/`part`, 2.x `session_v2`/`session_message`                                                                                                                                                                                                                                                                                                                 |
+| Pi Agent     | `$PI_CODING_AGENT_SESSION_DIR`, else `$PI_CODING_AGENT_DIR/sessions`, else `~/.pi/agent/sessions/<cwd>/` | Tree-structured v3 JSONL (`id`/`parentId`); active branch is projected from the latest leaf back to root                                                                                                                                                                                                                                                                                               |
+| CodeAgentCLI | `$CODEAGENT3_CONFIG_DIR`, else `~/.cac`, then `projects/<encoded-cwd>/<session-uuid>.jsonl`              | Append-only JSONL; subagent transcripts in a sibling `<session-uuid>/subagents/agent-<agentId>.jsonl` (each beside a `.meta.json` sidecar whose `description` labels the subagent block while the file stem stays the grouping key); oversized tool outputs spill to `<session-uuid>/tool-results/` while the record keeps a pointer plus a 2KB preview, rendered as-is without reading the spill file |
 
 A store is discovered on every request rather than cached, so an agent installed while Desktop
 is running appears without a restart. The list response returns `harnesses[]` descriptors with
@@ -88,14 +88,14 @@ resume commands for the whole harness rather than risking a double write.
 Browsing local history is bounded; exceeding a limit degrades explicitly instead of reading
 without bound:
 
-| Resource                          | Limit                           | Degradation                                                                                                                |
-| --------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncated: true`; sidebar notice                                                           |
+| Resource                          | Limit                           | Degradation                                                                                                                                                  |
+| --------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncated: true`; sidebar notice                                                                                             |
 | List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head (`cwd` may fall back to the tail), last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
-| Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncated: true`; sidebar notice                                                      |
-| Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                        |
-| SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                     |
-| Transcript entries per page       | 500 (default 200)               | Larger requests rejected                                                                                                   |
+| Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncated: true`; sidebar notice                                                                                        |
+| Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                                                          |
+| SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                                                       |
+| Transcript entries per page       | 500 (default 200)               | Larger requests rejected                                                                                                                                     |
 
 The full history always remains with the owning agent; use its own CLI to read beyond these
 limits.
@@ -117,7 +117,10 @@ was dropped: dropped rows and unscanned files are readable only in the owning ag
   `MarkdownDocument` (GFM + Shiki highlighting). Agent-injected XML context blocks
   (`<available_skills>`, `<system-reminder>`, etc.) collapse into an expandable chip above the
   prompt. Consecutive thinking and paired tool calls group into a collapsible activity timeline
-  with colored line diffs for file edits and terminal styling for shell commands. Only images
+  with colored line diffs for file edits and terminal styling for shell commands. Subagent
+  blocks are grouped by their stable transcript file stem (`agent-<agentId>`) and labeled with
+  the `.meta.json` description when present, falling back to that stem when the sidecar is
+  missing or unreadable. Only images
   embedded in the session record render (with click-to-preview); any other image source shows
   a placeholder and is never requested, because the main WebView has no CSP.
 - **Bounded diffs and tool output**: file edits render through the same `DiffView` Ora's own

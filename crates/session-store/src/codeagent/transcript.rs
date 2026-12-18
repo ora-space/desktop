@@ -72,7 +72,7 @@ fn read_transcript_inner(
         generation.push_str(&crate::file_stamp(subagent)?);
     }
     between_stamps_and_parse();
-    let parsed = parse_transcript(&path, &subagents)?;
+    let (parsed, subagent_descriptions) = parse_transcript(&path, &subagents)?;
     let total = parsed.entries.len();
     let start = offset_entries.min(total);
     let end = start.saturating_add(max_entries).min(total);
@@ -86,6 +86,18 @@ fn read_transcript_inner(
                 .into_iter()
                 .skip(start)
                 .take(end - start)
+                .map(|mut entry| {
+                    // Labels are attached only to the page entries: keeping one description per
+                    // stem avoids cloning a long description onto every parsed entry before paging.
+                    let label = entry.subagent_of.as_deref().map(|stem| {
+                        subagent_descriptions
+                            .get(stem)
+                            .cloned()
+                            .unwrap_or_else(|| stem.to_owned())
+                    });
+                    entry.subagent_label = label;
+                    entry
+                })
                 .collect(),
             usage: parsed.usage,
             skipped_entries: parsed.skipped_entries,
@@ -97,17 +109,43 @@ fn read_transcript_inner(
     })
 }
 
+/// Upper bound on a `.meta.json` sidecar the reader will load (plus one probe byte read by the
+/// helper). The sidecar is agent-owned and only contributes a short display label, so an
+/// oversized file falls back to the file stem instead of being read without bound.
+const MAX_SUBAGENT_META_BYTES: usize = 64 * 1024;
+
+/// Reads the display description from a subagent's `.meta.json` sidecar, or `None` when the
+/// sidecar is missing, symlinked, oversized, unreadable, malformed, or carries no non-blank
+/// description. The bounded no-follow read validates the opened handle itself so a link swapped
+/// in before the open is rejected, and a growing file can never be read past `64 KiB + 1` bytes.
+fn subagent_description(subagent: &Path) -> Option<String> {
+    let meta_path = subagent.with_extension("meta.json");
+    let bytes =
+        ora_utils::fs::read_regular_file_bounded_no_follow(&meta_path, MAX_SUBAGENT_META_BYTES)
+            .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let meta: Value = serde_json::from_str(&text).ok()?;
+    meta.get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+        .map(str::to_owned)
+}
+
 /// Parses the main session file and every subagent file, each under its own transcript byte cap.
 /// Usage is scoped per file: parallel dispatch can give a parent turn and a subagent turn the
-/// same `msg_<epoch-ms>` id, and each file's messages must count independently.
+/// same `msg_<epoch-ms>` id, and each file's messages must count independently. Returns the
+/// parsed transcript together with one display description per subagent stem; entries only get
+/// their label when a page is sliced.
 fn parse_transcript(
     path: &Path,
     subagents: &[PathBuf],
-) -> Result<ParsedTranscript, SessionStoreError> {
+) -> Result<(ParsedTranscript, HashMap<String, String>), SessionStoreError> {
     let mut usage = NativeUsage::default();
     let mut cost_usd = None;
     let mut skipped = 0usize;
     let mut entries = Vec::new();
+    let mut subagent_descriptions = HashMap::new();
     let mut truncated =
         read_file_into(path, &mut entries, &mut usage, &mut cost_usd, &mut skipped)?;
     for subagent in subagents {
@@ -119,12 +157,15 @@ fn parse_transcript(
             &mut cost_usd,
             &mut skipped,
         )?;
-        // The file stem (`agent-<agentId>`) is the stable grouping id the frontend renders;
-        // the `.meta.json` description is a display-label enhancement for a later change.
+        // The file stem (`agent-<agentId>`) stays the stable grouping id; the `.meta.json`
+        // description is only the display label and may repeat across subagents.
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if let Some(description) = subagent_description(subagent) {
+            subagent_descriptions.insert(agent_id.clone(), description);
+        }
         for entry in entries.iter_mut().skip(before) {
             entry.subagent_of = Some(agent_id.clone());
         }
@@ -135,12 +176,15 @@ fn parse_transcript(
         cmp_optional_timestamp(left.timestamp.as_deref(), right.timestamp.as_deref())
     });
     usage.cost_usd = cost_usd;
-    Ok(ParsedTranscript {
-        entries,
-        usage,
-        skipped_entries: skipped,
-        truncated,
-    })
+    Ok((
+        ParsedTranscript {
+            entries,
+            usage,
+            skipped_entries: skipped,
+            truncated,
+        },
+        subagent_descriptions,
+    ))
 }
 
 /// Reads one file into entries and folds its own per-message usage into the session total.
@@ -281,6 +325,7 @@ fn read_file(
                             model: best_model,
                             parts,
                             subagent_of: None,
+                            subagent_label: None,
                         });
                     }
                 } else {
@@ -290,6 +335,7 @@ fn read_file(
                         model: best_model,
                         parts,
                         subagent_of: None,
+                        subagent_label: None,
                     });
                 }
             }
@@ -317,6 +363,7 @@ fn read_file(
                     model: None,
                     parts,
                     subagent_of: None,
+                    subagent_label: None,
                 });
             }
             // Init, file-history-snapshot (embeds file backups), stop_hook_summary, ai-title,

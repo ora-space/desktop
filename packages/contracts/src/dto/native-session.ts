@@ -188,9 +188,16 @@ export type NativeTranscriptEntry = {
   model: string | null;
   parts: Array<NativePart>;
   /**
-   * Set when a subagent produced this entry; groups entries per subagent.
+   * Set when a subagent produced this entry; groups entries per subagent. This is the stable
+   * grouping id (the subagent file stem for JSONL stores, e.g. `agent-<agentId>`).
    */
   subagentOf: string | null;
+  /**
+   * Display label for the subagent block: the `.meta.json` description when readable, else the
+   * same stable file stem as `subagent_of`. Never used as a grouping key, because two
+   * subagents may carry the same description.
+   */
+  subagentLabel: string | null;
 };
 
 /**
