@@ -616,8 +616,12 @@ const TurnView = memo(function TurnView({
         )}
         {block.subagentLabel && (
           <span
-            title={block.subagentOf ?? undefined}
-            className="rounded border border-border px-1.5 py-px font-mono text-[10px]"
+            title={
+              block.subagentOf && block.subagentOf !== block.subagentLabel
+                ? `${block.subagentLabel}\n${block.subagentOf}`
+                : block.subagentLabel
+            }
+            className="min-w-0 truncate rounded border border-border px-1.5 py-px font-mono text-[10px]"
           >
             {block.subagentLabel}
           </span>

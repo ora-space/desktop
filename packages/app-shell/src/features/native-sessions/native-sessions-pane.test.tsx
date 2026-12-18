@@ -811,6 +811,9 @@ describe("native sessions formatting and layout", () => {
     // Both duplicate descriptions render as labels, but each subagent keeps its own group.
     const badges = screen.getAllByText("Recount files");
     expect(badges).toHaveLength(2);
+    expect(badges[0]).toHaveAttribute("title", "Recount files\nagent-a");
+    expect(badges[1]).toHaveAttribute("title", "Recount files\nagent-b");
+    expect(badges[0]).toHaveClass("min-w-0", "truncate");
     const firstGroup = badges[0]?.closest("div.ml-3");
     const secondGroup = badges[1]?.closest("div.ml-3");
     expect(firstGroup).not.toBeNull();
@@ -819,6 +822,8 @@ describe("native sessions formatting and layout", () => {
 
     const fallbackBadge = screen.getByText("agent-c");
     expect(fallbackBadge).toBeInTheDocument();
+    // A stem label is already the stable id, so the tooltip does not repeat it.
+    expect(fallbackBadge).toHaveAttribute("title", "agent-c");
     expect(fallbackBadge.closest("div.ml-3")).not.toBeNull();
     expect(screen.queryByText("agent-a")).toBeNull();
   });
