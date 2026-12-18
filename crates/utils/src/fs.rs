@@ -25,6 +25,7 @@ mod local_filesystem;
 #[cfg(target_os = "linux")]
 mod owned_tree;
 mod path_write_locks;
+mod regular_file;
 mod rename;
 mod trailing_newline;
 mod unique_path;
@@ -39,6 +40,7 @@ pub use no_follow::refuse_final_link;
 #[cfg(target_os = "linux")]
 pub use owned_tree::{MAX_OWN_TREE_DEPTH, OwnTreeError, own_tree_no_follow};
 pub use path_write_locks::{PathWriteGuard, PathWriteLockError, PathWriteLocks};
+pub use regular_file::read_regular_file_bounded;
 pub use rename::{is_windows_rename_contention, rename_with_retry};
 pub use trailing_newline::{LineTail, classify_line_tail};
 pub use unique_path::next_available_file_name;

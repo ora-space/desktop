@@ -1178,10 +1178,7 @@ async fn local_python_imports_user_site_while_isolated_inline_and_file_scripts_b
 #[tokio::test]
 async fn private_javascript_snapshot_keeps_bytes_and_original_package_type() {
     require_node();
-    for (kind, imports) in [
-        ("commonjs", "const fs = require('node:fs');"),
-        ("module", "import fs from 'node:fs';"),
-    ] {
+    for (kind, expected_require) in [("commonjs", "function"), ("module", "undefined")] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("package.json"),
@@ -1190,7 +1187,7 @@ async fn private_javascript_snapshot_keeps_bytes_and_original_package_type() {
         .unwrap();
         let original_path = dir.path().join("entry.js");
         let content = format!(
-            "{imports} fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({{answer: 42}}));"
+            "const answer = typeof require === '{expected_require}' ? 42 : 0; import('node:fs').then(fs => fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({{answer}})));"
         );
         std::fs::write(&original_path, &content).unwrap();
         let snapshot = super::confirmation::WorkspaceScriptSnapshot {
@@ -1242,7 +1239,8 @@ fn private_javascript_package_shadows_conflicting_parent_mode() {
         r#"{"type":"commonjs","scripts":{"start":"ignored"}}"#,
     )
     .unwrap();
-    super::adapter::preserve_javascript_package_type(&original, &private).unwrap();
+    let manifest = super::adapter::javascript_package_manifest(&original).unwrap();
+    super::adapter::write_private_file(&private.join("package.json"), &manifest).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(private.join("package.json")).unwrap()).unwrap();
     assert_eq!(manifest, json!({"type":"commonjs"}));

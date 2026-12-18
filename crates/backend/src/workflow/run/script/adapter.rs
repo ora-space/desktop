@@ -280,13 +280,7 @@ impl ScriptLanguageAdapter for PythonAdapter {
 }
 
 /// Preserves the original .js package mode without inheriting the temporary directory's package.
-pub(super) fn preserve_javascript_package_type(
-    original: &Path,
-    directory: &Path,
-) -> std::io::Result<()> {
-    if original.extension().and_then(|value| value.to_str()) != Some("js") {
-        return Ok(());
-    }
+pub(super) fn javascript_package_manifest(original: &Path) -> std::io::Result<Vec<u8>> {
     let mut package_type = serde_json::json!({});
     for ancestor in original.ancestors().skip(1) {
         if ancestor
@@ -295,8 +289,11 @@ pub(super) fn preserve_javascript_package_type(
         {
             break;
         }
-        match std::fs::read_to_string(ancestor.join("package.json")) {
+        match ora_utils::fs::read_regular_file_bounded(&ancestor.join("package.json"), 1024 * 1024)
+        {
             Ok(contents) => {
+                let contents = std::str::from_utf8(&contents)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
                 let manifest: Value =
                     serde_json::from_str(contents.trim_start_matches('\u{feff}'))?;
                 if let Some(kind @ ("module" | "commonjs")) =
@@ -310,10 +307,7 @@ pub(super) fn preserve_javascript_package_type(
             Err(error) => return Err(error),
         }
     }
-    write_private_file(
-        &directory.join("package.json"),
-        package_type.to_string().as_bytes(),
-    )
+    Ok(package_type.to_string().into_bytes())
 }
 
 struct JavaScriptAdapter;
