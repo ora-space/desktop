@@ -371,19 +371,28 @@ fn pending_preview(
     db: &Connection,
     request: &CommitWorkflowDebugRequest,
 ) -> Result<WorkflowDebugPreview, DatabaseError> {
-    fence::ensure_inactive(db, &request.run_id)?;
-    let revision = run_version(db, &request.run_id)?;
+    pending_preview_by_id(db, &request.run_id, &request.preview_id)
+}
+
+/// Verifies that `preview_id` is still active, unused, and matches current read-set facts.
+pub(super) fn pending_preview_by_id(
+    db: &Connection,
+    run_id: &str,
+    preview_id: &str,
+) -> Result<WorkflowDebugPreview, DatabaseError> {
+    fence::ensure_inactive(db, run_id)?;
+    let revision = run_version(db, run_id)?;
     let (nodes, facts, plan): (String, String, String) = db
         .query_row(
             "SELECT p.read_nodes,p.read_facts,p.plan FROM workflow_debug_previews p
          WHERE p.id=?1 AND p.run_id=?2 AND p.base_revision=?3
            AND NOT EXISTS(SELECT 1 FROM workflow_debug_operations o WHERE o.preview_id=p.id)",
-            params![request.preview_id, request.run_id, revision],
+            params![preview_id, run_id, revision],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or(DebugRejection::StalePreview)?;
-    if read_set::facts(db, &request.run_id, &nodes)? != serde_json::from_str::<Value>(&facts)? {
+    if read_set::facts(db, run_id, &nodes)? != serde_json::from_str::<Value>(&facts)? {
         return Err(DebugRejection::StalePreview.into());
     }
     Ok(serde_json::from_str(&plan)?)

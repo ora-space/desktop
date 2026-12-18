@@ -103,6 +103,17 @@ pub trait ScriptExecutionGate: Send + Sync {
         context: &ExecutionContext,
         node: &crate::workflow_run::engine::graph::WorkflowGraphNode,
     ) -> Result<(), Box<NodeFailure>>;
+
+    /// Optional run-level dispatch wave gate override used when a run has active script debug
+    /// revisions. Returning `Ok(None)` falls back to checking the snapshot graph per node;
+    /// `Ok(Some(()))` indicates the wave gate verified every remaining effective script config.
+    fn check_run_wave(
+        &self,
+        _context: &ExecutionContext,
+        _graph: &crate::workflow_run::engine::graph::WorkflowGraph,
+    ) -> Result<Option<()>, Box<NodeFailure>> {
+        Ok(None)
+    }
 }
 
 /// Default Phase 1 script gate: permits `WorkflowOrigin::Local` and blocks all non-local origins

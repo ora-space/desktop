@@ -12,10 +12,10 @@ use crate::workflow::run::test_fixture::{run_test, seeded_workflow};
 use ora_application::ScriptRuntime;
 use ora_contracts::{
     CommitWorkflowDebugRequest, ConfirmWorkflowRunScriptsRequest, CreateWorkflowRunRequest,
-    GetWorkflowDebugHistoryRequest, GetWorkflowRunRequest, PreviewWorkflowDebugRequest,
-    PreviewWorkflowRunScriptConfirmationRequest, StartWorkflowRunRequest, WorkflowDebugPatch,
-    WorkflowDebugPhase, WorkflowDebugPreview, WorkflowDebugSelection, WorkflowRunLocale,
-    WorkflowRunStatus, WorkflowScriptNodeConfirmation,
+    GetWorkflowDebugContextRequest, GetWorkflowDebugHistoryRequest, GetWorkflowRunRequest,
+    PreviewWorkflowDebugRequest, PreviewWorkflowRunScriptConfirmationRequest,
+    StartWorkflowRunRequest, WorkflowDebugPatch, WorkflowDebugPhase, WorkflowDebugPreview,
+    WorkflowDebugSelection, WorkflowRunLocale, WorkflowRunStatus, WorkflowScriptNodeConfirmation,
 };
 use ora_domain::WorkflowOrigin;
 use pretty_assertions::assert_eq;
@@ -170,7 +170,9 @@ impl ScriptDebugFixture {
             .runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
                 run_id: self.run_id.clone(),
+                intent: None,
                 snapshot_id: None,
+                preview_id: None,
             })
             .expect("preview script confirmation");
         assert!(preview.requires_confirmation);
@@ -182,7 +184,9 @@ impl ScriptDebugFixture {
             .runs
             .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
                 run_id: self.run_id.clone(),
+                intent: None,
                 snapshot_id: None,
+                preview_id: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
                     node_id: "s1".to_string(),
                     fingerprint,
@@ -431,5 +435,342 @@ fn debug_commit_replays_accepted_operation_during_cancel_teardown_while_blocking
             "workflow_run_cancel_teardown_pending"
         );
         assert_eq!(fixture.history_len(), 1);
+    });
+}
+
+/// Opens a real backend with a non-local inline JavaScript workflow (`start -> s1 -> out`),
+/// confirms v1, and runs it to completion so debug previews can target `s1` directly.
+async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
+    let temp = TempDir::new().expect("inline script debug tempdir");
+    let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
+    let runs = backend.workflow_runs();
+    let graph = json!({
+        "nodes": [
+            { "id": "start", "data": { "kind": "start" } },
+            {
+                "id": "s1",
+                "data": {
+                    "kind": "script",
+                    "title": "Inline Script",
+                    "scriptConfig": {
+                        "runtime": "javascript",
+                        "source": {
+                            "kind": "inline",
+                            "code": "function main() { return { val: 'v1' }; }"
+                        },
+                        "outputs": [{ "name": "val", "valueType": "string" }],
+                        "timeoutMs": 15000,
+                        "env": {},
+                        "retry": {
+                            "enabled": false,
+                            "maxRetries": 0,
+                            "initialDelaySeconds": 1
+                        }
+                    }
+                }
+            },
+            {
+                "id": "out",
+                "data": {
+                    "kind": "output",
+                    "outputs": [{ "name": "val", "variableSelector": ["s1", "val"] }]
+                }
+            }
+        ],
+        "edges": [
+            { "source": "start", "target": "s1" },
+            { "source": "s1", "target": "out" }
+        ]
+    })
+    .to_string();
+
+    let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+    set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+
+    let run_id = runs
+        .create(CreateWorkflowRunRequest {
+            workspace_id: seeded.workspace_id,
+            workflow_id: seeded.workflow_id,
+            locale: WorkflowRunLocale::EnUs,
+            snapshot_id: None,
+            kickoff_input: None,
+            name: None,
+            inject_last_failure: None,
+        })
+        .expect("create inline script run")
+        .run
+        .id;
+
+    let fixture = ScriptDebugFixture {
+        _temp: temp,
+        backend,
+        runs,
+        run_id,
+        script_path: PathBuf::new(),
+    };
+    fixture.confirm_current_script();
+    fixture
+        .runs
+        .start(StartWorkflowRunRequest {
+            run_id: fixture.run_id.clone(),
+        })
+        .expect("start confirmed inline script run");
+    assert_eq!(
+        fixture.wait_for_terminal().await,
+        WorkflowRunStatus::Succeeded
+    );
+    fixture
+}
+
+/// Editing a script node's source in a non-local workflow requires confirming the candidate
+/// configuration bound to `preview_id`, then dispatches and retries using only the revised configuration.
+#[test]
+fn script_node_debug_edit_dispatches_and_retries_the_confirmed_revision() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let fixture = start_confirmed_inline_script_run().await;
+        let detail = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("get workflow run detail");
+        let script_node = detail
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "s1")
+            .expect("script attempt exists");
+
+        // Context loads normalized effective scriptConfig for the script attempt.
+        let ctx = fixture
+            .runs
+            .debug_context(GetWorkflowDebugContextRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(script_node.id.clone()),
+            })
+            .expect("load script debug context");
+        assert_eq!(ctx.base_revision, 0);
+
+        let original = fixture.runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+            run_id: fixture.run_id.clone(), intent: None, snapshot_id: None, preview_id: None,
+        }).unwrap();
+        let original_fingerprint = original.scripts[0].fingerprint.as_deref().unwrap();
+        let revised_code = r#"const fs = require("fs");
+function main() {
+    const marker = ".retry-revised-script";
+    if (!fs.existsSync(marker)) { fs.writeFileSync(marker, "1"); process.exit(1); }
+    return { val: 'revised-99' };
+} "#;
+        let preview = fixture
+            .runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(script_node.id),
+                base_revision: 0,
+                patch: vec![
+                    WorkflowDebugPatch::Replace {
+                        path: "/scriptConfig/source".into(),
+                        value: json!({"kind":"inline","code":revised_code}),
+                    },
+                    WorkflowDebugPatch::Replace {
+                        path: "/scriptConfig/retry".into(),
+                        value: json!({"enabled":true,"maxRetries":1,"initialDelaySeconds":1}),
+                    },
+                ],
+            })
+            .expect("preview script source edit");
+
+        // Commit is blocked until the candidate script fingerprint is confirmed.
+        let request = fixture.commit_request(&preview, "req-script-edit-1");
+        let blocked = fixture
+            .runs
+            .debug_commit(request.clone())
+            .await
+            .expect_err("unconfirmed candidate script must be blocked");
+        assert_eq!(
+            blocked.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        assert_eq!(fixture.history_len(), 0);
+
+        // Candidate-bound script confirmation preview exposes the edited inline code.
+        let confirm_preview = fixture
+            .runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(preview.preview_id.clone()),
+            })
+            .expect("preview candidate script confirmation");
+        assert!(confirm_preview.requires_confirmation);
+        assert_eq!(confirm_preview.scripts.len(), 1);
+        let item = &confirm_preview.scripts[0];
+        assert_eq!(item.node_id, "s1");
+        assert_eq!(item.source_kind, "inline");
+        assert_eq!(item.inline_code.as_deref(), Some(revised_code));
+        let candidate_fp = item.fingerprint.clone().expect("candidate fingerprint");
+
+        // Confirm the candidate fingerprint and retry debug_commit with the same requestId.
+        let confirmed = fixture
+            .runs
+            .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(preview.preview_id.clone()),
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".to_string(),
+                    fingerprint: candidate_fp,
+                }],
+            })
+            .expect("confirm candidate script");
+        assert_eq!(confirmed.confirmed_count, 1);
+        let db = rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
+            assert_eq!(db.execute(
+                "DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='s1' AND fingerprint=?2",
+                rusqlite::params![original.workflow_id, original_fingerprint],
+            ).unwrap(), 1);
+        drop(db);
+
+        let accepted = fixture
+            .runs
+            .debug_commit(request)
+            .await
+            .expect("commit confirmed script edit");
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+
+        let updated = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("get updated run detail");
+        let revised_attempt = updated
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "s1" && node.output.as_deref().is_some_and(|out| out.contains("revised-99")))
+            .expect("the revised script succeeds on its retry");
+        assert!(
+            revised_attempt
+                .output
+                .as_deref()
+                .is_some_and(|out| out.contains("revised-99")),
+            "expected revised script output containing revised-99, got {:?}",
+            revised_attempt.output
+        );
+    });
+}
+
+/// Non-local workflows reject non-empty `/scriptConfig/env` and frozen script fields at preview.
+#[test]
+fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let fixture = start_confirmed_inline_script_run().await;
+        let detail = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("get workflow run detail");
+        let script_node_id = detail
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "s1")
+            .expect("script attempt exists")
+            .id;
+
+        let env_err = fixture
+            .runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(script_node_id.clone()),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/env".to_string(),
+                    value: json!({ "SECRET": "1" }),
+                }],
+            })
+            .expect_err("non-local workflow must reject custom env at debug preview");
+        assert_eq!(
+            env_err.public_error().code(),
+            "workflow_debug_patch_invalid"
+        );
+
+        for frozen_path in ["/scriptConfig/outputs", "/scriptConfig/executionProfile"] {
+            let err = fixture
+                .runs
+                .debug_preview(PreviewWorkflowDebugRequest {
+                    run_id: fixture.run_id.clone(),
+                    selection: WorkflowDebugSelection::NodeRunId(script_node_id.clone()),
+                    base_revision: 0,
+                    patch: vec![WorkflowDebugPatch::Replace {
+                        path: frozen_path.to_string(),
+                        value: json!([]),
+                    }],
+                })
+                .expect_err("frozen script field must be rejected");
+            assert_eq!(err.public_error().code(), "workflow_debug_patch_invalid");
+        }
+    });
+}
+
+/// Editing `/scriptConfig/runtime` probes the new runtime interpreter at debug preview (ADR D2).
+#[test]
+fn script_node_debug_preview_probes_edited_runtime_interpreter() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let fixture = start_confirmed_inline_script_run().await;
+        fixture
+            .runs
+            .set_interpreter_probe_for_test(|runtime| match runtime {
+                ScriptRuntime::Python => {
+                    Err(AdapterError::InterpreterNotFound { runtime: "python" })
+                }
+                other => crate::workflow::run::script::probe_interpreter(other),
+            });
+        let detail = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("get workflow run detail");
+        let script_node_id = detail
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "s1")
+            .expect("script attempt exists")
+            .id;
+
+        let err = fixture
+            .runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(script_node_id),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/runtime".to_string(),
+                    value: json!("python"),
+                }],
+            })
+            .expect_err("missing edited runtime interpreter must fail at preview");
+        assert_eq!(
+            err.public_error().code(),
+            "workflow_script_interpreter_not_found"
+        );
     });
 }

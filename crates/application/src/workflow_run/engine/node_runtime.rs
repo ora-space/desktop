@@ -101,6 +101,16 @@ pub trait AsyncNodeRuntime: NodeRuntime {
         Ok(())
     }
 
+    /// Optional run-level wave gate override for runtimes whose effective config may vary by
+    /// debug revision. Returning `Ok(None)` falls back to per-node `check_dispatch`.
+    fn check_run_wave(
+        &self,
+        _graph: &WorkflowGraph,
+        _context: &ExecutionContext,
+    ) -> Result<Option<()>, Box<NodeFailure>> {
+        Ok(None)
+    }
+
     /// Starts background driving of one node-run the wave just started.
     fn dispatch(
         &self,
@@ -491,6 +501,14 @@ where
         context: &ExecutionContext,
     ) -> Result<(), Box<NodeFailure>> {
         self.gate.check_dispatch(context, node)
+    }
+
+    fn check_run_wave(
+        &self,
+        graph: &WorkflowGraph,
+        context: &ExecutionContext,
+    ) -> Result<Option<()>, Box<NodeFailure>> {
+        self.gate.check_run_wave(context, graph)
     }
 
     fn dispatch(

@@ -406,11 +406,16 @@ pub(super) fn resume_from_failure(
         request.snapshot_id.as_deref(),
         |nodes, frozen| dependencies.resolve_resume_nodes(nodes, frozen),
     )?;
+    super::precheck::validate_effective_script_prerequisites(
+        prepared.effective_scripts(),
+        None,
+        dependencies.interpreter_probe,
+    )?;
     super::script::ensure_run_scripts_confirmed(
         pool,
         agent_runtime,
         &request.run_id,
-        request.snapshot_id.as_deref(),
+        prepared.effective_scripts(),
     )?;
     let pre_rollback_checkpoint = if mode == ResumeRollbackMode::Keep {
         None

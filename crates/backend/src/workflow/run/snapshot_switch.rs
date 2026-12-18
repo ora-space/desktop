@@ -106,6 +106,11 @@ pub(super) struct PreparedResume {
 }
 
 impl PreparedResume {
+    /// Returns the effective scripts from the same recovery plan checked at commit.
+    pub(super) fn effective_scripts(&self) -> &[ora_db::workflow_debug::EffectiveScriptEntry] {
+        self.basis.effective_scripts()
+    }
+
     /// Replans and atomically commits recovery without re-reading plugins after the worktree changes.
     pub(super) fn apply(self, pool: &RepositoryPool, now: i64) -> Result<(), BackendError> {
         SqliteWorkflowRunEngineRepository::new(pool.clone())
@@ -134,6 +139,52 @@ impl PreparedResume {
     }
 }
 
+/// Loads the same target snapshot for confirmation and recovery planning.
+fn resolve_target(
+    pool: &RepositoryPool,
+    context: &SnapshotSwitchContext,
+    snapshot_id: Option<&str>,
+) -> Result<WorkflowSnapshot, BackendError> {
+    Ok(
+        match snapshot_id.filter(|id| *id != context.run.snapshot_id.as_ref()) {
+            Some(snapshot_id) => {
+                let target = SqliteWorkflowRepository::new(pool.clone())
+                    .find_snapshot_by_id(
+                        &context.workflow.id,
+                        &WorkflowSnapshotId::new(snapshot_id),
+                    )
+                    .map_err(|error| {
+                        BackendError::internal("failed to load target snapshot", error)
+                    })?
+                    .ok_or_else(|| ApplicationError::WorkflowSnapshotNotFoundById {
+                        snapshot_id: snapshot_id.to_string(),
+                    })?;
+                if target.version == DRAFT_VERSION {
+                    return Err(incompatible("draft_snapshot"));
+                }
+                if target.workflow_id != context.workflow.id {
+                    return Err(incompatible("snapshot_not_in_workflow"));
+                }
+                target
+            }
+            None => context.current.clone(),
+        },
+    )
+}
+
+/// Previews the exact scripts that could dispatch after the planned recovery.
+pub(super) fn preview_resume_scripts(
+    pool: &RepositoryPool,
+    run_id: &WorkflowRunId,
+    snapshot_id: Option<&str>,
+) -> Result<Vec<ora_db::workflow_debug::EffectiveScriptEntry>, BackendError> {
+    let context = load_context(pool, run_id)?;
+    let target = resolve_target(pool, &context, snapshot_id)?;
+    Ok(check_switch(pool, &context, &target)?
+        .effective_scripts()
+        .to_vec())
+}
+
 /// Checks the exact dispatch subset produced by the rollback-only recovery transaction.
 /// Commit recomputes the same basis and refuses any stale dependency precheck.
 pub(super) fn prepare_resume(
@@ -146,24 +197,7 @@ pub(super) fn prepare_resume(
     ) -> Result<WorkflowSkillReceipt, BackendError>,
 ) -> Result<PreparedResume, BackendError> {
     let context = load_context(pool, run_id)?;
-    let target = match snapshot_id.filter(|id| *id != context.run.snapshot_id.as_ref()) {
-        Some(snapshot_id) => {
-            let target = SqliteWorkflowRepository::new(pool.clone())
-                .find_snapshot_by_id(&context.workflow.id, &WorkflowSnapshotId::new(snapshot_id))
-                .map_err(|error| BackendError::internal("failed to load target snapshot", error))?
-                .ok_or_else(|| ApplicationError::WorkflowSnapshotNotFoundById {
-                    snapshot_id: snapshot_id.to_string(),
-                })?;
-            if target.version == DRAFT_VERSION {
-                return Err(incompatible("draft_snapshot"));
-            }
-            if target.workflow_id != context.workflow.id {
-                return Err(incompatible("snapshot_not_in_workflow"));
-            }
-            target
-        }
-        None => context.current.clone(),
-    };
+    let target = resolve_target(pool, &context, snapshot_id)?;
     let switching = target.id != context.current.id;
     let basis = check_switch(pool, &context, &target)?;
     let graph = WorkflowGraph::parse(&target.graph).map_err(ApplicationError::from)?;

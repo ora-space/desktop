@@ -94,6 +94,51 @@ pub(super) fn prepare(
         render_variable_template(&agent.prompt, &pool)
             .map_err(|e| invalid("/agentConfig/prompt", e))?;
     }
+    if let Some(script) = &node.script_config {
+        let (snap_origin, wf_origin): (String, Option<String>) = db.query_row(
+            "SELECT snap.origin, w.origin FROM workflow_runs r
+             JOIN workflow_snapshots snap ON snap.id = r.snapshot_id
+             LEFT JOIN workflows w ON w.id = snap.workflow_id
+             WHERE r.id = ?1",
+            [&request.run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let snap = ora_domain::WorkflowOrigin::parse_or_unknown(&snap_origin);
+        let wf = wf_origin.map_or(ora_domain::WorkflowOrigin::Unknown, |raw| {
+            ora_domain::WorkflowOrigin::parse_or_unknown(&raw)
+        });
+        let origin = ora_domain::WorkflowOrigin::combine_fail_closed(snap, wf);
+        ora_application::validate_script_environment(origin, &node.id, &node.title, &script.env)
+            .map_err(|err| {
+                invalid(
+                    "/scriptConfig/env",
+                    DebugPatchReason::Validation(err.to_string()),
+                )
+            })?;
+        for binding in &script.inputs {
+            match pool.resolve(&binding.variable_selector) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(invalid(
+                        "/scriptConfig/inputs",
+                        Reason::VariableUnavailable {
+                            variable: binding.variable_selector.qualified(),
+                        },
+                    )
+                    .into());
+                }
+                Err(_) => {
+                    return Err(invalid(
+                        "/scriptConfig/inputs",
+                        Reason::InvalidVariablePath {
+                            variable: binding.variable_selector.qualified(),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+    }
     let predicted_branch = node
         .condition_config
         .as_ref()
@@ -232,6 +277,15 @@ pub(super) fn document_graph(data: &mut Value) -> Result<&mut Value, DatabaseErr
 }
 
 /// Applies only leaf edits to existing configuration; branch IDs, topology and declarations stay immutable.
+pub(super) fn apply_patch(
+    data: &mut Value,
+    kind: &str,
+    patches: &[WorkflowDebugPatch],
+    source: PatchSource,
+) -> Result<(), DebugRejection> {
+    replace(data, kind, patches, source)
+}
+
 fn replace(
     data: &mut Value,
     kind: &str,
@@ -271,10 +325,21 @@ fn replace(
                     "iteratorSelector" | "collectSelector" | "errorStrategy",
                 ],
             ) => true,
+            ("script", slice) => super::script_patch::is_allowed_path(slice),
             _ => false,
         };
         if !allowed {
             return Err(invalid(path, Reason::FieldNotEditable));
+        }
+        if kind == "script" {
+            let field = parts.last().copied().unwrap_or("");
+            let canonical = super::script_patch::validate_and_canonicalize(path, field, value)?;
+            *data
+                .pointer_mut(path)
+                .ok_or_else(|| invalid(path, Reason::FieldMissing))? = canonical;
+            ora_application::validate_workflow_script_config(&data["scriptConfig"])
+                .map_err(|err| invalid(path, DebugPatchReason::Validation(err.to_string())))?;
+            continue;
         }
         // Validate field shapes before graph parsing loses the edited JSON pointer. Condition
         // comparison values deliberately accept arbitrary JSON, including null.
@@ -360,6 +425,43 @@ impl From<ConditionError> for DebugPatchReason {
             }
             .into(),
             other => DebugPatchReason::Validation(other.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod script_patch_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Both patch paths accept parser-sized scripts and reject invalid intermediate revisions.
+    #[test]
+    fn preview_and_recorded_script_patches_use_the_graph_parsers_value_rules() {
+        let mut data = json!({"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"return 1;"}}});
+        super::super::normalize::data(&mut data);
+        for source in [PatchSource::Preview, PatchSource::Recorded] {
+            let mut data = data.clone();
+            let long_code = format!("// {}", "a".repeat(100 * 1024));
+            let valid = WorkflowDebugPatch::Replace {
+                path: "/scriptConfig/source".into(),
+                value: json!({"kind":"inline","code":long_code}),
+            };
+            apply_patch(&mut data, "script", &[valid], source).unwrap();
+            assert_eq!(data["scriptConfig"]["source"]["code"], long_code);
+            let invalid_then_valid = [
+                WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/timeoutMs".into(),
+                    value: json!(100),
+                },
+                WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/timeoutMs".into(),
+                    value: json!(60_000),
+                },
+            ];
+            assert!(matches!(
+                apply_patch(&mut data, "script", &invalid_then_valid, source),
+                Err(DebugRejection::InvalidPatch { path, .. }) if path == "/scriptConfig/timeoutMs"
+            ));
         }
     }
 }

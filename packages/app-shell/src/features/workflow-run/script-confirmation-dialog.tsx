@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
   RemoteContractError,
+  type WorkflowRunScriptConfirmationIntent,
   type WorkflowScriptConfirmationItem,
 } from "@ora/contracts";
 import {
@@ -25,7 +26,9 @@ import {
 interface ScriptConfirmationDialogProps {
   open: boolean;
   runId: string;
+  intent?: WorkflowRunScriptConfirmationIntent;
   snapshotId?: string;
+  previewId?: string;
   onOpenChange: (open: boolean) => void;
   /** Invoked after backend confirmation succeeds so the caller can retry its blocked action. */
   onConfirmed: () => Promise<void> | void;
@@ -52,7 +55,9 @@ function formatOriginLabel(origin: string, t: TFunction): string {
 export function ScriptConfirmationDialog({
   open,
   runId,
+  intent,
   snapshotId,
+  previewId,
   onOpenChange,
   onConfirmed,
 }: ScriptConfirmationDialogProps) {
@@ -63,7 +68,9 @@ export function ScriptConfirmationDialog({
   const [continuing, setContinuing] = useState(false);
   const [seedKey, setSeedKey] = useState<string | null>(null);
 
-  const nextSeedKey = open ? `${runId}:${snapshotId ?? ""}` : null;
+  const nextSeedKey = open
+    ? `${runId}:${intent ?? ""}:${snapshotId ?? ""}:${previewId ?? ""}`
+    : null;
   if (nextSeedKey !== null && nextSeedKey !== seedKey) {
     setSeedKey(nextSeedKey);
     setError(null);
@@ -80,8 +87,13 @@ export function ScriptConfirmationDialog({
       return;
     }
     previewReset();
-    previewMutate(snapshotId ? { runId, snapshotId } : { runId });
-  }, [open, runId, snapshotId, previewMutate, previewReset]);
+    previewMutate({
+      runId,
+      ...(intent ? { intent } : {}),
+      ...(snapshotId ? { snapshotId } : {}),
+      ...(previewId ? { previewId } : {}),
+    });
+  }, [open, runId, intent, snapshotId, previewId, previewMutate, previewReset]);
 
   const data = preview.data;
   const scripts = data?.scripts ?? [];
@@ -98,7 +110,9 @@ export function ScriptConfirmationDialog({
     try {
       await confirmScripts.mutateAsync({
         runId,
+        ...(intent ? { intent } : {}),
         ...(snapshotId ? { snapshotId } : {}),
+        ...(previewId ? { previewId } : {}),
         confirmations: scripts.map((item) => ({
           nodeId: item.nodeId,
           fingerprint: item.fingerprint!,
@@ -237,6 +251,13 @@ function ScriptConfirmationCard({
               ? t("workflowRun.scriptConfirm.confirmedBadge")
               : t("workflowRun.scriptConfirm.unconfirmedBadge")}
           </Badge>
+          {item.applicableScope && (
+            <Badge variant="outline" className="text-[11px]">
+              {t("workflowRun.scriptConfirm.applicableScope", {
+                scope: item.applicableScope,
+              })}
+            </Badge>
+          )}
         </div>
       </div>
 

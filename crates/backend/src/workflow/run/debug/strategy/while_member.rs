@@ -95,7 +95,9 @@ pub(super) fn plan(input: &DebugPlanningInput) -> Result<WorkflowDebugImpact, De
             || cancelled_by_exit
         {
             impact.invalidate.push(row.id.to_string());
-            if row.status == WorkflowNodeStatus::Running && row.node_type == "agent" {
+            if row.status == WorkflowNodeStatus::Running
+                && matches!(row.node_type.as_str(), "agent" | "script")
+            {
                 impact.stop.push(row.id.to_string());
             }
         } else {

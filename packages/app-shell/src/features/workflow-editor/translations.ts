@@ -493,6 +493,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.env": "环境变量",
     "settings.workflow.script.externalEnvNotice":
       "非本地（含来源未知）的工作流运行前必须移除这里的变量。业务参数请使用脚本输入。",
+    "settings.workflow.script.debugEnvHistoryNotice":
+      "本地环境变量的值会随调试补丁持久化进入调试历史；敏感参数建议通过已有输入变量传入。",
     "settings.workflow.script.envName": "环境变量名称",
     "settings.workflow.script.envValue": "{{key}} 的值",
     "settings.workflow.script.removeEnv": "移除 {{key}}",
@@ -1245,6 +1247,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.env": "Environment variables",
     "settings.workflow.script.externalEnvNotice":
       "Remove custom environment variables before running a workflow with external or unknown origin. Pass business parameters through script inputs.",
+    "settings.workflow.script.debugEnvHistoryNotice":
+      "Local environment variable values are persisted in debug history with the patch; pass sensitive parameters through input bindings instead.",
     "settings.workflow.script.envName": "Environment variable name",
     "settings.workflow.script.envValue": "Value of {{key}}",
     "settings.workflow.script.removeEnv": "Remove {{key}}",

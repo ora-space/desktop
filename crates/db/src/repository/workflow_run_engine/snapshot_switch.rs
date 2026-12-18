@@ -14,7 +14,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::BTreeSet;
 
 /// Identifies the database state used by a snapshot-resume precheck.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct SnapshotResumeBasis {
     revision: i64,
     root: ora_domain::WorkflowScopeId,
@@ -24,12 +24,18 @@ pub struct SnapshotResumeBasis {
     round_replays: String,
     handled_history: bool,
     possible_dispatch_nodes: BTreeSet<String>,
+    effective_scripts: Vec<crate::workflow_debug::EffectiveScriptEntry>,
 }
 
 impl SnapshotResumeBasis {
     /// Returns the target-graph clear plan that is revalidated inside the commit transaction.
     pub fn node_ids_to_clear(&self) -> &[String] {
         &self.node_ids_to_clear
+    }
+
+    /// Effective script configs of the post-recovery scheduling scope.
+    pub fn effective_scripts(&self) -> &[crate::workflow_debug::EffectiveScriptEntry] {
+        &self.effective_scripts
     }
 
     /// The actual post-recovery scheduling scope produced by the preview transaction.
@@ -124,6 +130,7 @@ pub(super) fn snapshot_resume(
             node_ids_to_clear,
             handled_history: has_handled_history,
             possible_dispatch_nodes: BTreeSet::new(),
+            effective_scripts: Vec::new(),
         };
         let (result, restored) = super::resume::resume_in_transaction(
             &tx, &run.id, basis.node_ids_to_clear(), now,
@@ -141,6 +148,10 @@ pub(super) fn snapshot_resume(
             .map(serde_json::from_str).transpose()?.unwrap_or_else(|| payload.clone());
         basis.possible_dispatch_nodes =
             dependency_node_ids_for_retained_rows(&graph, &retained, &resumed, &basis.root);
+        basis.effective_scripts = crate::workflow_debug::enumerate_live_run_scripts(
+            &tx, run.id.as_ref(), Some(target.id.as_ref()),
+        )?;
+        basis.effective_scripts.retain(|entry| basis.possible_dispatch_nodes.contains(&entry.node.id));
         if commit.is_some_and(|(expected, _)| expected != &basis) {
             return reject("snapshot_resume_changed");
         }

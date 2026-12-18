@@ -57,6 +57,10 @@ is the only source of truth for the schema; there is no checked-in `schema.sql`.
 | `0028` | While round retirement and slots awaiting replay |
 | `0029` | Intern each debug value once per capture and reuse its run-local reference |
 | `0030` | Protect workflow debug history when crossing the `0026` rollback boundary |
+| `0034` | Protect in-use v3 workflow snapshots on downgrade |
+| `0035` | Capture script attempt entry state and protect active script debug state on downgrade |
+
+Rolling back migration `0035` is blocked while an undeleted workflow run has an unsettled Script debug operation or an applied Script edit after its latest snapshot baseline. Open the database with a newer Desktop to settle the operation. For an active edit, move the run to a new snapshot baseline when possible or delete the run before retrying the downgrade.
 
 If an older Desktop cannot downgrade to `0025` because a debug operation has unsettled attempts, open the database with the newer Desktop first. Let the operation finish or resolve its failed stop before retrying the downgrade.
 

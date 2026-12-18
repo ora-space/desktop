@@ -375,6 +375,8 @@ Select an execution or an undispatched position in the Theater inspector and cho
 
 For a new debug confirmation, Desktop checks script approvals against the effective configuration before accepting the edit. If you retry an already accepted request, Desktop returns that operation and its current phase.
 
+In a Script node, you can edit the runtime, source, inputs, working directory, timeout, retry policy, and environment. For a local workflow, environment values from an edit are retained in this run's debug history. For an imported workflow or one of unknown origin, review the exact configurations at all positions that can rerun from the candidate. When restarting the entire run, review the scripts in the new execution scope, including any previously successful prefix. Ordinary resume reviews the positions that can still dispatch.
+
 ## Querying run-local debug history
 
 Open **Debug history for this run** on the run page to inspect accepted operations, their impact,

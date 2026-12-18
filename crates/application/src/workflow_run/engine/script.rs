@@ -259,6 +259,13 @@ pub fn parse_script_config_for_dry_run(raw_json: &str) -> Result<ScriptConfig, G
     )
 }
 
+/// Validates the same script configuration accepted by a workflow graph, including input bindings.
+pub fn validate_workflow_script_config(raw: &Value) -> Result<(), GraphError> {
+    let wire = WireScriptConfig::deserialize(raw)
+        .map_err(|err| invalid_script("script", format!("invalid scriptConfig: {err}")))?;
+    parse_script_config("script", Some(wire)).map(|_| ())
+}
+
 /// Parses and validates `data.scriptConfig` for one `NodeType::Script` node.
 pub(super) fn parse_script_config(
     node_id: &str,

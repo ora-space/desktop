@@ -626,6 +626,67 @@ fn editing_loop_limit_restarts_at_entry_and_retires_the_running_member() {
     });
 }
 
+/// Container replay must stop live Script processes before replacing their attempts.
+#[test]
+fn script_attempts_are_stopped_in_foreach_and_while_debug_plans() {
+    run_test(async {
+        let script = json!({"runtime":"javascript","source":{"kind":"inline","code":"function main() { return { val: 'x' }; }"},"outputs":[{"name":"val","valueType":"string"}]});
+        let foreach_graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","items"],"collectSelector":["script","val"]}}},
+                {"id":"script","parentId":"iter","data":{"kind":"script","scriptConfig":script}},
+                {"id":"out","data":{"kind":"output","outputs":[{"name":"val","variableSelector":["iter","output"]}]}}
+            ],
+            "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"script"},{"source":"iter","target":"out"}]
+        });
+        let while_graph = json!({
+            "schemaVersion":2,
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"loop","data":{"kind":"loop","loopConfig":{"maxIterations":2,"maxIterationsBehavior":"succeed","variables":[],"until":{"logic":"and","conditions":[]},"outputs":[]}}},
+                {"id":"entry","data":{"kind":"start","containerId":"loop"}},
+                {"id":"script","data":{"kind":"script","containerId":"loop","scriptConfig":script}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"loop"},{"source":"entry","target":"script"},{"source":"loop","target":"out"}]
+        });
+        for (graph, inputs, owner) in [
+            (
+                foreach_graph,
+                [("items".into(), json!(["x", "y"]))].into(),
+                "iter",
+            ),
+            (while_graph, Default::default(), "loop"),
+        ] {
+            let f = Fixture::with_inputs(Arc::new(NoSessions), &graph.to_string(), inputs);
+            let script = f.row("script");
+            assert_eq!(script.status, WorkflowNodeStatus::Running);
+            let preview_edit = |row: &WorkflowNodeRun, path: &str, value| {
+                f.coordinator.preview(serde_json::from_value(json!({
+                    "runId": f.run_id.as_ref(), "nodeRunId": row.id.as_ref(), "baseRevision": 0,
+                    "patch": [{"op":"replace","path":path,"value":value}],
+                })).unwrap()).unwrap()
+            };
+            let preview = preview_edit(&script, "/scriptConfig/timeoutMs", json!(5000));
+            assert_eq!(
+                preview.impact.stop,
+                vec![script.id.to_string()],
+                "{owner} member"
+            );
+            if owner == "loop" {
+                let root_preview =
+                    preview_edit(&f.row(owner), "/loopConfig/maxIterations", json!(3));
+                assert_eq!(
+                    root_preview.impact.stop,
+                    vec![script.id.to_string()],
+                    "root rebuild of while"
+                );
+            }
+        }
+    });
+}
+
 /// A parked Loop member is fenced as soon as its upstream edit is claimed and retired on apply.
 #[test]
 fn editing_upstream_of_a_loop_retires_its_parked_member() {

@@ -974,6 +974,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
         <ScriptConfirmationDialog
           open={scriptConfirmAction !== null}
           runId={run.id}
+          intent={scriptConfirmAction ?? undefined}
           onOpenChange={(open) => {
             if (!open) setScriptConfirmAction(null);
           }}

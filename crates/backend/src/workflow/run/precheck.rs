@@ -130,18 +130,37 @@ pub(super) fn ensure_dependencies_available(
         .agent_runtime
         .workspace_cwd(&context.workspace.id)
         .ok();
-    super::script::ensure_scripts_confirmed(
-        dependencies.pool,
-        &context.run.workflow_id,
-        context.workflow_origin,
-        &graph,
-        workspace_root.as_deref(),
-    )?;
-    validate_script_prerequisites(
-        &graph,
-        workspace_root.as_deref(),
-        dependencies.interpreter_probe,
-    )?;
+    if operation == StartOperation::Restart {
+        let store = ora_db::workflow_debug::WorkflowDebugStore::new(dependencies.pool.clone());
+        let entries = store
+            .effective_scripts_for_restart(run_id.as_ref())
+            .map_err(BackendError::from_debug_store)?;
+        super::script::ensure_effective_scripts_confirmed(
+            dependencies.pool,
+            &context.run.workflow_id,
+            context.workflow_origin,
+            &entries,
+            workspace_root.as_deref(),
+        )?;
+        validate_effective_script_prerequisites(
+            &entries,
+            workspace_root.as_deref(),
+            dependencies.interpreter_probe,
+        )?;
+    } else {
+        super::script::ensure_scripts_confirmed(
+            dependencies.pool,
+            &context.run.workflow_id,
+            context.workflow_origin,
+            &graph,
+            workspace_root.as_deref(),
+        )?;
+        validate_script_prerequisites(
+            &graph,
+            workspace_root.as_deref(),
+            dependencies.interpreter_probe,
+        )?;
+    }
     // A switched snapshot may have deferred binding a Skill used only by retained history.
     // Full scheduling must freeze those missing identities before dispatch.
     if let (Some(raw), Some(payload)) = (context.run.payload.as_deref(), payload.as_mut())
@@ -165,6 +184,48 @@ pub(super) fn ensure_dependencies_available(
                 message: "run changed during dependency precheck".to_string(),
             }
             .into());
+        }
+    }
+    Ok(())
+}
+
+/// Verifies that every effective script entry in scope has an executable host interpreter.
+pub(super) fn validate_effective_script_prerequisites(
+    entries: &[ora_db::workflow_debug::EffectiveScriptEntry],
+    workspace_root: Option<&Path>,
+    probe: InterpreterProbe,
+) -> Result<(), BackendError> {
+    for entry in entries {
+        let node = &entry.node;
+        if node.node_type == NodeType::Script
+            && let Some(config) = node.script_config.as_ref()
+        {
+            if let Err(err) = probe(config.runtime) {
+                return Err(match err {
+                    AdapterError::InterpreterNotFound { runtime } => {
+                        ApplicationError::WorkflowScriptInterpreterNotFound {
+                            node_id: node.id.clone(),
+                            node_title: super::prerequisites::node_display_name(node),
+                            runtime: runtime.to_string(),
+                        }
+                    }
+                    other => ApplicationError::WorkflowRunStartFailed {
+                        message: format!("script node `{}` precheck failed: {other}", node.id),
+                    },
+                }
+                .into());
+            }
+            if let Some(workspace_root) = workspace_root
+                && let ora_application::ScriptSource::WorkspaceFile { path, .. } = &config.source
+                && let Err(err) = super::script::resolve_workspace_file(workspace_root, path)
+            {
+                ora_logging::ora_warn!(
+                    node_id = %node.id,
+                    path = %path,
+                    error = %err,
+                    "script node workspaceFile does not exist yet at preflight; will re-verify at dispatch"
+                );
+            }
         }
     }
     Ok(())
@@ -271,7 +332,6 @@ impl DependencySources<'_> {
                 .map_err(ApplicationError::from_start_prerequisites_error)?;
         validate_mcp_nodes(self.plugin_api, nodes)
             .map_err(ApplicationError::from_start_prerequisites_error)?;
-        validate_script_nodes(nodes, /*workspace_root*/ None, self.interpreter_probe)?;
         Ok(receipt)
     }
 }

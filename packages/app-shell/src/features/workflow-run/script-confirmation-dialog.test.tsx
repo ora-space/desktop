@@ -33,7 +33,9 @@ describe("ScriptConfirmationDialog", () => {
 
   it("displays script content and execution config, submits exact fingerprints, and continues", async () => {
     const user = userEvent.setup();
-    const previewScriptConfirmation = vi.fn(async () => PREVIEW_WITH_SCRIPTS);
+    const previewScriptConfirmation = vi.fn<
+      NonNullable<TestHandlers["previewWorkflowRunScriptConfirmation"]>
+    >(async () => PREVIEW_WITH_SCRIPTS);
     const confirmScripts = vi.fn<
       (
         request: ConfirmWorkflowRunScriptsRequest,
@@ -62,6 +64,7 @@ describe("ScriptConfirmationDialog", () => {
         <ScriptConfirmationDialog
           open
           runId="run-1"
+          intent="restart"
           onOpenChange={onOpenChange}
           onConfirmed={onConfirmed}
         />
@@ -69,6 +72,10 @@ describe("ScriptConfirmationDialog", () => {
     );
 
     expect(await screen.findByText("Transform Data")).toBeInTheDocument();
+    expect(previewScriptConfirmation.mock.calls[0]?.[0]).toEqual({
+      runId: "run-1",
+      intent: "restart",
+    });
     expect(
       screen.getByText("function main() { return { ok: true }; }"),
     ).toBeInTheDocument();
@@ -99,6 +106,7 @@ describe("ScriptConfirmationDialog", () => {
       expect(confirmScripts).toHaveBeenCalledTimes(1);
       expect(confirmScripts.mock.calls[0]?.[0]).toEqual({
         runId: "run-1",
+        intent: "restart",
         confirmations: [
           { nodeId: "s1", fingerprint: "fp-s1-abc" },
           { nodeId: "s2", fingerprint: "fp-s2-def" },

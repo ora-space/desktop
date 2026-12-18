@@ -82,9 +82,17 @@ export type ConfirmAgentCompletion = { signalId: string };
 export type ConfirmWorkflowRunScriptsRequest = {
   runId: string;
   /**
+   * Operation blocked by the script gate. Older callers may omit it.
+   */
+  intent?: WorkflowRunScriptConfirmationIntent;
+  /**
    * Optional target published snapshot when confirming before a resume with snapshot switch.
    */
   snapshotId?: string;
+  /**
+   * Optional debug preview receipt verifying confirmations against the candidate scope.
+   */
+  previewId?: string;
   confirmations: Array<WorkflowScriptNodeConfirmation>;
 };
 
@@ -381,15 +389,22 @@ export type PreviewWorkflowRunResumeResponse = {
 };
 
 /**
- * Requests a preview of every script node in a workflow run that may require explicit user
- * confirmation before execution.
+ * Requests a preview of script nodes that may require confirmation before execution.
  */
 export type PreviewWorkflowRunScriptConfirmationRequest = {
   runId: string;
   /**
+   * Operation blocked by the script gate. Older callers may omit it.
+   */
+  intent?: WorkflowRunScriptConfirmationIntent;
+  /**
    * Optional target published snapshot when previewing a resume with snapshot switch.
    */
   snapshotId?: string;
+  /**
+   * Optional debug preview receipt binding the confirmation materials to a debug candidate.
+   */
+  previewId?: string;
 };
 
 /**
@@ -796,6 +811,14 @@ export type WorkflowRun = {
 export type WorkflowRunLocale = "zh-CN" | "en-US";
 
 /**
+ * Operation being retried after reviewing the effective script configuration.
+ */
+export type WorkflowRunScriptConfirmationIntent =
+  | "start"
+  | "resume"
+  | "restart";
+
+/**
  * Describes the lifecycle state of a workflow run in the public contract.
  */
 export type WorkflowRunStatus =
@@ -870,6 +893,11 @@ export type WorkflowScriptConfirmationItem = {
    * Whether this exact `(workflow_id, node_id, fingerprint)` is already confirmed.
    */
   confirmed: boolean;
+  /**
+   * Optional position/breakpoint range describing where this effective config applies
+   * (populated when a debug candidate or revised run has scoped overrides).
+   */
+  applicableScope?: string;
 };
 
 /**

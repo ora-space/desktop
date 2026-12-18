@@ -178,7 +178,20 @@ impl WorkflowRuns {
         request: PreviewWorkflowDebugRequest,
     ) -> Result<WorkflowDebugPreview, BackendError> {
         self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.preview(request)
+        let run_id = request.run_id.clone();
+        let preview = self.debug.preview(request)?;
+        // Probe required script interpreters across the recompute scope (including any edited
+        // runtime) so missing host interpreters fail early at preview (ADR D2).
+        let store = ora_db::workflow_debug::WorkflowDebugStore::new(self.pool.clone());
+        let entries = store
+            .effective_scripts_for_preview(&run_id, &preview.preview_id)
+            .map_err(BackendError::from_debug_store)?;
+        super::precheck::validate_effective_script_prerequisites(
+            &entries,
+            None,
+            self.dependency_sources().interpreter_probe,
+        )?;
+        Ok(preview)
     }
 
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
