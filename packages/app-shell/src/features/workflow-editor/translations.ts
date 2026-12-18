@@ -138,8 +138,6 @@ export const workflowEditorTranslations = {
       "已替换，并发布版本 {{version}}。",
     "settings.workflow.replacement.diverged":
       "这个工作流有未发布的改动，没有自动替换。请在编辑器里替换后发布。",
-    "settings.workflow.replacement.publishFailed":
-      "草稿已替换，但发布失败：{{reason}}。请在编辑器里重新发布。",
     "settings.workflow.replacement.failed": "替换失败：{{reason}}",
     "settings.workflow.replacement.openEditor": "去编辑器处理",
     "settings.workflow.transfer.goConfigure": "去配置",
@@ -858,8 +856,6 @@ export const workflowEditorTranslations = {
       "Replaced and published as version {{version}}.",
     "settings.workflow.replacement.diverged":
       "This workflow has unpublished changes, so nothing was replaced. Replace the Skill in the editor, then publish.",
-    "settings.workflow.replacement.publishFailed":
-      "The draft was updated, but publishing failed: {{reason}}. Publish it again from the editor.",
     "settings.workflow.replacement.failed": "Replacement failed: {{reason}}",
     "settings.workflow.replacement.openEditor": "Open in editor",
     "settings.workflow.transfer.goConfigure": "Configure",

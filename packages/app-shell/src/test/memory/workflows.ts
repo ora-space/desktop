@@ -26,6 +26,54 @@ export function createWorkflowMemory(): WorkflowMemoryState {
   return { workflows: [] };
 }
 
+/** Drops the top-level canvas position, the one difference a rewrite ignores. */
+function withoutViewport(graph: string): string {
+  const document = JSON.parse(graph) as Record<string, unknown>;
+  delete document.viewport;
+  return JSON.stringify(document);
+}
+
+/** Rewrites exact Skill references like the backend, merging bindings that end up equal. */
+function rewriteSkillReferences(
+  graph: string,
+  replacements: ReadonlyMap<string, string>,
+): string | null {
+  type Binding = { skillId?: unknown; enabled?: boolean };
+  const document = JSON.parse(graph) as {
+    schemaVersion?: number;
+    graph?: { nodes?: { data?: { agentConfig?: { skills?: Binding[] } } }[] };
+    nodes?: { data?: { agentConfig?: { skills?: Binding[] } } }[];
+  };
+  const nodes =
+    (document.schemaVersion === 3 ? document.graph?.nodes : document.nodes) ??
+    [];
+  let changed = false;
+  for (const node of nodes) {
+    const skills = node.data?.agentConfig?.skills;
+    if (skills === undefined) continue;
+    const merged: Binding[] = [];
+    for (const binding of skills) {
+      const target =
+        typeof binding.skillId === "string"
+          ? replacements.get(binding.skillId)
+          : undefined;
+      const next =
+        target === undefined || target === binding.skillId
+          ? binding
+          : { ...binding, skillId: target };
+      changed ||= next !== binding;
+      const duplicate =
+        typeof next.skillId === "string"
+          ? merged.find((item) => item.skillId === next.skillId)
+          : undefined;
+      if (duplicate === undefined) merged.push(next);
+      else duplicate.enabled ||= next.enabled;
+    }
+    node.data!.agentConfig!.skills = merged;
+  }
+  return changed ? JSON.stringify(document) : null;
+}
+
 /** Returns one workflow record or fails like the real not-found endpoint. */
 function requireWorkflowRecord(
   state: WorkflowMemoryState,
@@ -147,6 +195,63 @@ export function workflowHandlers(state: WorkflowMemoryState) {
         updatedAt: now,
       };
       return { snapshot };
+    },
+    rewriteWorkflowSkillReferences: async (req) => {
+      const record = requireWorkflowRecord(state, req.workflowId);
+      const published = record.published.find(
+        (item) => item.id === record.workflow.publishedSnapshotId,
+      );
+      if (
+        published === undefined ||
+        published.id !== req.expectedPublishedSnapshotId ||
+        withoutViewport(record.draft.graph) !== withoutViewport(published.graph)
+      ) {
+        return {
+          status: "baseline_conflict",
+          snapshot: null,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      const graph = rewriteSkillReferences(
+        record.draft.graph,
+        new Map(
+          req.replacements.map((item) => [
+            item.oldReference,
+            item.newReference,
+          ]),
+        ),
+      );
+      if (graph === null) {
+        return {
+          status: "no_matches",
+          snapshot: null,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      const now = nextTimestamp();
+      record.draft = { ...record.draft, graph, updatedAt: now };
+      const snapshot: WorkflowSnapshot = {
+        id: nextId("snap", record.published.length),
+        workflowId: record.workflow.id,
+        version: `v${now}`,
+        graph,
+        createdAt: now,
+        updatedAt: null,
+      };
+      record.published.push(snapshot);
+      record.workflow = {
+        ...record.workflow,
+        publishedSnapshotId: snapshot.id,
+        updatedAt: now,
+      };
+      return {
+        status: "published",
+        snapshot,
+        errorCode: null,
+        errorMessage: null,
+      };
     },
     rollbackWorkflow: async (req) => {
       const record = requireWorkflowRecord(state, req.workflowId);
