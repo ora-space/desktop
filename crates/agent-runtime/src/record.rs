@@ -123,18 +123,16 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 // overwrite them, so an unreadable file stops recording outright.
                 ora_warn!(session_id = %session.id, error = %error, "session history is unreadable");
                 let failure = error.to_string();
-                let recorder = SessionRecorder::open(
+                // The file just failed to read; build the stopped recorder directly
+                // instead of reopening and re-reading it.
+                let recorder = SessionRecorder::stopped(
                     root,
                     session_id,
-                    0,
-                    &HistoryState::Degraded {
-                        reason: failure.clone(),
-                    },
                     self.inner.events.clone(),
                     LocalHistoryClock,
                 )
                 .map_err(|source| {
-                    RuntimeError::internal("failed to open session history", source)
+                    RuntimeError::internal("failed to resolve session history path", source)
                 })?;
                 Ok(OpenedRecorder {
                     recorder,

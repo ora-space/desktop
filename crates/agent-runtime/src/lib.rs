@@ -62,6 +62,8 @@ mod host_start_tests;
 #[cfg(test)]
 mod load_tests;
 #[cfg(test)]
+mod record_tests;
+#[cfg(test)]
 mod test_host;
 #[cfg(test)]
 mod turn_failure_tests;
