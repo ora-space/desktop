@@ -5900,27 +5900,26 @@ describe("replacing a missing local Skill after import", () => {
     ]);
   });
 
-  it("keeps numbers beyond the JavaScript range in the draft and the new version", async () => {
-    const { user, report, record, references } = await openReport((state) => {
-      const { draft, published } = state.workflows.workflows.find(
-        (item) => item.workflow.id === "wf-local",
-      )!;
-      for (const snapshot of [draft, published[0]!]) {
-        snapshot.graph = snapshot.graph.replace(
-          /^\{/,
-          '{"global":{"metadata":{"recordId":9007199254740993}},',
-        );
-      }
-    });
+  it("leaves the graph to the backend, which rewrites and publishes it in one call", async () => {
+    const { user, client, report } = await openReport();
+    const updateDraft = vi.spyOn(client.workflow, "updateDraft");
+    const publish = vi.spyOn(client.workflow, "publish");
+    const rewrite = vi.spyOn(client.workflow, "rewriteSkillReferences");
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),
     );
     expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
-    expect(record.published).toHaveLength(2);
-    for (const snapshot of [record.draft, ...record.published]) {
-      expect(snapshot.graph).toContain('"recordId":9007199254740993');
-    }
-    expect(references(record.draft)).toEqual([pluginReview.id]);
+    // The frontend would round numbers beyond 2^53 if it wrote the graph itself.
+    expect(updateDraft).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(rewrite).toHaveBeenCalledWith({
+      workflowId: "wf-local",
+      expectedPublishedSnapshotId: "wf-local-v1",
+      replacements: [
+        { oldReference: "local:review", newReference: pluginReview.id },
+      ],
+      validation: "new_references_only",
+    });
   });
 
   it("asks for a choice between several plugins and publishes nothing before it", async () => {
@@ -5992,19 +5991,86 @@ describe("replacing a missing local Skill after import", () => {
     ).toBeVisible();
   });
 
-  it("keeps the rewritten draft and says so when publishing fails", async () => {
-    const { user, client, report, record, references } = await openReport();
-    vi.spyOn(client.workflow, "publish").mockRejectedValue(
-      new Error("disk full"),
+  it("replaces and publishes when only the canvas moved since the last version", async () => {
+    const { user, report, record, references } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const moved = JSON.parse(record.draft.graph);
+      moved.viewport = { x: 240, y: -80, zoom: 1.5 };
+      record.draft.graph = JSON.stringify(moved);
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
     );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published).toHaveLength(2);
+    expect(references(record.published[1]!)).toEqual([pluginReview.id]);
+    // The moved canvas is what both the draft and the new version keep.
+    for (const snapshot of [record.draft, record.published[1]!]) {
+      expect(JSON.parse(snapshot.graph).viewport).toEqual({
+        x: 240,
+        y: -80,
+        zoom: 1.5,
+      });
+    }
+  });
+
+  it("replaces and publishes when the draft only orders its fields differently", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const { edges, ...rest } = JSON.parse(record.draft.graph);
+      record.draft.graph = JSON.stringify({ edges, ...rest });
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(record.published).toHaveLength(2);
+  });
+
+  it("publishes the chosen Skill while another local Skill stays missing", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const graph = agentGraph({ skills: ["local:review", "local:lint"] });
+      record.draft.graph = graph;
+      record.published[0] = { ...record.published[0]!, graph };
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    const bindings = (snapshot: { graph: string }) =>
+      JSON.parse(snapshot.graph).nodes[0].data.agentConfig.skills.map(
+        (binding: { skillId: string }) => binding.skillId,
+      );
+    expect(bindings(record.published[1]!)).toEqual([
+      pluginReview.id,
+      "local:lint",
+    ]);
+  });
+
+  it("writes nothing and says why when the backend refuses the new version", async () => {
+    const { user, client, report, record } = await openReport();
+    const before = record.draft.graph;
+    vi.spyOn(client.workflow, "rewriteSkillReferences").mockResolvedValue({
+      status: "preflight_failed",
+      snapshot: null,
+      errorCode: "workflow_run_graph_parse",
+      errorMessage: "node agent has no prompt",
+    });
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),
     );
     expect(await within(report).findByRole("alert")).toHaveTextContent(
-      "草稿已替换，但发布失败",
+      "替换失败：node agent has no prompt",
     );
-    expect(within(report).queryByText(/已替换，并发布版本/)).toBeNull();
-    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.draft.graph).toBe(before);
     expect(record.published).toHaveLength(1);
   });
 
@@ -6027,14 +6093,16 @@ describe("replacing a missing local Skill after import", () => {
         leave: unexpected,
       }),
     );
-    const updateDraft = client.workflow.updateDraft;
+    const rewrite = client.workflow.rewriteSkillReferences;
     let rewritingDuringWrite: string[] = [];
-    vi.spyOn(client.workflow, "updateDraft").mockImplementation((input) => {
-      rewritingDuringWrite = [
-        ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
-      ];
-      return updateDraft(input);
-    });
+    vi.spyOn(client.workflow, "rewriteSkillReferences").mockImplementation(
+      (input) => {
+        rewritingDuringWrite = [
+          ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
+        ];
+        return rewrite(input);
+      },
+    );
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),
     );

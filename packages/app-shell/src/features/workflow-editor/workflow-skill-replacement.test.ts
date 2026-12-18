@@ -6,8 +6,8 @@ import {
   localSkillReplacementsStillValid,
   plannedLocalSkillReplacements,
   replaceLocalSkills,
-  replaceLocalSkillsInGraph,
 } from "./workflow-skill-replacement";
+import { skillReferenceReplacements } from "./use-replace-imported-skills";
 
 /** Builds a plugin Skill whose catalog ID follows the backend's `plugin:` form. */
 function pluginSkill(
@@ -155,72 +155,58 @@ describe("rewriting bindings", () => {
       ),
     ]);
   });
+});
 
-  it("skips bindings without a Skill and still rewrites the others", () => {
-    const start = {
-      id: "start",
-      data: { agentConfig: { skills: [{ enabled: false }] } },
-    };
+describe("references sent to the backend", () => {
+  const plan = [{ reference: "local:review", catalogId: review.id }];
+
+  it("sends every spelling of a replaced reference, enabled or not, once", () => {
     const graph = {
       nodes: [
-        start,
+        node(
+          { skillId: "local:review", enabled: true },
+          { skillId: "local:Review", enabled: false },
+        ),
+        node(
+          { skillId: "local:review", enabled: false },
+          { skillId: "local:lint", enabled: true },
+        ),
+        { id: "start", data: { kind: "start", agentConfig: null } },
+      ],
+    };
+    expect(skillReferenceReplacements(JSON.stringify(graph), plan)).toEqual([
+      { oldReference: "local:review", newReference: review.id },
+      { oldReference: "local:Review", newReference: review.id },
+    ]);
+  });
+
+  it("skips bindings without a Skill", () => {
+    const graph = {
+      nodes: [
         {
           data: {
             agentConfig: {
               skills: [
                 { enabled: false },
                 { skillId: "local:review", enabled: true },
-                { enabled: false },
               ],
             },
           },
         },
       ],
     };
-    expect(
-      JSON.parse(replaceLocalSkillsInGraph(JSON.stringify(graph), plan)),
-    ).toEqual({
-      nodes: [
-        start,
-        {
-          data: {
-            agentConfig: {
-              skills: [
-                { enabled: false },
-                { skillId: review.id, enabled: true },
-                { enabled: false },
-              ],
-            },
-          },
-        },
-      ],
-    });
+    expect(skillReferenceReplacements(JSON.stringify(graph), plan)).toEqual([
+      { oldReference: "local:review", newReference: review.id },
+    ]);
   });
 
-  it("keeps unknown graph fields when rewriting a persisted draft", () => {
-    const graph = {
-      nodes: [
-        node({ skillId: "local:review", enabled: true }),
-        { id: "start", data: { kind: "start", agentConfig: null } },
-      ],
-      edges: [{ id: "edge" }],
-      future: { kept: true },
-    };
-    expect(
-      JSON.parse(replaceLocalSkillsInGraph(JSON.stringify(graph), plan)),
-    ).toEqual({
-      ...graph,
-      nodes: [node({ skillId: review.id, enabled: true }), graph.nodes[1]],
-    });
-  });
-
-  it("preserves the v3 exchange envelope and exact numbers while replacing Skills", () => {
+  it("reads the nodes of a v3 document from its inner graph", () => {
     const graph =
       '{"schemaVersion":3,"name":"Imported","metadata":9007199254740993,' +
       '"graph":{"schemaVersion":2,"nodes":[{"id":"agent","data":{"failureStrategy":"failBranch",' +
       '"agentConfig":{"skills":[{"skillId":"local:review","enabled":false}]}}}],"edges":[]}}';
-    expect(replaceLocalSkillsInGraph(graph, plan)).toBe(
-      graph.replace("local:review", review.id),
-    );
+    expect(skillReferenceReplacements(graph, plan)).toEqual([
+      { oldReference: "local:review", newReference: review.id },
+    ]);
   });
 });

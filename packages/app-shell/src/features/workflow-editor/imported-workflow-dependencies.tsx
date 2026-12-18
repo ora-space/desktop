@@ -102,7 +102,7 @@ function ReplacementResult({
         version: published ? result.version : "",
         reason: "reason" in result ? result.reason : "",
       })}
-      {(result.state === "diverged" || result.state === "publishFailed") && (
+      {result.state === "diverged" && (
         <button
           type="button"
           className="ml-2 text-blue-600 hover:underline dark:text-blue-400"

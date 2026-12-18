@@ -207,9 +207,12 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   confirmation rewrites every node that binds the Skill, including disabled bindings. Without a
   candidate, all three link to the Skills page to import the local Skill. The preview
   applies it before the workflow is created; the inspector changes only the draft, as one undo step;
-  the import result updates the draft and publishes a new version, unless the draft already differs
-  from the published version, in which case it changes nothing and points to the editor. An open
-  editor saves its pending edits first and unloads the draft until the write ends.
+  the import result rewrites the draft and publishes a new version in one transaction. The baseline
+  comparison ignores the document's top-level `viewport`. In v3 documents, the canvas viewport is
+  stored at `graph.viewport` and still participates in the comparison. If the baseline differs, the
+  import result leaves the draft unchanged and points to the editor. Other references may stay
+  missing; only the chosen plugin Skills must still be available. An open editor saves its pending
+  edits first and unloads the draft until the write ends.
 - **Local Skill digests**: export records the content digest of each local Skill under the top-level
   `skillDigests`, keyed by its `local:<name>` reference. When the recipient's local Skill has another
   digest, the import preview and the import result say that its content differs from the author's. It
