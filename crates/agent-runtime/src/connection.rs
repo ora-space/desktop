@@ -259,6 +259,12 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
     /// surface already lists the plugin. Uninstalling one drops its supervisor for the same reason.
     ///
     pub fn sync_plugin_agents(&self) {
+        // Serialize the snapshot read with applying it, so a later reconciliation cannot
+        // be overwritten by an older snapshot from a concurrent plugin operation.
+        let mut supervisors = self
+            .supervisors
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         // Only agent-kind packages supply an agent; ui packages contribute surfaces and are never
         // supervised here. Ids in the snapshot are canonical, so an unparsable one cannot occur
         // and is simply skipped rather than aborting the reconciliation.
@@ -271,10 +277,6 @@ impl<H: AgentRuntimeHost> ConnectionSupervisors<H> {
             .filter(|(agent_ref, _plugin_id)| !is_agent_suspended(&suspended, agent_ref))
             .collect::<Vec<_>>();
 
-        let mut supervisors = self
-            .supervisors
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
         let desired_refs = desired
             .iter()
             .map(|(agent_ref, _plugin_id)| agent_ref.clone())

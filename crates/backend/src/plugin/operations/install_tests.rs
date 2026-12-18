@@ -2435,22 +2435,31 @@ async fn rollback_preserves_skills_when_the_surviving_manifest_is_unreadable() {
     assert!(root.join("orax.toml").is_file());
 }
 
-/// All mutation entry points share the same admission guard across cloned operation handles.
+/// All mutation entry points share identifier admission across cloned handles. An unrelated
+/// operation can complete while a pack and one of its members are reserved.
 #[tokio::test]
 async fn plugin_mutations_reject_contention_before_planning() {
+    let _trace = trace_guard();
     let dir = TempDir::new().unwrap();
-    let (plugins, _) = pack_test_plugins(dir.path(), &test_pool(dir.path()));
+    let (plugins, host) = pack_test_plugins(dir.path(), &test_pool(dir.path()));
+    install_and_record_pack(dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .unwrap();
+    let member_id = format!("official/{HIDDEN_MEMBER}");
+    let local_id = format!("local/{HIDDEN_MEMBER}");
+    let artifact = build_member_artifact(dir.path(), HIDDEN_MEMBER, "1.0.0");
+    let _held = plugins
+        .begin_mutation(vec![member_id.clone(), local_id.clone()])
+        .unwrap();
     let client = plugins.clone();
-    let _held = plugins.begin_mutation().unwrap();
-    let id = PACK_ID.to_string();
     let progress: ora_utils::http::ProgressCallback =
         Arc::new(|_| panic!("busy operation cannot download"));
     let install = ora_contracts::InstallPluginRequest {
-        plugin_id: id.clone(),
+        plugin_id: PACK_ID.to_owned(),
         hook_execution_acknowledged: false,
     };
     let update = ora_contracts::UpdatePluginRequest {
-        plugin_id: id.clone(),
+        plugin_id: member_id.clone(),
         hook_execution_acknowledged: false,
     };
     let errors = [
@@ -2466,14 +2475,14 @@ async fn plugin_mutations_reject_contention_before_planning() {
             .unwrap_err(),
         client
             .import(ora_contracts::ImportPluginRequest {
-                path: "a-package-that-does-not-exist".to_owned(),
+                path: artifact.to_string_lossy().into_owned(),
                 hook_execution_acknowledged: false,
             })
             .await
             .unwrap_err(),
         client
             .uninstall(UninstallPluginRequest {
-                plugin_id: id.clone(),
+                plugin_id: PACK_ID.to_owned(),
                 data_disposition: PluginDataDisposition::Retain,
                 hook_execution_acknowledged: false,
             })
@@ -2481,7 +2490,7 @@ async fn plugin_mutations_reject_contention_before_planning() {
             .unwrap_err(),
         client
             .initialize_hook(ora_contracts::InitializeHookRequest {
-                plugin_id: id,
+                plugin_id: member_id,
                 hook_execution_acknowledged: true,
             })
             .await
@@ -2491,6 +2500,49 @@ async fn plugin_mutations_reject_contention_before_planning() {
         errors
             .iter()
             .all(|error| error.public_error().code() == "plugin_operation_busy")
+    );
+    let unrelated = build_member_artifact(dir.path(), VISIBLE_MEMBER, "1.0.0");
+    let response = client
+        .import(ora_contracts::ImportPluginRequest {
+            path: unrelated.to_string_lossy().into_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(response.plugin_id, format!("local/{VISIBLE_MEMBER}"));
+}
+
+/// Competing key sets claim all members or none and may run simultaneously when disjoint.
+#[tokio::test]
+async fn mutation_claims_are_atomic_and_released_on_drop() {
+    let dir = TempDir::new().unwrap();
+    let (plugins, _) = pack_test_plugins(dir.path(), &test_pool(dir.path()));
+    let first = plugins
+        .begin_mutation(vec!["pack-a".into(), "member".into()])
+        .unwrap();
+    let clone = plugins.clone();
+    let second = tokio::spawn(async move {
+        assert!(
+            clone
+                .begin_mutation(vec!["pack-b".into(), "member".into()])
+                .is_err()
+        );
+        clone
+            .begin_mutation(vec!["pack-b".into(), "unrelated".into()])
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    drop(first);
+    let third = plugins
+        .begin_mutation(vec!["pack-a".into(), "member".into()])
+        .unwrap();
+    drop(second);
+    drop(third);
+    assert!(
+        plugins
+            .begin_mutation(vec!["pack-a".into(), "member".into(), "pack-b".into()])
+            .is_ok()
     );
 }
 
