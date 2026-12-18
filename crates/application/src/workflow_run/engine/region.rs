@@ -109,8 +109,8 @@ pub fn dependency_node_ids_for_retained_rows(
         .iter()
         .filter(|row| &row.scope_id == root_scope && row.iteration.is_none())
         .map(|row| (row.node_id.as_str(), row.status));
-    let projection =
-        BranchProjection::from_outer_statuses(graph, retained, &payload.condition_decisions);
+    let decisions = payload.resolved_condition_decisions();
+    let projection = BranchProjection::from_outer_statuses(graph, retained, &decisions);
     let mut possible = BTreeSet::new();
     for node in graph
         .nodes()
@@ -397,6 +397,48 @@ mod tests {
                 .map(str::to_string)
                 .into_iter()
                 .collect::<BTreeSet<_>>()
+        );
+    }
+
+    #[test]
+    fn dependency_scope_reads_legacy_condition_decisions() {
+        use super::{WorkflowRunPayload, dependency_node_ids_for_retained_rows};
+        use ora_contracts::WorkflowRunLocale;
+        use std::collections::BTreeSet;
+
+        let graph = WorkflowGraph::parse(
+            r#"{
+                "nodes":[{"id":"start","data":{"kind":"start"}},
+                    {"id":"condition","data":{"kind":"condition","cases":[{"id":"approved","logic":"and","conditions":[]}]}},
+                    {"id":"selected","data":{"kind":"agent"}},
+                    {"id":"inactive","data":{"kind":"agent"}}],
+                "edges":[{"source":"start","target":"condition"},
+                    {"source":"condition","sourceHandle":"approved","target":"selected"},
+                    {"source":"condition","sourceHandle":"else","target":"inactive"}]
+            }"#,
+        )
+        .unwrap();
+        let mut payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        payload
+            .variable_pool
+            .declare("condition.selected_branch_id", "string", "condition");
+        payload
+            .variable_pool
+            .set(
+                "condition.selected_branch_id",
+                "condition",
+                serde_json::json!("approved"),
+            )
+            .unwrap();
+        let scope = WorkflowScopeId::new("scope");
+        let retained = [
+            row("start", WorkflowNodeStatus::Succeeded),
+            row("condition", WorkflowNodeStatus::Succeeded),
+        ];
+        assert!(payload.condition_decisions.is_empty());
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &retained, &payload, &scope),
+            BTreeSet::from(["selected".to_string()]),
         );
     }
 }
