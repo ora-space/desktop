@@ -447,3 +447,110 @@ fn rewrite_rejects_baseline_conflict_unavailable_candidate_and_preflight_failure
     );
     assert_eq!(detail.draft.graph, edited_draft);
 }
+
+#[test]
+fn upper_case_plugin_name_in_v3_snapshot_uses_catalog_id_and_publishes() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    install_local_skill(&pool, &skills_root, "local-review", "review");
+    install_plugin_skill(
+        &pool,
+        "official",
+        "review-pack",
+        &temp.path().join("plugins/review-pack/Review"),
+        "Review",
+        /*create_files*/ true,
+    );
+    let graph = r#"{"schemaVersion":3,"graph":{"nodes":[{"id":"start","data":{"kind":"start"}},{"id":"agent","data":{"kind":"agent","agentConfig":{"skills":[{"skillId":"Review","enabled":true}],"mcps":[]}}}],"edges":[{"source":"start","target":"agent"}]}}"#;
+    let snapshot = seed_published_workflow(&pool, "wf-uppercase", graph);
+    let result = inspect_workflow_skill_ambiguities(
+        &skills_root,
+        &pool,
+        InspectWorkflowSkillAmbiguitiesRequest {
+            workflow_id: "wf-uppercase".into(),
+            snapshot_id: Some(snapshot.clone()),
+        },
+    )
+    .unwrap();
+    let group = &result.groups[0];
+    let candidate = group
+        .candidates
+        .iter()
+        .find(|candidate| candidate.catalog_skill_id == "plugin:official/review-pack:review")
+        .unwrap();
+    assert_eq!(candidate.target_reference, candidate.catalog_skill_id);
+    assert_eq!(candidate.availability, SkillAvailability::Available);
+    assert_eq!(group.old_references, vec!["Review".to_string()]);
+    let response = rewrite_workflow_skill_references(
+        &skills_root,
+        &pool,
+        SystemClock,
+        RewriteWorkflowSkillReferencesRequest {
+            workflow_id: "wf-uppercase".into(),
+            expected_published_snapshot_id: snapshot,
+            replacements: vec![SkillReferenceReplacement {
+                old_reference: "Review".into(),
+                new_reference: candidate.target_reference.clone(),
+            }],
+            validation: WorkflowSkillRewriteValidation::FullSkillPreflight,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        response.status,
+        RewriteWorkflowSkillReferencesStatus::Published
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&response.snapshot.unwrap().graph).unwrap();
+    assert_eq!(
+        parsed["graph"]["nodes"][1]["data"]["agentConfig"]["skills"][0]["skillId"],
+        "plugin:official/review-pack:review"
+    );
+}
+
+#[test]
+fn new_references_only_publishes_while_unrelated_missing_and_ambiguous_bindings_remain() {
+    let temp = TempDir::new().unwrap();
+    let pool = test_pool(&temp);
+    let skills_root = temp.path().join("atoms").join("skills");
+    install_local_skill(&pool, &skills_root, "local-review", "review");
+    install_plugin_skill(
+        &pool,
+        "official",
+        "deploy-pack",
+        &temp.path().join("plugins/deploy-pack/deploy"),
+        "deploy",
+        /*create_files*/ true,
+    );
+    install_local_skill(&pool, &skills_root, "local-deploy", "deploy");
+    let graph = r#"{"nodes":[{"id":"start","data":{"kind":"start"}},{"id":"agent","data":{"kind":"agent","agentConfig":{"skills":[{"skillId":"local:old","enabled":true},{"skillId":"local:missing","enabled":true},{"skillId":"deploy","enabled":true}],"mcps":[]}}}],"edges":[{"source":"start","target":"agent"}]}"#;
+    let snapshot = seed_published_workflow(&pool, "wf-scope", graph);
+    let result = rewrite_workflow_skill_references(
+        &skills_root,
+        &pool,
+        SystemClock,
+        RewriteWorkflowSkillReferencesRequest {
+            workflow_id: "wf-scope".into(),
+            expected_published_snapshot_id: snapshot,
+            replacements: vec![SkillReferenceReplacement {
+                old_reference: "local:old".into(),
+                new_reference: "local:review".into(),
+            }],
+            validation: WorkflowSkillRewriteValidation::NewReferencesOnly,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result.status,
+        RewriteWorkflowSkillReferencesStatus::Published
+    );
+    let published: serde_json::Value =
+        serde_json::from_str(&result.snapshot.unwrap().graph).unwrap();
+    assert_eq!(
+        published["nodes"][1]["data"]["agentConfig"]["skills"],
+        serde_json::json!([
+            {"skillId":"local:review","enabled":true},{"skillId":"local:missing","enabled":true},{"skillId":"deploy","enabled":true}
+        ])
+    );
+}

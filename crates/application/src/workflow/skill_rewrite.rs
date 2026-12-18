@@ -1,3 +1,4 @@
+use crate::WorkflowGraph;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -43,7 +44,13 @@ pub fn rewrite_graph_skill_references(
         .collect();
     let marker = choose_unique_marker(&[graph_json])?;
     let mut value = parse_with_guarded_numbers(graph_json, &marker, /*normalize*/ false)?;
-    let changed = rewrite_nodes_value(&mut value, &lookup);
+    // The guarded representation stores numbers as strings. Schema version 3 is a structural
+    // discriminator, so restore that exact integer before selecting the graph with its owner.
+    if value.get("schemaVersion").and_then(Value::as_str) == Some(format!("{marker}3").as_str()) {
+        value["schemaVersion"] = Value::from(3);
+    }
+    let graph = WorkflowGraph::document_graph_mut(&mut value).map_err(graph_document_error)?;
+    let changed = rewrite_nodes_value(graph, &lookup);
     if !changed {
         return Ok((graph_json.to_string(), false));
     }
@@ -74,22 +81,21 @@ fn rewrite_node_skills(node: &mut Value, lookup: &HashMap<&str, &str>) -> bool {
         return false;
     };
 
-    let mut matched_any = false;
+    let mut rewritten_ids = HashSet::new();
     for entry in skills.iter_mut() {
         if let Some(current_id) = entry.get("skillId").and_then(Value::as_str)
             && let Some(&replacement) = lookup.get(current_id)
             && current_id != replacement
+            && let Some(obj) = entry.as_object_mut()
         {
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert(
-                    "skillId".to_string(),
-                    Value::String(replacement.to_string()),
-                );
-                matched_any = true;
-            }
+            obj.insert(
+                "skillId".to_string(),
+                Value::String(replacement.to_string()),
+            );
+            rewritten_ids.insert(replacement);
         }
     }
-    if !matched_any {
+    if rewritten_ids.is_empty() {
         return false;
     }
 
@@ -101,6 +107,7 @@ fn rewrite_node_skills(node: &mut Value, lookup: &HashMap<&str, &str>) -> bool {
         let Some(skill_id) = entry
             .get("skillId")
             .and_then(Value::as_str)
+            .filter(|id| rewritten_ids.contains(*id))
             .map(str::to_string)
         else {
             merged.push(entry);
@@ -195,7 +202,9 @@ fn guard_json_numbers(text: &str, marker: &str, normalize_numbers: bool) -> Stri
             out.push('"');
             continue;
         }
-        let ch = text[i..].chars().next().unwrap();
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -298,9 +307,10 @@ pub fn collect_group_old_references(
     group_keys: &HashSet<String>,
     exact_catalog_ids: &HashSet<String>,
 ) -> Result<HashMap<String, Vec<String>>, serde_json::Error> {
-    let value: Value = serde_json::from_str(graph_json)?;
+    let mut value: Value = serde_json::from_str(graph_json)?;
+    let graph = WorkflowGraph::document_graph_mut(&mut value).map_err(graph_document_error)?;
     let mut refs_by_group: HashMap<String, Vec<String>> = HashMap::new();
-    let Some(nodes) = value.get("nodes").and_then(Value::as_array) else {
+    let Some(nodes) = graph.get("nodes").and_then(Value::as_array) else {
         return Ok(refs_by_group);
     };
     for node in nodes {
@@ -327,6 +337,11 @@ pub fn collect_group_old_references(
         }
     }
     Ok(refs_by_group)
+}
+
+/// Preserves the public JSON-error contract while reporting invalid graph document envelopes.
+fn graph_document_error(error: crate::GraphError) -> serde_json::Error {
+    serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }
 
 /// Returns the ASCII-lowercased bare-name group key when `skill_id` falls into the bare-name or
@@ -381,7 +396,7 @@ mod tests {
 
     #[test]
     fn rewrite_preserves_exact_numbers_and_merges_duplicate_bindings() {
-        let graph = r#"{"viewport":{"x":12,"y":34,"zoom":1.5},"nodes":[{"id":"agent-1","data":{"huge":184467440737095516159991,"prec":0.123456789012345678901,"agentConfig":{"skills":[{"skillId":"review","enabled":false},{"skillId":"legacy:Review","enabled":true},{"skillId":"other/ns","enabled":true}]}}}],"edges":[]}"#;
+        let graph = r#"{"viewport":{"x":12,"y":34,"zoom":1.5},"nodes":[{"id":"agent-1","data":{"huge":184467440737095516159991,"prec":0.123456789012345678901,"agentConfig":{"skills":[{"skillId":"review","enabled":false},{"skillId":"legacy:Review","enabled":true},{"skillId":"other/ns","enabled":true},{"skillId":"other/ns","enabled":false,"meta":"preserved"}]}}}],"edges":[]}"#;
         let replacements = vec![
             ("review".to_string(), "local:review".to_string()),
             ("legacy:Review".to_string(), "local:review".to_string()),
@@ -394,10 +409,17 @@ mod tests {
         let skills = parsed["nodes"][0]["data"]["agentConfig"]["skills"]
             .as_array()
             .unwrap();
-        assert_eq!(skills.len(), 2);
+        assert_eq!(skills.len(), 3);
         assert_eq!(skills[0]["skillId"], "local:review");
         assert_eq!(skills[0]["enabled"], true);
-        assert_eq!(skills[1]["skillId"], "other/ns");
+        assert_eq!(
+            skills[1],
+            serde_json::json!({"skillId":"other/ns","enabled":true})
+        );
+        assert_eq!(
+            skills[2],
+            serde_json::json!({"skillId":"other/ns","enabled":false,"meta":"preserved"})
+        );
     }
 
     #[test]
@@ -406,6 +428,40 @@ mod tests {
         let groups = HashSet::from(["review".to_string()]);
         let exact = HashSet::new();
         let collected = collect_group_old_references(graph, &groups, &exact).unwrap();
+        assert_eq!(
+            collected.get("review"),
+            Some(&vec!["Review".to_string(), "legacy:review".to_string()])
+        );
+    }
+    #[test]
+    fn rewrite_v3_document_preserves_the_envelope_and_exact_numeric_values() {
+        let document = r#"{"schemaVersion":3,"metadata":{"prec":0.123456789012345678901},"graph":{"nodes":[{"id":"a","data":{"agentConfig":{"skills":[{"skillId":"Review","enabled":true},{"skillId":"legacy:review","enabled":false}]},"huge":184467440737095516159991}}],"edges":[]}}"#;
+        let replacements = vec![
+            ("Review".into(), "local:review".into()),
+            ("legacy:review".into(), "local:review".into()),
+        ];
+        let (rewritten, changed) = rewrite_graph_skill_references(document, &replacements).unwrap();
+        assert!(changed);
+        assert!(rewritten.contains("184467440737095516159991"));
+        assert!(rewritten.contains("0.123456789012345678901"));
+        let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(parsed["schemaVersion"], 3);
+        assert!(parsed.get("nodes").is_none());
+        assert_eq!(
+            parsed["graph"]["nodes"][0]["data"]["agentConfig"]["skills"],
+            serde_json::json!([{"skillId":"local:review","enabled":true}])
+        );
+    }
+
+    #[test]
+    fn collect_v3_document_references_from_inner_graph() {
+        let document = r#"{"schemaVersion":3,"graph":{"nodes":[{"id":"a","data":{"agentConfig":{"skills":[{"skillId":"Review","enabled":true},{"skillId":"legacy:review","enabled":false},{"skillId":"local:review","enabled":true}]}}}],"edges":[]}}"#;
+        let collected = collect_group_old_references(
+            document,
+            &HashSet::from(["review".to_string()]),
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(
             collected.get("review"),
             Some(&vec!["Review".to_string(), "legacy:review".to_string()])

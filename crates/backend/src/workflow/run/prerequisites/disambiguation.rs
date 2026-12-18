@@ -6,8 +6,8 @@ use crate::skill_catalog::{ResolvedSkill, resolve_cataloged_skill};
 use ora_application::{
     ApplicationError, Clock, NodeType, SkillRepository, StartPrerequisitesError,
     UuidWorkflowIdGenerator, WorkflowGraph, WorkflowIdGenerator, WorkflowRepository,
-    bare_name_group_key, collect_group_old_references, graphs_equal_ignoring_viewport,
-    plugin_origin_contract, rewrite_graph_skill_references,
+    collect_group_old_references, graphs_equal_ignoring_viewport, plugin_origin_contract,
+    rewrite_graph_skill_references,
 };
 use ora_contracts::{
     InspectWorkflowSkillAmbiguitiesRequest, InspectWorkflowSkillAmbiguitiesResponse,
@@ -184,7 +184,7 @@ pub(crate) fn inspect_workflow_skill_ambiguities(
 
     if !group_order.is_empty() {
         let group_keys: HashSet<String> = group_order.iter().cloned().collect();
-        // Also exclude any active or soft-deleted exact catalog IDs appearing in disabled bindings.
+        // Exclude active catalog IDs before collecting old references, including disabled bindings.
         for skill in &active_skills {
             exact_catalog_ids.insert(skill.id.to_string());
         }
@@ -194,12 +194,18 @@ pub(crate) fn inspect_workflow_skill_ambiguities(
                 ApplicationError::WorkflowRunGraphParse(ora_application::GraphError::InvalidJson)
             })?;
         for key in &group_order {
-            if let Some(group) = groups_by_key.get_mut(key) {
-                if let Some(refs) = old_refs_map.get(key) {
-                    group.old_references = refs.clone();
-                } else {
-                    // Defensive fallback: should always be populated by whole-graph scan.
-                    let _ = bare_name_group_key(&group.display_name, &exact_catalog_ids);
+            if let Some(group) = groups_by_key.get_mut(key)
+                && let Some(refs) = old_refs_map.get(key)
+            {
+                for reference in refs {
+                    // Soft-deleted exact IDs can occur in disabled or unreachable bindings.
+                    if skill_repo
+                        .find_skill_including_deleted(&SkillId::new(reference))
+                        .map_err(|source| ApplicationError::WorkflowRepository { source })?
+                        .is_none()
+                    {
+                        group.old_references.push(reference.clone());
+                    }
                 }
             }
         }
@@ -378,7 +384,7 @@ fn map_candidate(
         SkillOrigin::Local => (SkillSource::Local, format!("local:{}", skill.name)),
         SkillOrigin::Plugin { plugin_id, .. } => {
             let canonical_plugin_id = plugin_id.canonical();
-            let target = format!("plugin:{canonical_plugin_id}:{}", skill.name);
+            let target = skill.id.to_string();
             (
                 SkillSource::Plugin {
                     plugin_id: canonical_plugin_id,
