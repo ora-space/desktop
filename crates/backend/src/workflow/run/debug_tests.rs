@@ -212,7 +212,8 @@ impl Fixture {
             engine.clone(),
             transitions,
             SystemClock,
-        );
+        )
+        .with_skills_root(temp.path().join("skills"));
         Self {
             _temp: temp,
             pool,
@@ -1099,5 +1100,78 @@ fn an_unprovable_stop_records_stop_failed_and_keeps_the_fence_while_the_sibling_
             .release_failed_stop(f.run_id.as_ref(), "fail-stop")
             .unwrap();
         assert!(f.coordinator.ensure_no_fence(f.run_id.as_ref()).is_ok());
+    });
+}
+
+/// The debug coordinator freezes a newly needed history-only Skill before accepting the
+/// operation, while another branch with no affected dispatch keeps its deferred references.
+#[test]
+fn debug_confirm_prechecks_and_freezes_only_deferred_affected_skills() {
+    use ora_application::SkillRepository;
+    use ora_domain::{AuditFields, Namespace, Skill, SkillId};
+
+    run_test(async {
+        let mut graph: serde_json::Value = serde_json::from_str(GRAPH).unwrap();
+        graph["nodes"][1]["data"]["agentConfig"]["skills"] =
+            json!([{"skillId":"local:review","enabled":true}]);
+        graph["nodes"][3]["data"]["agentConfig"]["skills"] =
+            json!([{"skillId":"local:unrelated","enabled":true}]);
+        let fixture = Fixture::with_graph(Arc::new(NoSessions), &graph.to_string());
+        let preview = fixture.preview(&fixture.row("x").id.to_string(), 0);
+        let request = fixture.commit_request(&preview, "deferred-skill");
+        let rows = node_runs(&fixture.pool, &fixture.run_id);
+        let rejected = fixture
+            .coordinator
+            .commit(request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(
+            fixture
+                .store
+                .existing_operation(&request)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(node_runs(&fixture.pool, &fixture.run_id), rows);
+        assert_eq!(dispatched(&fixture.executor, "x"), 1);
+
+        let skills_root = fixture._temp.path().join("skills");
+        std::fs::create_dir_all(skills_root.join("review")).unwrap();
+        std::fs::write(
+            skills_root.join("review").join("SKILL.md"),
+            "---\nname: review\ndescription: review\n---\n",
+        )
+        .unwrap();
+        ora_db::SqliteSkillRepository::new(fixture.pool.clone())
+            .create_skill(
+                Skill::new(
+                    SkillId::new("exact-review"),
+                    Namespace::local(),
+                    "review",
+                    "review",
+                    AuditFields::new(1, 1, /*is_deleted*/ false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let applied = fixture.coordinator.commit(request).await.unwrap();
+        assert!(matches!(applied.phase, WorkflowDebugPhase::Applied { .. }));
+        let row = SqliteWorkflowRunRepository::new(fixture.pool.clone())
+            .find_run(&fixture.run_id)
+            .unwrap()
+            .unwrap();
+        let payload: ora_application::WorkflowRunPayload =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload.skill_receipt.bindings_for_node("x")[0]
+                .catalog_skill_id
+                .as_deref(),
+            Some("exact-review")
+        );
+        assert!(payload.skill_receipt.bindings_for_node("s").is_empty());
+        assert_eq!(dispatched(&fixture.executor, "x"), 2);
+        assert_eq!(dispatched(&fixture.executor, "s"), 1);
     });
 }

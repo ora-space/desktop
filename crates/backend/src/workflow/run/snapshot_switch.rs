@@ -2,8 +2,8 @@
 
 use crate::error::BackendError;
 use ora_application::{
-    ApplicationError, SnapshotIncompatibility, WorkflowGraph, WorkflowRepository,
-    WorkflowRunPayload, WorkflowRunRepository, WorkflowSkillReceipt,
+    ApplicationError, SnapshotIncompatibility, WorkflowGraph, WorkflowGraphNode,
+    WorkflowRepository, WorkflowRunPayload, WorkflowRunRepository, WorkflowSkillReceipt,
 };
 use ora_db::{
     RepositoryPool, SnapshotResumeBasis, SqliteWorkflowRepository,
@@ -94,20 +94,18 @@ pub(super) fn check_switch(
         .map_err(|error| {
             BackendError::from_debug_repository("failed to preview snapshot resume", error)
         })?
-        .map_err(|SnapshotIncompatibility { reason }| {
-            BackendError::from(ApplicationError::WorkflowSnapshotIncompatibleWithResume { reason })
-        })
+        .map_err(|SnapshotIncompatibility { reason }| incompatible(&reason))
 }
 
 /// The exact validated snapshot and receipt that may be committed after rollback succeeds.
-pub(super) struct PreparedSwitch {
+pub(super) struct PreparedResume {
     context: SnapshotSwitchContext,
     target: WorkflowSnapshot,
     basis: SnapshotResumeBasis,
     receipt: WorkflowSkillReceipt,
 }
 
-impl PreparedSwitch {
+impl PreparedResume {
     /// Replans and atomically commits recovery without re-reading plugins after the worktree changes.
     pub(super) fn apply(self, pool: &RepositoryPool, now: i64) -> Result<(), BackendError> {
         SqliteWorkflowRunEngineRepository::new(pool.clone())
@@ -119,73 +117,103 @@ impl PreparedSwitch {
                 now,
             )
             .map_err(|error| {
-                BackendError::from_debug_repository("failed to switch workflow run snapshot", error)
+                BackendError::from_debug_repository("failed to commit workflow resume", error)
             })?
             .map_err(|error| incompatible(&error.reason))?;
-        ora_info!(
-            run_id = %self.context.run.id,
-            old_snapshot_id = %self.context.current.id,
-            old_version = %self.context.current.version,
-            new_snapshot_id = %self.target.id,
-            new_version = %self.target.version,
-            "switched workflow run snapshot for resume"
-        );
+        if self.context.current.id != self.target.id {
+            ora_info!(
+                run_id = %self.context.run.id,
+                old_snapshot_id = %self.context.current.id,
+                old_version = %self.context.current.version,
+                new_snapshot_id = %self.target.id,
+                new_version = %self.target.version,
+                "switched workflow run snapshot for resume"
+            );
+        }
         Ok(())
     }
 }
 
-/// Validates the graph the resume will dispatch and prepares a switch only when its pin changes.
+/// Checks the exact dispatch subset produced by the rollback-only recovery transaction.
+/// Commit recomputes the same basis and refuses any stale dependency precheck.
 pub(super) fn prepare_resume(
     pool: &RepositoryPool,
     run_id: &WorkflowRunId,
     snapshot_id: Option<&str>,
     resolve: impl FnOnce(
-        &WorkflowGraph,
+        &[&WorkflowGraphNode],
         Option<&WorkflowSkillReceipt>,
     ) -> Result<WorkflowSkillReceipt, BackendError>,
-) -> Result<Option<PreparedSwitch>, BackendError> {
+) -> Result<PreparedResume, BackendError> {
     let context = load_context(pool, run_id)?;
-    let Some(snapshot_id) = snapshot_id.filter(|id| *id != context.run.snapshot_id.as_ref()) else {
-        let graph = WorkflowGraph::parse(&context.current.graph).map_err(ApplicationError::from)?;
-        let frozen = match context.run.payload.as_deref() {
-            Some(raw) => Some(
-                serde_json::from_str::<WorkflowRunPayload>(raw)
-                    .map_err(|error| ApplicationError::WorkflowRunStartFailed {
-                        message: format!("failed to parse frozen workflow run payload: {error}"),
-                    })?
-                    .skill_receipt,
-            ),
-            None => None,
-        };
-        resolve(&graph, frozen.as_ref())?;
-        return Ok(None);
+    let target = match snapshot_id.filter(|id| *id != context.run.snapshot_id.as_ref()) {
+        Some(snapshot_id) => {
+            let target = SqliteWorkflowRepository::new(pool.clone())
+                .find_snapshot_by_id(&context.workflow.id, &WorkflowSnapshotId::new(snapshot_id))
+                .map_err(|error| BackendError::internal("failed to load target snapshot", error))?
+                .ok_or_else(|| ApplicationError::WorkflowSnapshotNotFoundById {
+                    snapshot_id: snapshot_id.to_string(),
+                })?;
+            if target.version == DRAFT_VERSION {
+                return Err(incompatible("draft_snapshot"));
+            }
+            if target.workflow_id != context.workflow.id {
+                return Err(incompatible("snapshot_not_in_workflow"));
+            }
+            target
+        }
+        None => context.current.clone(),
     };
-    let target = SqliteWorkflowRepository::new(pool.clone())
-        .find_snapshot_by_id(&context.workflow.id, &WorkflowSnapshotId::new(snapshot_id))
-        .map_err(|error| BackendError::internal("failed to load target snapshot", error))?
-        .ok_or_else(|| {
-            BackendError::from(ApplicationError::WorkflowSnapshotNotFoundById {
-                snapshot_id: snapshot_id.to_string(),
-            })
-        })?;
-    if target.version == DRAFT_VERSION {
-        return Err(incompatible("draft_snapshot"));
-    }
-    if target.workflow_id != context.workflow.id {
-        return Err(incompatible("snapshot_not_in_workflow"));
-    }
+    let switching = target.id != context.current.id;
     let basis = check_switch(pool, &context, &target)?;
-    let new_graph = WorkflowGraph::parse(&target.graph).map_err(ApplicationError::from)?;
-    let receipt = resolve(&new_graph, /*frozen_receipt*/ None)?;
-    Ok(Some(PreparedSwitch {
+    let graph = WorkflowGraph::parse(&target.graph).map_err(ApplicationError::from)?;
+    let possible = basis.possible_dispatch_nodes();
+    let nodes: Vec<_> = graph
+        .execution_scopes()
+        .into_iter()
+        .flat_map(WorkflowGraph::nodes)
+        .filter(|node| possible.contains(&node.id))
+        .collect();
+    let previous = context
+        .run
+        .payload
+        .as_deref()
+        .map(serde_json::from_str::<WorkflowRunPayload>)
+        .transpose()
+        .map_err(|error| ApplicationError::WorkflowRunStartFailed {
+            message: format!("failed to parse frozen workflow run payload: {error}"),
+        })?
+        .map(|payload| payload.skill_receipt);
+    let resolved = resolve(&nodes, if switching { None } else { previous.as_ref() })?;
+    let mut receipt = previous.unwrap_or_default();
+    if switching {
+        // Preserve exact identities still referenced by retained historical nodes. Newly added
+        // history-only references are resolved when a later dispatch actually needs them.
+        receipt.bindings.retain(|binding| {
+            !possible.contains(&binding.node_id)
+                && graph
+                    .execution_node(&binding.node_id)
+                    .and_then(|node| node.agent_config.as_ref())
+                    .is_some_and(|config| {
+                        config
+                            .skills
+                            .iter()
+                            .any(|skill| skill.enabled && skill.skill_id == binding.skill_id)
+                    })
+        });
+    }
+    receipt.add_missing_bindings(resolved);
+    Ok(PreparedResume {
         context,
         target,
         basis,
         receipt,
-    }))
+    })
 }
-
 fn incompatible(reason: &str) -> BackendError {
+    if reason == "snapshot_resume_not_resumable" {
+        return BackendError::from(ApplicationError::WorkflowRunNotResumable);
+    }
     BackendError::from(ApplicationError::WorkflowSnapshotIncompatibleWithResume {
         reason: reason.to_string(),
     })

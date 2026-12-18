@@ -716,57 +716,59 @@ fn a_succeeded_run_cannot_restart_after_its_mcp_plugin_is_gone() -> TestResult {
     })
 }
 
-/// A failed run cannot resume around an MCP its already-succeeded node needs, because the whole
-/// frozen graph stays the deployment unit.
+/// Removing an MCP used only by a retained successful predecessor does not stop resume.
+/// The real second Agent must dispatch again while the first attempt remains intact.
 #[test]
-fn a_failed_run_cannot_resume_around_a_succeeded_nodes_mcp() -> TestResult {
+fn a_failed_run_can_resume_around_a_succeeded_nodes_mcp() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let home = &setup.backend_paths().home_directory;
-        let package_root = install_fake_opencode_plugin(home)?;
+        install_fake_opencode_plugin(home)?;
         install_mcp_plugin(home, "first")?;
         let backend = open_ready_backend(&setup)?;
-        let database = session_database(&setup)?;
         let workspace_id = seed_workspace(&setup, &backend)?;
-        let worktree = dirty_worktree(&setup)?;
         let run = pending_run(&backend, &workspace_id, &failing_chain())?;
         backend.workflow_runs().start(StartWorkflowRunRequest {
             run_id: run.id.clone(),
         })?;
         let failed = terminal(&backend, &run.id).await?;
         assert_eq!(failed.run.status, WorkflowRunStatus::Failed);
-        assert_eq!(
-            failed
-                .nodes
-                .iter()
-                .find(|node| node.node_id == "first")
-                .map(|node| node.status),
-            Some(WorkflowNodeStatus::Succeeded)
-        );
+        let first = failed
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "first")
+            .ok_or("missing predecessor")?;
+        let second = failed
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "second")
+            .ok_or("missing failed step")?;
+        assert_eq!(first.status, WorkflowNodeStatus::Succeeded);
+        assert_eq!(second.status, WorkflowNodeStatus::Failed);
 
         uninstall_mcp(&backend, "official/first").await?;
-        let before =
-            DispatchSnapshot::capture(&backend, &database, &package_root, &worktree, &run.id)?;
-        assert!(!before.sessions.is_empty());
-        assert!(
-            before
-                .acp_calls
-                .iter()
-                .any(|call| call.starts_with("session/prompt "))
-        );
-
-        let result = backend
+        backend
             .workflow_runs()
             .resume_from_failure(ResumeWorkflowRunRequest {
-                run_id: run.id,
+                run_id: run.id.clone(),
                 rollback: None,
                 snapshot_id: None,
-            });
-        assert_dispatch_unchanged(&backend, &database, &package_root, &worktree, &before).await?;
-        let error = result
-            .err()
-            .ok_or("a resume must not route around a removed MCP")?;
-        assert_eq!(error.public_error().code(), "workflow_mcp_not_found");
+            })?;
+        let resumed = terminal(&backend, &run.id).await?;
+        assert_eq!(
+            resumed.nodes.iter().find(|node| node.node_id == "first"),
+            Some(first)
+        );
+        let retried = resumed
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "second")
+            .ok_or("missing retry")?;
+        assert_ne!(retried.id, second.id);
+        assert!(
+            retried.session_id.is_some(),
+            "retry must reach the real Agent session"
+        );
         Ok(())
     })
 }

@@ -23,7 +23,8 @@ use super::script::{AdapterError, ResolvedInterpreter};
 use crate::error::BackendError;
 use ora_application::{
     ApplicationError, ExecutionContext, NodeType, ScriptRuntime, StartPrerequisitesError,
-    WorkflowGraph, WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowSkillReceipt,
+    WorkflowGraph, WorkflowGraphNode, WorkflowRunEngineRepository, WorkflowRunPayload,
+    WorkflowSkillReceipt,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowRunId, WorkflowRunStatus};
@@ -110,25 +111,21 @@ pub(super) fn ensure_dependencies_available(
         return Ok(());
     }
     let graph = WorkflowGraph::parse(&context.graph_json).map_err(ApplicationError::from)?;
-    let frozen = match context.run.payload.as_deref() {
+    let mut payload = match context.run.payload.as_deref() {
         Some(raw) => {
             let payload: WorkflowRunPayload = serde_json::from_str(raw).map_err(|error| {
                 ApplicationError::WorkflowRunStartFailed {
                     message: format!("failed to parse frozen workflow run payload: {error}"),
                 }
             })?;
-            Some(payload.skill_receipt)
+            Some(payload)
         }
         None => None,
     };
-    match frozen.as_ref() {
-        Some(receipt) => {
-            dependencies.validate_frozen_graph(&graph, receipt)?;
-        }
-        None => {
-            dependencies.resolve_graph(&graph)?;
-        }
-    }
+    let receipt = match payload.as_ref() {
+        Some(payload) => dependencies.validate_frozen_graph(&graph, &payload.skill_receipt)?,
+        None => dependencies.resolve_graph(&graph)?,
+    };
     let workspace_root = dependencies
         .agent_runtime
         .workspace_cwd(&context.workspace.id)
@@ -145,6 +142,31 @@ pub(super) fn ensure_dependencies_available(
         workspace_root.as_deref(),
         dependencies.interpreter_probe,
     )?;
+    // A switched snapshot may have deferred binding a Skill used only by retained history.
+    // Full scheduling must freeze those missing identities before dispatch.
+    if let (Some(raw), Some(payload)) = (context.run.payload.as_deref(), payload.as_mut())
+        && payload.skill_receipt.add_missing_bindings(receipt)
+    {
+        let serialized = serde_json::to_string(payload).map_err(|error| {
+            ApplicationError::WorkflowRunStartFailed {
+                message: error.to_string(),
+            }
+        })?;
+        let refreshed = SqliteWorkflowRunEngineRepository::new(dependencies.pool.clone())
+            .refresh_prechecked_payload(run_id, context.run.status, Some(raw), &serialized)
+            .map_err(|error| {
+                BackendError::from_debug_repository(
+                    "failed to freeze scheduling dependencies",
+                    error,
+                )
+            })?;
+        if !refreshed {
+            return Err(ApplicationError::WorkflowRunStartFailed {
+                message: "run changed during dependency precheck".to_string(),
+            }
+            .into());
+        }
+    }
     Ok(())
 }
 
@@ -158,7 +180,21 @@ fn validate_script_prerequisites(
     workspace_root: Option<&Path>,
     probe: InterpreterProbe,
 ) -> Result<(), BackendError> {
-    for node in graph.nodes() {
+    let nodes: Vec<_> = graph
+        .execution_scopes()
+        .into_iter()
+        .flat_map(WorkflowGraph::nodes)
+        .collect();
+    validate_script_nodes(&nodes, workspace_root, probe)
+}
+
+/// Checks interpreters for the selected scheduling obligations.
+fn validate_script_nodes(
+    nodes: &[&WorkflowGraphNode],
+    workspace_root: Option<&Path>,
+    probe: InterpreterProbe,
+) -> Result<(), BackendError> {
+    for node in nodes {
         if node.node_type == NodeType::Script
             && let Some(config) = node.script_config.as_ref()
         {
@@ -188,9 +224,6 @@ fn validate_script_prerequisites(
                     "script node workspaceFile does not exist yet at preflight; will re-verify at dispatch"
                 );
             }
-        }
-        if let Some((_, body)) = graph.loop_body(&node.id) {
-            validate_script_prerequisites(body, workspace_root, probe)?;
         }
     }
     Ok(())
@@ -226,13 +259,20 @@ impl DependencySources<'_> {
         Ok(receipt)
     }
 
-    /// Verifies that every Script node in `graph` (including nested Loop bodies) has an executable
-    /// host interpreter.
-    pub(super) fn validate_script_interpreters(
+    /// Validates the shared dispatch subset before resuming a failed run.
+    pub(super) fn resolve_resume_nodes(
         &self,
-        graph: &WorkflowGraph,
-    ) -> Result<(), BackendError> {
-        validate_script_prerequisites(graph, /*workspace_root*/ None, self.interpreter_probe)
+        nodes: &[&WorkflowGraphNode],
+        frozen_receipt: Option<&WorkflowSkillReceipt>,
+    ) -> Result<WorkflowSkillReceipt, BackendError> {
+        let receipt =
+            SkillRoleWorkspaceInitializer::new(self.skills_root.to_path_buf(), self.pool.clone())
+                .resolve_nodes(nodes, frozen_receipt)
+                .map_err(ApplicationError::from_start_prerequisites_error)?;
+        validate_mcp_nodes(self.plugin_api, nodes)
+            .map_err(ApplicationError::from_start_prerequisites_error)?;
+        validate_script_nodes(nodes, /*workspace_root*/ None, self.interpreter_probe)?;
+        Ok(receipt)
     }
 }
 
@@ -249,12 +289,23 @@ fn validate_mcp_bindings(
     plugin_api: &crate::plugin::PluginApi,
     graph: &WorkflowGraph,
 ) -> Result<(), StartPrerequisitesError> {
-    let manager = ora_plugin_manager::PluginManager::discover(plugin_api.home_directory());
-    let installed = manager.installed_plugins();
-    for node in graph
+    let nodes: Vec<_> = graph
         .execution_scopes()
         .into_iter()
         .flat_map(WorkflowGraph::nodes)
+        .collect();
+    validate_mcp_nodes(plugin_api, &nodes)
+}
+
+/// Checks installed MCP identities for the selected nodes.
+fn validate_mcp_nodes(
+    plugin_api: &crate::plugin::PluginApi,
+    nodes: &[&WorkflowGraphNode],
+) -> Result<(), StartPrerequisitesError> {
+    let manager = ora_plugin_manager::PluginManager::discover(plugin_api.home_directory());
+    let installed = manager.installed_plugins();
+    for node in nodes
+        .iter()
         .filter(|node| node.node_type == NodeType::Agent)
     {
         let Some(config) = &node.agent_config else {

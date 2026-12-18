@@ -612,29 +612,24 @@ pub(crate) fn run_test(test: impl std::future::Future<Output = ()>) {
 pub(super) fn switch_if_requested(
     pool: &RepositoryPool,
     skills_root: &Path,
-    workspace_root: &Path,
+    _workspace_root: &Path,
     run_id: &WorkflowRunId,
     snapshot_id: Option<&str>,
     now: i64,
 ) -> Result<bool, crate::error::BackendError> {
     use super::prerequisites::SkillRoleWorkspaceInitializer;
-    use ora_application::{ApplicationError, WorkflowRunWorkspaceInitializer};
+    use ora_application::ApplicationError;
     let initializer = SkillRoleWorkspaceInitializer::new(skills_root.to_path_buf(), pool.clone());
-    let switch =
-        super::snapshot_switch::prepare_resume(pool, run_id, snapshot_id, |graph, frozen| {
-            match frozen {
-                Some(receipt) => Ok(initializer
-                    .validate_frozen_graph(graph, receipt)
-                    .map_err(ApplicationError::from_start_prerequisites_error)?),
-                None => Ok(initializer
-                    .initialize_workspace(graph, workspace_root)
-                    .map_err(ApplicationError::from_start_prerequisites_error)?),
-            }
-        })?;
-    if let Some(switch) = switch {
-        switch.apply(pool, now)?;
-        Ok(true)
-    } else {
-        Ok(false)
+    if snapshot_id.is_none() {
+        return Ok(false);
     }
+    let switch =
+        super::snapshot_switch::prepare_resume(pool, run_id, snapshot_id, |nodes, frozen| {
+            initializer
+                .resolve_nodes(nodes, frozen)
+                .map_err(ApplicationError::from_start_prerequisites_error)
+                .map_err(Into::into)
+        })?;
+    switch.apply(pool, now)?;
+    Ok(true)
 }

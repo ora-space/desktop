@@ -74,8 +74,8 @@ pub use ports::{
     script_origin_blocked_message,
 };
 pub use region::{
-    resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
-    resume_with_parked_foreach, running_row_blocks_resume,
+    dependency_node_ids_for_retained_rows, resume_clear_node_ids, resume_unit_member_ids,
+    resume_unit_owner_id, resume_with_parked_foreach, running_row_blocks_resume,
 };
 pub use retry::{
     AUTO_RETRY_KEY, AgentRetryPolicy, BeginNodeRetryResult, NoRetryTimer, NodeAutoRetry,

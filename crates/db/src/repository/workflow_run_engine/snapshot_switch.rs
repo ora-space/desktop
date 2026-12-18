@@ -2,8 +2,8 @@ use super::engine_repository_error_from_database;
 use crate::repository::RepositoryPool;
 use ora_application::{
     RepositoryError, ResumeWorkflowRunResult, SnapshotIncompatibility, WorkflowGraph,
-    WorkflowRunPayload, WorkflowSkillReceipt, plan_snapshot_resume_switch,
-    resume_with_parked_foreach,
+    WorkflowRunPayload, WorkflowSkillReceipt, dependency_node_ids_for_retained_rows,
+    plan_snapshot_resume_switch, resume_with_parked_foreach,
 };
 #[cfg(test)]
 use ora_domain::WorkflowRunStatus;
@@ -11,6 +11,7 @@ use ora_domain::{
     WorkflowNodeStatus, WorkflowRun, WorkflowRunId, WorkflowSnapshot, WorkflowSnapshotId,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::BTreeSet;
 
 /// Identifies the database state used by a snapshot-resume precheck.
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub struct SnapshotResumeBasis {
     scopes: String,
     round_replays: String,
     handled_history: bool,
+    possible_dispatch_nodes: BTreeSet<String>,
 }
 
 impl SnapshotResumeBasis {
@@ -29,8 +31,12 @@ impl SnapshotResumeBasis {
     pub fn node_ids_to_clear(&self) -> &[String] {
         &self.node_ids_to_clear
     }
-}
 
+    /// The actual post-recovery scheduling scope produced by the preview transaction.
+    pub fn possible_dispatch_nodes(&self) -> &BTreeSet<String> {
+        &self.possible_dispatch_nodes
+    }
+}
 /// Replans recovery against the latest rows, scopes and replay state while holding the write
 /// transaction. Preview rolls the very same transition back, so exemptions cannot exceed the
 /// rows and values cleared by the commit path.
@@ -63,7 +69,8 @@ pub(super) fn snapshot_resume(
                 return reject("snapshot_resume_changed");
             }
         }
-        if target.version == "draft" {
+        let switching = source.id != target.id;
+        if switching && target.version == "draft" {
             return reject("draft_snapshot");
         }
         let document: serde_json::Value = serde_json::from_str(&target.graph)?;
@@ -72,7 +79,7 @@ pub(super) fn snapshot_resume(
             params![run.id.as_ref(), WorkflowNodeStatus::FailedHandled.database_value()],
             |row| row.get(0),
         )?;
-        if has_handled_history && document["schemaVersion"] != 3 {
+        if switching && has_handled_history && document["schemaVersion"] != 3 {
             return reject("failed_handled_requires_v3");
         }
         let old_graph = match WorkflowGraph::parse(&source.graph) {
@@ -90,7 +97,7 @@ pub(super) fn snapshot_resume(
             });
         let root = super::super::workflow_scope::current_root_scope(&tx, &run.id)?;
         let node_ids_to_clear = resume_with_parked_foreach(&graph, &rows, &payload, &root);
-        let basis = SnapshotResumeBasis {
+        let mut basis = SnapshotResumeBasis {
             revision: tx.query_row(
                 "SELECT COALESCE(MAX(revision),0) FROM workflow_debug_revisions WHERE run_id=?1",
                 [run.id.as_ref()], |row| row.get(0),
@@ -116,10 +123,8 @@ pub(super) fn snapshot_resume(
             root,
             node_ids_to_clear,
             handled_history: has_handled_history,
+            possible_dispatch_nodes: BTreeSet::new(),
         };
-        if commit.is_some_and(|(expected, _)| expected != &basis) {
-            return reject("snapshot_resume_changed");
-        }
         let (result, restored) = super::resume::resume_in_transaction(
             &tx, &run.id, basis.node_ids_to_clear(), now,
         )?;
@@ -134,21 +139,30 @@ pub(super) fn snapshot_resume(
         )?;
         let mut resumed: WorkflowRunPayload = raw.as_deref()
             .map(serde_json::from_str).transpose()?.unwrap_or_else(|| payload.clone());
-        let plan = match plan_snapshot_resume_switch(
-            &old_graph, &graph, &rows, &retained, &payload.variable_pool, &resumed.variable_pool, &restored,
-        ) {
-            Ok(plan) => plan,
-            Err(error) => return Ok(Err(error)),
-        };
-        if let Some((_, receipt)) = commit {
-            resumed.skill_receipt = receipt.clone();
+        basis.possible_dispatch_nodes =
+            dependency_node_ids_for_retained_rows(&graph, &retained, &resumed, &basis.root);
+        if commit.is_some_and(|(expected, _)| expected != &basis) {
+            return reject("snapshot_resume_changed");
+        }
+        if switching {
+            let plan = match plan_snapshot_resume_switch(
+                &old_graph, &graph, &rows, &retained, &payload.variable_pool, &resumed.variable_pool, &restored,
+            ) {
+                Ok(plan) => plan,
+                Err(error) => return Ok(Err(error)),
+            };
             resumed.start_node_id = graph.start_node().map(|node| node.id.clone());
             resumed.variable_pool = plan.variable_pool;
+        }
+        if let Some((_, receipt)) = commit {
+            resumed.skill_receipt = receipt.clone();
             tx.execute(
                 "UPDATE workflow_runs SET snapshot_id=?2,payload=?3 WHERE id=?1",
                 params![run.id.as_ref(), target.id.as_ref(), serde_json::to_string(&resumed)?],
             )?;
-            start_configuration_baseline(&tx, &run.id, &target.id)?;
+            if switching {
+                start_configuration_baseline(&tx, &run.id, &target.id)?;
+            }
             tx.commit()?;
         }
         Ok(Ok(basis))

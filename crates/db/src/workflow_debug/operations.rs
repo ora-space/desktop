@@ -1,5 +1,5 @@
 use super::*;
-use ora_application::RunTransition;
+use ora_application::{RunTransition, WorkflowRunPayload, WorkflowSkillReceipt};
 use rusqlite::{Row, Transaction};
 
 const OPERATION: &str =
@@ -9,6 +9,12 @@ const OPERATION: &str =
     FROM workflow_debug_operations o JOIN workflow_debug_previews p ON p.id=o.preview_id
     JOIN workflow_runs r ON r.id=o.run_id AND r.is_deleted=0";
 
+/// Candidate graph, scoped dispatch positions and prior bindings observed by a new claim.
+pub struct DebugClaimDependencies {
+    pub graph: WorkflowGraph,
+    pub node_ids: std::collections::BTreeSet<String>,
+    pub receipt: WorkflowSkillReceipt,
+}
 /// Only the caller receiving Claimed may initiate stopping. Reconnects observe the durable operation.
 pub enum DebugClaim {
     Claimed(WorkflowDebugHistoryEntry),
@@ -36,27 +42,64 @@ impl WorkflowDebugStore {
             .with_connection(|db| Ok(replay_claim(db, request)?.map(|entry| entry.operation)))
     }
 
-    /// Resolves a new claim's effective graph under the caller's run gate, before any write.
-    pub fn effective_claim_graph(
+    /// Reads a new claim's candidate graph and exact scheduling scope under the caller's run gate.
+    pub fn effective_claim_dependencies(
         &self,
         request: &CommitWorkflowDebugRequest,
-    ) -> Result<WorkflowGraph, DatabaseError> {
+    ) -> Result<DebugClaimDependencies, DatabaseError> {
         self.pool.with_connection_mut(|db| {
             let tx = db.transaction()?;
             let preview = pending_preview(&tx, request)?;
             let (_, input) = Self::confirmed_debug_input(&tx, &preview)?;
-            Ok(input.candidate)
+            let plan: String = tx.query_row(
+                "SELECT plan FROM workflow_debug_previews WHERE id=?1",
+                [&preview.preview_id],
+                |row| row.get(0),
+            )?;
+            let stored: Value = serde_json::from_str(&plan)?;
+            let mut node_ids: std::collections::BTreeSet<String> =
+                serde_json::from_value(stored["fenceNodes"].clone())?;
+            node_ids.extend(
+                preview
+                    .impact
+                    .schedule
+                    .into_iter()
+                    .filter(|id| input.candidate.execution_node(id).is_some()),
+            );
+            Ok(DebugClaimDependencies {
+                graph: input.candidate,
+                node_ids,
+                receipt: input
+                    .current_payload
+                    .map(|payload| payload.skill_receipt)
+                    .unwrap_or_default(),
+            })
         })
     }
-
     /// Checks an existing idempotency key before the read set, including after a lost response.
     pub fn claim(&self, request: &CommitWorkflowDebugRequest) -> Result<DebugClaim, DatabaseError> {
+        self.claim_with_deferred_skills(request, &WorkflowSkillReceipt::default())
+    }
+
+    /// Claims the preview and durably records newly resolved Skill identities for its revision.
+    /// The operation's apply transaction will freeze them before any replacement attempt dispatches.
+    pub fn claim_with_deferred_skills(
+        &self,
+        request: &CommitWorkflowDebugRequest,
+        resolved: &WorkflowSkillReceipt,
+    ) -> Result<DebugClaim, DatabaseError> {
         self.pool.with_connection_mut(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(entry) = replay_claim(&tx, request)? {
                 return Ok(DebugClaim::Existing(entry));
             }
             pending_preview(&tx, request)?;
+            if !resolved.bindings.is_empty() {
+                tx.execute(
+                    "UPDATE workflow_debug_previews SET plan=json_set(plan,'$.resolvedDeferredSkills',json(?2)) WHERE id=?1",
+                    params![request.preview_id, serde_json::to_string(resolved)?],
+                )?;
+            }
             // Acceptance also keeps the run as it is now: a terminal run returns to that state
             // and reason when the debugged scope does not settle successfully.
             tx.execute(
@@ -126,6 +169,24 @@ impl WorkflowDebugStore {
             // A rejected projection must discard every tentative effect, including the
             // revision and terminal reactivation, before persisting the failure receipt.
             tx.execute_batch("SAVEPOINT debug_projection")?;
+            // Freeze only identities validated when this operation was claimed. The savepoint
+            // keeps a rejected projection from publishing them, and the persisted plan survives
+            // a process restart between stopping and applying the revision.
+            let resolved: Option<String> = tx.query_row(
+                "SELECT json_extract(plan,'$.resolvedDeferredSkills') FROM workflow_debug_previews WHERE id=?1",
+                [&entry.preview.preview_id], |row| row.get(0),
+            )?;
+            if let Some(resolved) = resolved {
+                let receipt: WorkflowSkillReceipt = serde_json::from_str(&resolved)?;
+                let current: Option<String> = tx.query_row("SELECT payload FROM workflow_runs WHERE id=?1",
+                    [run], |row| row.get(0))?;
+                let mut payload: WorkflowRunPayload = current.as_deref().map(serde_json::from_str)
+                    .transpose()?.unwrap_or_else(|| WorkflowRunPayload::new(ora_contracts::WorkflowRunLocale::ZhCn, Default::default()));
+                if payload.skill_receipt.add_missing_bindings(receipt) {
+                    tx.execute("UPDATE workflow_runs SET payload=?2 WHERE id=?1",
+                        params![run, serde_json::to_string(&payload)?])?;
+                }
+            }
             // The strategy may create new attempts inside settle. They must see the new revision.
             tx.execute("UPDATE workflow_debug_operations SET state='applied',revision=?3
                 WHERE run_id=?1 AND request_id=?2",params![run,request,revision])?;
