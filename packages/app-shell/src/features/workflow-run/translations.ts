@@ -248,6 +248,8 @@ export const workflowRunTranslations = {
     "workflowRun.resume.snapshotReason.node_missing": "新版本删掉了节点 {{id}}",
     "workflowRun.resume.snapshotReason.node_type_changed":
       "节点 {{id}} 的类型变了",
+    "workflowRun.resume.snapshotReason.failure_route_removed":
+      "节点 {{id}} 在本次运行中通过失败分支处理了错误。新版本已关闭该分支，你可以用原版本续跑。",
     "workflowRun.resume.snapshotReason.start_node_changed": "开始节点变了",
     "workflowRun.resume.snapshotReason.start_variables_changed":
       "开始节点的输入变量变了",
@@ -1023,6 +1025,8 @@ export const workflowRunTranslations = {
       "The new version removed node {{id}}",
     "workflowRun.resume.snapshotReason.node_type_changed":
       "Node {{id}} changed type",
+    "workflowRun.resume.snapshotReason.failure_route_removed":
+      "Node {{id}} handled a failure through its failure branch in this run. The new version disables that branch. You can resume with the original version.",
     "workflowRun.resume.snapshotReason.start_node_changed":
       "The start node changed",
     "workflowRun.resume.snapshotReason.start_variables_changed":

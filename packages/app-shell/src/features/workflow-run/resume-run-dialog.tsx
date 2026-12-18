@@ -45,6 +45,8 @@ interface ResumeRunDialogProps {
 const SNAPSHOT_REASON_KEYS = {
   node_missing: "workflowRun.resume.snapshotReason.node_missing",
   node_type_changed: "workflowRun.resume.snapshotReason.node_type_changed",
+  failure_route_removed:
+    "workflowRun.resume.snapshotReason.failure_route_removed",
   start_node_changed: "workflowRun.resume.snapshotReason.start_node_changed",
   start_variables_changed:
     "workflowRun.resume.snapshotReason.start_variables_changed",
@@ -170,6 +172,14 @@ export function ResumeRunDialog({
         if (controller.signal.aborted) return;
         setEditorNodeIds(ids);
         setError(reasons.join("\n"));
+        return;
+      }
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workflow_snapshot_incompatible_with_resume" &&
+        cause.payload.params.reason.startsWith("failure_route_removed:")
+      ) {
+        setError(snapshotReasonText(cause.payload.params.reason, t));
         return;
       }
       setError(localizeContractError(cause, t));
@@ -471,6 +481,9 @@ function snapshotReasonText(
   }
   if (prefix === "node_type_changed") {
     return t(SNAPSHOT_REASON_KEYS.node_type_changed, { id });
+  }
+  if (prefix === "failure_route_removed") {
+    return t(SNAPSHOT_REASON_KEYS.failure_route_removed, { id });
   }
   if (prefix === "start_node_changed") {
     return t(SNAPSHOT_REASON_KEYS.start_node_changed);
