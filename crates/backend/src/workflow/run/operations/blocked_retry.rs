@@ -57,7 +57,11 @@ impl WorkflowRuns {
 mod tests {
     use super::*;
     use crate::workflow::run::test_fixture::{AGENT_GRAPH, bootstrap, started_run};
-    use ora_application::{BlockedTaskVerdict, retry_chain_from_payload};
+    use ora_application::{
+        BlockedTaskVerdict, NodeFailure, NodeFailureKind, NodeRetryToSchedule,
+        ScheduleNodeRetryResult, WorkflowRetryRepository, WorkflowRunEngineRepository,
+        retry_chain_from_payload,
+    };
     use ora_domain::WorkflowNodeStatus;
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -104,7 +108,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(prior.output.as_deref(), Some("candidate"));
-        assert!(prior.payload.as_deref().unwrap().contains("changed.rs"));
+        let payload: serde_json::Value =
+            serde_json::from_str(prior.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["file_changes"],
+            json!([{"path":"changed.rs","additions":2,"deletions":1}])
+        );
         assert!(
             repository
                 .retry_blocked_agent(
@@ -116,6 +125,35 @@ mod tests {
                 )
                 .unwrap()
                 .is_none()
+        );
+        let automatic = WorkflowNodeRunId::new("automatic-replacement");
+        assert_eq!(
+            repository
+                .schedule_node_retry(
+                    &next,
+                    &NodeFailure::new(NodeFailureKind::Session, "technical failure"),
+                    &NodeRetryToSchedule {
+                        node_run_id: automatic.clone(),
+                        retry: 1,
+                        max_retries: 2,
+                        delay_ms: 100,
+                        due_at: 180
+                    },
+                    80
+                )
+                .unwrap(),
+            ScheduleNodeRetryResult::Scheduled,
+        );
+        let automatic_row = repository.find_node_run_by_id(&automatic).unwrap().unwrap();
+        let automatic_payload: serde_json::Value =
+            serde_json::from_str(automatic_row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            automatic_payload["taskRetryAdditionalPrompt"],
+            json!("check again")
+        );
+        assert_eq!(
+            retry_chain_from_payload(automatic_row.payload.as_deref()),
+            vec![blocked.id.to_string(), next.to_string()]
         );
         let start = rows.iter().find(|row| row.node_id == "start").unwrap();
         assert_eq!(
