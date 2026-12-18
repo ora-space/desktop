@@ -20,6 +20,10 @@ suggestions, URL path segments, or user input. Atomic whole-file replacement liv
 - `refuse_final_link(options)` adds the platform flag (`O_NOFOLLOW`, `FILE_FLAG_OPEN_REPARSE_POINT`)
   that makes an open refuse to traverse a link at the final path component, so a hostile path is
   opened under its own name and the handle's metadata can be inspected afterwards.
+- `read_regular_file_bounded(path, max_bytes)` reads at most `max_bytes` from a verified
+  regular-file handle and rejects a larger file after a single probe byte.
+  `read_regular_file_bounded_no_follow(path, max_bytes)` does the same while refusing to follow a
+  symbolic link or reparse point at the final path component.
 - `ExclusiveFileLock::try_acquire(path)` takes a non-blocking exclusive advisory lock on a sidecar
   lock file (creating it when absent, never through a link) and releases it on drop or process
   exit. It serializes writers across processes; it locks a sidecar rather than the guarded data
