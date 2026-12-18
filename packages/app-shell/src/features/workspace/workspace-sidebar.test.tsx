@@ -1249,6 +1249,34 @@ describe("WorkspaceSidebar", () => {
     expect(treeRow(run.name)).toBeNull();
   });
 
+  it.each([null, TASK.id])(
+    "reveals only the draft's group when starting a chat in task %s",
+    async (taskId) => {
+      const user = userEvent.setup();
+      const state = workspaceWithOneSession();
+      state.sessions.push({ ...DIRECT_SESSION, title: "Direct chat" });
+      const selection = useWorkspaceSelectionStore.getState();
+      if (taskId) selection.selectSession(SESSION.id, taskId, PROJECT.id);
+      else selection.selectSessionBeforeTask(DIRECT_SESSION.id, PROJECT.id);
+      renderSidebar(state);
+      await screen.findByRole("heading", { name: sessions });
+      await user.click(group(sessions));
+      await user.click(group(trees));
+      await user.click(
+        screen.getByRole("button", { name: /新建对话|New chat/ }),
+      );
+      await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
+      expect(group(taskId ? trees : sessions)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(group(taskId ? sessions : trees)).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    },
+  );
+
   it("updates on the first and last main run even while folded", async () => {
     const state = workspaceWithOneSession();
     const client = createTestQueryClient();
