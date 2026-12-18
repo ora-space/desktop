@@ -262,6 +262,10 @@ export type InspectWorkflowSkillAmbiguitiesResponse = {
   isCurrentPublished: boolean;
   draftMatchesPublished: boolean;
   groups: Array<WorkflowSkillAmbiguityGroup>;
+  /**
+   * Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
+   */
+  blockingNodes: Array<WorkflowSkillAmbiguityNode>;
 };
 
 /**

@@ -87,7 +87,7 @@ fn seed_published_workflow(pool: &RepositoryPool, workflow_id: &str, graph: &str
     let workflow = Workflow::new(
         wf_id.clone(),
         Namespace::local(),
-        "Release Flow",
+        workflow_id,
         None,
         AuditFields::new(1, 1, /*is_deleted*/ false),
     )
@@ -198,6 +198,41 @@ fn inspect_collects_all_bare_name_groups_including_disabled_variants_and_exclude
     let deploy_group = &result.groups[1];
     assert_eq!(deploy_group.group_key, "deploy");
     assert_eq!(deploy_group.old_references, vec!["deploy".to_string()]);
+    assert!(result.blocking_nodes.is_empty());
+
+    // A multi-Skill plugin namespace is only an ambiguity when its binding is enabled.
+    let package_root = temp.path().join("plugins/official/multiple");
+    SqliteSkillRepository::new(pool.clone())
+        .replace_plugin_skills(
+            &PluginId::new("official", "multiple").unwrap(),
+            "1.0.0",
+            &["first", "second"].map(|name| PluginSkillProjection {
+                name: name.to_string(),
+                description: "plugin skill".to_string(),
+                package_root: package_root.join(name),
+            }),
+            1,
+        )
+        .unwrap();
+    for enabled in [false, true] {
+        let graph = graph.replace(
+            r#"{"skillId":"official/review-pack","enabled":true}"#,
+            &format!(r#"{{"skillId":"official/multiple","enabled":{enabled}}}"#),
+        );
+        let workflow_id = format!("wf-multiple-{enabled}");
+        seed_published_workflow(&pool, &workflow_id, &graph);
+        let result = inspect_workflow_skill_ambiguities(
+            &skills_root,
+            &pool,
+            InspectWorkflowSkillAmbiguitiesRequest {
+                workflow_id,
+                snapshot_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(result.groups.len(), 2);
+        assert_eq!(result.blocking_nodes.len(), usize::from(enabled));
+    }
 }
 
 #[test]

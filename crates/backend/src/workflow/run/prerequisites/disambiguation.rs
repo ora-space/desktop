@@ -85,6 +85,7 @@ pub(crate) fn inspect_workflow_skill_ambiguities(
     let mut exact_catalog_ids = HashSet::new();
     let mut groups_by_key: HashMap<String, WorkflowSkillAmbiguityGroup> = HashMap::new();
     let mut group_order: Vec<String> = Vec::new();
+    let mut blocking_nodes = Vec::new();
 
     for node in graph
         .execution_scopes()
@@ -118,6 +119,21 @@ pub(crate) fn inspect_workflow_skill_ambiguities(
             let plugin_reference =
                 !binding.skill_id.contains(':') && binding.skill_id.matches('/').count() == 1;
             if plugin_reference {
+                // Disabled bindings never enter this scan and must not block rewriting.
+                if active_skills
+                    .iter()
+                    .filter(|skill| skill.namespace.as_ref() == binding.skill_id)
+                    .count()
+                    > 1
+                    && !blocking_nodes
+                        .iter()
+                        .any(|item: &WorkflowSkillAmbiguityNode| item.node_id == node.id)
+                {
+                    blocking_nodes.push(WorkflowSkillAmbiguityNode {
+                        node_id: node.id.clone(),
+                        node_title: node_display_name(node),
+                    });
+                }
                 continue;
             }
             let candidate_name = binding
@@ -199,6 +215,7 @@ pub(crate) fn inspect_workflow_skill_ambiguities(
         is_current_published,
         draft_matches_published,
         groups,
+        blocking_nodes,
     })
 }
 

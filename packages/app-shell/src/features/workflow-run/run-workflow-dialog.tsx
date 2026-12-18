@@ -50,6 +50,7 @@ export function RunWorkflowDialog({
   const [injectLastFailure, setInjectLastFailure] = useState(true);
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editorRequired, setEditorRequired] = useState(false);
   const [ambiguityInspection, setAmbiguityInspection] =
     useState<InspectWorkflowSkillAmbiguitiesResponse | null>(null);
   const resolvedRunName = name.trim() || (workflow?.name.trim() ?? "");
@@ -67,6 +68,8 @@ export function RunWorkflowDialog({
     setInjectLastFailure(true);
     setAttemptedSubmit(false);
     setError(null);
+    setEditorRequired(false);
+    setAmbiguityInspection(null);
   }
   if (!open && seedKey !== null) {
     setSeedKey(null);
@@ -96,7 +99,30 @@ export function RunWorkflowDialog({
       workflowId: workflow.id,
       snapshotId: null,
     });
-    setAmbiguityInspection(inspection);
+    const unavailableGroups = inspection.groups.filter(
+      (group) =>
+        !group.candidates.some(
+          (candidate) => candidate.availability === "available",
+        ),
+    );
+    if (inspection.blockingNodes.length > 0 || unavailableGroups.length > 0) {
+      const nodes = [
+        ...inspection.blockingNodes,
+        ...unavailableGroups.flatMap((group) => group.affectedNodes),
+      ];
+      setAmbiguityInspection(null);
+      setEditorRequired(true);
+      setError(
+        t("workflowRun.disambiguation.unresolvable", {
+          nodes: [...new Set(nodes.map((node) => node.nodeTitle))].join("、"),
+        }),
+      );
+    } else if (inspection.groups.length === 0) {
+      setAmbiguityInspection(null);
+      await createRunForSnapshot(inspection.snapshotId);
+    } else {
+      setAmbiguityInspection(inspection);
+    }
   }
 
   function openWorkflowInEditor(): void {
@@ -130,6 +156,7 @@ export function RunWorkflowDialog({
       return;
     }
     setError(null);
+    setEditorRequired(false);
     try {
       await createRunForSnapshot();
     } catch (cause) {
@@ -140,8 +167,9 @@ export function RunWorkflowDialog({
         try {
           await inspectAmbiguities();
           return;
-        } catch {
-          // Fall back to displaying the original contract error if inspection fails.
+        } catch (inspectionError) {
+          setError(resolveRunWorkflowError(inspectionError, t));
+          return;
         }
       }
       setError(resolveRunWorkflowError(cause, t));
@@ -154,6 +182,7 @@ export function RunWorkflowDialog({
     setInjectLastFailure(true);
     setAttemptedSubmit(false);
     setError(null);
+    setEditorRequired(false);
     setAmbiguityInspection(null);
   }
 
@@ -228,6 +257,15 @@ export function RunWorkflowDialog({
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            {editorRequired && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={openWorkflowInEditor}
+              >
+                {t("workflowRun.disambiguation.openEditor")}
+              </Button>
+            )}
             <Button
               type="button"
               disabled={

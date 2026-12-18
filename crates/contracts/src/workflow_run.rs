@@ -781,6 +781,8 @@ pub struct InspectWorkflowSkillAmbiguitiesResponse {
     pub is_current_published: bool,
     pub draft_matches_published: bool,
     pub groups: Vec<WorkflowSkillAmbiguityGroup>,
+    /// Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
+    pub blocking_nodes: Vec<WorkflowSkillAmbiguityNode>,
 }
 
 /// Exports every TypeScript binding declared in this module into the target directory.

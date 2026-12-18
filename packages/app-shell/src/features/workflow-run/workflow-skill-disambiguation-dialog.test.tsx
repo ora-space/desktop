@@ -130,6 +130,7 @@ describe("workflow skill disambiguation on run creation", () => {
       snapshotId: "snap-v1",
       isCurrentPublished: true,
       draftMatchesPublished: true,
+      blockingNodes: [],
       groups: [
         {
           groupKey: "review",
@@ -260,6 +261,7 @@ describe("workflow skill disambiguation on run creation", () => {
         snapshotId: "snap-v1",
         isCurrentPublished: true,
         draftMatchesPublished: false,
+        blockingNodes: [],
         groups: [
           {
             groupKey: "review",
@@ -294,5 +296,105 @@ describe("workflow skill disambiguation on run creation", () => {
       expect(useWorkflowEditorStore.getState().selectedWorkflowId).toBe("wf-1"),
     );
     expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+  });
+  it("retries the original snapshot without rewriting when the second scan finds no ambiguity", async () => {
+    const user = userEvent.setup();
+    const createWorkflowRun = vi
+      .fn<NonNullable<TestHandlers["createWorkflowRun"]>>()
+      .mockRejectedValueOnce(
+        new RemoteContractError(
+          {
+            requestId: "req-race",
+            code: "workflow_skill_ambiguous",
+            params: {
+              nodeId: "agent-1",
+              nodeTitle: "Review",
+              skillRef: "review",
+              candidates: [],
+            },
+          },
+          "createWorkflowRun",
+        ),
+      )
+      .mockImplementation(async (req) => ({
+        run: {
+          id: "run",
+          workspaceId: req.workspaceId,
+          workflowId: req.workflowId,
+          snapshotId: req.snapshotId ?? "snap-v1",
+          name: "发布流程",
+          status: "pending",
+          state: null,
+          input: null,
+          output: null,
+          error: null,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: 10n,
+          updatedAt: 10n,
+        },
+      }));
+    const rewrite = vi.fn();
+    const { onOpenChange } = renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = createWorkflowRun;
+      handlers.inspectWorkflowSkillAmbiguities = async () => ({
+        snapshotId: "snap-v1",
+        isCurrentPublished: true,
+        draftMatchesPublished: true,
+        groups: [],
+        blockingNodes: [],
+      });
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(createWorkflowRun).toHaveBeenCalledTimes(2);
+    expect(createWorkflowRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ snapshotId: "snap-v1" }),
+      undefined,
+    );
+    expect(rewrite).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("工作流存在同名 Skill 歧义"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("guides to the editor for an enabled multi-Skill plugin ambiguity without rewriting", async () => {
+    const user = userEvent.setup();
+    const rewrite = vi.fn();
+    renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = async () => {
+        throw new RemoteContractError(
+          {
+            requestId: "req-blocked",
+            code: "workflow_skill_ambiguous",
+            params: {
+              nodeId: "agent-1",
+              nodeTitle: "评审节点",
+              skillRef: "official/multiple",
+              candidates: [],
+            },
+          },
+          "createWorkflowRun",
+        );
+      };
+      handlers.inspectWorkflowSkillAmbiguities = async () => ({
+        snapshotId: "snap-v1",
+        isCurrentPublished: true,
+        draftMatchesPublished: true,
+        groups: [],
+        blockingNodes: [{ nodeId: "agent-1", nodeTitle: "评审节点" }],
+      });
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("评审节点");
+    expect(
+      screen.queryByText("工作流存在同名 Skill 歧义"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "前往编辑器" }),
+    ).toBeInTheDocument();
+    expect(rewrite).not.toHaveBeenCalled();
   });
 });
