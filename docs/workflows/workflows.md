@@ -190,6 +190,12 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   a missing one is never swapped for a same-named plugin Skill on its own.
   Dependency reports and uninstall checks follow the same resolution rules as launch preflight; only
   enabled references count toward launch warnings.
+  If creating a run encounters ambiguous bare-name bindings, the run dialog inspects all enabled
+  ambiguities in the target snapshot at once. Choose an available source for each name to rewrite
+  all corresponding references, including disabled variants, and publish atomically when the draft
+  still matches the current published snapshot (apart from its top-level viewport). If a name has
+  no available candidate or an enabled plugin ID resolves to multiple Skills, the editor is required.
+  When the second inspection finds no ambiguity, creation retries against the inspected snapshot.
   Unavailable Skills block launch. A Skill whose package cannot be read (`unknown`) also prevents
   launch, and the editor and import reports label it as read failed rather than unavailable so the
   recovery is retrying the read instead of rebuilding or re-uploading the package. Unavailable MCPs
