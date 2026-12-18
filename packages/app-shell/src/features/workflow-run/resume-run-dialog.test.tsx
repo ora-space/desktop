@@ -195,21 +195,31 @@ describe("ResumeRunDialog", () => {
     withPublished.dispose();
   });
 
-  it("disables the version checkbox and shows the mapped reason when not switchable", async () => {
-    const { runtime } = renderDialog({
-      ...PREVIEW,
-      publishedSnapshotId: "snap-2",
-      publishedSnapshotVersion: "v2",
-      publishedSnapshotSwitchable: false,
-      publishedSnapshotIncompatibleReason: "node_missing:b",
-    });
-    expect(await screen.findByText("新版本删掉了节点 b")).toBeInTheDocument();
-    expect(screen.getByRole("checkbox")).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
-    runtime.dispose();
-  });
+  it.each([
+    ["node_missing:b", "新版本删掉了节点 b"],
+    [
+      "failed_handled_requires_v3",
+      "此运行包含已处理失败的历史记录，只能切换到 v3 快照",
+    ],
+    ["snapshot_resume_changed", "运行或快照在预检后发生变化，请重新预览"],
+  ])(
+    "disables the version checkbox and shows the mapped reason %s",
+    async (reason, message) => {
+      const { runtime } = renderDialog({
+        ...PREVIEW,
+        publishedSnapshotId: "snap-2",
+        publishedSnapshotVersion: "v2",
+        publishedSnapshotSwitchable: false,
+        publishedSnapshotIncompatibleReason: reason,
+      });
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByRole("checkbox")).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      runtime.dispose();
+    },
+  );
 
   it("submits snapshotId when the published-version checkbox is checked", async () => {
     const user = userEvent.setup();
