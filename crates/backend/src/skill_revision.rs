@@ -231,6 +231,10 @@ impl<S> CountedSkillStorage<S> {
 }
 
 impl<S: SkillStorage> SkillStorage for CountedSkillStorage<S> {
+    fn mutation_lock(&self) -> &std::sync::Mutex<()> {
+        self.storage.mutation_lock()
+    }
+
     fn formal_package_path(&self, name: &str) -> Option<PathBuf> {
         self.storage.formal_package_path(name)
     }

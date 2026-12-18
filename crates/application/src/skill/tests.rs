@@ -1100,6 +1100,7 @@ impl SkillRepository for Rc<FakeSkillRepository> {
 /// In-memory fake tracking formal manifests to exercise the atomic storage port.
 #[derive(Default)]
 struct FakeSkillStorage {
+    mutation_lock: std::sync::Mutex<()>,
     formal: RefCell<HashMap<String, Vec<u8>>>,
     staged: RefCell<HashMap<PathBuf, Vec<u8>>>,
     backups: RefCell<HashMap<PathBuf, (String, Vec<u8>)>>,
@@ -1147,6 +1148,10 @@ impl FakeSkillStorage {
 }
 
 impl SkillStorage for Rc<FakeSkillStorage> {
+    fn mutation_lock(&self) -> &std::sync::Mutex<()> {
+        &self.mutation_lock
+    }
+
     fn create_staging(&self) -> Result<PathBuf, SkillStorageError> {
         self.take_fail()?;
         let path = self.next_staging();

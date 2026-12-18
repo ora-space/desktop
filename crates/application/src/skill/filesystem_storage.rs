@@ -23,6 +23,7 @@ use std::sync::{
 #[derive(Debug, Clone)]
 pub struct FilesystemSkillStorage {
     skills_root: PathBuf,
+    mutation_lock: std::sync::Arc<std::sync::Mutex<()>>,
     #[cfg(test)]
     fail_next_journal_phase_update: Arc<AtomicBool>,
 }
@@ -32,6 +33,7 @@ impl FilesystemSkillStorage {
     pub fn new(skills_root: PathBuf) -> Self {
         Self {
             skills_root,
+            mutation_lock: Default::default(),
             #[cfg(test)]
             fail_next_journal_phase_update: Arc::new(AtomicBool::new(false)),
         }
@@ -140,6 +142,10 @@ impl FilesystemSkillStorage {
 }
 
 impl SkillStorage for FilesystemSkillStorage {
+    fn mutation_lock(&self) -> &std::sync::Mutex<()> {
+        &self.mutation_lock
+    }
+
     fn formal_package_path(&self, name: &str) -> Option<PathBuf> {
         Some(self.formal_path(name))
     }
