@@ -195,10 +195,10 @@ where
                 "could not stage plugin installation and staging directory cleanup also failed"
             );
         }
-        return Err(PluginLifecycleError::UninstallStaging {
-            path: package_name_root.to_path_buf(),
+        return Err(staging_rename_error(
+            package_name_root.to_path_buf(),
             source,
-        });
+        ));
     }
     staged
         .moved
@@ -229,15 +229,21 @@ where
                     );
                     return Err(rollback_error);
                 }
-                return Err(PluginLifecycleError::UninstallStaging {
-                    path: tree_root,
-                    source,
-                });
+                return Err(staging_rename_error(tree_root, source));
             }
             staged.moved.push((tree_root, staged_tree));
         }
     }
     Ok(staged)
+}
+
+/// Distinguishes a rename that exhausted its Windows contention retries from other staging errors.
+fn staging_rename_error(path: PathBuf, source: std::io::Error) -> PluginLifecycleError {
+    if ora_utils::fs::is_windows_rename_contention(&source) {
+        PluginLifecycleError::UninstallDirectoryOccupied { path, source }
+    } else {
+        PluginLifecycleError::UninstallStaging { path, source }
+    }
 }
 
 /// Resolves the host-owned data directory for one plugin identity.

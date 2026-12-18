@@ -112,6 +112,12 @@ pub enum PluginLifecycleError {
         #[source]
         source: std::io::Error,
     },
+    #[error("plugin uninstall directory remained occupied at `{path}`")]
+    UninstallDirectoryOccupied {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("failed to persist the plugin log level of `{plugin_id}`")]
     LogLevelPersistence {
         plugin_id: String,

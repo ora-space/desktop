@@ -1782,6 +1782,15 @@ async fn pack_uninstall_continues_after_directory_contention() {
         error.public_error(),
         &PublicError::PluginUninstallDirectoryOccupied(ora_contracts::EmptyErrorParams {}),
     );
+    let source = std::error::Error::source(&error).unwrap();
+    let lifecycle = source
+        .source()
+        .unwrap()
+        .downcast_ref::<ora_plugin_lifecycle::PluginLifecycleError>()
+        .unwrap();
+    assert!(
+        matches!(lifecycle, ora_plugin_lifecycle::PluginLifecycleError::UninstallDirectoryOccupied { path, source } if path == &log_directory && ora_utils::fs::is_windows_rename_contention(source))
+    );
     let remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
     assert_eq!(
         remaining
@@ -1809,6 +1818,7 @@ async fn pack_uninstall_continues_after_directory_contention() {
         blocked_id.name(),
         "1.0.0"
     ));
+    assert!(!log_directory.exists());
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }
 

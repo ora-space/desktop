@@ -96,7 +96,10 @@ async fn delete_uninstall_fails_and_rolls_back_while_the_log_is_open() {
 
     assert_eq!(
         (
-            matches!(error, PluginLifecycleError::UninstallStaging { .. }),
+            matches!(
+                error,
+                PluginLifecycleError::UninstallDirectoryOccupied { .. }
+            ),
             package_root.join("main.js").is_file(),
             data_directory.join("store.json").is_file(),
             log_directory.join("plugin.log").is_file(),
