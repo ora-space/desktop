@@ -624,15 +624,17 @@ function openWorkflowActions(name: string): void {
 }
 
 describe("WorkflowEditor", () => {
-  it("temporarily reveals a focused member without writing the collapsed draft", async () => {
+  it("preserves the authored collapsed flag through a forced save when leaving a temporarily revealed member", async () => {
+    const user = userEvent.setup();
     const state = createFixtureState();
     seedIterationShowcase(state);
     const draft = state.workflows[0]!.draft;
     const graph = parseWorkflowGraph(draft.graph);
     graph.nodes.find((node) => node.id === "iter")!.data.collapsed = true;
     draft.graph = serializeWorkflowGraph(graph);
-    const before = draft.graph;
+    const persistedWrites = vi.fn();
     act(() => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
       useWorkflowEditorStore
         .getState()
         .setSelectedWorkflowId("iteration-showcase");
@@ -640,19 +642,33 @@ describe("WorkflowEditor", () => {
         .getState()
         .requestNodeFocus("iteration-showcase", ["member"]);
     });
-    renderEditor(undefined, state, undefined, false);
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const persist = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          persistedWrites(request);
+          return persist(request);
+        };
+      },
+      false,
+    );
     const member = await screen.findByLabelText("Agent节点: 评审成员");
     await waitFor(() =>
       expect(member.closest(".react-flow__node")).toHaveClass("selected"),
     );
-    await act(async () => {
-      await useWorkflowEditorStore
-        .getState()
-        .actions?.saveDraft("iteration-showcase");
-    });
-    expect(draft.graph).toBe(before);
+    expect(persistedWrites).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /返回|Back/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().workflowEditorOpen).toBe(false),
+    );
+    expect(persistedWrites).toHaveBeenCalledTimes(1);
+    const savedDraft = state.workflows.find(
+      (record) => record.workflow.id === "iteration-showcase",
+    )!.draft.graph;
     expect(
-      parseWorkflowGraph(draft.graph).nodes.find((node) => node.id === "iter")
+      parseWorkflowGraph(savedDraft).nodes.find((node) => node.id === "iter")
         ?.data.collapsed,
     ).toBe(true);
   });

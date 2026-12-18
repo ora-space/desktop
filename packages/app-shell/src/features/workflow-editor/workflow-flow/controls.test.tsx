@@ -10,16 +10,19 @@ import {
   viewportDeltaToCenter,
 } from "./scroll-geometry";
 
-const { fitView, setViewport, zoomTo, flow } = vi.hoisted(() => ({
-  fitView: vi.fn(),
-  setViewport: vi.fn(),
-  zoomTo: vi.fn(),
-  flow: {
-    nodes: [] as { id: string; selected?: boolean }[],
-    getViewport: vi.fn(() => ({ x: 0, y: 0, zoom: 1 })),
-    addSelectedNodes: vi.fn(),
-  },
-}));
+const { fitView, setViewport, zoomTo, getInternalNode, flow } = vi.hoisted(
+  () => ({
+    getInternalNode: vi.fn(),
+    fitView: vi.fn(),
+    setViewport: vi.fn(),
+    zoomTo: vi.fn(),
+    flow: {
+      nodes: [] as { id: string; selected?: boolean }[],
+      getViewport: vi.fn(() => ({ x: 0, y: 0, zoom: 1 })),
+      addSelectedNodes: vi.fn(),
+    },
+  }),
+);
 
 vi.mock("@xyflow/react", () => ({
   useReactFlow: () => ({
@@ -27,6 +30,7 @@ vi.mock("@xyflow/react", () => ({
     setViewport,
     zoomTo,
     getViewport: flow.getViewport,
+    getInternalNode,
   }),
   useStore: (selector: (state: { nodes: typeof flow.nodes }) => unknown) =>
     selector({ nodes: flow.nodes }),
@@ -40,6 +44,8 @@ describe("workflow canvas viewport controls", () => {
   beforeEach(async () => {
     await appI18n.changeLanguage("en-US");
     fitView.mockReset();
+    getInternalNode.mockReset();
+    getInternalNode.mockReturnValue({ measured: { width: 125, height: 80 } });
     setViewport.mockReset();
     zoomTo.mockReset();
     flow.nodes = [];
@@ -54,6 +60,10 @@ describe("workflow canvas viewport controls", () => {
     const reveal = vi.fn();
     const complete = vi.fn();
     fitView.mockResolvedValue(true);
+    let secondMeasured = false;
+    getInternalNode.mockImplementation((id: string) => ({
+      measured: id === "b" && !secondMeasured ? {} : { width: 125, height: 80 },
+    }));
     render(
       <AppI18nProvider>
         <WorkflowScrollSelectedNode
@@ -65,6 +75,9 @@ describe("workflow canvas viewport controls", () => {
       </AppI18nProvider>,
     );
     expect(reveal).not.toHaveBeenCalled();
+    await waitFor(() => expect(getInternalNode).toHaveBeenCalledWith("b"));
+    expect(fitView).not.toHaveBeenCalled();
+    secondMeasured = true;
     await waitFor(() => expect(complete).toHaveBeenCalledWith(request));
     expect(fitView).toHaveBeenCalledWith(
       expect.objectContaining({ nodes: [{ id: "a" }, { id: "b" }] }),

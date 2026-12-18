@@ -293,6 +293,11 @@ function workflowFromCanvasSnapshot(
   workflow: DemoWorkflow,
   graph: ReactFlowJsonObject<WorkflowCanvasNode, Edge>,
 ): DemoWorkflow {
+  // React Flow carries a temporary collapse override to render focused iteration members.
+  // The authored graph still owns the collapse flag, including whether it was absent.
+  const authoredNodeData = new Map(
+    workflow.nodes.map((node) => [node.id, node.data]),
+  );
   const annotationDataById = new Map(
     (workflow.annotations ?? []).map((annotation) => [
       annotation.id,
@@ -306,7 +311,9 @@ function workflowFromCanvasSnapshot(
         (node): node is Node<WorkflowNodeData, "workflow"> =>
           !isWorkflowAnnotationNode(node),
       )
-      .map(stripDerivedWorkflowNodeFields),
+      .map((node) =>
+        stripDerivedWorkflowNodeFields(node, authoredNodeData.get(node.id)),
+      ),
     annotations: graph.nodes
       .filter(isWorkflowAnnotationNode)
       .map((annotation) => ({
@@ -327,6 +334,7 @@ function workflowFromCanvasSnapshot(
  */
 function stripDerivedWorkflowNodeFields(
   node: Node<WorkflowNodeData, "workflow">,
+  authoredData: WorkflowNodeData | undefined,
 ): Node<WorkflowNodeData, "workflow"> {
   const persisted = { ...node };
   delete persisted.extent;
@@ -338,6 +346,13 @@ function stripDerivedWorkflowNodeFields(
   delete persisted.resizing;
   const data = { ...node.data };
   delete data.regionMemberCount;
+  if (data.kind === "iteration" && authoredData?.kind === "iteration") {
+    if (authoredData.collapsed === undefined) {
+      delete data.collapsed;
+    } else {
+      data.collapsed = authoredData.collapsed;
+    }
+  }
   return { ...persisted, data };
 }
 

@@ -55,7 +55,7 @@ export function WorkflowScrollSelectedNode({
       .map((node) => node.id)
       .join("\0"),
   );
-  const { getViewport, setViewport, fitView } = useReactFlow();
+  const { getViewport, setViewport, fitView, getInternalNode } = useReactFlow();
   const store = useStoreApi();
   const focusNodes = useEffectEvent((request: WorkflowNodeFocusRequest) => {
     const targetIds = focusNodeIds ?? [];
@@ -68,15 +68,29 @@ export function WorkflowScrollSelectedNode({
     let cancelled = false;
     const frameNodes = async (attempt: number): Promise<void> => {
       if (cancelled) return;
+      // fitView can report success for a subset of measured nodes. Wait for the
+      // newly revealed region members as well, instead of stopping at a partial fit.
+      const measuredIds = targetIds.filter((id) => {
+        const measured = getInternalNode(id)?.measured;
+        return (measured?.width ?? 0) > 0 && (measured?.height ?? 0) > 0;
+      });
+      if (measuredIds.length !== targetIds.length && attempt < 60) {
+        frame = requestAnimationFrame(() => void frameNodes(attempt + 1));
+        return;
+      }
+      if (measuredIds.length === 0) {
+        onFocusComplete?.(request);
+        return;
+      }
       const fitted = await fitView({
-        nodes: targetIds.map((id) => ({ id })),
+        nodes: measuredIds.map((id) => ({ id })),
         duration: 220,
         maxZoom: 1,
         minZoom: MIN_WORKFLOW_ZOOM,
         padding: 0.16,
       });
       if (cancelled) return;
-      if (fitted === false && attempt < 12) {
+      if (fitted === false && attempt < 60) {
         frame = requestAnimationFrame(() => void frameNodes(attempt + 1));
       } else {
         onFocusComplete?.(request);
