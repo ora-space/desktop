@@ -755,6 +755,64 @@ pub struct DiagnoseWorkflowNodeFailureResponse {
     pub diagnosis: WorkflowNodeAiDiagnosis,
 }
 
+/// Requests whole-graph bare-name skill ambiguity inspection for a workflow snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct InspectWorkflowSkillAmbiguitiesRequest {
+    pub workflow_id: String,
+    pub snapshot_id: Option<String>,
+}
+
+/// One executable agent node referencing an ambiguous bare-name skill group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowSkillAmbiguityNode {
+    pub node_id: String,
+    pub node_title: String,
+}
+
+/// One catalog candidate participating in a bare-name skill ambiguity group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowSkillAmbiguityCandidate {
+    pub catalog_skill_id: String,
+    pub name: String,
+    pub source: crate::skill::SkillSource,
+    pub availability: crate::skill::SkillAvailability,
+    /// Portable target reference written on disambiguation (`local:<name>` or `plugin:<id>:<name>`).
+    pub target_reference: String,
+}
+
+/// One ASCII case-insensitive bare-name ambiguity group collected across the executable graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowSkillAmbiguityGroup {
+    pub group_key: String,
+    pub display_name: String,
+    /// All distinct raw reference strings in the whole graph belonging to this group (including
+    /// case variants, historical `ns:name` forms, and disabled bindings).
+    pub old_references: Vec<String>,
+    pub affected_nodes: Vec<WorkflowSkillAmbiguityNode>,
+    pub candidates: Vec<WorkflowSkillAmbiguityCandidate>,
+}
+
+/// Whole-graph bare-name skill ambiguity summary for a target snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct InspectWorkflowSkillAmbiguitiesResponse {
+    pub snapshot_id: String,
+    pub is_current_published: bool,
+    pub draft_matches_published: bool,
+    pub groups: Vec<WorkflowSkillAmbiguityGroup>,
+    /// Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
+    pub blocking_nodes: Vec<WorkflowSkillAmbiguityNode>,
+}
+
 /// Exports every TypeScript binding declared in this module into the target directory.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     GetWorkflowAssetImpactRequest::export(config)?;
@@ -814,6 +872,11 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     DiagnoseWorkflowNodeFailureRequest::export(config)?;
     WorkflowNodeAiDiagnosis::export(config)?;
     DiagnoseWorkflowNodeFailureResponse::export(config)?;
+    InspectWorkflowSkillAmbiguitiesRequest::export(config)?;
+    WorkflowSkillAmbiguityNode::export(config)?;
+    WorkflowSkillAmbiguityCandidate::export(config)?;
+    WorkflowSkillAmbiguityGroup::export(config)?;
+    InspectWorkflowSkillAmbiguitiesResponse::export(config)?;
     script_dry_run::export(config)
 }
 

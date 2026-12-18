@@ -177,3 +177,10 @@ async_backend_command!(
     workflow_runs.cancel_script_dry_run,
     "Cancels an active editor-side script dry-run and waits for process tree teardown."
 );
+backend_command!(
+    inspect_workflow_skill_ambiguities,
+    InspectWorkflowSkillAmbiguitiesRequest,
+    InspectWorkflowSkillAmbiguitiesResponse,
+    workflow_runs.inspect_skill_ambiguities,
+    "Inspects all bare-name skill ambiguities across a workflow snapshot."
+);

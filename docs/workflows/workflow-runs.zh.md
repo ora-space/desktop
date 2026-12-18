@@ -132,7 +132,7 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 
 ### 恢复失败的运行
 
-恢复会软删除失败或已取消的节点运行及其所有后代，然后从剩下的状态重新调度。尝试按 `(run, node, iteration)` 编号，Loop 体内的行按 Loop 轮次编号。容器内任何东西的恢复单位都是所属的 Loop 或 Iteration，它从第 1 轮重新开始；不支持在容器内部分恢复。当两张图兼容时，运行可以在更新的发布快照上恢复；删除的节点、改变的节点类型和 Start 契约变化会被报告（`node_missing:<id>`、`node_type_changed:<id>`、`start_node_changed`、`start_variables_changed`、`variable_type_changed:<selector>`、`variable_missing:<selector>`），恢复单位之外已完成的 Iteration 不能改变配置或成员。节点最后运行的快照记录为 `payload.snapshot_id`。
+恢复会软删除失败或已取消的节点运行及其所有后代，然后从剩下的状态重新调度。尝试按 `(run, node, iteration)` 编号，Loop 体内的行按 Loop 轮次编号。容器内任何东西的恢复单位都是所属的 Loop 或 Iteration，它从第 1 轮重新开始；不支持在容器内部分恢复。当两张图兼容时，运行可以在更新的发布快照上恢复；删除的节点、改变的节点类型和 Start 契约变化会被报告（`node_missing:<id>`、`node_type_changed:<id>`、`start_node_changed`、`start_variables_changed`、`variable_type_changed:<selector>`、`variable_missing:<selector>`），恢复单位之外已完成的 Loop 或 Iteration 必须保留原有配置和成员。节点最后运行的快照记录为 `payload.snapshot_id`。
 
 ### 回滚
 

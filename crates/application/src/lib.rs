@@ -84,7 +84,8 @@ pub use workflow::{
     RollbackWorkflowHandler, SourcePrecondition, UpdateDraftHandler, UpdateDraftResult,
     UpdateWorkflowHandler, UpdateWorkflowResult, UuidWorkflowIdGenerator, WorkflowDocument,
     WorkflowDocumentContents, WorkflowDocumentSource, WorkflowDocumentSourceRecord,
-    WorkflowDocumentSourceRepository, WorkflowIdGenerator, WorkflowRepository,
+    WorkflowDocumentSourceRepository, WorkflowIdGenerator, WorkflowRepository, bare_name_group_key,
+    collect_group_old_references, graphs_equal_ignoring_viewport, rewrite_graph_skill_references,
 };
 pub use workflow_run::{
     AUTO_RETRY_KEY, AdvanceWorkflowRunResult, AgentCompletion, AgentCompletionSignal, AgentConfig,

@@ -205,4 +205,12 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_type: "CancelWorkflowScriptDryRunResponse",
         response_mode: FrontendResponseMode::Unary,
     },
+    FrontendEndpoint {
+        operation_name: "inspectWorkflowSkillAmbiguities",
+        namespace: NAMESPACE,
+        member_name: "inspectSkillAmbiguities",
+        request_type: "InspectWorkflowSkillAmbiguitiesRequest",
+        response_type: "InspectWorkflowSkillAmbiguitiesResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
 ];

@@ -215,6 +215,13 @@ backend_command!(
     workflows.get_snapshot,
     "Gets one snapshot by id through the shared Backend."
 );
+backend_command!(
+    rewrite_workflow_skill_references,
+    RewriteWorkflowSkillReferencesRequest,
+    RewriteWorkflowSkillReferencesResponse,
+    workflows.rewrite_skill_references,
+    "Atomically rewrites matching workflow skill references in the draft and publishes a new version."
+);
 
 #[cfg(test)]
 mod tests {

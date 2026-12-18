@@ -811,6 +811,14 @@ impl WorkflowRuns {
     ) -> Result<CreateWorkflowRunResponse, BackendError> {
         self.records.create(request).map_err(BackendError::from)
     }
+
+    /// Inspects whole-graph bare-name skill ambiguities for a target workflow snapshot.
+    pub fn inspect_skill_ambiguities(
+        &self,
+        request: ora_contracts::InspectWorkflowSkillAmbiguitiesRequest,
+    ) -> Result<ora_contracts::InspectWorkflowSkillAmbiguitiesResponse, BackendError> {
+        self.records.inspect_skill_ambiguities(request)
+    }
     /// Gets one workflow run through the shared application composition.
     pub fn get(
         &self,
