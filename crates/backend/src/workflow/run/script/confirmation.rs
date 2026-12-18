@@ -99,29 +99,14 @@ impl ScriptExecutionGate for ConfirmedScriptExecutionGate {
     fn check_run_wave(
         &self,
         context: &ExecutionContext,
-        _graph: &WorkflowGraph,
+        graph: &WorkflowGraph,
     ) -> Result<Option<()>, Box<NodeFailure>> {
-        if context.workflow_origin.is_local() {
+        if context.workflow_origin.is_local() || collect_script_nodes(graph).is_empty() {
             return Ok(Some(()));
         }
         let store = WorkflowDebugStore::new(self.pool.clone());
-        let has_revisions = store
-            .has_active_script_revisions(context.run.id.as_ref())
-            .map_err(|error| {
-                Box::new(NodeFailure::new(
-                    NodeFailureKind::ScriptOriginBlocked,
-                    format!(
-                        "{} (failed to check script revisions: {error})",
-                        script_origin_blocked_message(
-                            &context.run.workflow_id,
-                            context.workflow_origin,
-                        )
-                    ),
-                ))
-            })?;
-        if !has_revisions {
-            return Ok(None);
-        }
+        // Recovery may retain settled positions even with no debug revisions, so every
+        // wave must inspect the still-dispatchable scope of the current snapshot.
         let entries = store
             .effective_scripts_for_run_wave(context.run.id.as_ref())
             .map_err(|error| {

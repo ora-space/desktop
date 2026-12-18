@@ -27,29 +27,6 @@ struct RecordedOp {
 }
 
 impl WorkflowDebugStore {
-    /// Fast single-query check used by the run-level dispatch wave gate to skip debug replay
-    /// overhead on runs that have no applied script debug revisions after their latest baseline.
-    pub fn has_active_script_revisions(&self, run_id: &str) -> Result<bool, DatabaseError> {
-        self.pool.with_connection(|connection| {
-            let exists: bool = connection.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM workflow_debug_operations op
-                    JOIN workflow_debug_previews p ON p.id = op.preview_id
-                    WHERE op.run_id = ?1
-                      AND op.state = 'applied'
-                      AND p.node_type = 'script'
-                      AND op.revision > COALESCE(
-                          (SELECT MAX(b.revision) FROM workflow_debug_baselines b WHERE b.run_id = ?1),
-                          0
-                      )
-                )",
-                [run_id],
-                |row| row.get(0),
-            )?;
-            Ok(exists)
-        })
-    }
-
     /// Enumerates every effective script configuration in a still-valid debug preview's recompute
     /// scope (D2), including multi-revision breakpoint combinations inside continuing containers.
     pub fn effective_scripts_for_preview(

@@ -1015,7 +1015,7 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                             &WorkflowGraph::parse(&graph.to_string()).unwrap()
                         )
                         .unwrap(),
-                    None,
+                    Some(()),
                 );
                 let store =
                     ora_db::workflow_debug::WorkflowDebugStore::new(runs.pool_for_test().clone());
@@ -1090,6 +1090,120 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                 WorkflowRunStatus::Succeeded
             );
         }
+    });
+}
+
+/// A snapshot switch confirms only scripts that may dispatch again, even without debug revisions.
+#[test]
+fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
+    run_test(async {
+        use WorkflowRunScriptConfirmationIntent::{Resume, Start};
+        let temp = tempfile::TempDir::new().unwrap();
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let success = r#"function main() { return { val: "ok" }; }"#;
+        let mut graph: Value =
+            serde_json::from_str(&workspace_file_script_graph("unused.js", &[])).unwrap();
+        graph["nodes"][1]["data"]["scriptConfig"]["source"] =
+            json!({"kind":"inline","code":success});
+        let mut second = graph["nodes"][1].clone();
+        second["id"] = json!("s2");
+        second["data"]["scriptConfig"]["source"]["code"] =
+            json!("function main() { throw new Error('expected failure'); }");
+        graph["nodes"].as_array_mut().unwrap().push(second);
+        graph["edges"][1]["target"] = json!("s2");
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":"s2","target":"out"}));
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph.to_string());
+        set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        let confirm_preview = |intent, snapshot_id: Option<String>, expected: &[&str]| {
+            let preview = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: run_id.clone(),
+                    intent: Some(intent),
+                    snapshot_id: snapshot_id.clone(),
+                    preview_id: None,
+                })
+                .unwrap();
+            assert_eq!(
+                preview
+                    .scripts
+                    .iter()
+                    .map(|item| item.node_id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: run_id.clone(),
+                intent: Some(intent),
+                snapshot_id,
+                preview_id: None,
+                confirmations: preview
+                    .scripts
+                    .into_iter()
+                    .map(|item| WorkflowScriptNodeConfirmation {
+                        node_id: item.node_id,
+                        fingerprint: item.fingerprint.unwrap(),
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        };
+        confirm_preview(Start, None, &["s1", "s2"]);
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Failed
+        );
+        // The changed prefix would fail if it ran again. Only the failed suffix needs confirmation.
+        graph["nodes"][1]["data"]["scriptConfig"]["source"]["code"] =
+            json!("function main() { throw new Error('retained prefix ran again'); }");
+        graph["nodes"][3]["data"]["scriptConfig"]["source"]["code"] = json!(success);
+        backend
+            .workflows()
+            .update_draft(UpdateDraftRequest {
+                workflow_id: seeded.workflow_id.clone(),
+                graph: graph.to_string(),
+            })
+            .unwrap();
+        let snapshot_id = backend
+            .workflows()
+            .publish(PublishWorkflowRequest {
+                workflow_id: seeded.workflow_id,
+                version: None,
+            })
+            .unwrap()
+            .snapshot
+            .id;
+        confirm_preview(Resume, Some(snapshot_id.clone()), &["s2"]);
+        runs.resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback: None,
+            snapshot_id: Some(snapshot_id),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Succeeded
+        );
     });
 }
 
