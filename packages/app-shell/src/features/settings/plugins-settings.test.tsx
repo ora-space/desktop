@@ -1054,23 +1054,33 @@ it("reports a Pack uninstall failure without dismissing the dialog", async () =>
       ownership: "managed_by_pack",
       state: { state: "expected_and_present" },
     },
+    {
+      memberId: LINT_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "expected_and_present" },
+    },
   ]);
-  vi.spyOn(handlers, "uninstallPlugin").mockRejectedValueOnce(
-    new RemoteContractError(
+  vi.spyOn(handlers, "uninstallPlugin").mockImplementationOnce(async () => {
+    seedInstalledPack(state, state.packInstallations[0].members.slice(1));
+    throw new RemoteContractError(
       {
         code: "plugin_uninstall_directory_occupied",
         params: {},
         requestId: "pack-uninstall",
       },
       null,
-    ),
-  );
+    );
+  });
   const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "toast");
   renderSettings(client);
   await user.click(
     await screen.findByRole("button", { name: /卸载集合包|Uninstall pack/ }),
   );
   const dialog = await screen.findByRole("alertdialog");
+  expect(
+    await within(dialog).findByText(/ora-space.python-core/),
+  ).toBeInTheDocument();
   await user.click(
     await within(dialog).findByRole("button", {
       name: /确认卸载|Uninstall/,
@@ -1089,6 +1099,12 @@ it("reports a Pack uninstall failure without dismissing the dialog", async () =>
   );
   expect(dialog).toBeInTheDocument();
   expect(state.packInstallations).toHaveLength(1);
+  await waitFor(() =>
+    expect(
+      within(dialog).queryByText(/ora-space.python-core/),
+    ).not.toBeInTheDocument(),
+  );
+  expect(within(dialog).getByText(/ora-space.python-lint/)).toBeInTheDocument();
   await waitFor(() =>
     expect(
       within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),

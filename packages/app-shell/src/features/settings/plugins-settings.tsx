@@ -40,6 +40,7 @@ import { useContractsClient } from "../../contracts-client-context";
 import {
   invalidateInstalledPlugins,
   invalidatePackInstallations,
+  invalidatePackUninstallPlan,
   invalidatePluginLogLevels,
 } from "../../state/data/plugins";
 import { usePlatform } from "../../platform";
@@ -196,7 +197,8 @@ export function PluginsSettings({
     onError: (cause) => {
       showContractError(cause, t("settings.plugins.packUninstallRetry"));
     },
-    onSettled: async () => {
+    onSettled: async (_data, error, packId) => {
+      if (error) await invalidatePackUninstallPlan(queryClient, packId);
       await invalidatePackInstallations(queryClient);
       await invalidateInstalledPlugins(queryClient);
       await invalidatePluginLogLevels(queryClient);

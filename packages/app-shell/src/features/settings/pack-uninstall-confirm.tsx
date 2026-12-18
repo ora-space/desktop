@@ -10,6 +10,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@ora/ui";
+import { pluginKeys } from "../../state/data/plugins";
 import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
 import { packMemberLabel } from "./pack-members";
 import { useContractsClient } from "../../contracts-client-context";
@@ -39,7 +40,7 @@ export function PackUninstallConfirm({
   const client = useContractsClient();
   const displayName = usePluginDisplayName(open);
   const plan = useQuery({
-    queryKey: ["pack-uninstall-plan", packId],
+    queryKey: pluginKeys.packUninstallPlan(packId),
     queryFn: () => client.plugin.packUninstallPlan({ pluginId: packId }),
     enabled: open,
   });
@@ -47,7 +48,7 @@ export function PackUninstallConfirm({
   const computed = plan.data?.plan;
   const removable = computed?.remove ?? [];
   const planUnavailable =
-    plan.isLoading ||
+    plan.isFetching ||
     plan.isError ||
     computed === null ||
     computed === undefined;
