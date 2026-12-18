@@ -230,6 +230,18 @@ fn restore_paths_restores_modified_and_deletes_added_without_touching_index() {
 fn restore_all_matches_the_checkpoint_tree_without_touching_index() {
     let (scaffold, git, worktree, commit_oid) = dirty_after_checkpoint("checkpoint-restore-all");
 
+    let mut paths = git
+        .restore_all_paths(ChangedSinceRequest {
+            worktree: &worktree,
+            commit_oid: &commit_oid,
+        })
+        .expect("plan restore paths");
+    paths.sort();
+    assert_eq!(paths, ["added.txt", "gone.txt", "tracked.txt"]);
+    assert!(scaffold.repo_path().join("added.txt").exists());
+    assert!(!scaffold.repo_path().join("gone.txt").exists());
+    assert_real_index_untouched(&scaffold);
+
     git.restore_all(RestoreAllRequest {
         worktree: &worktree,
         commit_oid: &commit_oid,

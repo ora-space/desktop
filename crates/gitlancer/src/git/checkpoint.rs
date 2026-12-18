@@ -228,15 +228,13 @@ impl<R: GitRunner> Git<R> {
         Ok(RestorePathsResponse { restored, deleted })
     }
 
-    /// Restores every path that differs from the checkpoint, including deleting files added since.
-    pub fn restore_all(
+    /// Lists the paths a whole-checkpoint restore would restore or delete without modifying
+    /// the worktree or its index.
+    pub fn restore_all_paths(
         &self,
-        request: RestoreAllRequest<'_>,
-    ) -> Result<RestoreAllResponse, GitlancerError> {
-        let changed = self.changed_since(ChangedSinceRequest {
-            worktree: request.worktree,
-            commit_oid: request.commit_oid,
-        })?;
+        request: ChangedSinceRequest<'_>,
+    ) -> Result<Vec<String>, GitlancerError> {
+        let changed = self.changed_since(request)?;
         let mut paths = Vec::new();
         for entry in changed.entries {
             match entry.status {
@@ -250,6 +248,18 @@ impl<R: GitRunner> Git<R> {
                 | ChangeStatus::Other(_) => paths.push(entry.path),
             }
         }
+        Ok(paths)
+    }
+
+    /// Restores every path that differs from the checkpoint, including deleting files added since.
+    pub fn restore_all(
+        &self,
+        request: RestoreAllRequest<'_>,
+    ) -> Result<RestoreAllResponse, GitlancerError> {
+        let paths = self.restore_all_paths(ChangedSinceRequest {
+            worktree: request.worktree,
+            commit_oid: request.commit_oid,
+        })?;
         let RestorePathsResponse { restored, deleted } =
             self.restore_paths(RestorePathsRequest {
                 worktree: request.worktree,
