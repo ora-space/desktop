@@ -344,8 +344,9 @@ variable pool, replay state and running status commit in one database transactio
 The worktree rollback still precedes this transaction, so a rejected commit can leave the worktree
 rolled back. Its pre-rollback checkpoint remains available.
 
-The switch is also blocked when this run has a node recorded as **Failure handled**
-(`FailedHandled`) and the newer published version disables that node's failure branch
+The switch is also blocked when a node run recorded as **Failure handled**
+(`FailedHandled`) will be retained by this resume and the newer published version disables
+that node's failure branch
 (`failure_route_removed:<id>`). The resume dialog identifies the node. To continue this run,
 resume with its original version. To try switching again, enable the node's failure branch,
 connect its failure port, and publish the workflow. To use the version with the branch disabled,
