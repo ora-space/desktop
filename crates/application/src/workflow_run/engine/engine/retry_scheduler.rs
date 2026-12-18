@@ -121,6 +121,30 @@ where
         }
     }
 
+    /// Reads the route policy from the frozen graph of an active, still-running attempt.
+    pub(super) fn routes_failure(
+        &self,
+        run_id: &WorkflowRunId,
+        attempt: &WorkflowNodeRun,
+    ) -> Result<bool, EngineError> {
+        if attempt.status != WorkflowNodeStatus::Running || &attempt.run_id != run_id {
+            return Ok(false);
+        }
+        let context = self.execution_context(run_id)?;
+        if context.run.status != WorkflowRunStatus::Running {
+            return Ok(false);
+        }
+        Ok(WorkflowGraph::parse(&context.graph_json)?
+            .execution_node(&attempt.node_id)
+            .is_some_and(|node| {
+                node.routes_failures
+                    && self
+                        .runtimes
+                        .runtime(node.node_type)
+                        .is_some_and(RegisteredNodeRuntime::supports_failure_route)
+            }))
+    }
+
     /// Starts one waiting attempt whose backoff elapsed and dispatches it to its async runtime.
     ///
     /// Called by the retry timer under the run's serial gate. A wake for an attempt that is no

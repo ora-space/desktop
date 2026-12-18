@@ -2,6 +2,63 @@ use super::*;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+/// Exchange metadata stays outside the scope-local graph parsed by the scheduler.
+#[test]
+fn decodes_v3_envelope_without_changing_the_inner_graph_version() {
+    let graph = json!({
+        "schemaVersion": 2,
+        "nodes": [
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"out","data":{"kind":"output"}}
+        ],
+        "edges": [{"source":"start","target":"out"}]
+    });
+    let wrapped = json!({
+        "schemaVersion":3, "name":"Imported", "description":"Exchange description",
+        "graph":graph,
+    });
+    let parsed = WorkflowGraph::parse(&wrapped.to_string()).unwrap();
+    assert_eq!(project(&wrapped.to_string()).unwrap().graph, graph);
+    assert_eq!(parsed.incoming_edges("out")[0].source, "start");
+
+    let mut ambiguous = wrapped;
+    ambiguous["nodes"] = json!([]);
+    assert!(WorkflowGraph::parse(&ambiguous.to_string()).is_err());
+    assert!(WorkflowGraph::parse(r#"{"schemaVersion":3}"#).is_err());
+    assert!(
+        WorkflowGraph::parse(
+            r#"{"nodes":[{"id":"only","data":{"kind":"agent","failureStrategy":"failBranch"}}],"edges":[]}"#
+        )
+        .is_err()
+    );
+}
+
+/// Requiring a routed edge keeps drafts with incomplete or unsupported routing from publishing.
+#[test]
+fn validates_failure_strategy_against_its_node_and_connected_edges() {
+    let mut document = json!({"schemaVersion":3,"graph":{
+        "nodes": [
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"worker","data":{"kind":"agent","failureStrategy":"failBranch"}},
+            {"id":"fallback","data":{"kind":"agent"}}
+        ],
+        "edges": [
+            {"source":"start","target":"worker"},
+            {"source":"worker","target":"fallback","sourceHandle":"fail"}
+        ]
+    }});
+    assert!(WorkflowGraph::parse(&document.to_string()).is_ok());
+    document["graph"]["edges"][1]["sourceHandle"] = json!("source");
+    assert!(WorkflowGraph::parse(&document.to_string()).is_err());
+    document["graph"]["edges"][1]["sourceHandle"] = json!("fail");
+    for strategy in ["defaultValue", "fail"] {
+        document["graph"]["nodes"][1]["data"]["failureStrategy"] = json!(strategy);
+        assert!(WorkflowGraph::parse(&document.to_string()).is_err());
+    }
+    document["graph"]["nodes"][1]["data"] = json!({"kind":"output","failureStrategy":"failBranch"});
+    assert!(WorkflowGraph::parse(&document.to_string()).is_err());
+}
+
 /// Region membership must be derived after pruning, including edges from spare members.
 #[test]
 fn excludes_unused_iteration_members_and_revalidates_reconnected_nodes() {

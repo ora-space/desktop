@@ -16,11 +16,17 @@ import "./theater-motion.css";
 
 type Status = GraphWorkflowRunStatus | GraphWorkflowNodeStatus;
 
-type TerminalStatus = Extract<Status, "succeeded" | "failed" | "cancelled">;
+type TerminalStatus = Extract<
+  Status,
+  "succeeded" | "failed" | "cancelled" | "failed_handled"
+>;
 
 function isTerminal(status: Status): status is TerminalStatus {
   return (
-    status === "succeeded" || status === "failed" || status === "cancelled"
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "failed_handled"
   );
 }
 
@@ -154,6 +160,8 @@ function TerminalGlyph({
       return <IconCheck className={className} stroke={3} />;
     case "failed":
       return <IconX className={className} stroke={3} />;
+    case "failed_handled":
+      return <IconCheck className={className} stroke={2.5} />;
     case "cancelled":
       return <IconBan className={className} stroke={2.5} />;
   }
@@ -165,6 +173,8 @@ function terminalSurface(status: Status): string {
       return "bg-emerald-500";
     case "failed":
       return "bg-rose-500";
+    case "failed_handled":
+      return "bg-orange-500";
     case "cancelled":
       return "bg-zinc-400 dark:bg-zinc-500";
     default:

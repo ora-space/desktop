@@ -36,6 +36,11 @@ pub struct WorkflowGraphEdge {
 }
 
 impl WorkflowGraphEdge {
+    /// Whether this edge is wired to a node's failure port.
+    pub fn is_failure_route(&self) -> bool {
+        self.source_handle.as_deref() == Some("fail")
+    }
+
     /// Older Condition edges without an explicit source port route to ELSE.
     pub fn condition_branch(&self) -> &str {
         self.source_handle
@@ -70,6 +75,7 @@ pub struct WorkflowGraph {
 pub struct WorkflowGraphNode {
     pub id: String,
     pub node_type: NodeType,
+    pub routes_failures: bool,
     pub title: String,
     pub description: String,
     /// Free-form instruction carried by `start`/`output` nodes (`data.instruction`).
@@ -200,6 +206,8 @@ struct WireNodeData {
     #[serde(rename = "kind")]
     node_type: Option<String>,
     #[serde(default)]
+    failure_strategy: FailureStrategy,
+    #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     description: Option<String>,
@@ -221,6 +229,15 @@ struct WireNodeData {
     iteration_config: Option<super::iteration::WireIterationConfig>,
     #[serde(default)]
     script_config: Option<WireScriptConfig>,
+}
+
+/// Missing strategy retains the old failure propagation behavior.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum FailureStrategy {
+    #[default]
+    Fail,
+    FailBranch,
 }
 
 /// Wire shape of one `data.outputs` entry on an Output node.
@@ -377,6 +394,7 @@ impl WorkflowGraph {
                 WorkflowGraphNode {
                     id: id.clone(),
                     node_type,
+                    routes_failures: data.failure_strategy == FailureStrategy::FailBranch,
                     title: data.title.unwrap_or_default(),
                     description: data.description.unwrap_or_default(),
                     // The editor stores a Start node's initial prompt in `data.input`; older
@@ -527,7 +545,51 @@ impl WorkflowGraph {
             region_by_member: HashMap::new(),
         };
         graph.derive_and_validate_regions(containment, &edges)?;
+        graph.validate_failure_routes()?;
         Ok(graph)
+    }
+
+    /// Checks that enabled failure ports and their same-scope edges agree.
+    fn validate_failure_routes(&self) -> Result<(), GraphError> {
+        for node in self.nodes() {
+            let has_failure_edge = self
+                .outgoing_edges(&node.id)
+                .iter()
+                .any(WorkflowGraphEdge::is_failure_route);
+            // Condition case identifiers predate failure ports and are scoped to that runtime.
+            if node.node_type == NodeType::Condition && !node.routes_failures {
+                continue;
+            }
+            if node.routes_failures && !node.node_type.supports_failure_route() {
+                return Err(GraphError::InvalidNode {
+                    reason: format!("node {} does not support failBranch", node.id),
+                });
+            }
+            if node.routes_failures
+                && node.script_config.as_ref().is_some_and(|config| {
+                    config
+                        .outputs
+                        .iter()
+                        .any(|field| matches!(field.name.as_str(), "errorType" | "errorMessage"))
+                })
+            {
+                return Err(GraphError::InvalidNode {
+                    reason: format!(
+                        "node {} reserves errorType and errorMessage for failBranch",
+                        node.id
+                    ),
+                });
+            }
+            if node.routes_failures != has_failure_edge {
+                return Err(GraphError::InvalidNode {
+                    reason: format!(
+                        "node {} must enable failBranch and connect its fail port together",
+                        node.id
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Derives composite regions from `parentId` containment and enforces the region boundary

@@ -12,6 +12,10 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+mod content_digest;
+
+pub use content_digest::digest_directory_content;
+
 /// A stable SHA-256 identity for the portable contents of one directory tree.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DirectoryFingerprint(String);

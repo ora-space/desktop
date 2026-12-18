@@ -17,7 +17,12 @@ export type BackendRunStatus =
 
 /** Backend node-run lifecycle states that the adapter projection maps onto. */
 export type BackendNodeStatus =
-  "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "failedHandled";
 
 /**
  * Projects a backend run status onto the frontend display model.
@@ -73,6 +78,9 @@ export function projectNodeStatus(
     return nodeRun.taskVerdict === "failed" || nodeRun.taskVerdict === "missing"
       ? "task_blocked"
       : "awaiting_input";
+  }
+  if (nodeRun.status === "failedHandled") {
+    return "failed_handled";
   }
   return nodeRun.status;
 }

@@ -4520,6 +4520,9 @@ describe("WorkflowEditor", () => {
         </PlatformProvider>,
         state,
         (handlers) => {
+          state.localDigests = {
+            "openspec-archive-change": `sha256:${"c".repeat(64)}`,
+          };
           handlers.listSkills = async () => ({
             skills: [...state.skills],
             localSkillNamesForExport: {
@@ -4537,10 +4540,14 @@ describe("WorkflowEditor", () => {
             node.data.title =
               snapshot === record.draft ? "Draft file" : "Published file";
             node.data.agentConfig.skills = [
-              "uuid-archive-change",
-              "deleted-local-uuid",
-              "plugin:official/review:review",
-            ].map((skillId) => ({ skillId, enabled: true }));
+              // An imported graph may hold a disabled binding that names no Skill.
+              { enabled: false },
+              ...[
+                "uuid-archive-change",
+                "deleted-local-uuid",
+                "plugin:official/review:review",
+              ].map((skillId) => ({ skillId, enabled: true })),
+            ];
             snapshot.graph = JSON.stringify(graph);
           }
         },
@@ -4570,6 +4577,8 @@ describe("WorkflowEditor", () => {
           (binding: { skillId: string }) => binding.skillId,
         ),
       ).toEqual([
+        // The editor drops such a binding when it opens a draft; a version is exported as stored.
+        ...(source === "published" ? [undefined] : []),
         "local:openspec-archive-change",
         "local:deleted-review",
         "plugin:official/review:review",
@@ -4577,6 +4586,10 @@ describe("WorkflowEditor", () => {
       expect(saveTextFile.mock.calls[0]![0].content).not.toMatch(
         /uuid-archive-change|deleted-local-uuid/,
       );
+      // The deleted Skill has no package left to digest, which does not hold the export back.
+      expect(saved.skillDigests).toEqual({
+        "local:openspec-archive-change": `sha256:${"c".repeat(64)}`,
+      });
       expect(
         state.skills.some((skill) => skill.id === "deleted-local-uuid"),
       ).toBe(false);
@@ -4834,6 +4847,93 @@ describe("WorkflowEditor", () => {
       });
     });
 
+    it.each([
+      ["differs", `sha256:${"b".repeat(64)}`, true],
+      ["is the same", `sha256:${"a".repeat(64)}`, false],
+      ["cannot be read", undefined, false],
+    ])(
+      "compares the local Skill with the author's when it %s",
+      async (_case, digest, reminded) => {
+        const user = userEvent.setup();
+        const state = createFixtureState();
+        const digested = vi.fn();
+        renderEditor(undefined, state, (handlers) => {
+          const digestLocalSkills = handlers.digestLocalSkills!;
+          handlers.digestLocalSkills = async (...args) => {
+            const response = await digestLocalSkills(...args);
+            digested();
+            return response;
+          };
+          state.skills = [
+            {
+              id: "local-review",
+              namespace: "local",
+              name: "review",
+              description: "",
+              source: { kind: "local" },
+              availability: "available",
+            },
+          ];
+          if (digest !== undefined) state.localDigests = { review: digest };
+        });
+        await screen.findByLabelText("工作流画布");
+        const imported = createMockWorkflow("zh-CN");
+        const agents = imported.nodes.filter((node) => node.data.agentConfig);
+        for (const node of agents) {
+          node.data.agentConfig!.skills = [];
+          node.data.agentConfig!.mcps = [];
+        }
+        agents[0]!.data.agentConfig!.skills = [
+          { skillId: "local:review", enabled: true },
+        ];
+        fireEvent.click(
+          screen.getByRole("button", { name: "新建或导入工作流" }),
+        );
+        await user.click(
+          await screen.findByRole("menuitem", { name: "导入工作流…" }),
+        );
+        const dialog = await screen.findByRole("dialog");
+        await user.upload(
+          within(dialog).getByLabelText("拖入文件，或点击选择"),
+          new File(
+            [
+              JSON.stringify({
+                ...imported,
+                skillDigests: { "local:review": `sha256:${"a".repeat(64)}` },
+              }),
+            ],
+            "digest.json",
+            { type: "application/json" },
+          ),
+        );
+        // A difference is a reminder: the Skill stays ready and nothing blocks the import.
+        expect(await within(dialog).findByText("已安装")).toBeVisible();
+        expect(within(dialog).getByRole("status")).toHaveTextContent(
+          "所有引用的插件都已安装",
+        );
+        if (reminded) {
+          expect(
+            await within(dialog).findByText(/本地的内容和作者的不同/),
+          ).toBeVisible();
+        } else {
+          await waitFor(() => expect(digested).toHaveBeenCalled());
+          expect(
+            within(dialog).queryByText(/本地的内容和作者的不同/),
+          ).toBeNull();
+        }
+        const known = new Set(state.workflows.map((item) => item.workflow.id));
+        await user.click(within(dialog).getByRole("button", { name: "导入" }));
+        await waitFor(() => {
+          const created = state.workflows.find(
+            (item) => !known.has(item.workflow.id),
+          );
+          expect(created?.published).toHaveLength(1);
+          // The digests described the import only; the editor does not keep them.
+          expect(created!.draft.graph).not.toContain("skillDigests");
+        });
+      },
+    );
+
     it("takes no edits while another surface rewrites the draft, then loads the result", async () => {
       const user = userEvent.setup();
       const state = createFixtureState();
@@ -4972,6 +5072,37 @@ describe("WorkflowEditor", () => {
       expect(
         await screen.findByRole("button", { name: /^替换 / }),
       ).toBeEnabled();
+    });
+
+    it("previews a version whose disabled binding names no Skill", async () => {
+      const user = userEvent.setup();
+      const state = createFixtureState();
+      renderEditor(undefined, state, () => {
+        state.skills = [pluginReview];
+        for (const snapshot of state.workflows[0]!.published) {
+          const graph = JSON.parse(snapshot.graph);
+          const agent = graph.nodes.find(
+            (node: { data: WorkflowNodeData }) => node.data.agentConfig,
+          );
+          agent.data.title = "历史 Agent";
+          agent.data.agentConfig.skills = [
+            { enabled: false },
+            { skillId: "local:review", enabled: true },
+          ];
+          snapshot.graph = JSON.stringify(graph);
+        }
+      });
+      await screen.findByLabelText("工作流画布");
+      await user.click(screen.getByLabelText("版本历史"));
+      await user.click(
+        screen.getAllByRole("button", {
+          name: /2026-08-01T09:30:00\.000/,
+        })[0]!,
+      );
+      await screen.findByText(/预览 .* · 只读/);
+      expect(
+        await screen.findByLabelText("Agent节点: 历史 Agent"),
+      ).toHaveTextContent("review · 本地");
     });
 
     it("replaces the Skill on every node from one inspector as one undo step", async () => {

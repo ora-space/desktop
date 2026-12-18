@@ -295,6 +295,7 @@ fn parses_agent_config_into_the_model() {
     let expected = WorkflowGraphNode {
         id: "a".to_string(),
         node_type: NodeType::Agent,
+        routes_failures: false,
         title: String::new(),
         description: String::new(),
         instruction: None,

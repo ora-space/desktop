@@ -26,6 +26,21 @@ export type DeleteSkillRequest = { skillId: string };
 export type DeleteSkillResponse = { skillId: string };
 
 /**
+ * Requests content digests of local Skills by name, as workflow files refer to them.
+ */
+export type DigestLocalSkillsRequest = { names: Array<string> };
+
+/**
+ * Returns `sha256:<hex>` content digests under the names they were requested by.
+ *
+ * A name without a usable local Skill, or whose package cannot be digested, has no entry: the
+ * digest only backs a reminder, so a missing one must not fail what it accompanies.
+ */
+export type DigestLocalSkillsResponse = {
+  digests: { [key in string]: string };
+};
+
+/**
  * Identifies the visible skill requested by identifier.
  */
 export type GetSkillRequest = { skillId: string };

@@ -668,6 +668,160 @@ describe("atom settings content", () => {
     );
   });
 
+  it("marks unavailable plugin skills and guides users to reinstall or uninstall the source plugin", async () => {
+    const user = userEvent.setup();
+    const pluginId = "official/review-pack";
+    const onOpenPlugin = vi.fn();
+    renderSettings(
+      "skill",
+      (handlers) => {
+        handlers.listSkills = async () => ({
+          skills: [
+            {
+              id: `plugin:${pluginId}:missing-review`,
+              namespace: pluginId,
+              name: "missing-review",
+              description: "Lost plugin skill",
+              source: {
+                kind: "plugin",
+                pluginId,
+                origin: { kind: "official" },
+              },
+              availability: "unavailable",
+            },
+            {
+              id: `plugin:${pluginId}:healthy-review`,
+              namespace: pluginId,
+              name: "healthy-review",
+              description: "Healthy plugin skill",
+              source: {
+                kind: "plugin",
+                pluginId,
+                origin: { kind: "official" },
+              },
+              availability: "available",
+            },
+          ],
+        });
+        handlers.listInstalledPlugins = async () => ({
+          plugins: [
+            {
+              id: pluginId,
+              namespace: "official",
+              name: "review-pack",
+              displayName: "Review Pack",
+              version: "1.0.0",
+              description: "Review skills",
+              homepage: null,
+              license: null,
+              origin: { kind: "official" },
+              kind: "skill",
+              logo: null,
+              installationValidity: { validity: "valid" },
+              configuration: { state: "not_declared" },
+              runtime: "stopped",
+            },
+          ],
+        });
+        handlers.listAvailablePlugins = async () => ({
+          updatedAt: 0n,
+          plugins: [],
+          failedSources: [],
+        });
+      },
+      onOpenPlugin,
+    );
+
+    const missingRow = (
+      await screen.findByText("missing-review")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    const healthyRow = screen
+      .getByText("healthy-review")
+      .closest<HTMLElement>('[role="listitem"]')!;
+
+    expect(within(missingRow).getByText("不可用")).toBeInTheDocument();
+    expect(within(healthyRow).queryByText("不可用")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("1 个插件技能的文件已丢失，请重装或卸载来源插件。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/本地文件已丢失/)).not.toBeInTheDocument();
+
+    await user.click(within(missingRow).getByRole("button", { name: "处理" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("“missing-review”的技能包已丢失");
+    expect(dialog).toHaveTextContent(
+      "这个插件技能还在列表里，但来源插件“Review Pack”的文件找不到了。请重装来源插件以恢复，或卸载该插件以清理残留技能。",
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "重新上传" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "查看来源插件" }),
+    );
+    expect(onOpenPlugin).toHaveBeenCalledWith(pluginId);
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    await user.click(missingRow);
+    const reopenedDialog = await screen.findByRole("dialog");
+    await user.click(
+      within(reopenedDialog).getByRole("button", { name: "卸载来源插件" }),
+    );
+    expect(
+      await screen.findByRole("alertdialog", {
+        name: `卸载“${pluginId}”？`,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a combined unavailable banner when both local and plugin skills are missing", async () => {
+    const pluginId = "official/review-pack";
+    renderSettings("skill", (handlers) => {
+      handlers.listSkills = async () => ({
+        skills: [
+          {
+            id: "skill-local-missing",
+            namespace: "local",
+            name: "local-missing",
+            description: "Lost local skill",
+            source: { kind: "local" },
+            availability: "unavailable",
+          },
+          {
+            id: `plugin:${pluginId}:plugin-missing`,
+            namespace: pluginId,
+            name: "plugin-missing",
+            description: "Lost plugin skill",
+            source: {
+              kind: "plugin",
+              pluginId,
+              origin: { kind: "official" },
+            },
+            availability: "unavailable",
+          },
+        ],
+      });
+      handlers.listInstalledPlugins = async () => ({ plugins: [] });
+    });
+
+    const localRow = (
+      await screen.findByText("local-missing")
+    ).closest<HTMLElement>('[role="listitem"]')!;
+    const pluginRow = screen
+      .getByText("plugin-missing")
+      .closest<HTMLElement>('[role="listitem"]')!;
+
+    expect(within(localRow).getByText("不可用")).toBeInTheDocument();
+    expect(within(pluginRow).getByText("不可用")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "1 个本地技能与 1 个插件技能的文件已丢失，请分别删除或重新上传本地技能，并重装或卸载来源插件。",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("offers retry instead of the unavailable flow when a skill package cannot be read", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();

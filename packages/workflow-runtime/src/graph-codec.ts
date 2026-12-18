@@ -64,9 +64,11 @@ export interface WorkflowGraphParseResult {
  * The envelope carries serializable geometry, annotations, and the description; the workflow
  * name and timestamps stay on the Workflow record. Unknown fields ride through parsing unchanged.
  */
-export function serializeWorkflowGraph(input: {
+export function serializeWorkflowGraph<
+  Edge extends { source: string; target: string },
+>(input: {
   nodes: readonly WorkflowDefinitionNode[];
-  edges: readonly WorkflowDefinitionEdge[];
+  edges: readonly Edge[];
   viewport: WorkflowViewport;
   annotations?: readonly WorkflowGraphAnnotation[];
   globalVariables?: readonly WorkflowGlobalVariable[];
@@ -75,7 +77,7 @@ export function serializeWorkflowGraph(input: {
   const usesLoopContainers = input.nodes.some(
     (node) => node.data.kind === "loop" || node.data.containerId !== undefined,
   );
-  return JSON.stringify({
+  const graph = {
     ...(usesLoopContainers ? { schemaVersion: 2 } : {}),
     nodes: input.nodes,
     edges: input.edges,
@@ -85,7 +87,44 @@ export function serializeWorkflowGraph(input: {
     ...(input.description === undefined
       ? {}
       : { description: input.description }),
-  });
+  };
+  return JSON.stringify(
+    input.nodes.some((node) => node.data.failureStrategy === "failBranch")
+      ? { schemaVersion: 3, graph }
+      : graph,
+  );
+}
+
+/** Reads both graph formats for consumers that need raw, unnormalized node definitions. */
+export function workflowGraphRecord(
+  record: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (record.schemaVersion !== 3) {
+    const usesFailureRoutes =
+      Array.isArray(record.nodes) &&
+      record.nodes.some(
+        (node) =>
+          isWorkflowNodeRecord(node) &&
+          node.data.failureStrategy === "failBranch",
+      );
+    return usesFailureRoutes ? null : record;
+  }
+  const inner = record.graph;
+  if (
+    "nodes" in record ||
+    "edges" in record ||
+    typeof inner !== "object" ||
+    inner === null ||
+    !("nodes" in inner) ||
+    !Array.isArray(inner.nodes) ||
+    !("edges" in inner) ||
+    !Array.isArray(inner.edges)
+  ) {
+    return null;
+  }
+  return typeof record.description === "string"
+    ? { ...inner, description: record.description }
+    : (inner as Record<string, unknown>);
 }
 
 /**
@@ -132,7 +171,14 @@ export function parseWorkflowGraphWithReport(
       droppedNodeKinds: [],
     };
   }
-  const record = value as Record<string, unknown>;
+  const record = workflowGraphRecord(value as Record<string, unknown>);
+  if (record === null) {
+    return {
+      envelope: emptyEnvelope(),
+      droppedNodeCount: 0,
+      droppedNodeKinds: [],
+    };
+  }
   const rawNodes: unknown[] = Array.isArray(record.nodes) ? record.nodes : [];
   const nodes: WorkflowDefinitionNode[] = [];
   const droppedNodeIds = new Set<string>();

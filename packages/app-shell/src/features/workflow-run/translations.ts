@@ -404,6 +404,7 @@ export const workflowRunTranslations = {
     "workflowRun.status.running": "运行中",
     "workflowRun.status.awaiting_input": "等待参与",
     "workflowRun.status.retry_waiting": "等待重试",
+    "workflowRun.status.failed_handled": "失败已处理",
     "workflowRun.completeNode.action": "完成当前节点",
     "workflowRun.completeNode.disabledHint":
       "请等待节点回复完成后再完成当前节点。",
@@ -1161,6 +1162,7 @@ export const workflowRunTranslations = {
     "workflowRun.status.running": "Running",
     "workflowRun.status.awaiting_input": "Awaiting input",
     "workflowRun.status.retry_waiting": "Waiting to retry",
+    "workflowRun.status.failed_handled": "Failure handled",
     "workflowRun.completeNode.action": "Complete current node",
     "workflowRun.completeNode.disabledHint":
       "Wait for the node to finish replying before completing it.",

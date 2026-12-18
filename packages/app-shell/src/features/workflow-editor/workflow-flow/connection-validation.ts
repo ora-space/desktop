@@ -22,13 +22,16 @@ export function isValidWorkflowConnection({
   ) {
     return false;
   }
+  const source = nodes.find((node) => node.id === connection.source);
+  if (source?.data.kind === "loopExit") return false;
   if (
-    nodes.find((node) => node.id === connection.source)?.data.kind ===
-    "loopExit"
-  )
+    connection.sourceHandle === "fail" &&
+    source?.data.kind !== "condition" &&
+    source?.data.failureStrategy !== "failBranch"
+  ) {
     return false;
-  const sourceLoop = nodes.find((node) => node.id === connection.source)?.data
-    .containerId;
+  }
+  const sourceLoop = source?.data.containerId;
   const targetLoop = nodes.find((node) => node.id === connection.target)?.data
     .containerId;
   if (sourceLoop !== targetLoop) {
@@ -69,7 +72,11 @@ export function isValidWorkflowConnection({
 
   const duplicate = edges.find(
     (edge) =>
-      edge.source === connection.source && edge.target === connection.target,
+      edge.source === connection.source &&
+      edge.target === connection.target &&
+      (source?.data.failureStrategy !== "failBranch" ||
+        (edge.sourceHandle === "fail") ===
+          (connection.sourceHandle === "fail")),
   );
   return duplicate === undefined || duplicate.id === reconnectingEdgeId;
 }

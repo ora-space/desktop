@@ -34,6 +34,10 @@
       "exports": ["ImportedWorkflowDependencies"],
       "purpose": "Settings renders an imported package's workflow dependencies with the same list, statuses, node usage, and install entries as the editor import preview, and lets the editor-owned rules replace a missing local Skill."
     },
+    "./workflow-skill-digest": {
+      "exports": ["storedWorkflowSkillDigests", "LocalSkillDigests"],
+      "purpose": "The import report carries the author's local Skill digests from each created graph to the editor-owned comparison."
+    },
     "./translations": {
       "exports": ["workflowEditorTranslations"],
       "purpose": "The single i18n composition loads this feature's pure resource bundle.",

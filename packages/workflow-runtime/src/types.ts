@@ -321,7 +321,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   toolParameters?: WorkflowToolParameter[];
   waitStrategy?: WorkflowJunctionWaitStrategy;
   waitCount?: number;
-  failureStrategy?: WorkflowJunctionFailureStrategy;
+  failureStrategy?: WorkflowJunctionFailureStrategy | "failBranch";
   maxAttempts?: number;
   exitCondition?: string;
   /** Iteration node: foreach composite configuration (backend `data.iterationConfig`). */
@@ -406,6 +406,7 @@ export type GraphWorkflowNodeStatus =
   | "retry_waiting"
   | "succeeded"
   | "failed"
+  | "failed_handled"
   | "cancelled"
   | "awaiting_input"
   | "task_blocked";

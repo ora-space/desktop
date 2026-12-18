@@ -144,6 +144,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     skill: {
       create: (request, options) => executeOperation("createSkill", request, transport, options),
       delete: (request, options) => executeOperation("deleteSkill", request, transport, options),
+      digestLocal: (request, options) => executeOperation("digestLocalSkills", request, transport, options),
       get: (request, options) => executeOperation("getSkill", request, transport, options),
       list: (request, options) => executeOperation("listSkills", request, transport, options),
       update: (request, options) => executeOperation("updateSkill", request, transport, options),

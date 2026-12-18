@@ -811,7 +811,7 @@ function projectPersistedNodeStatus(
   }
   return projectNodeStatus({
     status: nodeRun.status as
-      "pending" | "running" | "succeeded" | "failed" | "cancelled",
+      "pending" | "running" | "succeeded" | "failed" | "cancelled" | "failedHandled",
     ...(taskVerdict === undefined ? {} : { taskVerdict }),
   });
 }

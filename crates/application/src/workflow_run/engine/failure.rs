@@ -43,6 +43,22 @@ pub enum NodeFailureKind {
 }
 
 impl NodeFailureKind {
+    /// Identifies execution failures eligible for a failure edge after the retry policy ran.
+    pub const fn can_route(self) -> bool {
+        matches!(
+            self,
+            Self::StructuredOutput
+                | Self::SessionEndedWithoutStopReason
+                | Self::Session
+                | Self::AgentRefusal
+                | Self::UnknownStopReason
+                | Self::ScriptNonZeroExit
+                | Self::ScriptTimeout
+                | Self::ScriptRuntimeError
+                | Self::ScriptOutputSchemaMismatch
+        )
+    }
+
     /// `true` = environment/transient: re-running the same snapshot is a sensible first move.
     /// `false` = the failure is caused by the workflow definition or the agent's behaviour, so the
     /// same snapshot will most likely fail again (the UI still allows resuming; it only warns).
@@ -224,6 +240,8 @@ pub struct NodeFailure {
     pub message: String,
     pub source_chain: Vec<String>,
     pub output: Option<String>,
+    /// Only complete process records can expose script system outputs to the failure branch.
+    pub script_system_outputs: Option<serde_json::Map<String, serde_json::Value>>,
     /// Worktree files this node touched before failing; empty when none could be recorded.
     pub file_changes: Vec<FileChange>,
     /// The pool actually read by a failed Condition evaluation, when available.
@@ -272,6 +290,7 @@ impl NodeFailure {
             output: None,
             file_changes: Vec::new(),
             condition_input: None,
+            script_system_outputs: None,
         }
     }
 

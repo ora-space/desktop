@@ -10,6 +10,10 @@ import {
   workflowDependencyKey,
   type WorkflowDependency,
 } from "../workflow-editor/workflow-transfer";
+import {
+  storedWorkflowSkillDigests,
+  type LocalSkillDigests,
+} from "../workflow-editor/workflow-skill-digest";
 import type { MarketplaceImportTrigger } from "./plugin-install-feedback";
 
 /** One workflow document the imported package created, with the plugin references it carries. */
@@ -23,6 +27,8 @@ export interface ImportedWorkflowReport {
    * the workflow needs nothing.
    */
   dependencies: WorkflowDependency[] | null;
+  /** What the author's local Skills contained, as far as the document records it. */
+  skillDigests: LocalSkillDigests;
 }
 
 /** One document the import refused, named by the package-relative path it was read from. */
@@ -249,6 +255,7 @@ export function buildWorkflowImportReport(input: {
         name: outcome.name,
         version: outcome.version,
         dependencies: null,
+        skillDigests: {},
       });
       continue;
     }
@@ -267,6 +274,7 @@ export function buildWorkflowImportReport(input: {
       name: outcome.name,
       version: outcome.version,
       dependencies,
+      skillDigests: storedWorkflowSkillDigests(graph),
     });
   }
 
