@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { diffLines } from "diff";
 import { Button, cn } from "@ora/ui";
 import { useTranslation } from "react-i18next";
+import { OversizedDiffPreview } from "./oversized-diff-preview";
 
 interface DiffViewProps {
   path: string;
@@ -86,6 +87,13 @@ export function DiffView({
         >
           {t("chat.diffTooLarge", { lines: totalLines })}
         </p>
+        <div className="border-t border-border">
+          <OversizedDiffPreview
+            oldText={oldSource}
+            newText={newText}
+            maxHeightClassName={maxHeightClassName}
+          />
+        </div>
       </div>
     );
   }

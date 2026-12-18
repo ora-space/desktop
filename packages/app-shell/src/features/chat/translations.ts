@@ -345,6 +345,13 @@ export const chatTranslations = {
     "chat.diffCollapse": "收起完整差异",
     "chat.diffTooLarge":
       "变更过大（共 {{lines}} 行），已跳过行内差异计算以避免界面卡顿",
+    "chat.diffPreviewBefore": "修改前内容预览",
+    "chat.diffPreviewAfter": "修改后内容预览",
+    "chat.diffPreviewTruncated": "预览已截断，完整内容请用复制按钮获取",
+    "chat.diffPreviewCopyBefore": "复制修改前内容",
+    "chat.diffPreviewCopyAfter": "复制修改后内容",
+    "chat.diffPreviewCopied": "已复制",
+    "chat.diffPreviewCopyFailed": "复制失败",
     "chat.turnDiff.title": "已编辑 {{count}} 个文件",
     "chat.turnDiff.title_one": "已编辑 {{count}} 个文件",
     "chat.turnDiff.title_other": "已编辑 {{count}} 个文件",
@@ -804,6 +811,14 @@ export const chatTranslations = {
     "chat.diffCollapse": "Collapse full diff",
     "chat.diffTooLarge":
       "Diff is too large ({{lines}} lines); skipped inline diff calculation to keep the UI responsive",
+    "chat.diffPreviewBefore": "Content before the change",
+    "chat.diffPreviewAfter": "Content after the change",
+    "chat.diffPreviewTruncated":
+      "Preview truncated; use the copy button for the complete content",
+    "chat.diffPreviewCopyBefore": "Copy content before",
+    "chat.diffPreviewCopyAfter": "Copy content after",
+    "chat.diffPreviewCopied": "Copied",
+    "chat.diffPreviewCopyFailed": "Copy failed",
     "chat.turnDiff.title": "Edited {{count}} files",
     "chat.turnDiff.title_one": "Edited {{count}} file",
     "chat.turnDiff.title_other": "Edited {{count}} files",
