@@ -5925,6 +5925,14 @@ describe("replacing a missing local Skill after import", () => {
     expect(references(record.draft)).toEqual([pluginReview.id]);
     expect(record.published).toHaveLength(2);
     expect(references(record.published[1]!)).toEqual([pluginReview.id]);
+    // The moved canvas is what both the draft and the new version keep.
+    for (const snapshot of [record.draft, record.published[1]!]) {
+      expect(JSON.parse(snapshot.graph).viewport).toEqual({
+        x: 240,
+        y: -80,
+        zoom: 1.5,
+      });
+    }
   });
 
   it("replaces and publishes when the draft only orders its fields differently", async () => {
