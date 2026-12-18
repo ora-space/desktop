@@ -92,7 +92,6 @@ where
             .as_ref()
             .and_then(|revised_graph| revised_graph.execution_node(&node.id))
             .unwrap_or(node);
-        let effective_graph = revised.as_ref().unwrap_or(graph);
         if let Err(failure) = runtime.check_dispatch(effective_node, context) {
             let now = self.clock.now_timestamp_millis();
             let advanced =
@@ -112,14 +111,8 @@ where
             );
             return Ok(false);
         }
-        runtime.dispatch(
-            node_run_id,
-            effective_node,
-            context,
-            effective_graph,
-            scope_id,
-            pool,
-        );
+        // The caller supplies the scope-local topology; revisions replace node configuration.
+        runtime.dispatch(node_run_id, effective_node, context, graph, scope_id, pool);
         Ok(true)
     }
 }

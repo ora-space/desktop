@@ -3,6 +3,55 @@ use super::super::loop_resume_tests::LOOP_GRAPH;
 use super::*;
 use pretty_assertions::assert_eq;
 
+/// A revised While member keeps its round topology on redispatch and automatic retry.
+#[test]
+fn revised_while_member_dispatch_and_retry_keep_round_topology() {
+    run_test(async {
+        let graph = LOOP_GRAPH.replace(
+            r#""enabled":false,"maxRetries":0"#,
+            r#""enabled":true,"maxRetries":1"#,
+        );
+        let f = Fixture::with_graph(Arc::new(NoSessions), &graph);
+        let member = f.observe_writer();
+        f.bind_agent(&member);
+        let preview = f.preview(member.as_ref(), 0);
+        let operation = f
+            .coordinator
+            .commit(f.commit_request(&preview, "edit"))
+            .await
+            .unwrap();
+        assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        let edited = f.live_writer();
+        let edited_id = WorkflowNodeRunId::new(&edited.node_run_id);
+        f.engine
+            .fail_node(
+                &f.run_id,
+                &edited_id,
+                ora_application::NodeFailure::new(
+                    ora_application::NodeFailureKind::Session,
+                    "retry",
+                ),
+            )
+            .unwrap();
+        let waiting = node_runs(&f.pool, &f.run_id)
+            .into_iter()
+            .find(|row| {
+                row.node_id == "writer" && row.status == ora_domain::WorkflowNodeStatus::Running
+            })
+            .unwrap();
+        f.engine.wake_retry(&f.run_id, &waiting.id).unwrap();
+        let retried = f.live_writer();
+        assert_ne!(edited.node_run_id, retried.node_run_id);
+        for record in [edited, retried] {
+            assert_eq!(record.prompt.as_deref(), Some("new"));
+            assert_eq!(record.predecessors, vec!["entry".to_string()]);
+            let mut nodes = record.graph_nodes;
+            nodes.sort();
+            assert_eq!(nodes, vec!["entry".to_string(), "writer".to_string()]);
+        }
+    });
+}
+
 impl Fixture {
     /// Return the currently dispatched writer together with its observed prompt and input.
     fn live_writer(&self) -> super::super::test_fixture::DispatchRecord {

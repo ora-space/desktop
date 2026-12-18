@@ -89,6 +89,8 @@ pub(crate) struct RecordingExecutor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DispatchRecord {
     pub(crate) prompt: Option<String>,
+    pub(crate) predecessors: Vec<String>,
+    pub(crate) graph_nodes: Vec<String>,
     pub(crate) variable_pool: WorkflowVariablePool,
     pub(crate) node_run_id: String,
     pub(crate) node_id: String,
@@ -107,13 +109,19 @@ impl NodeExecutor for RecordingExecutor {
         &self,
         node_run_id: &WorkflowNodeRunId,
         node: &WorkflowGraphNode,
-        _graph: &WorkflowGraph,
+        graph: &WorkflowGraph,
         context: &ExecutionContext,
         _scope_id: &ora_domain::WorkflowScopeId,
         variable_pool: &WorkflowVariablePool,
     ) {
         self.records.lock().unwrap().push(DispatchRecord {
             prompt: node.agent_config.as_ref().map(|c| c.prompt.clone()),
+            predecessors: graph
+                .predecessors(&node.id)
+                .iter()
+                .map(|n| n.id.clone())
+                .collect(),
+            graph_nodes: graph.nodes().map(|n| n.id.clone()).collect(),
             variable_pool: variable_pool.clone(),
             node_run_id: node_run_id.to_string(),
             node_id: node.id.clone(),
