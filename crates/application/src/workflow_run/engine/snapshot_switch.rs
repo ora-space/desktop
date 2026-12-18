@@ -84,6 +84,7 @@ pub fn plan_snapshot_switch(
     }
     new_pool.revision = pool.revision.saturating_add(1);
 
+    // Resume clears failed and cancelled rows using the candidate graph after switching.
     let resume_unit_owners: HashSet<String> = node_runs
         .iter()
         .filter(|node_run| {
@@ -92,7 +93,7 @@ pub fn plan_snapshot_switch(
                 WorkflowNodeStatus::Failed | WorkflowNodeStatus::Cancelled
             )
         })
-        .filter_map(|node_run| super::region::resume_unit_owner_id(old_graph, &node_run.node_id))
+        .filter_map(|node_run| super::region::resume_unit_owner_id(new_graph, &node_run.node_id))
         .collect();
     for node in old_graph.nodes() {
         let old_loop_config = old_graph.loop_body(&node.id).map(|(config, _)| config);
@@ -653,6 +654,65 @@ mod tests {
             plan_snapshot_switch(&old_graph, &changed_config, &node_runs, &pool).unwrap_err(),
             SnapshotIncompatibility {
                 reason: "loop node loop changed after it completed".to_string(),
+            }
+        );
+    }
+
+    /// A cancelled member moved outside a completed Loop must not bypass its membership gate.
+    #[test]
+    fn completed_loop_member_moved_out_is_incompatible() {
+        let graph = |writer_inside: bool| {
+            let mut writer = json!({"id": "writer", "data": {"kind": "agent", "agentConfig": {
+                "executor": {"agentCli": "c", "modelId": "m"}, "prompt": "Write"
+            }}});
+            let mut edges = vec![
+                json!({"source": "start", "target": "loop"}),
+                json!({"source": "entry", "target": "keeper"}),
+                json!({"source": "loop", "target": "out"}),
+            ];
+            if writer_inside {
+                writer["data"]["containerId"] = json!("loop");
+                edges.push(json!({"source": "entry", "target": "writer"}));
+            } else {
+                edges.push(json!({"source": "loop", "target": "writer"}));
+            }
+            parse(&json!({
+                "schemaVersion": 2,
+                "nodes": [
+                    {"id": "start", "data": {"kind": "start"}},
+                    {"id": "loop", "data": {"kind": "loop", "loopConfig": {
+                        "maxIterations": 5, "variables": [],
+                        "until": {"logic": "and", "conditions": [{
+                            "variableSelector": ["keeper", "output"], "operator": "equals", "value": "done"
+                        }]},
+                        "outputs": [{"name": "result", "variableSelector": ["keeper", "output"]}]
+                    }}},
+                    {"id": "entry", "parentId": "loop", "data": {"kind": "start", "containerId": "loop"}},
+                    {"id": "keeper", "data": {"kind": "agent", "containerId": "loop", "agentConfig": {
+                        "executor": {"agentCli": "c", "modelId": "m"}, "prompt": "Keep"
+                    }}},
+                    writer,
+                    {"id": "out", "data": {"kind": "output"}}
+                ],
+                "edges": edges
+            }).to_string())
+        };
+        let (old_graph, moved) = (
+            graph(/*writer_inside*/ true),
+            graph(/*writer_inside*/ false),
+        );
+        let pool = WorkflowVariablePool::from_graph(&old_graph);
+        let node_runs = [
+            node_run("start", "start", WorkflowNodeStatus::Succeeded),
+            node_run("loop", "loop", WorkflowNodeStatus::Succeeded),
+            node_run("keeper", "agent", WorkflowNodeStatus::Succeeded),
+            node_run("writer", "agent", WorkflowNodeStatus::Cancelled),
+            node_run("out", "output", WorkflowNodeStatus::Failed),
+        ];
+        assert_eq!(
+            plan_snapshot_switch(&old_graph, &moved, &node_runs, &pool).unwrap_err(),
+            SnapshotIncompatibility {
+                reason: "loop node loop changed after it completed".to_string()
             }
         );
     }
