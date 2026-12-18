@@ -8,6 +8,7 @@ use ora_application::{
 use ora_contracts::{
     CreateWorkflowRunRequest, CreateWorkflowRunResponse, DeleteWorkflowRunRequest,
     DeleteWorkflowRunResponse, GetWorkflowRunRequest, GetWorkflowRunResponse,
+    InspectWorkflowSkillAmbiguitiesRequest, InspectWorkflowSkillAmbiguitiesResponse,
     ListWorkflowNodeRunsRequest, ListWorkflowNodeRunsResponse, ListWorkflowRunsByWorkflowRequest,
     ListWorkflowRunsByWorkflowResponse, ListWorkflowRunsRequest, ListWorkflowRunsResponse,
     RenameWorkflowRunRequest, RenameWorkflowRunResponse,
@@ -122,5 +123,17 @@ impl WorkflowRunApi {
         );
 
         handler.handle(request)
+    }
+
+    /// Inspects all bare-name skill ambiguities across a target snapshot's executable graph.
+    pub(crate) fn inspect_skill_ambiguities(
+        &self,
+        request: InspectWorkflowSkillAmbiguitiesRequest,
+    ) -> Result<InspectWorkflowSkillAmbiguitiesResponse, crate::BackendError> {
+        super::prerequisites::disambiguation::inspect_workflow_skill_ambiguities(
+            &self.skills_root,
+            &self.pool,
+            request,
+        )
     }
 }

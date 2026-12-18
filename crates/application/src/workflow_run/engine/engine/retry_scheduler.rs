@@ -71,7 +71,9 @@ where
             return Ok(false);
         }
         let graph = WorkflowGraph::parse(&context.graph_json)?;
-        let Some(node) = graph.execution_node(&node_run.node_id) else {
+        let revised = self.repository.revised_graph(run_id, &node_run.id)?;
+        let effective_graph = revised.as_ref().unwrap_or(&graph);
+        let Some(node) = effective_graph.execution_node(&node_run.node_id) else {
             return Ok(false);
         };
         // While a debug confirmation is stopping the affected scope, a failure must not arm a new

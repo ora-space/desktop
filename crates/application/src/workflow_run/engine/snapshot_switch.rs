@@ -17,14 +17,42 @@ pub struct SnapshotIncompatibility {
     pub reason: String,
 }
 
-/// Checks that `new_graph` can take over a run whose live node runs are `node_runs`, and builds the
-/// migrated variable pool. `node_runs` are the live (not soft-deleted) rows.
-pub fn plan_snapshot_switch(
+/// Plans ordinary graph recovery for the compatibility unit tests.
+#[cfg(test)]
+fn plan_snapshot_switch(
     old_graph: &WorkflowGraph,
     new_graph: &WorkflowGraph,
     node_runs: &[WorkflowNodeRun],
     pool: &WorkflowVariablePool,
 ) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
+    let clear = super::region::resume_clear_node_ids(new_graph, node_runs);
+    let retained: Vec<_> = node_runs
+        .iter()
+        .filter(|row| !clear.contains(&row.node_id))
+        .cloned()
+        .collect();
+    plan_snapshot_resume_switch(
+        old_graph,
+        new_graph,
+        node_runs,
+        &retained,
+        pool,
+        pool,
+        &BTreeSet::new(),
+    )
+}
+
+/// Checks the original row identities and the failure routes and values surviving recovery.
+pub fn plan_snapshot_resume_switch(
+    old_graph: &WorkflowGraph,
+    new_graph: &WorkflowGraph,
+    node_runs: &[WorkflowNodeRun],
+    retained_rows: &[WorkflowNodeRun],
+    pool: &WorkflowVariablePool,
+    resumed_pool: &WorkflowVariablePool,
+    restored_inputs: &BTreeSet<String>,
+) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
+    let retained_ids: HashSet<_> = retained_rows.iter().map(|row| &row.id).collect();
     for node_run in node_runs {
         let Some(new_node) = new_graph.execution_node(&node_run.node_id) else {
             return Err(incompatible(format!("node_missing:{}", node_run.node_id)));
@@ -35,7 +63,10 @@ pub fn plan_snapshot_switch(
                 node_run.node_id
             )));
         }
-        if node_run.status == WorkflowNodeStatus::FailedHandled && !new_node.routes_failures {
+        if node_run.status == WorkflowNodeStatus::FailedHandled
+            && retained_ids.contains(&node_run.id)
+            && !new_node.routes_failures
+        {
             return Err(incompatible(format!(
                 "failure_route_removed:{}",
                 node_run.node_id
@@ -68,8 +99,21 @@ pub fn plan_snapshot_switch(
         .collect();
     let start_id = old_start.map(|node| node.id.as_str());
     let mut new_pool = WorkflowVariablePool::from_graph(new_graph);
-    for (selector, value) in &pool.values {
-        if !should_carry(selector, pool, &succeeded_writers, start_id) {
+    for selector in pool.values.keys() {
+        if !restored_inputs.contains(selector)
+            && !should_carry(selector, pool, &succeeded_writers, start_id)
+        {
+            continue;
+        }
+        let withdrawn_error = pool.catalog.get(selector).is_some_and(|definition| {
+            node_runs.iter().any(|row| {
+                row.status == WorkflowNodeStatus::FailedHandled && row.node_id == definition.writer
+            }) && matches!(
+                selector.rsplit_once('.'),
+                Some((_, "errorType" | "errorMessage"))
+            ) && !resumed_pool.values.contains_key(selector)
+        });
+        if withdrawn_error {
             continue;
         }
         let Some(new_definition) = new_pool.catalog.get(selector) else {
@@ -80,48 +124,60 @@ pub fn plan_snapshot_switch(
         {
             return Err(incompatible(format!("variable_type_changed:{selector}")));
         }
-        new_pool.values.insert(selector.clone(), value.clone());
+        if let Some(value) = resumed_pool.values.get(selector) {
+            new_pool.values.insert(selector.clone(), value.clone());
+        }
     }
-    new_pool.revision = pool.revision.saturating_add(1);
-
-    let resume_unit_owners: HashSet<String> = node_runs
-        .iter()
-        .filter(|node_run| {
-            matches!(
-                node_run.status,
-                WorkflowNodeStatus::Failed | WorkflowNodeStatus::Cancelled
-            )
-        })
-        .filter_map(|node_run| super::region::resume_unit_owner_id(old_graph, &node_run.node_id))
-        .collect();
-    for node in old_graph.nodes() {
-        let Some(old_region) = old_graph.region(&node.id) else {
-            continue;
-        };
-        if resume_unit_owners.contains(&node.id) {
+    // A replay may restore an input absent from the original projection.
+    for (selector, value) in &resumed_pool.values {
+        if pool.values.contains_key(selector) {
             continue;
         }
+        if let Some(definition) = resumed_pool.catalog.get(selector) {
+            let Some(target) = new_pool.catalog.get(selector) else {
+                return Err(incompatible(format!("variable_missing:{selector}")));
+            };
+            if definition.value_type != target.value_type {
+                return Err(incompatible(format!("variable_type_changed:{selector}")));
+            }
+            new_pool.values.insert(selector.clone(), value.clone());
+        }
+    }
+    new_pool.revision = resumed_pool.revision.saturating_add(1);
+
+    for node in old_graph.nodes() {
+        let old_loop_config = old_graph.loop_body(&node.id).map(|(config, _)| config);
+        if old_graph.region(&node.id).is_none() && old_loop_config.is_none() {
+            continue;
+        }
+        // A parked replay can retain a previously completed container; use actual recovery rows.
         let succeeded = node_runs.iter().any(|row| {
             row.node_id == node.id
                 && row.iteration.is_none()
                 && row.status == WorkflowNodeStatus::Succeeded
+                && retained_ids.contains(&row.id)
         });
         if !succeeded {
             continue;
         }
-        let old_members: HashSet<&str> = old_region.member_ids.iter().map(String::as_str).collect();
-        let new_members: HashSet<&str> = new_graph
-            .region(&node.id)
-            .map(|region| region.member_ids.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let old_config = node.iteration_config.as_ref();
-        let new_config = new_graph
+        let old_members: HashSet<_> = super::region::resume_unit_member_ids(old_graph, &node.id)
+            .into_iter()
+            .collect();
+        let new_members: HashSet<_> = super::region::resume_unit_member_ids(new_graph, &node.id)
+            .into_iter()
+            .collect();
+        let new_iteration_config = new_graph
             .node(&node.id)
             .and_then(|node| node.iteration_config.as_ref());
-        if old_config != new_config || old_members != new_members {
+        let new_loop_config = new_graph.loop_body(&node.id).map(|(config, _)| config);
+        if node.iteration_config.as_ref() != new_iteration_config
+            || old_loop_config != new_loop_config
+            || old_members != new_members
+        {
+            let kind = node.node_type.as_str();
+            let id = &node.id;
             return Err(incompatible(format!(
-                "iteration node {} changed after it completed",
-                node.id
+                "{kind} node {id} changed after it completed"
             )));
         }
     }
@@ -587,5 +643,125 @@ mod tests {
         ];
         let plan = plan_snapshot_switch(&old_graph, &new_graph, &node_runs, &pool);
         assert!(plan.is_ok(), "{plan:?}");
+    }
+
+    /// Builds a published Loop followed by a node that can fail after the Loop completes.
+    fn loop_snapshot(max_iterations: u32) -> crate::workflow_run::engine::graph::WorkflowGraph {
+        parse(
+            &json!({
+                "schemaVersion": 2,
+                "nodes": [
+                    {"id": "start", "data": {"kind": "start"}},
+                    {"id": "loop", "data": {"kind": "loop", "loopConfig": {
+                        "maxIterations": max_iterations,
+                        "variables": [],
+                        "until": {"logic": "and", "conditions": [{
+                            "variableSelector": ["writer", "output"],
+                            "operator": "equals", "value": "done"
+                        }]},
+                        "outputs": [{"name": "result", "variableSelector": ["writer", "output"]}]
+                    }}},
+                    {"id": "entry", "parentId": "loop", "data": {"kind": "start", "containerId": "loop"}},
+                    {"id": "writer", "data": {"kind": "agent", "containerId": "loop", "agentConfig": {
+                        "executor": {"agentCli": "c", "modelId": "m"}, "prompt": "Write"
+                    }}},
+                    {"id": "out", "data": {"kind": "output"}}
+                ],
+                "edges": [
+                    {"source": "start", "target": "loop"},
+                    {"source": "entry", "target": "writer"},
+                    {"source": "loop", "target": "out"}
+                ]
+            })
+            .to_string(),
+        )
+    }
+
+    /// Reusing a completed Loop requires the candidate to retain its frozen configuration.
+    #[test]
+    fn succeeded_loop_config_must_match_for_snapshot_switch() {
+        let old_graph = loop_snapshot(5);
+        let same_config = loop_snapshot(5);
+        let changed_config = loop_snapshot(6);
+        let mut pool = WorkflowVariablePool::from_graph(&old_graph);
+        pool.values.insert("loop.result".to_string(), json!("done"));
+        let node_runs = [
+            node_run("start", "start", WorkflowNodeStatus::Succeeded),
+            node_run("loop", "loop", WorkflowNodeStatus::Succeeded),
+            node_run("out", "output", WorkflowNodeStatus::Failed),
+        ];
+
+        assert_eq!(
+            plan_snapshot_switch(&old_graph, &same_config, &node_runs, &pool)
+                .unwrap()
+                .variable_pool
+                .values,
+            pool.values
+        );
+        assert_eq!(
+            plan_snapshot_switch(&old_graph, &changed_config, &node_runs, &pool).unwrap_err(),
+            SnapshotIncompatibility {
+                reason: "loop node loop changed after it completed".to_string(),
+            }
+        );
+    }
+
+    /// A cancelled member moved outside a completed Loop must not bypass its membership gate.
+    #[test]
+    fn completed_loop_member_moved_out_is_incompatible() {
+        let graph = |writer_inside: bool| {
+            let mut writer = json!({"id": "writer", "data": {"kind": "agent", "agentConfig": {
+                "executor": {"agentCli": "c", "modelId": "m"}, "prompt": "Write"
+            }}});
+            let mut edges = vec![
+                json!({"source": "start", "target": "loop"}),
+                json!({"source": "entry", "target": "keeper"}),
+                json!({"source": "loop", "target": "out"}),
+            ];
+            if writer_inside {
+                writer["data"]["containerId"] = json!("loop");
+                edges.push(json!({"source": "entry", "target": "writer"}));
+            } else {
+                edges.push(json!({"source": "loop", "target": "writer"}));
+            }
+            parse(&json!({
+                "schemaVersion": 2,
+                "nodes": [
+                    {"id": "start", "data": {"kind": "start"}},
+                    {"id": "loop", "data": {"kind": "loop", "loopConfig": {
+                        "maxIterations": 5, "variables": [],
+                        "until": {"logic": "and", "conditions": [{
+                            "variableSelector": ["keeper", "output"], "operator": "equals", "value": "done"
+                        }]},
+                        "outputs": [{"name": "result", "variableSelector": ["keeper", "output"]}]
+                    }}},
+                    {"id": "entry", "parentId": "loop", "data": {"kind": "start", "containerId": "loop"}},
+                    {"id": "keeper", "data": {"kind": "agent", "containerId": "loop", "agentConfig": {
+                        "executor": {"agentCli": "c", "modelId": "m"}, "prompt": "Keep"
+                    }}},
+                    writer,
+                    {"id": "out", "data": {"kind": "output"}}
+                ],
+                "edges": edges
+            }).to_string())
+        };
+        let (old_graph, moved) = (
+            graph(/*writer_inside*/ true),
+            graph(/*writer_inside*/ false),
+        );
+        let pool = WorkflowVariablePool::from_graph(&old_graph);
+        let node_runs = [
+            node_run("start", "start", WorkflowNodeStatus::Succeeded),
+            node_run("loop", "loop", WorkflowNodeStatus::Succeeded),
+            node_run("keeper", "agent", WorkflowNodeStatus::Succeeded),
+            node_run("writer", "agent", WorkflowNodeStatus::Cancelled),
+            node_run("out", "output", WorkflowNodeStatus::Failed),
+        ];
+        assert_eq!(
+            plan_snapshot_switch(&old_graph, &moved, &node_runs, &pool).unwrap_err(),
+            SnapshotIncompatibility {
+                reason: "loop node loop changed after it completed".to_string()
+            }
+        );
     }
 }

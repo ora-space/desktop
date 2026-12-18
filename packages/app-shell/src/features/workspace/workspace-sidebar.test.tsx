@@ -1,3 +1,4 @@
+import { workflowRunKeys } from "../../state/data/workflow-runs";
 import {
   act,
   fireEvent,
@@ -10,6 +11,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LocalTransportError,
+  type CloudConnection,
+  type CloudSession,
   type ContractsClient,
   type Project,
   type Session,
@@ -118,6 +121,7 @@ function renderSidebar(
   chatStore?: ChatStore,
   client = createTestClient(createFixtureHandlers(state)),
   queryClient = createTestQueryClient(),
+  followCloudAccount = false,
 ) {
   const store = chatStore ?? createChatStore(client.session);
   const Wrapper = createHookWrapper(client, queryClient, store);
@@ -127,7 +131,10 @@ function renderSidebar(
         <AppI18nProvider>
           <PlatformProvider adapter={createStubPlatform()}>
             <TooltipProvider>
-              <WorkspaceSidebar user={USER} />
+              <WorkspaceSidebar
+                user={USER}
+                followCloudAccount={followCloudAccount}
+              />
             </TooltipProvider>
           </PlatformProvider>
         </AppI18nProvider>
@@ -248,6 +255,7 @@ beforeEach(() => {
   useDraftSessionsStore.getState().clear();
   useUiStore.setState({
     sidebarCollapsed: false,
+    collapsedGroups: new Map(),
     expandedProjects: new Set(),
     expandedTasks: new Set(),
     treeExpansionBootstrapped: false,
@@ -355,6 +363,186 @@ describe("WorkspaceSidebar", () => {
       kind: "task",
       projectId: PROJECT.id,
     });
+  });
+
+  it("shows the Ora account once signed in and opens the Cloud settings from it", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const signedIn: CloudConnection = {
+      kind: "configured",
+      server: "https://ora.example.com",
+      session: {
+        kind: "signedIn",
+        account: { id: "u-alice", displayName: "Alice" },
+      },
+    };
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => signedIn,
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const chip = await screen.findByRole("button", {
+      name: /Alice 的账户|Alice account/,
+    });
+    expect(chip).toHaveTextContent("ora.example.com");
+    expect(chip).not.toHaveTextContent(USER.email);
+    await user.click(chip);
+    expect(useUiStore.getState()).toMatchObject({
+      settingsOpen: true,
+      settingsCategory: "cloud",
+    });
+  });
+
+  it("invites the sign-in while signed out and starts it from the button", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const configured = (session: CloudSession): CloudConnection => ({
+      kind: "configured",
+      server: "https://ora.example.com",
+      session,
+    });
+    let started = 0;
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () =>
+        configured({ kind: "signedOut", failure: null }),
+      startCloudLogin: async () => {
+        started += 1;
+        return configured({ kind: "signingIn" });
+      },
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const signIn = await screen.findByRole("button", {
+      name: /^(登录|Sign in)$/,
+    });
+    const chip = screen.getByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    expect(chip).toHaveTextContent(/未登录 Ora|Not signed in to Ora/);
+    expect(chip).not.toHaveTextContent(USER.email);
+    await user.click(signIn);
+
+    expect(started).toBe(1);
+    expect(
+      await screen.findByRole("button", { name: /^(取消|Cancel)$/ }),
+    ).toBeInTheDocument();
+    expect(chip).toHaveTextContent(
+      /正在浏览器中登录|Signing in in the browser/,
+    );
+  });
+
+  it("signs in again from an expired sign-in and cancels one in progress", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const configured = (session: CloudSession): CloudConnection => ({
+      kind: "configured",
+      server: "https://ora.example.com",
+      session,
+    });
+    const calls: string[] = [];
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => configured({ kind: "needsSignIn" }),
+      startCloudLogin: async () => {
+        calls.push("start");
+        return configured({ kind: "signingIn" });
+      },
+      cancelCloudLogin: async () => {
+        calls.push("cancel");
+        return configured({ kind: "signedOut", failure: null });
+      },
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const chip = await screen.findByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    await screen.findByRole("button", { name: /^(重新登录|Sign in again)$/ });
+    expect(chip).toHaveTextContent(/Ora 登录已过期|Ora sign-in expired/);
+    await user.click(
+      screen.getByRole("button", { name: /^(重新登录|Sign in again)$/ }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /^(取消|Cancel)$/ }),
+    );
+
+    expect(calls).toEqual(["start", "cancel"]);
+    expect(
+      await screen.findByRole("button", { name: /^(登录|Sign in)$/ }),
+    ).toBeInTheDocument();
+    expect(chip).toHaveTextContent(/未登录 Ora|Not signed in to Ora/);
+  });
+
+  it("tells a failed sign-in from a declined one and offers no button without the secure store", async () => {
+    const state = workspaceWithOneSession();
+    const show = async (session: CloudSession) => {
+      const client = createTestClient({
+        ...createFixtureHandlers(state),
+        getCloudConnection: async () => ({
+          kind: "configured",
+          server: "https://ora.example.com",
+          session,
+        }),
+      });
+      const view = renderSidebar(state, undefined, client, undefined, true);
+      return view;
+    };
+
+    const failed = await show({ kind: "signedOut", failure: "timedOut" });
+    expect(
+      await screen.findByText(/登录未完成|Sign-in didn't finish/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^(登录|Sign in)$/ }),
+    ).toBeInTheDocument();
+    failed.unmount();
+
+    const declined = await show({ kind: "signedOut", failure: "denied" });
+    expect(
+      await screen.findByText(/未登录 Ora|Not signed in to Ora/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/登录未完成|Sign-in didn't finish/),
+    ).not.toBeInTheDocument();
+    declined.unmount();
+
+    await show({ kind: "storageUnavailable", reason: "locked" });
+    expect(
+      await screen.findByText(/无法保存 Ora 登录|Can't keep the Ora sign-in/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /^(登录|Sign in|重新登录|Sign in again)$/,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("sends a sign-in without an address to the Cloud settings", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => ({ kind: "notConfigured" }),
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    await user.click(
+      await screen.findByRole("button", { name: /^(登录|Sign in)$/ }),
+    );
+    expect(useUiStore.getState()).toMatchObject({
+      settingsOpen: true,
+      settingsCategory: "cloud",
+    });
+  });
+
+  it("shows the Git identity while not signed in to Ora", async () => {
+    renderSidebar(workspaceWithOneSession());
+    const chip = await screen.findByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    expect(chip).toHaveTextContent(USER.email);
   });
 
   it("starts a blank chat from the new-chat control above search", async () => {
@@ -966,32 +1154,224 @@ describe("WorkspaceSidebar", () => {
     expect(treeRow("Project workflow")!.style.paddingLeft).toBe("26px");
   });
 
-  it("always shows workflow, session, and worktree section headers", async () => {
-    renderSidebar(workspaceWithOneSession());
+  const run = {
+    id: "pending",
+    projectId: PROJECT.id,
+    workflowId: "wf",
+    snapshotId: "snap",
+    version: "v1",
+    name: "Pipeline",
+    status: "pending" as const,
+    workspaceId: "workspace-p1",
+    createdAt: 0n,
+    updatedAt: 0n,
+  };
+  const workflows = /^工作流$|^Workflows$/;
+  const sessions = /^会话$|^Sessions$/;
+  const trees = /^工作树$|^Worktrees$/;
+  const group = (name: RegExp) =>
+    within(screen.getByRole("heading", { name })).getByRole("button");
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: /工作流|Workflows/ }),
-      ).not.toBeNull();
+  it("keeps creation available without groups and shows a direct draft", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    state.sessions = [];
+    state.tasks = [];
+    renderSidebar(state);
+    await waitFor(() => expect(treeRow(PROJECT.name)).not.toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: workflows })).toBeNull(),
+    );
+    expect(screen.queryByRole("heading", { name: sessions })).toBeNull();
+    expect(screen.queryByRole("heading", { name: trees })).toBeNull();
+    await user.dblClick(treeRow(PROJECT.name)!);
+    await screen.findByRole("heading", { name: sessions });
+    expect(group(sessions)).toHaveAttribute("aria-expanded", "true");
+    expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull();
+  });
+
+  it("distinguishes loading and failed run queries from a successful empty list", async () => {
+    const state = workspaceWithOneSession();
+    const handlers = createFixtureHandlers(state);
+    let rejectQuery!: (reason: Error) => void;
+    const pending = new Promise<never>((_, reject) => {
+      rejectQuery = reject;
     });
-    const workflowSection = screen
-      .getByRole("heading", { name: /工作流|Workflows/ })
-      .closest("section");
-    const sessionSection = screen
-      .getByRole("heading", { name: /会话|Sessions/ })
-      .closest("section");
-    expect(workflowSection).not.toBeNull();
-    expect(sessionSection).not.toBeNull();
+    handlers.listWorkflowRuns = () => pending;
+    renderSidebar(state, undefined, createTestClient(handlers));
+    const heading = await screen.findByRole("heading", { name: workflows });
+    const section = within(heading.closest("section")!);
     expect(
-      within(workflowSection!).getByText(/暂无工作流|No workflows/),
-    ).not.toBeNull();
+      section.getByText(/正在加载工作区|Loading workspace/),
+    ).toBeInTheDocument();
+    rejectQuery(new LocalTransportError("tauri_invoke_failure", "offline"));
+    expect(await section.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("keeps cached runs searchable and filterable until a failed refresh recovers", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    state.workflowRuns = [{ ...run, status: "succeeded" }];
+    const handlers = createFixtureHandlers(state);
+    const list = vi.spyOn(handlers, "listWorkflowRuns");
+    const client = createTestQueryClient();
+    const refresh = () =>
+      act(async () => {
+        await client.invalidateQueries({
+          queryKey: workflowRunKeys.byProject(PROJECT.id),
+        });
+      });
+    renderSidebar(state, undefined, createTestClient(handlers), client);
+    await waitFor(() => expect(treeRow(run.name)).not.toBeNull());
+    list.mockRejectedValue(
+      new LocalTransportError("tauri_invoke_failure", "offline"),
+    );
+    await refresh();
+    await screen.findByRole("alert");
+    expect(treeRow(run.name)).not.toBeNull();
+    const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+    await user.type(search, run.name);
+    expect(treeRow(run.name)).not.toBeNull();
+    await user.clear(search);
+    act(() =>
+      useUiStore.getState().setWorkflowRunStatusFilter(PROJECT.id, "failed"),
+    );
+    expect(treeRow(run.name)).toBeNull();
+    act(() =>
+      useUiStore.getState().setWorkflowRunStatusFilter(PROJECT.id, "all"),
+    );
+    expect(treeRow(run.name)).not.toBeNull();
+    list.mockReset();
+    state.workflowRuns = [{ ...run, name: "Recovered" }];
+    await refresh();
+    await waitFor(() => expect(treeRow("Recovered")).not.toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(treeRow(run.name)).toBeNull();
+  });
+
+  it.each([null, TASK.id])(
+    "reveals only the draft's group when starting a chat in task %s",
+    async (taskId) => {
+      const user = userEvent.setup();
+      const state = workspaceWithOneSession();
+      state.sessions.push({ ...DIRECT_SESSION, title: "Direct chat" });
+      const selection = useWorkspaceSelectionStore.getState();
+      if (taskId) selection.selectSession(SESSION.id, taskId, PROJECT.id);
+      else selection.selectSessionBeforeTask(DIRECT_SESSION.id, PROJECT.id);
+      renderSidebar(state);
+      await screen.findByRole("heading", { name: sessions });
+      await user.click(group(sessions));
+      await user.click(group(trees));
+      await user.click(
+        screen.getByRole("button", { name: /新建对话|New chat/ }),
+      );
+      await waitFor(() => expect(treeRow(NEW_SESSION_LABEL)).not.toBeNull());
+      expect(group(taskId ? trees : sessions)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(group(taskId ? sessions : trees)).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    },
+  );
+
+  it("updates on the first and last main run even while folded", async () => {
+    const state = workspaceWithOneSession();
+    const client = createTestQueryClient();
+    const queryKey = workflowRunKeys.byProject(PROJECT.id);
+    renderSidebar(state, undefined, undefined, client);
+    await waitFor(() => expect(client.getQueryData(queryKey)).toEqual([]));
+    expect(screen.queryByRole("heading", { name: workflows })).toBeNull();
+    state.workflowRuns = [run];
+    await act(async () => {
+      await client.invalidateQueries({ queryKey });
+    });
+    await waitFor(() => expect(treeRow(run.name)).not.toBeNull());
+    await userEvent.setup().click(group(workflows));
+    expect(treeRow(run.name)).toBeNull();
+    state.workflowRuns = [];
+    await act(async () => {
+      await client.invalidateQueries({ queryKey });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: workflows })).toBeNull(),
+    );
+  });
+
+  it("keeps a clearable filter for worktree-only runs with no matches", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    state.workflowRuns = [{ ...run, workspaceId: TASK.workspaceId }];
+    useUiStore.getState().setWorkflowRunStatusFilter(PROJECT.id, "failed");
+    renderSidebar(state);
+    await screen.findByRole("heading", { name: trees });
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: workflows })).toBeNull(),
+    );
+    expect(treeRow(run.name)).toBeNull();
     expect(
-      within(sessionSection!).getByText(/暂无会话|No sessions/),
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("heading", { name: /工作树|Worktrees/ }),
-    ).not.toBeNull();
+      screen.getByText(/暂无该状态的工作流|No workflows with this status/),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: /筛选工作流状态|Filter workflow status/,
+      }),
+    );
+    await user.click(
+      await screen.findByRole("menuitemradio", {
+        name: /全部状态|All statuses/,
+      }),
+    );
+    await waitFor(() => expect(treeRow(run.name)).not.toBeNull());
+    expect(group(trees)).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("isolates projects and groups, restoring folds and selection after search", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    state.projects.push({ id: "p2", name: "Second" });
+    state.tasks.push({
+      ...TASK,
+      id: "t2",
+      projectId: "p2",
+      workspaceId: "workspace-t2",
+      title: "Other tree",
+    });
+    state.workflowRuns = [run];
+    state.sessions.push({ ...DIRECT_SESSION, title: "Direct chat" });
+    renderSidebar(state);
+    await waitFor(() => expect(treeRow(run.name)).not.toBeNull());
+    await user.click(treeRow("Direct chat")!);
+    const selection = useWorkspaceSelectionStore.getState().selection;
+    const expanded = useUiStore.getState().expandedTasks;
+    group(sessions).focus();
+    await user.keyboard("{Enter}");
+    expect(treeRow("Direct chat")).toBeNull();
+    expect(treeRow(run.name)).not.toBeNull();
+    await user.click(group(workflows));
     expect(treeRow(TASK.title)).not.toBeNull();
+    await user.click(
+      within(treeRow(TASK.title)!.closest("section")!).getByRole("button", {
+        name: trees,
+      }),
+    );
+    expect(treeRow("Other tree")).not.toBeNull();
+    expect(treeRow(TASK.title)).toBeNull();
+    const search = screen.getByPlaceholderText(/搜索工作区|Search workspace/);
+    await user.type(search, "Other tree");
+    await user.clear(search);
+    await user.type(search, "Direct chat");
+    await waitFor(() => expect(treeRow("Direct chat")).not.toBeNull());
+    await user.clear(search);
+    await waitFor(() =>
+      expect(group(sessions)).toHaveAttribute("aria-expanded", "false"),
+    );
+    expect(group(workflows)).toHaveAttribute("aria-expanded", "false");
+    expect(treeRow(TASK.title)).toBeNull();
+    expect(useWorkspaceSelectionStore.getState().selection).toEqual(selection);
+    expect(useUiStore.getState().expandedTasks).toEqual(expanded);
   });
 
   it("filters project and nested task workflow rows by display status", async () => {

@@ -1530,3 +1530,85 @@ fn iteration_source_must_name_a_root_array_variable() {
         .preview(&request(json!(["start", "items"])), impact)
         .unwrap();
 }
+
+/// Newly resolved Skill identities survive the stopping phase and become durable only with
+/// the applied revision, including when a new store instance drives the operation.
+#[test]
+fn deferred_skill_binding_is_committed_with_debug_revision() {
+    use ora_application::{FrozenSkillBinding, WorkflowRunPayload, WorkflowSkillReceipt};
+
+    let (_temp, _, store) = fixture();
+    store
+        .record_agent_dispatch(
+            "F",
+            "t3",
+            &json!({"variablePool": WorkflowVariablePool::default()}),
+        )
+        .unwrap();
+    let preview = store.preview(&edit("new", 0), impact).unwrap();
+    let request = CommitWorkflowDebugRequest {
+        run_id: "F".into(),
+        preview_id: preview.preview_id,
+        request_id: "deferred".into(),
+    };
+    let binding = FrozenSkillBinding {
+        node_id: "agent".into(),
+        skill_id: "review".into(),
+        catalog_skill_id: Some("exact-review".into()),
+        invocation_name: "review".into(),
+    };
+    let receipt = WorkflowSkillReceipt {
+        bindings: vec![binding],
+    };
+    let load_receipt = |database: &WorkflowDebugStore| {
+        database
+            .pool
+            .with_connection(|db| {
+                let payload: Option<String> = db.query_row(
+                    "SELECT payload FROM workflow_runs WHERE id='F'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(payload
+                    .as_deref()
+                    .map(serde_json::from_str::<WorkflowRunPayload>)
+                    .transpose()?
+                    .map(|payload| payload.skill_receipt)
+                    .unwrap_or_default())
+            })
+            .unwrap()
+    };
+    store
+        .claim_with_deferred_skills(&request, &receipt)
+        .unwrap();
+    assert_eq!(load_receipt(&store), WorkflowSkillReceipt::default());
+
+    assert!(
+        store
+            .apply_after_stop("F", "deferred", 2, |_, _| Err(
+                DatabaseError::IncompleteWorkflowRunContext
+            ))
+            .is_err()
+    );
+    assert_eq!(load_receipt(&store), WorkflowSkillReceipt::default());
+    let reopened = WorkflowDebugStore::new(store.pool.clone());
+    let applied = reopened
+        .apply_after_stop("F", "deferred", 2, |tx, _| {
+            let payload: String = tx.query_row(
+                "SELECT payload FROM workflow_runs WHERE id='F'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                serde_json::from_str::<WorkflowRunPayload>(&payload)?.skill_receipt,
+                receipt
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(matches!(
+        applied.phase,
+        ora_contracts::WorkflowDebugPhase::Applied { .. }
+    ));
+    assert_eq!(load_receipt(&reopened), receipt);
+}

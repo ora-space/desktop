@@ -396,6 +396,7 @@ export function SkillsSettings({
       <DeleteAtomDialog
         tPrefix="settings.skills"
         target={deleteTarget}
+        checkWorkflowImpact
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         onDelete={(item) =>
           deleteSkill.mutateAsync({ skillId: item.id }).then(() => undefined)
@@ -802,6 +803,7 @@ function AtomManager({
       <DeleteAtomDialog
         tPrefix={tPrefix}
         target={deleteTarget}
+        checkWorkflowImpact={tPrefix === "settings.skills"}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         onDelete={onDelete}
       />
@@ -1241,6 +1243,7 @@ export function SkillImportDialog({
   const { t } = useTranslation();
   const platform = usePlatform();
   const client = useContractsClient();
+  const pluginSourceName = usePluginSourceName();
   const [session, setSession] = useState<SkillImportSession | null>(
     () => initialSession,
   );
@@ -1254,6 +1257,32 @@ export function SkillImportDialog({
     session?.candidates.filter(
       (candidate) => candidate.status === "conflict",
     ) ?? [];
+  const pluginCandidates =
+    session?.candidates.filter(
+      (candidate) => candidate.status === "plugin_conflict",
+    ) ?? [];
+  const knownSkills = useSkills(
+    open && session?.status === "prepared" && pluginCandidates.length > 0,
+  );
+  const pluginDecision = (id: string): SkillImportDecision =>
+    decisions[id] ?? "skip";
+  const renameNames = pluginCandidates.flatMap((candidate) => {
+    const decision = pluginDecision(candidate.candidateId);
+    return typeof decision === "object" ? [decision.rename.newName] : [];
+  });
+  const invalidRename = (name: string) =>
+    !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,254}$/.test(name) ||
+    session?.candidates.some(
+      (candidate) =>
+        candidate.status !== "invalid" &&
+        candidate.name.toLowerCase() === name.toLowerCase(),
+    ) ||
+    knownSkills.data?.some(
+      (skill) => skill.name.toLowerCase() === name.toLowerCase(),
+    ) ||
+    renameNames.filter((other) => other.toLowerCase() === name.toLowerCase())
+      .length > 1;
+  const hasInvalidRenames = renameNames.some(invalidRename);
   const decidedConflictCount = conflictCandidates.filter(
     (candidate) => decisions[candidate.candidateId] !== undefined,
   ).length;
@@ -1379,12 +1408,23 @@ export function SkillImportDialog({
   };
 
   const commit = async () => {
-    if (session === null || needsDecisions || restoreBlocked) return;
-    const frozenDecisions: Array<SkillImportConflictDecision> =
-      conflictCandidates.map((candidate) => ({
+    if (
+      session === null ||
+      needsDecisions ||
+      restoreBlocked ||
+      hasInvalidRenames
+    )
+      return;
+    const frozenDecisions: Array<SkillImportConflictDecision> = [
+      ...conflictCandidates.map((candidate) => ({
         candidateId: candidate.candidateId,
         decision: decisions[candidate.candidateId],
-      }));
+      })),
+      ...pluginCandidates.map((candidate) => ({
+        candidateId: candidate.candidateId,
+        decision: pluginDecision(candidate.candidateId),
+      })),
+    ];
     setError(null);
     try {
       const response = await client.skillImport.commit({
@@ -1498,7 +1538,12 @@ export function SkillImportDialog({
               </div>
             )}
             <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border p-3">
-              {session.candidates.map((candidate) => {
+              {[
+                ...session.candidates.filter(
+                  (candidate) => candidate.status !== "plugin_conflict",
+                ),
+                ...pluginCandidates,
+              ].map((candidate) => {
                 const result = session.progress.results.find(
                   (entry) => entry.candidateId === candidate.candidateId,
                 );
@@ -1514,15 +1559,61 @@ export function SkillImportDialog({
                       : null;
                 const offersDecision =
                   isPrepared && candidate.status === "conflict";
+                const offersPluginDecision =
+                  isPrepared && candidate.status === "plugin_conflict";
+                const pluginChoice = pluginDecision(candidate.candidateId);
+                const matchingPlugins = candidate.pluginMatches
+                  .filter((plugin) => plugin.contentMatches)
+                  .map((plugin) => pluginSourceName(plugin.pluginId));
+                const firstPlugin = candidate === pluginCandidates[0];
                 return (
                   <div
                     key={candidate.candidateId}
                     className="space-y-1 border-b pb-2 last:border-0 last:pb-0"
                   >
+                    {firstPlugin && isPrepared && (
+                      <div className="flex flex-wrap items-center gap-2 border-t pt-2">
+                        <span className="mr-auto text-sm font-medium">
+                          {t("settings.skills.importPluginSection")}
+                        </span>
+                        {pluginCandidates.length > 1 &&
+                          (["skip", "import_local"] as const).map(
+                            (decision) => (
+                              <ImportDecisionButton
+                                key={decision}
+                                selected={pluginCandidates.every(
+                                  (item) =>
+                                    pluginDecision(item.candidateId) ===
+                                    decision,
+                                )}
+                                onSelect={() =>
+                                  setDecisions((current) => ({
+                                    ...current,
+                                    ...Object.fromEntries(
+                                      pluginCandidates.map((item) => [
+                                        item.candidateId,
+                                        decision,
+                                      ]),
+                                    ),
+                                  }))
+                                }
+                              >
+                                {t(
+                                  decision === "skip"
+                                    ? "settings.skills.importPluginSkipAll"
+                                    : "settings.skills.importPluginLocalAll",
+                                )}
+                              </ImportDecisionButton>
+                            ),
+                          )}
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-3">
                       <OverflowText
                         keyboardReachable
-                        text={candidate.name || candidate.sourcePath}
+                        text={
+                          result?.name || candidate.name || candidate.sourcePath
+                        }
                         className="font-medium"
                       />
                       <span
@@ -1583,6 +1674,106 @@ export function SkillImportDialog({
                         </>
                       )}
                     </div>
+                    {isPrepared && candidate.pluginMatches.length > 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        {offersDecision
+                          ? t("settings.skills.importAlsoPlugin", {
+                              plugins: candidate.pluginMatches
+                                .map((plugin) =>
+                                  pluginSourceName(plugin.pluginId),
+                                )
+                                .join("、"),
+                            })
+                          : matchingPlugins.length > 0
+                            ? t("settings.skills.importPluginSame", {
+                                plugins: matchingPlugins.join("、"),
+                              })
+                            : t("settings.skills.importPluginDifferent", {
+                                plugins: candidate.pluginMatches
+                                  .map((plugin) =>
+                                    pluginSourceName(plugin.pluginId),
+                                  )
+                                  .join("、"),
+                              })}
+                      </p>
+                    )}
+                    {offersPluginDecision && (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {(["skip", "import_local", "rename"] as const).map(
+                            (choice) => (
+                              <ImportDecisionButton
+                                key={choice}
+                                selected={
+                                  choice === "rename"
+                                    ? typeof pluginChoice === "object"
+                                    : pluginChoice === choice
+                                }
+                                onSelect={() =>
+                                  setDecisions((current) => ({
+                                    ...current,
+                                    [candidate.candidateId]:
+                                      choice === "rename"
+                                        ? {
+                                            rename: {
+                                              newName:
+                                                typeof pluginChoice === "object"
+                                                  ? pluginChoice.rename.newName
+                                                  : "",
+                                            },
+                                          }
+                                        : choice,
+                                  }))
+                                }
+                              >
+                                {t(
+                                  choice === "skip"
+                                    ? "settings.skills.importPluginSkip"
+                                    : choice === "import_local"
+                                      ? "settings.skills.importPluginLocal"
+                                      : "settings.skills.importPluginRename",
+                                )}
+                              </ImportDecisionButton>
+                            ),
+                          )}
+                        </div>
+                        {pluginChoice === "import_local" && (
+                          <p className="text-xs text-muted-foreground">
+                            {t("settings.skills.importPluginLocalHint")}
+                          </p>
+                        )}
+                        {typeof pluginChoice === "object" && (
+                          <>
+                            <Input
+                              aria-label={t(
+                                "settings.skills.importPluginNewName",
+                                { name: candidate.name },
+                              )}
+                              value={pluginChoice.rename.newName}
+                              aria-invalid={invalidRename(
+                                pluginChoice.rename.newName,
+                              )}
+                              onChange={(event) =>
+                                setDecisions((current) => ({
+                                  ...current,
+                                  [candidate.candidateId]: {
+                                    rename: { newName: event.target.value },
+                                  },
+                                }))
+                              }
+                            />
+                            <p className="text-xs text-muted-foreground">
+                              {t("settings.skills.importPluginRenameHint")}
+                            </p>
+                            {invalidRename(pluginChoice.rename.newName) && (
+                              <p className="text-xs text-destructive">
+                                {t("settings.skills.importPluginNameInvalid")}
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                     {reason !== null && (
                       <p className="text-xs text-destructive">{reason}</p>
                     )}
@@ -1627,7 +1818,7 @@ export function SkillImportDialog({
           )}
           {isPrepared && (
             <Button
-              disabled={needsDecisions || restoreBlocked}
+              disabled={needsDecisions || restoreBlocked || hasInvalidRenames}
               onClick={() => void commit()}
             >
               {t("settings.skills.importCommit")}
@@ -1724,18 +1915,25 @@ function DeleteAtomDialog({
   target,
   onOpenChange,
   onDelete,
+  checkWorkflowImpact = false,
 }: {
   tPrefix: string;
   target: AtomRecord | null;
   onOpenChange: (open: boolean) => void;
   onDelete: (target: AtomRecord) => Promise<void>;
+  checkWorkflowImpact?: boolean;
 }) {
   const { t } = useTranslation();
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const impact = useWorkflowUninstallImpact(
+    [],
+    checkWorkflowImpact && target !== null,
+    checkWorkflowImpact ? target?.id : undefined,
+  );
 
   const confirm = async () => {
-    if (!target || deleting) return;
+    if (!target || deleting || impact.checking) return;
     setDeleting(true);
     setError(null);
     try {
@@ -1762,6 +1960,7 @@ function DeleteAtomDialog({
             {t(`${tPrefix}.deleteDescription`)}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <WorkflowUninstallImpact state={impact} />
         {error && <p className="text-xs text-destructive">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={deleting}>
@@ -1769,7 +1968,7 @@ function DeleteAtomDialog({
           </AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || impact.checking}
             onClick={() => void confirm()}
           >
             <IconTrash />

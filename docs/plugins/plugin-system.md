@@ -89,6 +89,11 @@ have no process and stay `stopped`. All plugins start stopped when the lifecycle
   `installed/<namespace>/<name>` (and, when requested, its data and log trees) before committing the
   removal; a staging failure rolls the moves back. See [Plugin logging](plugin-logging.md#lifecycle)
   for the delete-data case.
+- On Windows, uninstall staging retries access, sharing and lock violations with a bounded
+  backoff of up to one second per rename. If contention persists, the host reports
+  `plugin_uninstall_directory_occupied`. After ending related sessions or closing programs that
+  hold the affected directory, users can retry. A pack uninstall keeps unfinished member
+  relationships in its journal, so retrying continues with the remaining members.
 
 ### Launch
 
@@ -188,6 +193,14 @@ by construction; its `identifier`, `version` and `kind` must match the listing, 
 metadata may differ and the package wins. An update refuses no-ops and downgrades before
 downloading, then retires every other version. Install, update and uninstall reconcile the agent set
 and emit `PluginStatusChanged`.
+
+If the package directory has already been removed, an explicit uninstall still clears its installed entry and contributed Skills. The selected data disposition also applies to any remaining private data and logs.
+
+The collection list keeps members it cannot classify and shows whether their files are unreadable or their resolver needs a compatible Desktop version. A managed member in either state blocks collection removal. A missing or confirmed invalid member has its catalog entries reconciled before its journal entry is released; a cleanup failure leaves that entry available for retry.
+
+If a newly committed version fails installation finalization, rollback removes that version and restores any surviving version's catalog entries. Plugin operations return a retryable busy error when another install, update, import, uninstall, or Hook initialization is in progress.
+
+Reinstall can recover when a corrupt manifest or Skill package blocks the target version. Ora isolates confirmed corrupt versions after checking the replacement, and leaves packages it cannot safely classify in place. When a corrupt newer version hides a valid target already on disk, reinstall reuses that target.
 
 ## Configuration
 

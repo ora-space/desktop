@@ -8,6 +8,7 @@
 mod commit;
 mod errors;
 mod mapper;
+mod plugin_matches;
 mod ports;
 mod service;
 
@@ -17,6 +18,7 @@ mod tests;
 pub use errors::{DuplicateSkillName, SkillImportError};
 pub use ports::{
     NoopSkillImportProgressPublisher, SkillImportConfig, SkillImportIdGenerator,
-    SkillImportProgressEvent, SkillImportProgressPublisher, UuidSkillImportIdGenerator,
+    SkillImportProgressEvent, SkillImportProgressPublisher, SkillImportRepository,
+    SkillImportWrite, UuidSkillImportIdGenerator,
 };
 pub use service::SkillImportService;

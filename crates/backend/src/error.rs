@@ -96,13 +96,13 @@ impl BackendError {
     pub fn with_source(
         classification: ErrorClassification,
         public_error: PublicError,
-        context: &'static str,
+        context: impl Into<String>,
         source: impl Error + Send + Sync + 'static,
     ) -> Self {
         Self {
             classification,
             public_error,
-            context: context.to_string(),
+            context: context.into(),
             source: Some(Arc::new(source)),
         }
     }
@@ -223,6 +223,11 @@ impl From<PluginLifecycleError> for BackendError {
                     "plugin log level settings could not be persisted",
                 ),
             },
+            PluginLifecycleError::UninstallDirectoryOccupied { .. } => (
+                ErrorClassification::Conflict,
+                PublicError::PluginUninstallDirectoryOccupied(EmptyErrorParams {}),
+                "plugin uninstall directory remained occupied",
+            ),
             PluginLifecycleError::RuntimeStop { .. }
             | PluginLifecycleError::PackageRemoval { .. }
             | PluginLifecycleError::UninstallStaging { .. }
@@ -608,6 +613,35 @@ mod tests {
                 "database connection closed",
             ]
         );
+    }
+
+    /// Windows staging contention has a stable, actionable public error.
+    #[test]
+    fn maps_uninstall_staging_contention() {
+        for (error, classification, public_error) in [
+            (
+                ora_plugin_lifecycle::PluginLifecycleError::UninstallDirectoryOccupied {
+                    path: std::path::PathBuf::from("plugin"),
+                    source: std::io::Error::from_raw_os_error(32),
+                },
+                ErrorClassification::Conflict,
+                PublicError::PluginUninstallDirectoryOccupied(EmptyErrorParams {}),
+            ),
+            (
+                ora_plugin_lifecycle::PluginLifecycleError::UninstallStaging {
+                    path: std::path::PathBuf::from("plugin"),
+                    source: std::io::Error::from_raw_os_error(5),
+                },
+                ErrorClassification::Internal,
+                PublicError::InternalError(EmptyErrorParams {}),
+            ),
+        ] {
+            let error = BackendError::from(error);
+            assert_eq!(
+                (error.classification(), error.public_error()),
+                (classification, &public_error)
+            );
+        }
     }
 
     /// File protection and write failures carry dedicated errors with the repair path.

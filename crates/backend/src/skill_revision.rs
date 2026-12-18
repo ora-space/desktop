@@ -1,8 +1,8 @@
 //! Tells which discoveries were made before the Skills last changed.
 
 use ora_application::{
-    CreateHandle, DeleteHandle, RepositoryError, SkillRepository, SkillStorage, SkillStorageError,
-    SwapHandle, TransactionJournal,
+    CreateHandle, DeleteHandle, RepositoryError, SkillImportRepository, SkillImportWrite,
+    SkillRepository, SkillStorage, SkillStorageError, SwapHandle, TransactionJournal,
 };
 use ora_db::{DatabaseError, PluginSkillProjection, SqliteSkillRepository};
 use ora_domain::{Namespace, PluginId, Skill, SkillId};
@@ -197,6 +197,18 @@ impl SkillRepository for CountedSkillRepository {
     }
 }
 
+impl SkillImportRepository for CountedSkillRepository {
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError> {
+        let persisted = self.repository.persist_unambiguous_skill(skill, write)?;
+        self.count(true);
+        Ok(persisted)
+    }
+}
+
 /// The Skill packages as the code that changes them sees them: a change rolled back after its
 /// files reached the disk is counted.
 ///
@@ -219,6 +231,10 @@ impl<S> CountedSkillStorage<S> {
 }
 
 impl<S: SkillStorage> SkillStorage for CountedSkillStorage<S> {
+    fn mutation_lock(&self) -> &std::sync::Mutex<()> {
+        self.storage.mutation_lock()
+    }
+
     fn formal_package_path(&self, name: &str) -> Option<PathBuf> {
         self.storage.formal_package_path(name)
     }

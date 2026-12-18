@@ -15,7 +15,8 @@ pub use backend::{
 };
 pub(crate) use confirmation::{
     ConfirmedScriptExecutionGate, confirm_script_execution, ensure_debug_scripts_confirmed,
-    ensure_run_scripts_confirmed, ensure_scripts_confirmed, preview_script_confirmation,
+    ensure_effective_scripts_confirmed, ensure_run_scripts_confirmed, ensure_scripts_confirmed,
+    preview_script_confirmation,
 };
 
 #[cfg(test)]
@@ -462,6 +463,48 @@ async fn run_script_process(
             cwd
         }
     };
+    let mut timeout = Duration::from_millis(config.timeout_ms);
+    // Reading an external package is part of the attempt, but must not block its executor
+    // thread or delay cancellation while an untrusted filesystem responds.
+    let package_manifest = if let Some(source) = snapshot.as_ref()
+        && config.runtime == ora_application::ScriptRuntime::JavaScript
+        && source
+            .original_path
+            .extension()
+            .and_then(|value| value.to_str())
+            == Some("js")
+    {
+        let original = source.original_path.clone();
+        let started = tokio::time::Instant::now();
+        let read =
+            tokio::task::spawn_blocking(move || adapter::javascript_package_manifest(&original));
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(map_backend_error(ScriptBackendError::Cancelled)),
+            result = tokio::time::timeout(timeout, read) => result,
+        };
+        let manifest = result
+            .map_err(|_| {
+                map_backend_error(ScriptBackendError::TimedOut {
+                    timeout_ms: config.timeout_ms,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            })?
+            .map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?
+            .map_err(|error| map_adapter_error(AdapterError::TempIo(error)))?;
+        timeout = timeout.saturating_sub(started.elapsed());
+        if timeout.is_zero() {
+            return Err(map_backend_error(ScriptBackendError::TimedOut {
+                timeout_ms: config.timeout_ms,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+        }
+        Some(manifest)
+    } else {
+        None
+    };
     let prepared_path = snapshot
         .as_ref()
         .map(|snapshot| {
@@ -473,6 +516,9 @@ async fn run_script_process(
             })?;
             let path = directory.join(name);
             adapter::write_private_file(&path, snapshot.content.as_bytes())?;
+            if let Some(manifest) = package_manifest.as_deref() {
+                adapter::write_private_file(&directory.join("package.json"), manifest)?;
+            }
             Ok::<_, std::io::Error>(path)
         })
         .transpose()
@@ -500,7 +546,7 @@ async fn run_script_process(
         invocation,
         cwd,
         explicit_env: config.env.clone(),
-        timeout: Duration::from_millis(config.timeout_ms),
+        timeout,
     };
     let raw = backend
         .execute(request, cancel)
@@ -640,6 +686,31 @@ pub(super) async fn drive_script_node(
     backend: &dyn ScriptExecutionBackend,
     attempt_guard: ScriptAttemptGuard,
 ) {
+    let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
+    let revised = match debug_store.revised_graph(context.run.id.as_ref(), node_run_id.as_ref()) {
+        Ok(graph) => graph,
+        Err(err) => {
+            attempt_guard.finish(Ok(()));
+            report_script_failure(
+                callback,
+                &context.run.id,
+                node_run_id,
+                NodeFailure::new(
+                    NodeFailureKind::ScriptInvalidConfig,
+                    format!(
+                        "script node `{}` failed to resolve revised debug configuration: {err}",
+                        node.id
+                    ),
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let node = revised
+        .as_ref()
+        .and_then(|graph| graph.execution_node(&node.id))
+        .unwrap_or(node);
     let Some(config) = node.script_config.as_ref() else {
         attempt_guard.finish(Ok(()));
         report_script_failure(

@@ -69,6 +69,7 @@ struct FakeChildTestHandle {
     stderr_peer: DuplexStream,
     exit_tx: watch::Sender<Option<ExitStatus>>,
     killed: Arc<AtomicBool>,
+    fail_kill_once: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -136,6 +137,7 @@ impl ProcessSpawner for FakeChildSpawner {
         let (stderr_peer, stderr_host) = tokio::io::duplex(8192);
         let (exit_tx, _) = watch::channel(None);
         let killed = Arc::new(AtomicBool::new(false));
+        let fail_kill_once = Arc::new(AtomicBool::new(false));
         self.0
             .handles
             .lock()
@@ -146,6 +148,7 @@ impl ProcessSpawner for FakeChildSpawner {
                 stderr_peer,
                 exit_tx: exit_tx.clone(),
                 killed: Arc::clone(&killed),
+                fail_kill_once: Arc::clone(&fail_kill_once),
             });
         Ok(FakeChildProcess {
             id: Some(id),
@@ -154,6 +157,7 @@ impl ProcessSpawner for FakeChildSpawner {
             stderr: Some(stderr_host),
             exit_tx,
             killed,
+            fail_kill_once,
         })
     }
 }
@@ -165,6 +169,7 @@ struct FakeChildProcess {
     stderr: Option<DuplexStream>,
     exit_tx: watch::Sender<Option<ExitStatus>>,
     killed: Arc<AtomicBool>,
+    fail_kill_once: Arc<AtomicBool>,
 }
 
 impl ManagedProcess for FakeChildProcess {
@@ -206,6 +211,9 @@ impl ManagedProcess for FakeChildProcess {
     }
 
     async fn kill(&self) -> io::Result<()> {
+        if self.fail_kill_once.swap(false, Ordering::AcqRel) {
+            return Err(io::Error::other("injected tree cleanup failure"));
+        }
         self.killed.store(true, Ordering::Release);
         self.exit_tx.send_replace(Some(exit_status(0)));
         Ok(())
@@ -687,6 +695,22 @@ async fn kill_terminates_the_process_which_then_stops_being_tracked() {
     .expect("process becomes untracked once it has exited");
 }
 
+/// Unconfirmed child cleanup retains the process handle for a subsequent stop.
+#[tokio::test]
+async fn kill_all_retries_an_unconfirmed_child() {
+    let spawner = FakeChildSpawner::new();
+    let host = PluginProcessHost::new("plugin-a", PathBuf::from("package-root"), spawner.clone());
+    host.handle(CHILDPROCESS_SPAWN_METHOD, json!({ "command": "one" }))
+        .await
+        .unwrap();
+    let child = spawner.last_handle();
+    child.fail_kill_once.store(true, Ordering::Release);
+    assert!(host.kill_all().await.is_err());
+    assert!(!child.killed.load(Ordering::Acquire));
+    host.kill_all().await.unwrap();
+    assert!(child.killed.load(Ordering::Acquire));
+}
+
 #[tokio::test]
 async fn kill_all_terminates_every_tracked_process() {
     let spawner = FakeChildSpawner::new();
@@ -744,6 +768,88 @@ async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, payload: 
         .await
         .expect("write frame payload");
     writer.flush().await.expect("flush frame");
+}
+
+/// The Deno adapter must repeat host-child cleanup after the first stop failed.
+#[tokio::test]
+async fn deno_runtime_stop_retries_host_child_cleanup() {
+    use crate::ports::{PluginLaunchRequest, PluginRuntime, PluginRuntimeLauncher};
+    use crate::{AgentDataDirAccess, DenoPluginRuntimeLauncher, PluginRuntimeTimeouts};
+    ora_logging::initialize_test_clock();
+    let dir = tempfile::tempdir().unwrap();
+    let entrypoint = dir.path().join("plugin.js");
+    std::fs::write(&entrypoint, "").unwrap();
+    let spawner = FakeChildSpawner::new();
+    let launcher = DenoPluginRuntimeLauncher::new(PluginRuntimeTimeouts::default())
+        .with_spawner(spawner.clone());
+    let request = PluginLaunchRequest {
+        plugin_id: ora_domain::PluginId::parse("official/fixture").unwrap(),
+        deno_path: PathBuf::from("deno"),
+        entrypoint,
+        package_root: dir.path().to_path_buf(),
+        data_dir: dir.path().to_path_buf(),
+        permissions: Vec::new(),
+        allow_childprocess: true,
+        agent_data_dir_access: AgentDataDirAccess::Disabled,
+    };
+    let root = dir.path().join("logs");
+    let launch = tokio::spawn(async move {
+        launcher
+            .launch(
+                request,
+                ora_plugin_runtime::PluginLogSetup {
+                    directory: root.join("official").join("fixture"),
+                    root,
+                    host_session_id: "test".into(),
+                    generation: 1,
+                    level: watch::channel(ora_logging::LogLevel::Info).1,
+                    redactions: watch::channel(ora_plugin_runtime::Redactions::default()).1,
+                },
+            )
+            .await
+    });
+    timeout(Duration::from_secs(5), async {
+        while spawner.calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut main = spawner.last_handle();
+    write_frame(
+        &mut main.stdout_peer,
+        br#"{"jsonrpc":"2.0","method":"ora/register","params":{"methods":[],"emits":[]}}"#,
+    )
+    .await;
+    let launched = launch.await.unwrap().unwrap();
+    write_frame(&mut main.stdout_peer, br#"{"jsonrpc":"2.0","id":"child-1","method":"ora/childprocess/spawn","params":{"command":"fixture"}}"#).await;
+    let response = timeout(Duration::from_secs(5), read_frame(&mut main.stdin_peer))
+        .await
+        .unwrap()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert!(response["result"]["processId"].is_string(), "{response}");
+    let child = spawner.last_handle();
+    child.fail_kill_once.store(true, Ordering::Release);
+    // A process closes its output pipes when terminated; emulate that without signaling exit early.
+    let mut exited = main.exit_tx.subscribe();
+    let close_pipes = tokio::spawn(async move {
+        while exited.borrow().is_none() {
+            exited.changed().await.unwrap();
+        }
+        drop(main);
+    });
+    drop(child.stdout_peer);
+    drop(child.stderr_peer);
+    assert!(launched.runtime.stop().await.is_err());
+    assert!(!child.killed.load(Ordering::Acquire));
+    launched
+        .runtime
+        .stop()
+        .await
+        .expect("retry must confirm the child tree cleanup");
+    assert!(child.killed.load(Ordering::Acquire));
+    close_pipes.await.unwrap();
 }
 
 /// Reads one frame using the same envelope; returns `None` at a clean EOF.

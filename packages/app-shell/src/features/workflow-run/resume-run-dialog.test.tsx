@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
@@ -15,6 +15,8 @@ import {
 } from "../../test/contracts-transport";
 import { appI18n, translationResources } from "../../i18n/i18n-instance";
 import { ResumeRunDialog } from "./resume-run-dialog";
+import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
+import { useUiStore } from "../../state/stores/ui-store";
 import {
   RESUME_ROLLBACK_UNAVAILABLE_REASONS,
   ROLLBACK_UNAVAILABLE_KEYS,
@@ -76,11 +78,13 @@ function renderDialog(
     },
     preRollbackCheckpoint: null,
   })),
+  inspect?: TestHandlers["inspectWorkflowSkillAmbiguities"],
 ) {
   const previewResume = vi.fn(async () => preview);
   const handlers: TestHandlers = {
     previewWorkflowRunResume: previewResume,
     resumeWorkflowRunFromFailure: resumeFromFailure,
+    ...(inspect ? { inspectWorkflowSkillAmbiguities: inspect } : {}),
   };
   const client = createTestClient(handlers);
   const runtime = createMemoryWorkflowRuntime();
@@ -97,6 +101,7 @@ function renderDialog(
       <ResumeRunDialog
         open
         runId="run-1"
+        workflowId="workflow-1"
         onOpenChange={onOpenChange}
         onResumed={onResumed}
       />
@@ -108,7 +113,93 @@ function renderDialog(
 describe("ResumeRunDialog", () => {
   beforeEach(async () => {
     await appI18n.changeLanguage("zh-CN");
+    act(() => {
+      useWorkflowEditorStore.setState({
+        selectedWorkflowId: null,
+        nodeFocusRequest: null,
+        actions: null,
+      });
+      useUiStore.getState().setWorkflowEditorOpen(false);
+    });
   });
+
+  it.each([false, true])(
+    "locates ambiguities from the exact resume snapshot (use published: %s)",
+    async (usePublished) => {
+      const user = userEvent.setup();
+      const resume = vi.fn().mockRejectedValue(
+        new RemoteContractError(
+          {
+            requestId: "req-ambiguous",
+            code: "workflow_skill_ambiguous",
+            params: {
+              nodeId: "failed",
+              nodeTitle: "失败节点",
+              skillRef: "review",
+              candidates: [],
+            },
+          },
+          "resumeWorkflowRunFromFailure",
+        ),
+      );
+      const inspect = vi.fn<
+        NonNullable<TestHandlers["inspectWorkflowSkillAmbiguities"]>
+      >(async (request) => ({
+        snapshotId: request.snapshotId ?? "unexpected",
+        isCurrentPublished: usePublished,
+        draftMatchesPublished: true,
+        blockingNodes: [{ nodeId: "blocked", nodeTitle: "阻塞节点" }],
+        groups: [
+          {
+            groupKey: "review",
+            displayName: "review",
+            oldReferences: ["review"],
+            affectedNodes: [
+              { nodeId: "failed", nodeTitle: "失败节点" },
+              { nodeId: "other", nodeTitle: "失败节点" },
+            ],
+            candidates: [],
+          },
+        ],
+      }));
+      const { onOpenChange, onResumed, runtime } = renderDialog(
+        {
+          ...PREVIEW,
+          publishedSnapshotId: "snap-2",
+          publishedSnapshotVersion: "v2",
+          publishedSnapshotSwitchable: true,
+        },
+        resume,
+        inspect,
+      );
+      await screen.findByText(/改用当前发布版本/);
+      if (usePublished) await user.click(screen.getByRole("checkbox"));
+      await user.click(screen.getByRole("button", { name: "从失败处继续" }));
+      const editor = await screen.findByRole("button", { name: "前往编辑器" });
+      expect(inspect).toHaveBeenCalledWith(
+        {
+          workflowId: "workflow-1",
+          snapshotId: usePublished ? "snap-2" : "snap-1",
+        },
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "续跑不会自动改写或发布",
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "包含多个 Skill 的插件",
+      );
+      await user.click(editor);
+      expect(useWorkflowEditorStore.getState().nodeFocusRequest).toEqual({
+        workflowId: "workflow-1",
+        nodeIds: ["failed", "blocked", "other"],
+      });
+      expect(onResumed).not.toHaveBeenCalled();
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(resume).toHaveBeenCalledTimes(1);
+      runtime.dispose();
+    },
+  );
 
   it("renders the preview summary with M/N/K computed from the mocked preview", async () => {
     const { runtime } = renderDialog(PREVIEW);
@@ -195,21 +286,72 @@ describe("ResumeRunDialog", () => {
     withPublished.dispose();
   });
 
-  it("disables the version checkbox and shows the mapped reason when not switchable", async () => {
-    const { runtime } = renderDialog({
-      ...PREVIEW,
-      publishedSnapshotId: "snap-2",
-      publishedSnapshotVersion: "v2",
-      publishedSnapshotSwitchable: false,
-      publishedSnapshotIncompatibleReason: "node_missing:b",
-    });
-    expect(await screen.findByText("新版本删掉了节点 b")).toBeInTheDocument();
-    expect(screen.getByRole("checkbox")).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
-    runtime.dispose();
-  });
+  it.each([
+    ["node_missing:b", "新版本删掉了节点 b"],
+    [
+      "failed_handled_requires_v3",
+      "此运行包含已处理失败的历史记录，只能切换到 v3 快照",
+    ],
+    ["snapshot_resume_changed", "运行或快照在预检后发生变化，请重新预览"],
+  ])(
+    "disables the version checkbox and shows the mapped reason %s",
+    async (reason, message) => {
+      const { runtime } = renderDialog({
+        ...PREVIEW,
+        publishedSnapshotId: "snap-2",
+        publishedSnapshotVersion: "v2",
+        publishedSnapshotSwitchable: false,
+        publishedSnapshotIncompatibleReason: reason,
+      });
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByRole("checkbox")).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      runtime.dispose();
+    },
+  );
+
+  it.each([
+    {
+      locale: "zh-CN",
+      message:
+        "节点 lint 在本次运行中通过失败分支处理了错误。新版本已关闭该分支，你可以用原版本续跑。",
+      resumeLabel: "从失败处继续",
+    },
+    {
+      locale: "en-US",
+      message:
+        "Node lint handled a failure through its failure branch in this run. The new version disables that branch. You can resume with the original version.",
+      resumeLabel: "Resume from failure",
+    },
+  ])(
+    "explains a removed failure branch in $locale and allows resuming the original version",
+    async ({ locale, message, resumeLabel }) => {
+      await appI18n.changeLanguage(locale);
+      const user = userEvent.setup();
+      const { resumeFromFailure, runtime } = renderDialog({
+        ...PREVIEW,
+        publishedSnapshotId: "snap-2",
+        publishedSnapshotVersion: "v2",
+        publishedSnapshotIncompatibleReason: "failure_route_removed:lint",
+      });
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      const checkbox = screen.getByRole("checkbox");
+      expect(checkbox).toHaveAttribute("aria-disabled", "true");
+      await user.click(checkbox);
+      expect(checkbox).not.toBeChecked();
+      await user.click(screen.getByRole("button", { name: resumeLabel }));
+      await waitFor(() => {
+        expect(resumeFromFailure).toHaveBeenCalledTimes(1);
+      });
+      expect(resumeFromFailure.mock.calls[0]?.[0]).toEqual({
+        runId: "run-1",
+        rollback: "keep",
+      });
+      runtime.dispose();
+    },
+  );
 
   it("submits snapshotId when the published-version checkbox is checked", async () => {
     const user = userEvent.setup();
@@ -367,39 +509,50 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
-  it("surfaces workflow_snapshot_incompatible_with_resume and keeps the dialog open", async () => {
-    const user = userEvent.setup();
-    const { onOpenChange, runtime } = renderDialog(
-      {
-        ...PREVIEW,
-        publishedSnapshotId: "snap-2",
-        publishedSnapshotVersion: "v2",
-        publishedSnapshotSwitchable: true,
-      },
-      vi.fn(async () => {
-        throw new RemoteContractError(
-          {
-            code: "workflow_snapshot_incompatible_with_resume",
-            params: { reason: "node_missing:b" },
-            requestId: "550e8400-e29b-41d4-a716-446655440001",
-          },
-          null,
-        );
-      }),
-    );
-    await screen.findByText("改用当前发布版本 v2 续跑（当前运行用的是 v1）");
-    await user.click(screen.getByRole("checkbox"));
-    const dialog = screen.getByRole("alertdialog");
-    await user.click(
-      within(dialog).getByRole("button", { name: "从失败处继续" }),
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "新版本与本次运行不兼容，无法换版本续跑：node_missing:b",
-    );
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    runtime.dispose();
-  });
+  it.each([
+    {
+      reason: "node_missing:b",
+      message: "新版本与本次运行不兼容，无法换版本续跑：node_missing:b",
+    },
+    {
+      reason: "failure_route_removed:lint",
+      message:
+        "节点 lint 在本次运行中通过失败分支处理了错误。新版本已关闭该分支，你可以用原版本续跑。",
+    },
+  ])(
+    "surfaces an incompatible snapshot ($reason) and keeps the dialog open",
+    async ({ reason, message }) => {
+      const user = userEvent.setup();
+      const { onOpenChange, runtime } = renderDialog(
+        {
+          ...PREVIEW,
+          publishedSnapshotId: "snap-2",
+          publishedSnapshotVersion: "v2",
+          publishedSnapshotSwitchable: true,
+        },
+        vi.fn(async () => {
+          throw new RemoteContractError(
+            {
+              code: "workflow_snapshot_incompatible_with_resume",
+              params: { reason },
+              requestId: "550e8400-e29b-41d4-a716-446655440001",
+            },
+            null,
+          );
+        }),
+      );
+      await screen.findByText("改用当前发布版本 v2 续跑（当前运行用的是 v1）");
+      await user.click(screen.getByRole("checkbox"));
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(
+        within(dialog).getByRole("button", { name: "从失败处继续" }),
+      );
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      runtime.dispose();
+    },
+  );
 
   it("surfaces workflow_script_interpreter_not_found with node and runtime details and keeps the dialog open", async () => {
     const user = userEvent.setup();

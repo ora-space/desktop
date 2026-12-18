@@ -39,10 +39,12 @@ export async function checkToolchain(
     const memberManifest = JSON.parse(
       await readFile(path.join(root, member, "package.json"), "utf8"),
     );
-    for (const dependencies of [
-      memberManifest.dependencies,
-      memberManifest.devDependencies,
-    ]) {
+    for (
+      const dependencies of [
+        memberManifest.dependencies,
+        memberManifest.devDependencies,
+      ]
+    ) {
       if (dependencies?.typescript) {
         throw new Error(
           `${member} must use the compiler configured in the root package.json.`,
@@ -52,4 +54,8 @@ export async function checkToolchain(
   }
 }
 
-if (import.meta.main) await checkToolchain();
+if (import.meta.main) {
+  await checkToolchain();
+  const { checkRustToolchain } = await import("./check-rust-toolchain.ts");
+  await checkRustToolchain(repositoryRoot);
+}

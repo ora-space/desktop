@@ -82,54 +82,77 @@ pub(crate) async fn run_supervisor<P>(
 ) where
     P: ManagedProcess + Send + 'static,
 {
-    tokio::select! {
+    let (mut exit, mut reply) = tokio::select! {
         status = process.wait() => {
-            let reason = match status {
+            let reason = match &status {
                 Ok(status) => format!("plugin process exited with {status}"),
                 Err(error) => format!("failed to wait for plugin process: {error}"),
             };
             if !matches!(*inner.status_tx.borrow(), RuntimeStatus::ShuttingDown) {
-                ora_warn!(
-                    plugin_id = %inner.plugin_id,
-                    reason = %reason,
-                    "plugin process exited unexpectedly"
-                );
+                ora_warn!(plugin_id = %inner.plugin_id, %reason, "plugin process exited unexpectedly");
+                inner.status_tx.send_replace(RuntimeStatus::Failed(reason.clone()));
             }
-            fail_pending(&inner, PluginRuntimeError::Unavailable(reason.clone())).await;
-            if !matches!(*inner.status_tx.borrow(), RuntimeStatus::ShuttingDown) {
-                inner.status_tx.send_replace(RuntimeStatus::Failed(reason));
-            }
+            fail_pending(&inner, PluginRuntimeError::Unavailable(reason)).await;
+            // The direct child can exit while descendants remain in the process group.
+            (force_stop(&process).await, None)
         }
         command = commands.recv() => {
-            let graceful_exit = match command {
-                Some(SupervisorCommand::Shutdown) => {
+            let reply = match command {
+                Some(SupervisorCommand::Shutdown | SupervisorCommand::ConfirmStop(_)) | None => {
                     inner.status_tx.send_replace(RuntimeStatus::ShuttingDown);
-                    timeout(shutdown_timeout, process.wait()).await.is_ok()
+                    match command {
+                        Some(SupervisorCommand::ConfirmStop(reply)) => Some(reply),
+                        _ => None,
+                    }
                 }
-                Some(SupervisorCommand::ProtocolFailure) => false,
-                None => {
-                    inner.status_tx.send_replace(RuntimeStatus::ShuttingDown);
-                    false
-                }
+                Some(SupervisorCommand::ProtocolFailure) => None,
             };
-            if !graceful_exit {
-                if let Err(error) = process.kill().await {
-                    ora_error!(
-                        message = "failed to terminate plugin process tree",
-                        plugin_id = %inner.plugin_id,
-                        error = %error,
-                    );
-                }
-                let _ = process.wait().await;
+            if matches!(*inner.status_tx.borrow(), RuntimeStatus::ShuttingDown) {
+                // Give the protocol a chance to release resources before forced tree cleanup.
+                let _ = timeout(shutdown_timeout, process.wait()).await;
             }
-            fail_pending(
-                &inner,
-                PluginRuntimeError::Unavailable("plugin stopped".to_string()),
-            ).await;
+            fail_pending(&inner, PluginRuntimeError::Unavailable("plugin stopped".to_owned())).await;
+            (force_stop(&process).await, reply)
         }
-    }
+    };
     close_inbound(&inner).await;
     let _ = writer_close.send(());
     plugin_log::finish(plugin_log, log_teardown_timeout).await;
-    inner.exited_tx.send_replace(true);
+    loop {
+        if exit.is_ok() {
+            inner.exited_tx.send_replace(true);
+        } else if let Err(reason) = &exit {
+            ora_error!(plugin_id = %inner.plugin_id, %reason, "plugin process cleanup unconfirmed");
+        }
+        if let Some(reply) = reply.take() {
+            let _ = reply.send(exit.clone());
+        }
+        if exit.is_ok() {
+            return;
+        }
+        match commands.recv().await {
+            Some(SupervisorCommand::ConfirmStop(next_reply)) => reply = Some(next_reply),
+            Some(SupervisorCommand::Shutdown | SupervisorCommand::ProtocolFailure) => continue,
+            None => return,
+        }
+        exit = force_stop(&process).await;
+    }
+}
+
+/// Requests tree-wide termination and only acknowledges successful reaping.
+fn force_stop<P: ManagedProcess>(
+    process: &P,
+) -> impl Future<Output = Result<(), String>> + Send + '_ {
+    let kill = process.kill();
+    let wait = process.wait();
+    async move {
+        timeout(Duration::from_secs(4), async {
+            kill.await?;
+            wait.await?;
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .map_err(|_| "plugin process termination timed out".to_owned())?
+        .map_err(|error| error.to_string())
+    }
 }

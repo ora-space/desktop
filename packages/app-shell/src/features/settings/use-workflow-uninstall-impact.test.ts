@@ -1,10 +1,11 @@
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { InstalledPlugin } from "@ora/contracts";
 import { createTestClient } from "../../test/contracts-transport";
 import { renderHookWithClient } from "../../test/hook-harness";
 import { pluginKeys } from "../../state/data/plugins";
+import { workflowRunKeys } from "../../state/data/workflow-runs";
 import { skillKeys } from "../../state/data/skills";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 
@@ -37,6 +38,105 @@ function createWarmQueryClient(): QueryClient {
 }
 
 describe("useWorkflowUninstallImpact", () => {
+  it("checks active runs for the exact local Skill deletion target", async () => {
+    const getWorkflowAssetImpact = vi.fn(async () => ({
+      runs: [{ runId: "run-1", name: "Review run", nodeTitles: ["Reviewer"] }],
+      unreadable: 0,
+    }));
+    const client = createTestClient({
+      listWorkflows: async () => ({ workflows: [] }),
+      listSkills: async () => ({ skills: [] }),
+      getWorkflowAssetImpact,
+    });
+    const { result } = renderHookWithClient(
+      () => useWorkflowUninstallImpact([], true, "local-skill"),
+      client,
+      createWarmQueryClient(),
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(getWorkflowAssetImpact).toHaveBeenCalledWith(
+      { pluginIds: [], skillIds: ["local-skill"] },
+      expect.anything(),
+    );
+    expect(result.current.activeRuns?.runs).toEqual([
+      { runId: "run-1", name: "Review run", nodeTitles: ["Reviewer"] },
+    ]);
+  });
+  it("keeps active warnings visible and disables confirmation during a refresh", async () => {
+    const response = {
+      runs: [{ runId: "run-1", name: "Review run", nodeTitles: ["Reviewer"] }],
+      unreadable: 0,
+    };
+    let finishRefresh!: (value: typeof response) => void;
+    const getWorkflowAssetImpact = vi
+      .fn()
+      .mockResolvedValueOnce(response)
+      .mockImplementationOnce(
+        () =>
+          new Promise<typeof response>((resolve) => {
+            finishRefresh = resolve;
+          }),
+      );
+    const client = createTestClient({
+      listWorkflows: async () => ({ workflows: [] }),
+      listSkills: async () => ({ skills: [] }),
+      getWorkflowAssetImpact,
+    });
+    const queryClient = createWarmQueryClient();
+    const { result } = renderHookWithClient(
+      () => useWorkflowUninstallImpact([], true, "local-skill"),
+      client,
+      queryClient,
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    let refresh!: Promise<void>;
+    act(() => {
+      refresh = queryClient.invalidateQueries({
+        queryKey: workflowRunKeys.assetImpact,
+      });
+    });
+    await waitFor(() => expect(result.current.checking).toBe(true));
+    expect(result.current).toMatchObject({
+      status: "ready",
+      activeRuns: response,
+    });
+    await act(async () => {
+      finishRefresh({ runs: [], unreadable: 0 });
+      await refresh;
+    });
+    await waitFor(() => expect(result.current.checking).toBe(false));
+    expect(result.current.activeRuns?.runs).toEqual([]);
+  });
+
+  it("checks the known local Skill identity even if the catalog is unreadable", async () => {
+    const getWorkflowAssetImpact = vi.fn(async () => ({
+      runs: [{ runId: "run-1", name: "Review run", nodeTitles: ["Reviewer"] }],
+      unreadable: 0,
+    }));
+    const client = createTestClient({
+      listSkills: async () => {
+        throw new Error("catalog offline");
+      },
+      getWorkflowAssetImpact,
+    });
+    const { result } = renderHookWithClient(
+      () => useWorkflowUninstallImpact([], true, "local-skill"),
+      client,
+      createWarmQueryClient(),
+    );
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        status: "failed",
+        dependencyImpactUnknown: true,
+        activeRuns: { runs: [{ runId: "run-1" }], unreadable: 0 },
+      }),
+    );
+    expect(getWorkflowAssetImpact).toHaveBeenCalledWith(
+      { pluginIds: [], skillIds: ["local-skill"] },
+      expect.anything(),
+    );
+  });
+
   it("skips the workflow library when the catalogs resolve no bindable target", async () => {
     const listWorkflows = vi.fn(async () => ({ workflows: [] }));
     const client = createTestClient({ listWorkflows });

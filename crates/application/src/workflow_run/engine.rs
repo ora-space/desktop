@@ -76,7 +76,8 @@ pub use ports::{
     script_origin_blocked_message,
 };
 pub use region::{
-    resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id, running_row_blocks_resume,
+    dependency_node_ids_for_retained_rows, resume_clear_node_ids, resume_unit_member_ids,
+    resume_unit_owner_id, resume_with_parked_foreach, running_row_blocks_resume,
 };
 pub use retry::{
     AUTO_RETRY_KEY, AgentRetryPolicy, BeginNodeRetryResult, NoRetryTimer, NodeAutoRetry,
@@ -88,9 +89,10 @@ pub use run_end::{
     WorkflowRunEnded,
 };
 pub use script::{
-    ScriptConfig, ScriptEnvironmentError, ScriptInputBinding, ScriptOutputField, ScriptRuntime,
-    ScriptSource, parse_script_config_for_dry_run, validate_script_environment,
-    validate_script_output_name,
+    DEFAULT_SCRIPT_TIMEOUT_MS, ScriptConfig, ScriptEnvironmentError, ScriptInputBinding,
+    ScriptOutputField, ScriptRuntime, ScriptSource, parse_script_config_for_dry_run,
+    validate_script_environment, validate_script_output_name, validate_workflow_script_config,
+    validate_workspace_relative_path,
 };
 pub use script_dry_run::{
     ScriptDryRunFieldCheck, ScriptDryRunFieldStatus, ScriptDryRunSchemaReport,
@@ -99,9 +101,11 @@ pub use script_dry_run::{
 pub use skill_delivery::{
     FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,
 };
-pub use snapshot_switch::{SnapshotIncompatibility, SnapshotSwitchPlan, plan_snapshot_switch};
+pub use snapshot_switch::{
+    SnapshotIncompatibility, SnapshotSwitchPlan, plan_snapshot_resume_switch,
+};
 pub use structured_output::{StructuredOutputError, extract_json_object, validate_against_schema};
-pub use variable_pool::{WorkflowVariablePool, WorkflowVariablePoolError};
+pub use variable_pool::{VariableSelector, WorkflowVariablePool, WorkflowVariablePoolError};
 pub use variable_template::{VariableTemplateError, render_variable_template};
 
 #[cfg(test)]

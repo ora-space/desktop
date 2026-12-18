@@ -183,6 +183,11 @@ export function startSessionDraft(scope: DraftScope): string {
   useWorkspaceSelectionStore
     .getState()
     .selectDraft(id, scope.taskId, scope.projectId);
+  const group = scope.taskId === null ? "sessions" : "worktrees";
+  const ui = useUiStore.getState();
+  if (ui.collapsedGroups.get(scope.projectId)?.has(group)) {
+    ui.toggleGroup(scope.projectId, group);
+  }
   expandDraftScope(scope);
   return id;
 }

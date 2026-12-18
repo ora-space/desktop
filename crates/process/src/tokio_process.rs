@@ -371,8 +371,8 @@ impl ManagedProcess for TokioManagedProcess {
         let exit_rx = self.exit_rx.clone();
 
         async move {
-            if let Some(result) = exit_result(&exit_rx.borrow()) {
-                return result.map(|_| ());
+            if matches!(*exit_rx.borrow(), Some(ExitState::Exited(_))) {
+                return Ok(());
             }
 
             let (ack_tx, ack_rx) = oneshot::channel();
@@ -473,69 +473,90 @@ async fn run_process_lifecycle_with<T: ProcessTreeOps>(
     exit_tx: watch::Sender<Option<ExitState>>,
 ) {
     let mut kill_rx_open = true;
-
-    loop {
-        match drop_rx.as_mut() {
+    let status = loop {
+        let next = match drop_rx.as_mut() {
             Some(drop_signal) => {
                 tokio::select! {
-                    status = child.wait() => {
-                        let final_status = if kill_tree_on_exit {
-                            match terminate_and_drain_with(
-                                || tree.kill(),
-                                || tree.has_live_members(),
-                                drain_grace,
-                                drain_poll_interval,
-                            )
-                            .await
-                            {
-                                Ok(()) => status,
-                                Err(tree_err) => Err(tree_err),
-                            }
-                        } else {
-                            status
-                        };
-                        unregister_exited_process(process_id, &final_status, reaper_registration);
-                        publish_exit(final_status, &exit_tx);
-                        return;
-                    }
+                    status = child.wait() => Some(status),
                     request = kill_rx.recv(), if kill_rx_open => {
                         handle_kill_request(&tree, request, &mut kill_rx_open);
+                        None
                     }
                     _ = drop_signal => {
                         drop_rx = None;
-                        // The user-facing handle was dropped with kill_on_drop enabled: terminate the
-                        // whole tree (descendants included), not just the direct child.
                         let _ = tree.kill();
+                        None
                     }
                 }
             }
-            None => {
-                tokio::select! {
-                    status = child.wait() => {
-                        let final_status = if kill_tree_on_exit {
-                            match terminate_and_drain_with(
-                                || tree.kill(),
-                                || tree.has_live_members(),
-                                drain_grace,
-                                drain_poll_interval,
-                            )
-                            .await
-                            {
-                                Ok(()) => status,
-                                Err(tree_err) => Err(tree_err),
-                            }
-                        } else {
-                            status
-                        };
-                        unregister_exited_process(process_id, &final_status, reaper_registration);
-                        publish_exit(final_status, &exit_tx);
+            None => tokio::select! {
+                status = child.wait() => Some(status),
+                request = kill_rx.recv(), if kill_rx_open => {
+                    handle_kill_request(&tree, request, &mut kill_rx_open);
+                    None
+                }
+            },
+        };
+        match next {
+            None => {}
+            Some(Ok(status)) => break status,
+            Some(Err(error)) => {
+                publish_exit(Err(error), &exit_tx);
+                // Retain the direct child handle after a transient wait error. A fresh kill
+                // request clears the failed observation only once its signal was accepted.
+                loop {
+                    let Some(request) = kill_rx.recv().await else {
                         return;
+                    };
+                    let result = tree.kill();
+                    let retry = result.is_ok();
+                    if retry {
+                        exit_tx.send_replace(None);
                     }
-                    request = kill_rx.recv(), if kill_rx_open => {
-                        handle_kill_request(&tree, request, &mut kill_rx_open);
+                    let _ = request.ack.send(result);
+                    if retry {
+                        break;
                     }
                 }
             }
+        }
+    };
+    if !kill_tree_on_exit {
+        unregister_exited_process(process_id, &Ok(status), reaper_registration);
+        publish_exit(Ok(status), &exit_tx);
+        return;
+    }
+
+    // Once the direct child is reaped, retain the tree handle after a failed drain.
+    // An explicit retry must operate on the original tree, even though wait reported an error.
+    let mut retry = None;
+    loop {
+        let result = terminate_and_drain_with(
+            || tree.kill(),
+            || tree.has_live_members(),
+            drain_grace,
+            drain_poll_interval,
+        )
+        .await;
+        let succeeded = result.is_ok();
+        let response = result.as_ref().map(|_| ()).map_err(|error| {
+            error.raw_os_error().map_or_else(
+                || io::Error::new(error.kind(), error.to_string()),
+                io::Error::from_raw_os_error,
+            )
+        });
+        let final_status = result.map(|()| status);
+        unregister_exited_process(process_id, &final_status, reaper_registration);
+        publish_exit(final_status, &exit_tx);
+        if let Some(KillRequest { ack }) = retry.take() {
+            let _ = ack.send(response);
+        }
+        if succeeded {
+            return;
+        }
+        retry = kill_rx.recv().await;
+        if retry.is_none() {
+            return;
         }
     }
 }
@@ -693,20 +714,23 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 
-    struct AlwaysAliveTree;
+    // The first drain fails, so the second must still own the same process-tree handle.
+    struct RetryableTree(AtomicUsize);
 
-    impl super::ProcessTreeOps for AlwaysAliveTree {
+    impl super::ProcessTreeOps for RetryableTree {
         fn kill(&self) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
         fn has_live_members(&self) -> io::Result<bool> {
-            Ok(true)
+            Ok(self.0.load(Ordering::SeqCst) < 2)
         }
     }
 
+    /// A timeout remains visible through wait until another kill confirms tree teardown.
     #[tokio::test]
-    async fn lifecycle_surfaces_tree_drain_timeout_through_wait() {
+    async fn lifecycle_retries_tree_drain_after_the_child_has_exited() {
         use crate::ManagedProcess;
         use std::sync::Mutex;
         use tokio::sync::{mpsc, oneshot, watch};
@@ -734,7 +758,7 @@ mod tests {
 
             tokio::spawn(super::run_process_lifecycle_with(
                 child,
-                AlwaysAliveTree,
+                RetryableTree(AtomicUsize::new(0)),
                 process_id,
                 super::ReaperRegistration::Skip,
                 /*kill_tree_on_exit*/ true,
@@ -760,6 +784,11 @@ mod tests {
                 .await
                 .expect_err("lifecycle must surface unconfirmed tree drain error via wait()");
             assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+            process
+                .kill()
+                .await
+                .expect("the second drain reaches the original tree");
+            assert!(process.wait().await.expect("tree fully exited").success());
         }
     }
 }

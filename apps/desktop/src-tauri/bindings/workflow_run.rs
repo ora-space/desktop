@@ -4,6 +4,11 @@ use super::{Binding, Permission};
 
 pub(super) const BINDINGS: &[Binding] = &[
     Binding::Unary {
+        operation: "getWorkflowAssetImpact",
+        handler: "commands::workflow_run::get_workflow_asset_impact",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "getWorkflowDebugContext",
         handler: "commands::workflow_run::get_workflow_debug_context",
         permission: Permission::MainWebview,
@@ -126,6 +131,11 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding::Unary {
         operation: "cancelWorkflowScriptDryRun",
         handler: "commands::workflow_run::cancel_workflow_script_dry_run",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "inspectWorkflowSkillAmbiguities",
+        handler: "commands::workflow_run::inspect_workflow_skill_ambiguities",
         permission: Permission::MainWebview,
     },
 ];

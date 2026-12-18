@@ -118,27 +118,31 @@ fn encode(value: &str) -> Vec<u8> {
 /// Reads a UTF-16LE blob back into the value.
 fn decode(blob: &[u8]) -> Result<String, StoreError> {
     let unreadable = || StoreError("the stored Cloud credential is unreadable".to_owned());
-    if !blob.len().is_multiple_of(2) {
+    let pairs = blob.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
         return Err(unreadable());
     }
-    let units: Vec<u16> = blob
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
+    let units: Vec<u16> = pairs
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     String::from_utf16(&units).map_err(|_| unreadable())
 }
 
 #[cfg(test)]
 mod tests {
+    use pretty_assertions::assert_eq;
+
     use super::{decode, encode};
 
     /// The blob round-trips, and an odd-length blob is unreadable rather than truncated.
     #[test]
     fn blob_round_trips_as_utf16() {
-        let value = r#"{"token":"ora_dt_x","accountId":"u","displayName":"张三"}"#;
+        let value = r#"{"token":"ora_dt_x","accountId":"u","displayName":"张三🚀"}"#;
         assert_eq!(decode(&encode(value)).expect("decode"), value);
+        assert_eq!(decode(&[]).expect("decode empty"), "");
+        assert_eq!(decode(&[0x41, 0]).expect("decode ASCII"), "A");
         assert!(decode(&[0x41]).is_err());
+        assert!(decode(&[0x41, 0, 0x42]).is_err());
+        assert!(decode(&[0, 0xd8]).is_err());
     }
 }

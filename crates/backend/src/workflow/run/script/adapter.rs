@@ -279,6 +279,37 @@ impl ScriptLanguageAdapter for PythonAdapter {
     }
 }
 
+/// Preserves the original .js package mode without inheriting the temporary directory's package.
+pub(super) fn javascript_package_manifest(original: &Path) -> std::io::Result<Vec<u8>> {
+    let mut package_type = serde_json::json!({});
+    for ancestor in original.ancestors().skip(1) {
+        if ancestor
+            .file_name()
+            .is_some_and(|name| name == "node_modules")
+        {
+            break;
+        }
+        match ora_utils::fs::read_regular_file_bounded(&ancestor.join("package.json"), 1024 * 1024)
+        {
+            Ok(contents) => {
+                let contents = std::str::from_utf8(&contents)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+                let manifest: Value =
+                    serde_json::from_str(contents.trim_start_matches('\u{feff}'))?;
+                if let Some(kind @ ("module" | "commonjs")) =
+                    manifest.get("type").and_then(Value::as_str)
+                {
+                    package_type["type"] = Value::String(kind.to_owned());
+                }
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(package_type.to_string().into_bytes())
+}
+
 struct JavaScriptAdapter;
 
 impl ScriptLanguageAdapter for JavaScriptAdapter {

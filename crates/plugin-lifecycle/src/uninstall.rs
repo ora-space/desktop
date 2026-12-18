@@ -3,7 +3,8 @@ use crate::{PluginDataDirectories, PluginLogDirectories};
 use ora_contracts::PluginDataDisposition;
 use ora_domain::PluginId;
 use ora_logging::ora_warn;
-use ora_plugin_manager::InstalledPlugin as DiscoveredPlugin;
+use ora_plugin_manager::installed_root;
+use ora_utils::path::{check_directory_without_symlinks, strip_verbatim_prefix};
 use std::path::{Path, PathBuf};
 
 /// Supplies uninstall's safety-critical filesystem transitions through a statically dispatched seam.
@@ -11,8 +12,6 @@ use std::path::{Path, PathBuf};
 /// Implementations must keep `rename` on one volume and report destination collisions rather than
 /// replacing unrelated data. Tests use this port to force failures after individual staged moves.
 pub(crate) trait UninstallFileSystem: Clone {
-    /// Reports whether one path currently names a directory.
-    fn is_directory(&self, path: &Path) -> bool;
     /// Reports whether one path currently exists.
     fn exists(&self, path: &Path) -> bool;
     /// Creates a complete directory hierarchy.
@@ -30,10 +29,6 @@ pub(crate) trait UninstallFileSystem: Clone {
 pub(crate) struct StandardUninstallFileSystem;
 
 impl UninstallFileSystem for StandardUninstallFileSystem {
-    fn is_directory(&self, path: &Path) -> bool {
-        path.is_dir()
-    }
-
     fn exists(&self, path: &Path) -> bool {
         path.exists()
     }
@@ -47,7 +42,7 @@ impl UninstallFileSystem for StandardUninstallFileSystem {
     }
 
     fn rename(&self, source: &Path, destination: &Path) -> std::io::Result<()> {
-        std::fs::rename(source, destination)
+        ora_utils::fs::rename_with_retry(source, destination).map(|_| ())
     }
 
     fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
@@ -85,18 +80,22 @@ where
                 });
             }
         }
+        // Paths that could not be restored are still user data inside staging.
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
         if let Err(source) = self.file_system.remove_dir_all(&self.staging_root) {
             ora_warn!(
                 staging_root = %self.staging_root.display(),
                 %source,
                 "could not remove plugin uninstall staging directory after rollback"
             );
-            failure.get_or_insert(PluginLifecycleError::UninstallStaging {
+            return Err(PluginLifecycleError::UninstallStaging {
                 path: self.staging_root,
                 source,
             });
         }
-        failure.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// Removes committed staging content; callers may retry independently after a failure.
@@ -108,12 +107,12 @@ where
 /// Stages code and, when selected, plugin-global data through atomic same-volume moves.
 pub(crate) fn stage_uninstall(
     data_directory: &Path,
-    plugin: &DiscoveredPlugin,
+    plugin_id: &PluginId,
     data_disposition: PluginDataDisposition,
 ) -> Result<StagedUninstall, PluginLifecycleError> {
     stage_uninstall_with_file_system(
         data_directory,
-        plugin,
+        plugin_id,
         data_disposition,
         StandardUninstallFileSystem,
     )
@@ -122,38 +121,88 @@ pub(crate) fn stage_uninstall(
 /// Implements staged uninstall against an injected filesystem for deterministic rollback tests.
 fn stage_uninstall_with_file_system<FileSystem>(
     data_directory: &Path,
-    plugin: &DiscoveredPlugin,
+    plugin_id: &PluginId,
     data_disposition: PluginDataDisposition,
     file_system: FileSystem,
 ) -> Result<StagedUninstall<FileSystem>, PluginLifecycleError>
 where
     FileSystem: UninstallFileSystem,
 {
-    let package_name_root =
-        plugin
-            .package_root
-            .parent()
-            .ok_or_else(|| PluginLifecycleError::UninstallStaging {
-                path: plugin.package_root.clone(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "installed package root does not contain a version directory",
-                ),
-            })?;
-    if !file_system.is_directory(package_name_root) {
-        return Err(PluginLifecycleError::UninstallStaging {
-            path: package_name_root.to_path_buf(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "installed package name root is not a directory",
-            ),
-        });
-    }
+    stage_package(
+        data_directory,
+        plugin_id,
+        PackageRemoval::All,
+        data_disposition,
+        file_system,
+    )
+}
+
+enum PackageRemoval<'a> {
+    All,
+    Version(&'a ora_plugin_manager::CommittedPluginVersion),
+}
+
+/// Stages one committed version using the same filesystem transaction as explicit uninstall.
+pub(crate) fn stage_version_rollback(
+    data_directory: &Path,
+    receipt: &ora_plugin_manager::CommittedPluginVersion,
+    data_disposition: PluginDataDisposition,
+) -> Result<StagedUninstall, PluginLifecycleError> {
+    stage_package(
+        data_directory,
+        receipt.plugin_id(),
+        PackageRemoval::Version(receipt),
+        data_disposition,
+        StandardUninstallFileSystem,
+    )
+}
+
+/// Stages the intended package path and the selected private trees.
+fn stage_package<FileSystem: UninstallFileSystem>(
+    data_directory: &Path,
+    plugin_id: &PluginId,
+    removal: PackageRemoval<'_>,
+    data_disposition: PluginDataDisposition,
+    file_system: FileSystem,
+) -> Result<StagedUninstall<FileSystem>, PluginLifecycleError> {
+    let supplied_directory = data_directory;
+    let data_directory = &std::fs::canonicalize(data_directory).map_err(|source| {
+        PluginLifecycleError::UninstallStaging {
+            path: data_directory.to_path_buf(),
+            source,
+        }
+    })?;
+    let data_directory = &strip_verbatim_prefix(data_directory);
+    // The filesystem transaction uses the real profile root, but callers diagnose the
+    // configured path (which can be a short Windows path or an alias to the profile).
+    let diagnostic_path = |path: &Path| {
+        path.strip_prefix(data_directory).map_or_else(
+            |_| path.to_path_buf(),
+            |relative| supplied_directory.join(relative),
+        )
+    };
+    let package_name_root = installed_root(data_directory)
+        .join(plugin_id.namespace())
+        .join(plugin_id.name());
+    let package_root = match removal {
+        PackageRemoval::All => package_name_root,
+        PackageRemoval::Version(receipt) => package_name_root.join(receipt.version().to_string()),
+    };
+    let package_exists = match check_directory_without_symlinks(&package_root) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(PluginLifecycleError::UninstallStaging {
+                path: diagnostic_path(&package_root),
+                source,
+            });
+        }
+    };
     let staging_parent = data_directory.join(".uninstall-staging");
     file_system
         .create_dir_all(&staging_parent)
         .map_err(|source| PluginLifecycleError::UninstallStaging {
-            path: staging_parent.clone(),
+            path: diagnostic_path(&staging_parent),
             source,
         })?;
     let mut staging_root = None;
@@ -167,14 +216,14 @@ where
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(source) => {
                 return Err(PluginLifecycleError::UninstallStaging {
-                    path: candidate,
+                    path: diagnostic_path(&candidate),
                     source,
                 });
             }
         }
     }
     let staging_root = staging_root.ok_or_else(|| PluginLifecycleError::UninstallStaging {
-        path: staging_parent,
+        path: diagnostic_path(&staging_parent),
         source: std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "could not allocate uninstall staging directory",
@@ -185,24 +234,21 @@ where
         moved: Vec::new(),
         file_system: file_system.clone(),
     };
-    let staged_installation = staging_root.join("installation");
-    if let Err(source) = file_system.rename(package_name_root, &staged_installation) {
-        if let Err(cleanup_error) = file_system.remove_dir_all(&staging_root) {
-            ora_warn!(
-                staging_root = %staging_root.display(),
-                %source,
-                %cleanup_error,
-                "could not stage plugin installation and staging directory cleanup also failed"
-            );
+    if package_exists {
+        let staged_installation = staging_root.join("installation");
+        if let Err(source) = file_system.rename(&package_root, &staged_installation) {
+            if let Err(cleanup_error) = file_system.remove_dir_all(&staging_root) {
+                ora_warn!(
+                    staging_root = %staging_root.display(),
+                    %source,
+                    %cleanup_error,
+                    "could not stage plugin installation and staging directory cleanup also failed"
+                );
+            }
+            return Err(staging_rename_error(diagnostic_path(&package_root), source));
         }
-        return Err(PluginLifecycleError::UninstallStaging {
-            path: package_name_root.to_path_buf(),
-            source,
-        });
+        staged.moved.push((package_root, staged_installation));
     }
-    staged
-        .moved
-        .push((package_name_root.to_path_buf(), staged_installation));
 
     if matches!(data_disposition, PluginDataDisposition::Delete) {
         // The data tree and the sibling log tree are two halves of one decision: either both
@@ -211,8 +257,8 @@ where
         // file; on Windows an open handle would make this rename fail, which then rolls back
         // the package and data moves rather than leaving a half-deleted plugin.
         let owned_trees = [
-            ("data", plugin_data_root(data_directory, &plugin.id)),
-            ("logs", plugin_log_root(data_directory, &plugin.id)),
+            ("data", plugin_data_root(data_directory, plugin_id)),
+            ("logs", plugin_log_root(data_directory, plugin_id)),
         ];
         for (label, tree_root) in owned_trees {
             if !file_system.exists(&tree_root) {
@@ -229,15 +275,21 @@ where
                     );
                     return Err(rollback_error);
                 }
-                return Err(PluginLifecycleError::UninstallStaging {
-                    path: tree_root,
-                    source,
-                });
+                return Err(staging_rename_error(diagnostic_path(&tree_root), source));
             }
             staged.moved.push((tree_root, staged_tree));
         }
     }
     Ok(staged)
+}
+
+/// Distinguishes a rename that exhausted its Windows contention retries from other staging errors.
+fn staging_rename_error(path: PathBuf, source: std::io::Error) -> PluginLifecycleError {
+    if ora_utils::fs::is_windows_rename_contention(&source) {
+        PluginLifecycleError::UninstallDirectoryOccupied { path, source }
+    } else {
+        PluginLifecycleError::UninstallStaging { path, source }
+    }
 }
 
 /// Resolves the host-owned data directory for one plugin identity.
@@ -270,10 +322,6 @@ mod tests {
     }
 
     impl UninstallFileSystem for FailNthRename {
-        fn is_directory(&self, path: &Path) -> bool {
-            path.is_dir()
-        }
-
         fn exists(&self, path: &Path) -> bool {
             path.exists()
         }
@@ -376,7 +424,7 @@ description = \"Example\"
 
             let staged = stage_uninstall_with_file_system(
                 temporary.path(),
-                &plugin,
+                &plugin.id,
                 disposition,
                 FailNthRename {
                     calls: Arc::new(AtomicUsize::new(0)),
@@ -407,7 +455,7 @@ description = \"Example\"
 
         let error = stage_uninstall_with_file_system(
             temporary.path(),
-            &plugin,
+            &plugin.id,
             PluginDataDisposition::Delete,
             FailNthRename {
                 calls: Arc::new(AtomicUsize::new(0)),
@@ -474,7 +522,7 @@ description = \"Example\"
 
         let error = stage_uninstall_with_file_system(
             temporary.path(),
-            &plugin,
+            &plugin.id,
             PluginDataDisposition::Delete,
             file_system,
         )

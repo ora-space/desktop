@@ -11,6 +11,8 @@ export const pluginTranslations = {
     "plugins.origin.marketplaceDescription":
       "第三方插件市场，首次从该市场引入，只读，随插件更新",
     "errors.plugin_not_found": "未找到该插件。",
+    "errors.plugin_uninstall_directory_occupied":
+      "插件目录、数据目录或日志目录被占用。请结束相关会话或关闭占用目录的程序后重试。",
     "errors.plugin_log_levels_read_only":
       "插件日志设置处于只读保护状态。请修复 {{path}} 后重启应用，再修改日志级别。",
     "errors.plugin_log_levels_write_failed":
@@ -20,6 +22,21 @@ export const pluginTranslations = {
     "errors.plugin_host_incompatible": "当前主机不支持此插件的发布制品。",
     "errors.proxy_authentication_failed":
       "代理认证失败（HTTP 407）。请检查代理凭据。",
+    "settings.plugins.packMemberUnreadable":
+      "无法判定 · 文件不可读 · {{version}}",
+    "settings.plugins.packMemberResolverUnsupported":
+      "无法判定 · Desktop 版本不支持 · {{version}}",
+    "errors.plugin_operation_busy":
+      "另一个插件操作正在进行，请在操作完成后重试。",
+    "errors.plugin_package_unreadable":
+      "无法读取已安装插件包中的文件。请在文件可访问后重试。",
+    "errors.plugin_resolver_unsupported":
+      "此插件需要更新或兼容的 Desktop 版本。",
+    "errors.plugin_version_already_installed": "此插件的这个版本已安装。",
+    "errors.pack_member_unreadable":
+      "无法读取 {{pluginId}}。请在文件可访问后重试。",
+    "errors.pack_member_resolver_unsupported":
+      "{{pluginId}} 需要更新或兼容的 Desktop 版本。",
     "errors.plugin_package_invalid":
       "插件包内容不合法（{{field}}）：{{message}}",
     "errors.pack_member_duplicate": "集合包重复声明了成员 {{pluginId}}。",
@@ -58,8 +75,12 @@ export const pluginTranslations = {
     "settings.plugins.packUninstallAlreadyMissing": "以下成员已不存在",
     "settings.plugins.packUninstallConfirm": "确认卸载",
     "settings.plugins.packUninstallPlanLoading": "正在计算卸载范围…",
+    "settings.plugins.packUninstallPlanPaused":
+      "等待网络恢复，连接后将重新计算卸载范围。",
     "settings.plugins.packUninstallPlanFailed": "无法加载集合包卸载计划。",
     "settings.plugins.packUninstallSuccess": "集合包已卸载",
+    "settings.plugins.packUninstallRetry":
+      "集合包卸载失败。部分成员可能已卸载，解除失败原因后再次确认卸载即可从断点继续。",
     "errors.marketplace_s3_credentials_required":
       "启用 S3 签名获取时，请填写 Access Key ID 和 Secret Access Key。",
     "errors.marketplace_artifact_retrieval_field_invalid":
@@ -239,12 +260,18 @@ export const pluginTranslations = {
       "插件进程会先停止，然后移除已安装的代码。",
     "settings.plugins.deleteConfigurationData": "同时删除配置数据（推荐）",
     "settings.plugins.uninstallDependencyChecking":
-      "正在检查引用该插件的工作流…",
+      "正在检查引用待移除资产的工作流…",
     "settings.plugins.uninstallDependencyUnknown":
-      "无法读取工作流或插件目录，暂时无法确认卸载影响；现在卸载会跳过这项检查。",
-    "settings.plugins.uninstallDependencyTitle": "{{count}} 个工作流依赖该插件",
+      "无法读取工作流或资产目录，暂时无法确认移除影响；现在移除会跳过这项检查。",
+    "settings.plugins.uninstallDependencyTitle":
+      "{{count}} 个工作流依赖待移除资产",
     "settings.plugins.uninstallDependencyDescription":
-      "卸载后这些工作流会缺依赖；缺少 Skill 时，启动会被拒绝。",
+      "移除后这些工作流会缺依赖。缺少 Agent 时，对应节点创建会话会失败；缺少已启用的 MCP 或 Skill 时，启动会被拒绝。",
+    "settings.plugins.activeRunImpactTitle": "有活跃工作流运行依赖待移除资产",
+    "settings.plugins.activeRunImpactDescription":
+      "移除 Agent 或 MCP 可能中断正在执行的节点；缺少 Agent、MCP 或 Skill 可能导致后续节点失败。建议等待运行完成或先取消。",
+    "settings.plugins.activeRunImpactUnknown":
+      "部分活跃运行的影响无法确认，请谨慎继续。",
     "settings.plugins.uninstallDependencyUnreadable":
       "{{count}} 个工作流的图无法读取，未能确认它们的依赖。",
     "settings.plugins.uninstallImportedChecking": "正在检查该插件导入的工作流…",
@@ -479,6 +506,8 @@ export const pluginTranslations = {
     "plugins.origin.marketplaceDescription":
       "Third-party plugin marketplace this plugin was first brought in from. Read-only; updates with the plugin.",
     "errors.plugin_not_found": "The plugin was not found.",
+    "errors.plugin_uninstall_directory_occupied":
+      "The plugin, data, or log directory is occupied. End related sessions or close the program using the directory, then retry.",
     "errors.plugin_log_levels_read_only":
       "Plugin log settings are protected as read-only. Repair {{path}} and restart the app before editing log levels.",
     "errors.plugin_log_levels_write_failed":
@@ -489,6 +518,22 @@ export const pluginTranslations = {
       "This plugin's release artifact is not supported on the current host.",
     "errors.proxy_authentication_failed":
       "The proxy rejected authentication (HTTP 407). Check your proxy credentials.",
+    "settings.plugins.packMemberUnreadable":
+      "Status unknown · Files unreadable · {{version}}",
+    "settings.plugins.packMemberResolverUnsupported":
+      "Status unknown · Desktop version unsupported · {{version}}",
+    "errors.plugin_operation_busy":
+      "Another plugin operation is in progress. Try again when it finishes.",
+    "errors.plugin_package_unreadable":
+      "A file in the installed package could not be read. Try again after it becomes accessible.",
+    "errors.plugin_resolver_unsupported":
+      "This plugin requires a newer or compatible version of Desktop.",
+    "errors.plugin_version_already_installed":
+      "This version of the plugin is already installed.",
+    "errors.pack_member_unreadable":
+      "Could not read {{pluginId}}. Try again after its files become accessible.",
+    "errors.pack_member_resolver_unsupported":
+      "{{pluginId}} requires a newer or compatible version of Desktop.",
     "errors.plugin_package_invalid":
       "The plugin package is invalid at {{field}}: {{message}}",
     "errors.pack_member_duplicate":
@@ -529,9 +574,13 @@ export const pluginTranslations = {
       "The following members are already missing",
     "settings.plugins.packUninstallConfirm": "Uninstall",
     "settings.plugins.packUninstallPlanLoading": "Calculating uninstall scope…",
+    "settings.plugins.packUninstallPlanPaused":
+      "Waiting for the network to reconnect before recalculating the uninstall scope.",
     "settings.plugins.packUninstallPlanFailed":
       "Unable to load the pack uninstall plan.",
     "settings.plugins.packUninstallSuccess": "Pack uninstalled",
+    "settings.plugins.packUninstallRetry":
+      "Pack uninstall failed. Some members may already have been removed. Resolve the failure and confirm uninstall again to continue.",
     "errors.marketplace_s3_credentials_required":
       "Enter an Access Key ID and Secret Access Key to enable S3 signed retrieval.",
     "errors.marketplace_artifact_retrieval_field_invalid":
@@ -738,15 +787,21 @@ export const pluginTranslations = {
     "settings.plugins.deleteConfigurationData":
       "Also delete configuration data (recommended)",
     "settings.plugins.uninstallDependencyChecking":
-      "Checking the workflows that use this plugin…",
+      "Checking workflows that use the assets being removed…",
     "settings.plugins.uninstallDependencyUnknown":
-      "Unable to read the workflows or the plugin catalog, so the uninstall impact can’t be confirmed right now. Uninstalling now skips this check.",
+      "Unable to read the workflows or asset catalog, so the removal impact can’t be confirmed right now. Continuing skips this check.",
     "settings.plugins.uninstallDependencyTitle_one":
-      "{{count}} workflow depends on this plugin",
+      "{{count}} workflow depends on the assets being removed",
     "settings.plugins.uninstallDependencyTitle_other":
-      "{{count}} workflows depend on this plugin",
+      "{{count}} workflows depend on the assets being removed",
     "settings.plugins.uninstallDependencyDescription":
-      "After uninstalling, these workflows will be missing a dependency. Missing Skills prevent them from starting.",
+      "Removing these assets leaves workflows with missing dependencies. A missing Agent causes session creation to fail at its node. Missing enabled MCP or Skill bindings prevent the run from starting.",
+    "settings.plugins.activeRunImpactTitle":
+      "Active runs depend on these assets",
+    "settings.plugins.activeRunImpactDescription":
+      "Removing an Agent or MCP may interrupt executing nodes. Missing Agents, MCPs or Skills may cause later nodes to fail. Wait for the runs to finish or cancel them first.",
+    "settings.plugins.activeRunImpactUnknown":
+      "The impact on some active runs could not be confirmed. Continue with care.",
     "settings.plugins.uninstallDependencyUnreadable_one":
       "The graph of {{count}} workflow could not be read, so its references are unconfirmed.",
     "settings.plugins.uninstallDependencyUnreadable_other":

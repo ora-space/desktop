@@ -1,4 +1,4 @@
-use crate::validation::{ManifestValidationError, invalid};
+use crate::validation::{ManifestValidationError, access_error, invalid};
 use ora_skill_package::Limits;
 use ora_skill_package::manifest::parse_manifest;
 use ora_utils::path::{CanonicalPathRoot, PortableRelativePath, strip_verbatim_prefix};
@@ -36,20 +36,29 @@ pub(crate) fn validate_skill(
         )
     })?;
     let package = CanonicalPathRoot::new(package_root).map_err(|error| {
-        invalid(
+        access_error(
             "skill",
             format!("plugin package root is unavailable: {error}"),
+            &error,
         )
     })?;
     let skills_root = package.resolve_existing(&skills_relative).map_err(|error| {
-        invalid(
+        access_error(
             "skill",
             format!(
                 "Skill package must ship an `{SKILL_ASSET_DIRECTORY}/` directory inside the package: {error}"
             ),
+        &error,
+)
+    })?;
+    let metadata = fs::metadata(&skills_root).map_err(|error| {
+        access_error(
+            "skill",
+            format!("cannot inspect {}: {error}", skills_root.display()),
+            &error,
         )
     })?;
-    if !skills_root.is_dir() {
+    if !metadata.is_dir() {
         return Err(invalid(
             "skill",
             format!("`{SKILL_ASSET_DIRECTORY}` must be a directory"),
@@ -58,26 +67,29 @@ pub(crate) fn validate_skill(
 
     let mut skill_roots = fs::read_dir(&skills_root)
         .map_err(|error| {
-            invalid(
+            access_error(
                 "skill",
                 format!("failed to read `{SKILL_ASSET_DIRECTORY}/`: {error}"),
+                &error,
             )
         })?
         .filter_map(|entry| match entry {
             Ok(entry) => match entry.file_type() {
                 Ok(file_type) if file_type.is_dir() => Some(Ok(entry.path())),
                 Ok(_) => None,
-                Err(error) => Some(Err(invalid(
+                Err(error) => Some(Err(access_error(
                     "skill",
                     format!(
                         "failed to inspect `{SKILL_ASSET_DIRECTORY}/{}/`: {error}",
                         entry.file_name().to_string_lossy()
                     ),
+                    &error,
                 ))),
             },
-            Err(error) => Some(Err(invalid(
+            Err(error) => Some(Err(access_error(
                 "skill",
                 format!("failed to enumerate `{SKILL_ASSET_DIRECTORY}/`: {error}"),
+                &error,
             ))),
         })
         .collect::<Result<Vec<PathBuf>, ManifestValidationError>>()?;
@@ -105,22 +117,31 @@ pub(crate) fn validate_skill(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "<unknown>".to_owned());
         let skill = CanonicalPathRoot::new(&skill_root).map_err(|error| {
-            invalid(
+            access_error(
                 "skill",
                 format!(
                     "Skill directory `{SKILL_ASSET_DIRECTORY}/{skill_name}/` is unavailable: {error}"
                 ),
-            )
+            &error,
+)
         })?;
         let manifest = skill.resolve_existing(&manifest_relative).map_err(|error| {
-            invalid(
+            access_error(
                 "skill",
                 format!(
                     "Skill directory `{SKILL_ASSET_DIRECTORY}/{skill_name}/` must ship `{SKILL_MANIFEST_FILE_NAME}`: {error}"
                 ),
+            &error,
+)
+        })?;
+        let metadata = fs::metadata(&manifest).map_err(|error| {
+            access_error(
+                "skill",
+                format!("cannot inspect {}: {error}", manifest.display()),
+                &error,
             )
         })?;
-        if !manifest.is_file() {
+        if !metadata.is_file() {
             return Err(invalid(
                 "skill",
                 format!(
@@ -129,12 +150,13 @@ pub(crate) fn validate_skill(
             ));
         }
         let bytes = fs::read(&manifest).map_err(|error| {
-            invalid(
+            access_error(
                 "skill",
                 format!(
                     "failed to read `{SKILL_ASSET_DIRECTORY}/{skill_name}/{SKILL_MANIFEST_FILE_NAME}`: {error}"
                 ),
-            )
+            &error,
+)
         })?;
         let parsed = parse_manifest(&bytes, Limits::default().max_manifest_bytes).map_err(|error| {
             invalid(

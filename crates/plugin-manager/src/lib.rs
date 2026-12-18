@@ -22,9 +22,9 @@ mod tests;
 pub use discovery::{MANIFEST_FILE_NAME, installed_root};
 pub use hook::{InstalledHookDescriptor, validate_executable_containment};
 pub use install::{
-    ExpectedAgentDeclaration, HostTarget, InstallError, InstalledPackage, Installer,
-    ResolvedReleaseSource, UpdateError, read_agent_declaration, select_release,
-    verify_agent_declaration,
+    CommittedPluginVersion, ExpectedAgentDeclaration, HostTarget, InstallError, InstalledPackage,
+    Installer, PackageInstallOutcome, ResolvedReleaseSource, UpdateError, read_agent_declaration,
+    select_release, verify_agent_declaration,
 };
 pub use issue::{PluginDiscoveryIssue, PluginDiscoveryIssueKind};
 pub use mcp::{InstalledMcpDescriptor, MCP_CONFIGURATION_FILE};
@@ -69,6 +69,40 @@ impl PluginManager {
             installed_plugins,
             discovery_issues,
         }
+    }
+
+    /// Finds evidence that prevents an absent plugin from being treated as definitively missing.
+    pub fn package_blocker(
+        &self,
+        data_dir: &Path,
+        id: &ora_domain::PluginId,
+    ) -> Option<PluginDiscoveryIssueKind> {
+        let path = installed_root(data_dir)
+            .join(id.namespace())
+            .join(id.name());
+        self.discovery_issues
+            .iter()
+            .filter(|issue| issue.path().starts_with(&path) || path.starts_with(issue.path()))
+            .find_map(|issue| match issue.kind() {
+                PluginDiscoveryIssueKind::RootUnreadable
+                | PluginDiscoveryIssueKind::EntryUnreadable
+                | PluginDiscoveryIssueKind::ManifestUnreadable
+                | PluginDiscoveryIssueKind::UnsupportedResolver => Some(issue.kind()),
+                _ => None,
+            })
+            .or_else(
+                || match ora_utils::path::check_directory_without_symlinks(&path) {
+                    Err(error)
+                        if !matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+                        ) =>
+                    {
+                        Some(PluginDiscoveryIssueKind::EntryUnreadable)
+                    }
+                    _ => None,
+                },
+            )
     }
 
     /// Returns the valid installed plugins in stable identifier order.

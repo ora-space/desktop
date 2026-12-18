@@ -1,5 +1,5 @@
 use crate::limits::MAX_WORKFLOWS_PER_PACKAGE;
-use crate::validation::{ManifestValidationError, invalid};
+use crate::validation::{ManifestValidationError, access_error, invalid};
 use ora_utils::path::{CanonicalPathRoot, PortableRelativePath};
 use std::fs;
 use std::path::Path;
@@ -36,20 +36,29 @@ pub(crate) fn validate_workflow(
         )
     })?;
     let package = CanonicalPathRoot::new(package_root).map_err(|error| {
-        invalid(
+        access_error(
             "workflow",
             format!("plugin package root is unavailable: {error}"),
+            &error,
         )
     })?;
     let asset_root = package.resolve_existing(&directory).map_err(|error| {
-        invalid(
+        access_error(
             "workflow",
             format!(
                 "Workflow package must ship an `{WORKFLOW_ASSET_DIRECTORY}/` directory inside the package: {error}"
             ),
+        &error,
+)
+    })?;
+    let metadata = asset_root.metadata().map_err(|error| {
+        access_error(
+            "workflow",
+            format!("cannot inspect {}: {error}", asset_root.display()),
+            &error,
         )
     })?;
-    if !asset_root.is_dir() {
+    if !metadata.is_dir() {
         return Err(invalid(
             "workflow",
             format!("`{WORKFLOW_ASSET_DIRECTORY}` must be a directory"),
@@ -64,24 +73,27 @@ pub(crate) fn validate_workflow(
     let suffix = format!(".{WORKFLOW_FILE_EXTENSION}");
     let mut names = Vec::new();
     for entry in fs::read_dir(&asset_root).map_err(|error| {
-        invalid(
+        access_error(
             "workflow",
             format!("failed to read `{WORKFLOW_ASSET_DIRECTORY}/`: {error}"),
+            &error,
         )
     })? {
         let entry = entry.map_err(|error| {
-            invalid(
+            access_error(
                 "workflow",
                 format!("failed to enumerate `{WORKFLOW_ASSET_DIRECTORY}/`: {error}"),
+                &error,
             )
         })?;
         let file_type = entry.file_type().map_err(|error| {
-            invalid(
+            access_error(
                 "workflow",
                 format!(
                     "failed to inspect `{WORKFLOW_ASSET_DIRECTORY}/{}`: {error}",
                     entry.file_name().to_string_lossy()
                 ),
+                &error,
             )
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();

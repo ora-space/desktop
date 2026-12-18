@@ -24,6 +24,7 @@ use ora_logging::{ora_info, ora_warn};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod asset_impact;
 mod blocked_retry;
 mod script_confirmation;
 
@@ -178,7 +179,20 @@ impl WorkflowRuns {
         request: PreviewWorkflowDebugRequest,
     ) -> Result<WorkflowDebugPreview, BackendError> {
         self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.preview(request)
+        let run_id = request.run_id.clone();
+        let preview = self.debug.preview(request)?;
+        // Probe required script interpreters across the recompute scope (including any edited
+        // runtime) so missing host interpreters fail early at preview (ADR D2).
+        let store = ora_db::workflow_debug::WorkflowDebugStore::new(self.pool.clone());
+        let entries = store
+            .effective_scripts_for_preview(&run_id, &preview.preview_id)
+            .map_err(BackendError::from_debug_store)?;
+        super::precheck::validate_effective_script_prerequisites(
+            &entries,
+            None,
+            self.dependency_sources().interpreter_probe,
+        )?;
+        Ok(preview)
     }
 
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
@@ -192,6 +206,7 @@ impl WorkflowRuns {
             setup.transitions.clone(),
             setup.clock,
         )
+        .with_skills_root(setup.skills_root.clone())
         .with_script_attempts(setup.script_attempts.clone())
         .with_cancel_fences(cancel_fences.clone());
         Self {
@@ -812,6 +827,14 @@ impl WorkflowRuns {
         request: CreateWorkflowRunRequest,
     ) -> Result<CreateWorkflowRunResponse, BackendError> {
         self.records.create(request).map_err(BackendError::from)
+    }
+
+    /// Inspects whole-graph bare-name skill ambiguities for a target workflow snapshot.
+    pub fn inspect_skill_ambiguities(
+        &self,
+        request: ora_contracts::InspectWorkflowSkillAmbiguitiesRequest,
+    ) -> Result<ora_contracts::InspectWorkflowSkillAmbiguitiesResponse, BackendError> {
+        self.records.inspect_skill_ambiguities(request)
     }
     /// Gets one workflow run through the shared application composition.
     pub fn get(

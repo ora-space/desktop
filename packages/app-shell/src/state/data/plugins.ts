@@ -28,6 +28,8 @@ export const pluginKeys = {
   marketplaceSources: ["marketplace-sources"] as const,
   installedPlugins: ["installed-plugins"] as const,
   packInstallations: ["pack-installations"] as const,
+  packUninstallPlan: (packId: string) =>
+    ["pack-uninstall-plan", packId] as const,
   hookLifecycleReports: ["hook-lifecycle-reports"] as const,
   pluginConfiguration: (pluginId: string) =>
     ["plugin-configuration", pluginId] as const,
@@ -76,6 +78,16 @@ export function invalidateInstalledPlugins(queryClient: QueryClient) {
 export function invalidatePackInstallations(queryClient: QueryClient) {
   return queryClient.invalidateQueries({
     queryKey: pluginKeys.packInstallations,
+  });
+}
+
+/** Refreshes the current pack plan before another uninstall attempt. */
+export function invalidatePackUninstallPlan(
+  queryClient: QueryClient,
+  packId: string,
+) {
+  return queryClient.invalidateQueries({
+    queryKey: pluginKeys.packUninstallPlan(packId),
   });
 }
 

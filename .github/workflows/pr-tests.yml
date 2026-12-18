@@ -54,6 +54,8 @@ jobs:
               - 'eslint.config.js'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'docker/Dockerfile'
             frontend:
               - *shared
               - 'release-notes/**'
@@ -87,6 +89,19 @@ jobs:
               - 'crates/**'
               - 'e2e/**'
 
+  toolchain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .deno-version
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - run: deno task check:toolchain
+
   frontend:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.frontend == 'true'
@@ -102,7 +117,10 @@ jobs:
           cache: true
       # test:frontend verifies Rust-owned contract generation without modifying the checkout
       # and also runs the Desktop frontend tests.
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -125,10 +143,14 @@ jobs:
       - uses: arduino/setup-task@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
       - uses: denoland/setup-deno@v2
         with:
           deno-version-file: .deno-version
+      - run: deno task check:toolchain
       # `task lint:crates` proves the committed Cloud contract client matches the submodule's pinned
       # commit by regenerating it with buf's remote plugins; the submodule is initialized sparse.
       - uses: bufbuild/buf-action@v1
@@ -183,7 +205,10 @@ jobs:
       - uses: arduino/setup-task@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
@@ -238,7 +263,10 @@ jobs:
       - uses: arduino/setup-task@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
       - uses: denoland/setup-deno@v2
         with:
           deno-version-file: .deno-version
@@ -255,7 +283,10 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-proxy-407
@@ -277,12 +308,33 @@ jobs:
           run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::updater_package_407_never_contacts_direct_origin
           run_one_proxy_test -p ora-desktop --lib update::service::proxy_tests::manifest_407_publishes_an_authentication_failure
 
+  windows-tauri:
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.tauri == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-tauri
+          workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked -p ora-desktop -- -D warnings
+      - shell: bash
+        run: |
+          cargo test --locked -p ora-desktop --lib blob_round_trips_as_utf16 -- --format terse | tee credential-test.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' credential-test.log
+
   # Aggregate gate: the single check to mark as "required" in branch
   # protection. Skipped blocks count as success; failures and cancellations
   # propagate. Without this, a required-but-path-skipped job would leave the
   # PR pending forever.
   ci-ok:
-    needs: [changes, frontend, crates, tauri, e2e, windows-proxy-407]
+    needs: [changes, toolchain, frontend, crates, tauri, e2e, windows-tauri, windows-proxy-407]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -290,6 +342,8 @@ jobs:
         env:
           RESULTS: >-
             changes=${{ needs.changes.result }}
+            toolchain=${{ needs.toolchain.result }}
+            windows-tauri=${{ needs.windows-tauri.result }}
             frontend=${{ needs.frontend.result }}
             crates=${{ needs.crates.result }}
             tauri=${{ needs.tauri.result }}

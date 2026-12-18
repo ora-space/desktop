@@ -3,7 +3,7 @@
 //! package-contained executable that the host may later execute as a lifecycle command.
 
 use crate::validation::{
-    CONFIGURATION_FILE, INSTALLED_ENTRYPOINT, ManifestValidationError, invalid,
+    CONFIGURATION_FILE, INSTALLED_ENTRYPOINT, ManifestValidationError, access_error, invalid,
 };
 use ora_plugin_config::{
     CompileConfigurationFileError, CompiledConfigurationFile, CompiledHookConfiguration,
@@ -39,7 +39,17 @@ pub(crate) fn validate_hook(
 ) -> Result<InstalledHookDescriptor, ManifestValidationError> {
     // Same policy as mcp/webview: an entrypoint would suggest a process the host never starts and
     // would be a silent way to smuggle code into a processless kind.
-    if package_root.join(INSTALLED_ENTRYPOINT).exists() {
+    if package_root
+        .join(INSTALLED_ENTRYPOINT)
+        .try_exists()
+        .map_err(|error| {
+            access_error(
+                "kind",
+                format!("cannot inspect the package entrypoint: {error}"),
+                &error,
+            )
+        })?
+    {
         return Err(invalid(
             "kind",
             format!("a hook plugin must not ship `{INSTALLED_ENTRYPOINT}`"),
@@ -119,29 +129,39 @@ pub fn validate_executable_containment(
         ));
     }
     let root = CanonicalPathRoot::new(package_root).map_err(|error| {
-        invalid(
+        access_error(
             "hook.executable",
             format!("plugin package root is unavailable: {error}"),
+            &error,
         )
     })?;
     let resolved = root.resolve_existing(&hook.executable).map_err(|error| {
-        invalid(
+        access_error(
             "hook.executable",
             format!("executable `{executable}` must exist inside the plugin package: {error}"),
+            &error,
         )
     })?;
     // The canonical check covers the current symlink target only; is_file remains path-based and
     // cannot prevent a caller-controlled replacement between validation and later use.
-    if !resolved.is_file() {
+    let metadata = resolved.metadata().map_err(|error| {
+        access_error(
+            "hook.executable",
+            format!("cannot inspect {}: {error}", resolved.display()),
+            &error,
+        )
+    })?;
+    if !metadata.is_file() {
         return Err(invalid(
             "hook.executable",
             format!("executable `{executable}` must be a regular package file"),
         ));
     }
     let relative = root.relative_path(&resolved).map_err(|error| {
-        invalid(
+        access_error(
             "hook.executable",
             format!("executable must resolve inside the plugin package: {error}"),
+            &error,
         )
     })?;
     if Path::new(relative.as_str())

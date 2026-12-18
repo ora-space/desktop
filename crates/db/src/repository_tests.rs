@@ -2,10 +2,10 @@ use ora_application::{
     BindWorkflowNodeSessionResult, CancelWorkflowRunResult, ConflictSkipCommit, FileChange,
     NewImportedWorkflow, NodeFailure, NodeFailureKind, NodeRunToStart, ProjectRepository,
     RestartWorkflowRunResult, ResumeWorkflowRunResult, SessionOwner, SessionRepository,
-    SkillNameClaimedError, SkillRepository, SourcePrecondition, StartWorkflowRunResult,
-    WorkflowDocumentSource, WorkflowDocumentSourceRepository, WorkflowRepository,
-    WorkflowRunCreateOutcome, WorkflowRunEngineRepository, WorkflowRunPayload,
-    WorkflowRunRepository, WorkflowVariablePool,
+    SkillImportRepository, SkillImportWrite, SkillNameClaimedError, SkillRepository,
+    SourcePrecondition, StartWorkflowRunResult, WorkflowDocumentSource,
+    WorkflowDocumentSourceRepository, WorkflowRepository, WorkflowRunCreateOutcome,
+    WorkflowRunEngineRepository, WorkflowRunPayload, WorkflowRunRepository, WorkflowVariablePool,
 };
 use ora_contracts::WorkflowRunLocale;
 use ora_domain::{
@@ -111,6 +111,74 @@ fn create_skill_reports_a_visible_name_claim() {
         .unwrap();
     assert_eq!(repository.list_skills().unwrap().len(), 1);
 }
+/// The local import write must reject a plugin that committed after the preview, including restores.
+#[test]
+fn guarded_skill_import_write_rejects_visible_plugin_claims() {
+    let (temp, pool) = bootstrapped_pool();
+    let importer = SqliteSkillRepository::new(pool.clone());
+    let plugin_writer = SqliteSkillRepository::new(pool);
+    let make_local = |id: &str, description: &str, updated_at| {
+        Skill::new(
+            SkillId::new(id),
+            Namespace::local(),
+            "review",
+            description,
+            AuditFields::new(1, updated_at, /*is_deleted*/ false),
+        )
+        .unwrap()
+    };
+    let original = importer
+        .create_skill(make_local("existing", "Original", 1))
+        .unwrap();
+    let plugin = PluginId::new("official", "pack").unwrap();
+    plugin_writer
+        .replace_plugin_skills(
+            &plugin,
+            "1.0",
+            &[PluginSkillProjection {
+                name: "Review".into(),
+                description: "Plugin".into(),
+                package_root: temp.path().join("review"),
+            }],
+            2,
+        )
+        .unwrap();
+    let restored = make_local("existing", "Restored", 3);
+    assert!(
+        importer
+            .persist_unambiguous_skill(restored.clone(), SkillImportWrite::Restore)
+            .unwrap_err()
+            .is::<SkillNameClaimedError>()
+    );
+    assert_eq!(importer.find_skill(&original.id).unwrap(), Some(original));
+    // Test the create path without a local name claim: only the installed plugin blocks it.
+    importer
+        .soft_delete_skill(&SkillId::new("existing"), 4)
+        .unwrap();
+    let new = make_local("new", "Imported", 5);
+    assert!(
+        importer
+            .persist_unambiguous_skill(new.clone(), SkillImportWrite::Create)
+            .unwrap_err()
+            .is::<SkillNameClaimedError>()
+    );
+    assert_eq!(importer.find_skill(&new.id).unwrap(), None);
+    plugin_writer.remove_plugin_skills(&plugin, 6).unwrap();
+    assert_eq!(
+        importer
+            .persist_unambiguous_skill(new.clone(), SkillImportWrite::Create)
+            .unwrap(),
+        new
+    );
+    let restored = make_local("new", "Restored", 7);
+    assert_eq!(
+        importer
+            .persist_unambiguous_skill(restored.clone(), SkillImportWrite::Restore)
+            .unwrap(),
+        restored
+    );
+}
+
 /// Verifies project creation materializes the shared main workspace used by ordinary sessions.
 #[test]
 fn project_creation_creates_main_workspace() {

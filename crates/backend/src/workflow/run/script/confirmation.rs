@@ -18,15 +18,18 @@ use ora_application::{
 use ora_contracts::{
     ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
     PreviewWorkflowRunScriptConfirmationRequest, PreviewWorkflowRunScriptConfirmationResponse,
-    WorkflowScriptConfirmationItem,
+    WorkflowRunScriptConfirmationIntent, WorkflowScriptConfirmationItem,
 };
+use ora_db::workflow_debug::{EffectiveScriptEntry, WorkflowDebugStore};
 use ora_db::{
     RepositoryPool, SqliteWorkflowRepository, SqliteWorkflowRunEngineRepository,
     SqliteWorkflowScriptConfirmationRepository,
 };
-use ora_domain::{WorkflowId, WorkflowOrigin, WorkflowRunId, WorkflowSnapshotId, WorkspaceId};
+use ora_domain::{
+    WorkflowId, WorkflowOrigin, WorkflowRunId, WorkflowRunStatus, WorkflowSnapshotId,
+};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -91,6 +94,37 @@ impl ScriptExecutionGate for ConfirmedScriptExecutionGate {
                 message,
             ))
         })
+    }
+
+    fn check_run_wave(
+        &self,
+        context: &ExecutionContext,
+        graph: &WorkflowGraph,
+    ) -> Result<Option<()>, Box<NodeFailure>> {
+        if context.workflow_origin.is_local() || collect_script_nodes(graph).is_empty() {
+            return Ok(Some(()));
+        }
+        let store = WorkflowDebugStore::new(self.pool.clone());
+        // Recovery may retain settled positions even with no debug revisions, so every
+        // wave must inspect the still-dispatchable scope of the current snapshot.
+        let entries = store
+            .effective_scripts_for_run_wave(context.run.id.as_ref())
+            .map_err(|error| {
+                Box::new(NodeFailure::new(
+                    NodeFailureKind::ScriptOriginBlocked,
+                    format!(
+                        "{} (failed to resolve effective script configurations: {error})",
+                        script_origin_blocked_message(
+                            &context.run.workflow_id,
+                            context.workflow_origin,
+                        )
+                    ),
+                ))
+            })?;
+        for entry in &entries {
+            self.check_dispatch(context, &entry.node)?;
+        }
+        Ok(Some(()))
     }
 }
 
@@ -304,117 +338,253 @@ pub(crate) fn ensure_scripts_confirmed(
     Ok(())
 }
 
-/// Loads `run_id` (or its target `snapshot_id` for resume-with-switch) and ensures every script
-/// node in the graph is confirmed before scheduling or worktree rollback begins.
+/// Verifies every effective script entry is permitted by origin policy and explicitly confirmed.
+pub(crate) fn ensure_effective_scripts_confirmed(
+    pool: &RepositoryPool,
+    workflow_id: &WorkflowId,
+    workflow_origin: WorkflowOrigin,
+    entries: &[EffectiveScriptEntry],
+    workspace_root: Option<&Path>,
+) -> Result<(), BackendError> {
+    if workflow_origin.is_local() || entries.is_empty() {
+        return Ok(());
+    }
+    let nodes: Vec<&WorkflowGraphNode> = entries.iter().map(|entry| &entry.node).collect();
+    check_script_environments(workflow_origin, &nodes)?;
+    let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
+    for entry in entries {
+        let Ok(fingerprint) = compute_node_fingerprint(&entry.node, workspace_root) else {
+            return Err(ApplicationError::WorkflowScriptOriginBlocked {
+                message: script_origin_blocked_message(workflow_id, workflow_origin),
+            }
+            .into());
+        };
+        let confirmed = repo
+            .is_confirmed(workflow_id, &entry.node.id, &fingerprint)
+            .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
+        if !confirmed {
+            return Err(ApplicationError::WorkflowScriptOriginBlocked {
+                message: script_origin_blocked_message(workflow_id, workflow_origin),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Loads `run_id` (or its target `snapshot_id` for resume-with-switch) and ensures every
+/// dispatchable effective script configuration is confirmed before scheduling or rollback begins.
 pub(crate) fn ensure_run_scripts_confirmed(
     pool: &RepositoryPool,
     agent_runtime: &AgentRuntimeManager,
     run_id: &str,
-    snapshot_id: Option<&str>,
+    entries: &[EffectiveScriptEntry],
 ) -> Result<(), BackendError> {
-    let loaded = load_target_graph(pool, run_id, snapshot_id)?;
-    ensure_scripts_confirmed(
+    let context = load_run_context(pool, run_id)?;
+    ensure_effective_scripts_confirmed(
         pool,
-        &loaded.workflow_id,
-        loaded.workflow_origin,
-        &loaded.graph,
+        &context.run.workflow_id,
+        context.workflow_origin,
+        entries,
         agent_runtime
-            .workspace_cwd(&loaded.workspace_id)
+            .workspace_cwd(&context.workspace.id)
             .ok()
             .as_deref(),
     )
 }
 
-/// Builds the UI preview of script nodes in a run (or target resume snapshot) so the user can
-/// review exact script content and execution configuration before confirming.
+/// Resolves the effective script entries for a preview/confirm request:
+/// - `preview_id`: candidate recompute scope (D2), verifying preview validity;
+/// - `snapshot_id`: target snapshot switch scope (D4);
+/// - otherwise, the operation's effective recovery or restart scope (D4).
+fn resolve_request_script_entries(
+    pool: &RepositoryPool,
+    context: &ExecutionContext,
+    snapshot_id: Option<&str>,
+    preview_id: Option<&str>,
+    intent: Option<WorkflowRunScriptConfirmationIntent>,
+) -> Result<Vec<EffectiveScriptEntry>, BackendError> {
+    let store = WorkflowDebugStore::new(pool.clone());
+    if let Some(preview_id) = preview_id {
+        return store
+            .effective_scripts_for_preview(context.run.id.as_ref(), preview_id)
+            .map_err(BackendError::from_debug_store);
+    }
+    if matches!(
+        context.run.status,
+        WorkflowRunStatus::Failed | WorkflowRunStatus::Cancelled
+    ) && !matches!(
+        intent,
+        Some(
+            WorkflowRunScriptConfirmationIntent::Restart
+                | WorkflowRunScriptConfirmationIntent::Start
+        )
+    ) {
+        return crate::workflow::run::snapshot_switch::preview_resume_scripts(
+            pool,
+            &context.run.id,
+            snapshot_id,
+        );
+    }
+    if let Some(snapshot_id) = snapshot_id {
+        // Validate the snapshot belongs to this workflow before loading it.
+        let loaded = load_target_graph(pool, context.run.id.as_ref(), Some(snapshot_id))?;
+        let nodes = collect_script_nodes(&loaded.graph);
+        return Ok(nodes
+            .into_iter()
+            .map(|node| EffectiveScriptEntry {
+                node: node.clone(),
+                applicable_scope: None,
+            })
+            .collect());
+    }
+    let restart = match intent {
+        Some(WorkflowRunScriptConfirmationIntent::Restart) => true,
+        Some(
+            WorkflowRunScriptConfirmationIntent::Start
+            | WorkflowRunScriptConfirmationIntent::Resume,
+        ) => false,
+        None => context.run.status == WorkflowRunStatus::Succeeded,
+    };
+    if restart {
+        store
+            .effective_scripts_for_restart(context.run.id.as_ref())
+            .map_err(BackendError::from_debug_store)
+    } else {
+        store
+            .effective_scripts_for_recovery(context.run.id.as_ref(), None)
+            .map_err(BackendError::from_debug_store)
+    }
+}
+
+/// Builds the UI preview of script nodes in a run, debug candidate, or target resume snapshot so
+/// the user can review exact script content and execution configuration before confirming.
 pub(crate) fn preview_script_confirmation(
     pool: &RepositoryPool,
     agent_runtime: &AgentRuntimeManager,
     request: PreviewWorkflowRunScriptConfirmationRequest,
 ) -> Result<PreviewWorkflowRunScriptConfirmationResponse, BackendError> {
-    let loaded = load_target_graph(pool, &request.run_id, request.snapshot_id.as_deref())?;
-    let script_nodes = collect_script_nodes(&loaded.graph);
-    if loaded.workflow_origin.is_local() || script_nodes.is_empty() {
+    let context = load_run_context(pool, &request.run_id)?;
+    let entries = resolve_request_script_entries(
+        pool,
+        &context,
+        request.snapshot_id.as_deref(),
+        request.preview_id.as_deref(),
+        request.intent,
+    )?;
+    if context.workflow_origin.is_local() || entries.is_empty() {
         return Ok(PreviewWorkflowRunScriptConfirmationResponse {
             run_id: request.run_id,
-            workflow_id: loaded.workflow_id.to_string(),
-            workflow_origin: loaded.workflow_origin.as_str().to_string(),
+            workflow_id: context.run.workflow_id.to_string(),
+            workflow_origin: context.workflow_origin.as_str().to_string(),
             requires_confirmation: false,
             scripts: Vec::new(),
         });
     }
-    check_script_environments(loaded.workflow_origin, &script_nodes)?;
-    let workspace_root = agent_runtime.workspace_cwd(&loaded.workspace_id).ok();
+    let nodes: Vec<&WorkflowGraphNode> = entries.iter().map(|entry| &entry.node).collect();
+    check_script_environments(context.workflow_origin, &nodes)?;
+    let workspace_root = agent_runtime.workspace_cwd(&context.workspace.id).ok();
     let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
-    let mut items = Vec::with_capacity(script_nodes.len());
-    for node in script_nodes {
-        let Some(config) = node.script_config.as_ref() else {
+    let mut items: Vec<WorkflowScriptConfirmationItem> = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let Some(config) = entry.node.script_config.as_ref() else {
             continue;
         };
         let item = build_preview_item(
             &repo,
-            &loaded.workflow_id,
-            node,
+            &context.run.workflow_id,
+            &entry.node,
             config,
             workspace_root.as_deref(),
+            entry.applicable_scope.clone(),
         )?;
+        // Deduplicate by `(node_id, fingerprint)` while merging applicable scope ranges (D2).
+        if let Some(fp) = &item.fingerprint
+            && let Some(existing) = items
+                .iter_mut()
+                .find(|prev| prev.node_id == item.node_id && prev.fingerprint.as_ref() == Some(fp))
+        {
+            if let Some(scope) = item.applicable_scope {
+                match &mut existing.applicable_scope {
+                    Some(prev_scope) if !prev_scope.split(", ").any(|part| part == scope) => {
+                        prev_scope.push_str(", ");
+                        prev_scope.push_str(&scope);
+                    }
+                    None => existing.applicable_scope = Some(scope),
+                    _ => {}
+                }
+            }
+            continue;
+        }
         items.push(item);
     }
     let requires_confirmation = items.iter().any(|item| !item.confirmed);
     Ok(PreviewWorkflowRunScriptConfirmationResponse {
         run_id: request.run_id,
-        workflow_id: loaded.workflow_id.to_string(),
-        workflow_origin: loaded.workflow_origin.as_str().to_string(),
+        workflow_id: context.run.workflow_id.to_string(),
+        workflow_origin: context.workflow_origin.as_str().to_string(),
         requires_confirmation,
         scripts: items,
     })
 }
 
-/// Validates submitted `(node_id, fingerprint)` confirmations against the live graph and workspace
-/// files, then persists them atomically.
+/// Validates submitted `(node_id, fingerprint)` confirmations against the live candidate/run and
+/// workspace files, then persists them atomically.
 pub(crate) fn confirm_script_execution(
     pool: &RepositoryPool,
     agent_runtime: &AgentRuntimeManager,
     now_millis: i64,
     request: ConfirmWorkflowRunScriptsRequest,
 ) -> Result<ConfirmWorkflowRunScriptsResponse, BackendError> {
-    let loaded = load_target_graph(pool, &request.run_id, request.snapshot_id.as_deref())?;
-    let script_nodes = collect_script_nodes(&loaded.graph);
-    if loaded.workflow_origin.is_local() || script_nodes.is_empty() {
+    let context = load_run_context(pool, &request.run_id)?;
+    let entries = resolve_request_script_entries(
+        pool,
+        &context,
+        request.snapshot_id.as_deref(),
+        request.preview_id.as_deref(),
+        request.intent,
+    )?;
+    if context.workflow_origin.is_local() || entries.is_empty() {
         return Ok(ConfirmWorkflowRunScriptsResponse { confirmed_count: 0 });
     }
-    check_script_environments(loaded.workflow_origin, &script_nodes)?;
-    let submitted: HashMap<&str, &str> = request
+    let nodes: Vec<&WorkflowGraphNode> = entries.iter().map(|entry| &entry.node).collect();
+    check_script_environments(context.workflow_origin, &nodes)?;
+    // A single node can have multiple effective fingerprints across container breakpoints.
+    let submitted: HashSet<(&str, &str)> = request
         .confirmations
         .iter()
         .map(|entry| (entry.node_id.as_str(), entry.fingerprint.as_str()))
         .collect();
-    let workspace_root = agent_runtime.workspace_cwd(&loaded.workspace_id).ok();
-    let mut to_persist = Vec::with_capacity(script_nodes.len());
-    for node in script_nodes {
-        let live_fp = compute_node_fingerprint(node, workspace_root.as_deref()).map_err(|_| {
-            ApplicationError::WorkflowScriptOriginBlocked {
-                message: script_origin_blocked_message(&loaded.workflow_id, loaded.workflow_origin),
-            }
-        })?;
-        let matches = submitted
-            .get(node.id.as_str())
-            .is_some_and(|submitted_fp| *submitted_fp == live_fp);
-        if !matches {
+    let workspace_root = agent_runtime.workspace_cwd(&context.workspace.id).ok();
+    let mut seen_pairs = HashSet::new();
+    let mut to_persist = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let live_fp =
+            compute_node_fingerprint(&entry.node, workspace_root.as_deref()).map_err(|_| {
+                ApplicationError::WorkflowScriptOriginBlocked {
+                    message: script_origin_blocked_message(
+                        &context.run.workflow_id,
+                        context.workflow_origin,
+                    ),
+                }
+            })?;
+        if !submitted.contains(&(entry.node.id.as_str(), live_fp.as_str())) {
             return Err(ApplicationError::WorkflowScriptOriginBlocked {
                 message: format!(
                     "script confirmation for workflow `{}` node `{}` does not match the current \
                      script content or execution configuration; review and confirm again",
-                    loaded.workflow_id, node.id
+                    context.run.workflow_id, entry.node.id
                 ),
             }
             .into());
         }
-        to_persist.push((node.id.clone(), live_fp));
+        if seen_pairs.insert((entry.node.id.clone(), live_fp.clone())) {
+            to_persist.push((entry.node.id.clone(), live_fp));
+        }
     }
     let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
     let count = repo
-        .confirm_all(&loaded.workflow_id, &to_persist, now_millis)
+        .confirm_all(&context.run.workflow_id, &to_persist, now_millis)
         .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
     Ok(ConfirmWorkflowRunScriptsResponse {
         confirmed_count: u32::try_from(count).unwrap_or(u32::MAX),
@@ -441,6 +611,7 @@ fn build_preview_item(
     node: &WorkflowGraphNode,
     config: &ScriptConfig,
     workspace_root: Option<&Path>,
+    applicable_scope: Option<String>,
 ) -> Result<WorkflowScriptConfirmationItem, BackendError> {
     let snapshot = capture_source(config, workspace_root);
     let fingerprint = snapshot
@@ -517,13 +688,11 @@ fn build_preview_item(
         timeout_ms: u32::try_from(config.timeout_ms).unwrap_or(u32::MAX),
         fingerprint,
         confirmed,
+        applicable_scope,
     })
 }
 
 struct LoadedTargetGraph {
-    workflow_id: WorkflowId,
-    workflow_origin: WorkflowOrigin,
-    workspace_id: WorkspaceId,
     graph: WorkflowGraph,
 }
 
@@ -542,19 +711,24 @@ fn load_run_context(pool: &RepositoryPool, run_id: &str) -> Result<ExecutionCont
         })
 }
 
-/// Verifies the candidate graph from the debug receipt while the caller holds the run gate.
+/// Verifies every effective script configuration in the debug preview's recompute scope while
+/// the caller holds the run gate (D2–D3).
 pub(crate) fn ensure_debug_scripts_confirmed(
     pool: &RepositoryPool,
     agent_runtime: &AgentRuntimeManager,
     run_id: &str,
-    graph: &WorkflowGraph,
+    preview_id: &str,
 ) -> Result<(), BackendError> {
     let context = load_run_context(pool, run_id)?;
-    ensure_scripts_confirmed(
+    let store = WorkflowDebugStore::new(pool.clone());
+    let entries = store
+        .effective_scripts_for_preview(run_id, preview_id)
+        .map_err(BackendError::from_debug_store)?;
+    ensure_effective_scripts_confirmed(
         pool,
         &context.run.workflow_id,
         context.workflow_origin,
-        graph,
+        &entries,
         agent_runtime
             .workspace_cwd(&context.workspace.id)
             .ok()
@@ -570,7 +744,7 @@ fn load_target_graph(
     snapshot_id: Option<&str>,
 ) -> Result<LoadedTargetGraph, BackendError> {
     let context = load_run_context(pool, run_id)?;
-    let (graph_json, workflow_origin) = match snapshot_id {
+    let graph_json = match snapshot_id {
         Some(target_snapshot_id) => {
             let wf_repo = SqliteWorkflowRepository::new(pool.clone());
             let snapshot = wf_repo
@@ -582,17 +756,12 @@ fn load_target_graph(
                 .ok_or_else(|| ApplicationError::WorkflowSnapshotNotFoundById {
                     snapshot_id: target_snapshot_id.to_string(),
                 })?;
-            (snapshot.graph, context.workflow_origin)
+            snapshot.graph
         }
-        None => (context.graph_json, context.workflow_origin),
+        None => context.graph_json,
     };
     let graph = WorkflowGraph::parse(&graph_json).map_err(ApplicationError::from)?;
-    Ok(LoadedTargetGraph {
-        workflow_id: context.run.workflow_id,
-        workflow_origin,
-        workspace_id: context.workspace.id,
-        graph,
-    })
+    Ok(LoadedTargetGraph { graph })
 }
 
 /// Represents input bindings with their complete structured selectors in both preview and digest.

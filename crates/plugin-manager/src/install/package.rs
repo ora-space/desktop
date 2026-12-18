@@ -34,15 +34,24 @@ use std::path::Path;
 pub(super) fn materialize_package(
     archive_path: &Path,
     package_dir: &Path,
-    package_parent: &Path,
+    data_dir: &Path,
     namespace: &PluginNamespace,
     release_manifest: &PluginManifest,
     selected_target: Option<&HookTarget>,
     expected_agent_declaration: Option<&ExpectedAgentDeclaration>,
 ) -> Result<(), InstallError> {
-    std::fs::create_dir_all(package_parent).map_err(|source| InstallError::Io {
-        path: package_parent.to_path_buf(),
-        source,
+    let package_parent = package_dir.parent().ok_or_else(|| InstallError::Io {
+        path: package_dir.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "version directory has no plugin root",
+        ),
+    })?;
+    ora_utils::path::create_directories_without_symlinks(package_parent).map_err(|source| {
+        InstallError::Io {
+            path: package_parent.to_path_buf(),
+            source,
+        }
     })?;
     let staging = tempfile::tempdir_in(package_parent).map_err(|source| InstallError::Io {
         path: package_parent.to_path_buf(),
@@ -88,10 +97,13 @@ pub(super) fn materialize_package(
             });
         }
     }
-    std::fs::rename(staging.path(), package_dir).map_err(|source| InstallError::Io {
-        path: package_dir.to_path_buf(),
-        source,
-    })
+    super::recovery::commit(
+        staging.path(),
+        package_dir,
+        data_dir,
+        namespace,
+        &installed_manifest,
+    )
 }
 
 /// Reads and parses the `orax.toml` an extracted package ships, as bounded UTF-8 source.

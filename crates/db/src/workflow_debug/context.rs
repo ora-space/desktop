@@ -85,7 +85,10 @@ pub(super) fn load(
         )),
     ).optional()?.ok_or(DebugRejection::InvalidTarget)?,
     };
-    if !matches!(kind.as_str(), "agent" | "condition" | "loop" | "iteration") {
+    if !matches!(
+        kind.as_str(),
+        "agent" | "condition" | "loop" | "iteration" | "script"
+    ) {
         return Err(DebugRejection::InvalidTarget.into());
     }
     let snapshot = snapshot.ok_or(DebugRejection::MissingInputEvidence)?;
@@ -100,6 +103,22 @@ pub(super) fn load(
             .as_ref()
             .and_then(|d| d.get("variablePool"))
             .cloned()
+    } else if kind == "script" {
+        dispatch
+            .as_ref()
+            .and_then(|d| d.get("variablePool"))
+            .cloned()
+            .or_else(|| {
+                let field = if target.round.is_some() {
+                    "scopeState"
+                } else {
+                    "runPayload"
+                };
+                entry[field]
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .and_then(|state| state.get("variablePool").cloned())
+            })
     } else {
         let field = if target.round.is_some() {
             "scopeState"

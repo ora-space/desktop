@@ -78,13 +78,10 @@ impl SkillApi {
             get: GetSkillHandler::new(repository.clone(), storage.clone(), origins.clone()),
             list: ListSkillsHandler::new(repository.clone(), storage.clone(), origins),
             update: UpdateSkillHandler::new(repository.clone(), storage.clone(), clock),
-            delete: DeleteSkillHandler::new(repository.clone(), storage, clock),
+            delete: DeleteSkillHandler::new(repository.clone(), storage.clone(), clock),
             import: SkillImportService::new(
                 repository,
-                CountedSkillStorage::new(
-                    FilesystemSkillStorage::new(skills_root.clone()),
-                    revision.clone(),
-                ),
+                storage,
                 UuidSkillImportIdGenerator,
                 clock,
                 NoopSkillImportProgressPublisher,
@@ -252,6 +249,10 @@ mod tests {
     }
 
     impl SkillStorage for PausingSkillStorage {
+        fn mutation_lock(&self) -> &std::sync::Mutex<()> {
+            self.inner.mutation_lock()
+        }
+
         fn commit_create(
             &self,
             name: &str,

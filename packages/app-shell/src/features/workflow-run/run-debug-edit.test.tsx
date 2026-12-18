@@ -494,6 +494,7 @@ it("confirms external scripts before retrying the same debug commit", async () =
   expect(confirmScripts).toHaveBeenCalledExactlyOnceWith(
     {
       runId: "F",
+      previewId: "p",
       confirmations: [
         { nodeId: "s1", fingerprint: "fp-s1-abc" },
         { nodeId: "s2", fingerprint: "fp-s2-def" },

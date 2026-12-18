@@ -17,13 +17,14 @@ impl WorkflowRuns {
         request: CommitWorkflowDebugRequest,
     ) -> Result<WorkflowDebugOperation, BackendError> {
         let run_id = request.run_id.clone();
+        let preview_id = request.preview_id.clone();
         self.debug
-            .commit_checked(request, |graph| {
+            .commit_checked(request, |_graph| {
                 crate::workflow::run::script::ensure_debug_scripts_confirmed(
                     &self.pool,
                     &self.agent_runtime,
                     &run_id,
-                    graph,
+                    &preview_id,
                 )
             })
             .await

@@ -82,7 +82,11 @@ export type SettingsCategory =
   | "developer"
   | "releaseNotes";
 
+export type SidebarGroup = "workflows" | "sessions" | "worktrees";
+
 interface UiState {
+  collapsedGroups: Map<string, Set<SidebarGroup>>;
+  toggleGroup: (projectId: string, group: SidebarGroup) => void;
   sidebarCollapsed: boolean;
   settingsOpen: boolean;
   /**
@@ -338,6 +342,17 @@ export const useUiStore = create<UiState>()(
         set(sessionPanePatch(get(), "scheduledTasksOpen", scheduledTasksOpen)),
       setNativeSessionsOpen: (nativeSessionsOpen) =>
         set(sessionPanePatch(get(), "nativeSessionsOpen", nativeSessionsOpen)),
+      collapsedGroups: new Map(),
+      toggleGroup: (projectId, group) =>
+        set((state) => {
+          const collapsedGroups = new Map(state.collapsedGroups);
+          const groups = new Set(collapsedGroups.get(projectId));
+          if (groups.has(group)) groups.delete(group);
+          else groups.add(group);
+          if (groups.size) collapsedGroups.set(projectId, groups);
+          else collapsedGroups.delete(projectId);
+          return { collapsedGroups };
+        }),
       toggleProjectExpand: (projectId) =>
         set((state) => {
           const next = new Set(state.expandedProjects);
@@ -384,6 +399,9 @@ export const useUiStore = create<UiState>()(
         set((state) => {
           const liveProjects = new Set(projectIds);
           const liveTasks = new Set(taskIds);
+          const collapsedGroups = new Map(
+            [...state.collapsedGroups].filter(([id]) => liveProjects.has(id)),
+          );
           const expandedProjects = new Set(
             [...state.expandedProjects].filter((id) => liveProjects.has(id)),
           );
@@ -396,6 +414,7 @@ export const useUiStore = create<UiState>()(
             ),
           );
           if (
+            collapsedGroups.size === state.collapsedGroups.size &&
             expandedProjects.size === state.expandedProjects.size &&
             expandedTasks.size === state.expandedTasks.size &&
             Object.keys(workflowRunStatusFilterByProjectId).length ===
@@ -404,6 +423,7 @@ export const useUiStore = create<UiState>()(
             return state;
           }
           return {
+            collapsedGroups,
             expandedProjects,
             expandedTasks,
             workflowRunStatusFilterByProjectId,

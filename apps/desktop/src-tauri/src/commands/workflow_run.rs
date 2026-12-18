@@ -2,6 +2,13 @@
 
 use ora_contracts::*;
 backend_command!(
+    get_workflow_asset_impact,
+    GetWorkflowAssetImpactRequest,
+    GetWorkflowAssetImpactResponse,
+    workflow_runs.asset_impact,
+    "Checks active runs for dependencies on assets the user is about to remove."
+);
+backend_command!(
     get_workflow_debug_context,
     GetWorkflowDebugContextRequest,
     GetWorkflowDebugContextResponse,
@@ -176,4 +183,11 @@ async_backend_command!(
     CancelWorkflowScriptDryRunResponse,
     workflow_runs.cancel_script_dry_run,
     "Cancels an active editor-side script dry-run and waits for process tree teardown."
+);
+backend_command!(
+    inspect_workflow_skill_ambiguities,
+    InspectWorkflowSkillAmbiguitiesRequest,
+    InspectWorkflowSkillAmbiguitiesResponse,
+    workflow_runs.inspect_skill_ambiguities,
+    "Inspects all bare-name skill ambiguities across a workflow snapshot."
 );

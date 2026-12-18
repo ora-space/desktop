@@ -7,7 +7,8 @@ use url::Url;
 ///
 /// The token issued by a server is bound to this exact origin. Keeping the address as an origin,
 /// without a path, means there is nothing to join a hostile path onto and no second spelling of the
-/// same server under which a token could be looked up or sent.
+/// same server under which a token could be looked up or sent. A pasted page link is reduced to
+/// its origin rather than refused, since the path never reaches the token's binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CloudServer {
     origin: String,
@@ -20,13 +21,15 @@ pub(crate) enum InvalidServer {
     NotUrl,
     #[error("the address must use https (http only for this computer)")]
     Scheme,
-    #[error("the address must not carry a user name, password, path, query or fragment")]
-    ExtraParts,
+    #[error("the address must not carry a user name or password")]
+    Credentials,
 }
 
 impl CloudServer {
-    /// Normalizes what the user typed. A bare host gets `https://`; the host is lowercased and the
-    /// default port dropped by the URL standard's origin serialization.
+    /// Normalizes what the user typed or pasted. A bare host gets `https://`; the host is lowercased
+    /// and the default port dropped by the URL standard's origin serialization; a path, query or
+    /// fragment, as in a link copied from the browser, is dropped. Credentials are refused: they
+    /// do not belong in a setting, and dropping them silently would hide that they were there.
     pub(crate) fn parse(input: &str) -> Result<Self, InvalidServer> {
         let trimmed = input.trim();
         let candidate = if trimmed.contains("://") {
@@ -38,13 +41,8 @@ impl CloudServer {
         let Some(host) = url.host() else {
             return Err(InvalidServer::NotUrl);
         };
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.path(), "" | "/")
-        {
-            return Err(InvalidServer::ExtraParts);
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(InvalidServer::Credentials);
         }
         // Plain http is only acceptable where nothing but this computer can read the traffic.
         let loopback = match host {
@@ -88,6 +86,13 @@ mod tests {
             ("http://127.0.0.1:8194", "http://127.0.0.1:8194"),
             ("http://[::1]:8194/", "http://[::1]:8194"),
             ("http://localhost:5173", "http://localhost:5173"),
+            // A link copied from the browser keeps only its origin.
+            ("https://cloud.example/chat", "https://cloud.example"),
+            (
+                "https://Cloud.Example/ora/x?y=1#top",
+                "https://cloud.example",
+            ),
+            ("cloud.example/chat", "https://cloud.example"),
         ] {
             assert_eq!(
                 CloudServer::parse(input).map(|server| server.origin().to_owned()),
@@ -97,17 +102,22 @@ mod tests {
         }
     }
 
-    /// Anything that could carry the token elsewhere, or over an open network, is refused.
+    /// Anything that could carry the token over an open network, or credentials, is refused.
     #[test]
-    fn refuses_addresses_that_are_not_a_bare_origin() {
+    fn refuses_unsafe_addresses() {
         for (input, error) in [
             ("", InvalidServer::NotUrl),
             ("http://cloud.example", InvalidServer::Scheme),
             ("ftp://cloud.example", InvalidServer::Scheme),
-            ("https://user:pass@cloud.example", InvalidServer::ExtraParts),
-            ("https://cloud.example/ora", InvalidServer::ExtraParts),
-            ("https://cloud.example/?x=1", InvalidServer::ExtraParts),
-            ("https://cloud.example/#top", InvalidServer::ExtraParts),
+            (
+                "https://user:pass@cloud.example",
+                InvalidServer::Credentials,
+            ),
+            (
+                "https://user@cloud.example/chat",
+                InvalidServer::Credentials,
+            ),
+            ("http://cloud.example/chat", InvalidServer::Scheme),
         ] {
             assert_eq!(CloudServer::parse(input), Err(error), "{input}");
         }

@@ -138,6 +138,10 @@ pub(crate) fn manifest_present(metadata: io::Result<fs::Metadata>) -> Result<boo
 /// onto a transaction root and startup reconciliation would delete its package as a leftover, so
 /// a new reserved directory must keep the leading dot rather than needing a validation change.
 pub trait SkillStorage {
+    /// Serializes local mutations from catalog lookup through commit or compensation.
+    /// Clones and decorators serving one catalog must expose the same mutex.
+    fn mutation_lock(&self) -> &std::sync::Mutex<()>;
+
     /// Returns the formal package root used by source-state readers after a successful promote.
     fn formal_package_path(&self, _name: &str) -> Option<PathBuf> {
         None

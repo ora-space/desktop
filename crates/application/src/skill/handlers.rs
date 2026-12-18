@@ -61,6 +61,11 @@ where
         &self,
         request: CreateSkillRequest,
     ) -> Result<CreateSkillResponse, ApplicationError> {
+        let _mutation = self.storage.mutation_lock().lock().map_err(|error| {
+            ApplicationError::from_skill_storage_error(SkillStorageError::OperationFailed {
+                message: error.to_string(),
+            })
+        })?;
         let name = request.name.trim().to_string();
         let namespace = Namespace::local();
         let now = self.clock.now_timestamp_millis();
@@ -290,6 +295,11 @@ where
         &self,
         request: UpdateSkillRequest,
     ) -> Result<UpdateSkillResponse, ApplicationError> {
+        let _mutation = self.storage.mutation_lock().lock().map_err(|error| {
+            ApplicationError::from_skill_storage_error(SkillStorageError::OperationFailed {
+                message: error.to_string(),
+            })
+        })?;
         let skill_id = SkillId::new(request.skill_id);
         let existing = self
             .repository
@@ -415,6 +425,11 @@ where
         &self,
         request: DeleteSkillRequest,
     ) -> Result<DeleteSkillResponse, ApplicationError> {
+        let _mutation = self.storage.mutation_lock().lock().map_err(|error| {
+            ApplicationError::from_skill_storage_error(SkillStorageError::OperationFailed {
+                message: error.to_string(),
+            })
+        })?;
         let skill_id = SkillId::new(request.skill_id);
         let existing = self
             .repository

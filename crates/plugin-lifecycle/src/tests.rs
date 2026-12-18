@@ -472,6 +472,132 @@ async fn scan_stops_runtime_for_package_deleted_outside_ora() {
     );
 }
 
+/// An old runtime may block same-id removal but its retry must leave the new generation running.
+#[tokio::test]
+async fn scan_retries_unconfirmed_shutdown_without_stopping_a_reinstalled_generation() {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Clone, Default)]
+    struct RetryRuntime {
+        can_stop: Arc<AtomicBool>,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl PluginRuntime for RetryRuntime {
+        fn stop(&self) -> impl Future<Output = Result<(), PluginRuntimeFailure>> + Send {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            let can_stop = self.can_stop.load(Ordering::SeqCst);
+            async move {
+                if can_stop {
+                    Ok(())
+                } else {
+                    Err(PluginRuntimeFailure::new("old process is still running"))
+                }
+            }
+        }
+
+        fn wait_for_exit(&self) -> impl Future<Output = PluginRuntimeExit> + Send + 'static {
+            FakeRuntime.wait_for_exit()
+        }
+
+        fn registration(&self) -> PluginRegistration {
+            FakeRuntime.registration()
+        }
+
+        fn invoke(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> impl Future<Output = Result<serde_json::Value, PluginCallError>> + Send {
+            FakeRuntime.invoke(method, params)
+        }
+    }
+
+    #[derive(Clone)]
+    struct LaunchInOrder(Arc<Mutex<VecDeque<RetryRuntime>>>);
+
+    impl PluginRuntimeLauncher for LaunchInOrder {
+        type Runtime = RetryRuntime;
+
+        fn environment_secrets(&self, _plugin_id: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn launch(
+            &self,
+            _request: PluginLaunchRequest,
+            _log: PluginLogSetup,
+        ) -> impl Future<Output = Result<LaunchedRuntime<Self::Runtime>, PluginRuntimeFailure>> + Send
+        {
+            let runtime = self.0.lock().unwrap().pop_front().expect("next runtime");
+            async move { Ok(launched_runtime(runtime)) }
+        }
+    }
+
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let old = RetryRuntime::default();
+    let new = RetryRuntime::default();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+        },
+        LaunchInOrder(Arc::new(Mutex::new(VecDeque::from([
+            old.clone(),
+            new.clone(),
+        ])))),
+        NoopStatusPublisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    let id = PluginId::parse("official/ora.example").expect("plugin id");
+    lifecycle
+        .ensure_running(&id, std::time::Duration::from_secs(1))
+        .await
+        .unwrap();
+    fs::remove_dir_all(example_package_root(temp_dir.path())).unwrap();
+    assert!(
+        lifecycle
+            .scan_plugins(ScanPluginsRequest {})
+            .await
+            .unwrap()
+            .plugins
+            .is_empty()
+    );
+
+    write_plugin_package(temp_dir.path(), "ora.example");
+    lifecycle.scan_plugins(ScanPluginsRequest {}).await.unwrap();
+    lifecycle
+        .ensure_running(&id, std::time::Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(matches!(
+        lifecycle
+            .uninstall_plugin(UninstallPluginRequest {
+                hook_execution_acknowledged: false,
+                plugin_id: id.canonical(),
+                data_disposition: PluginDataDisposition::Retain,
+            })
+            .await,
+        Err(PluginLifecycleError::RuntimeStop { .. })
+    ));
+    assert!(example_package_root(temp_dir.path()).is_dir());
+
+    old.can_stop.store(true, Ordering::SeqCst);
+    let installed = lifecycle.scan_plugins(ScanPluginsRequest {}).await.unwrap();
+    assert_eq!(
+        installed.plugins,
+        vec![expected_plugin_with_runtime(PluginRuntimeStatus::Running)]
+    );
+    assert_eq!(old.attempts.load(Ordering::SeqCst), 4);
+    assert_eq!(new.attempts.load(Ordering::SeqCst), 0);
+}
+
 /// Verifies an explicit scan retains an existing installed package.
 #[tokio::test]
 async fn scan_retains_existing_plugin() {
@@ -863,23 +989,37 @@ async fn uninstalls_running_plugin_after_stopping_it() {
 
     let uninstall_lifecycle = lifecycle.clone();
     let uninstall_task = tokio::spawn(async move {
-        uninstall_lifecycle
-            .uninstall_plugin(UninstallPluginRequest {
-                plugin_id: "official/ora.example".to_string(),
-                data_disposition: PluginDataDisposition::Delete,
-                // This crate removes packages; it never runs a package program, so nothing here
-                // can be authorized by the flag.
-                hook_execution_acknowledged: false,
-            })
+        let (response, ()) = uninstall_lifecycle
+            .uninstall_plugin_with(
+                UninstallPluginRequest {
+                    plugin_id: "official/ora.example".to_string(),
+                    data_disposition: PluginDataDisposition::Delete,
+                    hook_execution_acknowledged: false,
+                },
+                |_| {
+                    assert!(
+                        events.try_recv().is_err(),
+                        "uninstall notified before reconciliation"
+                    );
+                    assert!(
+                        uninstall_lifecycle
+                            .list_installed_plugins()
+                            .plugins
+                            .is_empty()
+                    );
+                },
+            )
             .await
+            .expect("uninstall plugin");
+        let id = PluginId::parse("official/ora.example").expect("plugin id");
+        assert_eq!(events.try_recv(), Ok(id));
+        assert!(events.try_recv().is_err(), "uninstall notified twice");
+        response
     });
     assert_eq!(stop_started.recv().await, Some(()));
     assert_eq!(package_root.is_dir(), true);
     release_stop.send(()).expect("release runtime stop");
-    let response = uninstall_task
-        .await
-        .expect("join uninstall task")
-        .expect("uninstall plugin");
+    let response = uninstall_task.await.expect("join uninstall task");
 
     assert_eq!(
         (
@@ -1034,6 +1174,58 @@ async fn records_runtime_failure() {
             })],
         },
     );
+}
+
+/// Observing the main process exit cannot authorize deleting an unconfirmed process tree.
+#[tokio::test]
+async fn repeated_uninstall_refuses_to_remove_a_runtime_with_live_host_children() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().unwrap();
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (runtime, exit) = ControllableFailureRuntime::new();
+    let blocked = runtime.stop_blocked.clone();
+    blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (publisher, mut events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+        },
+        FailureRuntimeLauncher { runtime },
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .unwrap();
+    let id = "official/ora.example".to_owned();
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    events.recv().await.unwrap();
+    events.recv().await.unwrap();
+    let request = || UninstallPluginRequest {
+        plugin_id: id.clone(),
+        data_disposition: PluginDataDisposition::Delete,
+        hook_execution_acknowledged: false,
+    };
+    assert!(matches!(
+        lifecycle.uninstall_plugin(request()).await,
+        Err(PluginLifecycleError::RuntimeStop { .. })
+    ));
+    exit.send(PluginRuntimeExit::Stopped).unwrap();
+    events.recv().await.unwrap();
+    assert!(matches!(
+        lifecycle.uninstall_plugin(request()).await,
+        Err(PluginLifecycleError::RuntimeStop { .. })
+    ));
+    assert!(example_package_root(temp_dir.path()).is_dir());
+    blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+    lifecycle.uninstall_plugin(request()).await.unwrap();
+    assert!(!example_package_root(temp_dir.path()).exists());
 }
 
 /// Builds the complete expected wire contract for the shared package fixture.
@@ -1228,6 +1420,7 @@ impl PluginRuntimeLauncher for FailureRuntimeLauncher {
 #[derive(Clone)]
 struct ControllableFailureRuntime {
     exit: Arc<Mutex<Option<oneshot::Receiver<PluginRuntimeExit>>>>,
+    stop_blocked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ControllableFailureRuntime {
@@ -1237,6 +1430,7 @@ impl ControllableFailureRuntime {
         (
             Self {
                 exit: Arc::new(Mutex::new(Some(exit_rx))),
+                stop_blocked: Arc::default(),
             },
             exit_tx,
         )
@@ -1244,9 +1438,16 @@ impl ControllableFailureRuntime {
 }
 
 impl PluginRuntime for ControllableFailureRuntime {
-    /// Stops immediately because the failure test never requests explicit shutdown.
+    /// Models an exited main process whose host children may remain alive.
     fn stop(&self) -> impl Future<Output = Result<(), PluginRuntimeFailure>> + Send {
-        async { Ok(()) }
+        let blocked = self.stop_blocked.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if blocked {
+                Err(PluginRuntimeFailure::new("host children still running"))
+            } else {
+                Ok(())
+            }
+        }
     }
 
     /// Waits for the exact exit classification selected by the test.

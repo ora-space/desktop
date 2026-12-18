@@ -624,9 +624,78 @@ function openWorkflowActions(name: string): void {
 }
 
 describe("WorkflowEditor", () => {
+  it("preserves the authored collapsed flag through a forced save when leaving a temporarily revealed member", async () => {
+    const user = userEvent.setup();
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    graph.nodes.find((node) => node.id === "iter")!.data.collapsed = true;
+    draft.graph = serializeWorkflowGraph(graph);
+    const persistedWrites = vi.fn();
+    act(() => {
+      useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+      useWorkflowEditorStore
+        .getState()
+        .setSelectedWorkflowId("iteration-showcase");
+      useWorkflowEditorStore
+        .getState()
+        .requestNodeFocus("iteration-showcase", ["member"]);
+    });
+    renderEditor(
+      undefined,
+      state,
+      (handlers) => {
+        const persist = handlers.updateDraft!;
+        handlers.updateDraft = async (request) => {
+          persistedWrites(request);
+          return persist(request);
+        };
+      },
+      false,
+    );
+    const member = await screen.findByLabelText("Agent节点: 评审成员");
+    await waitFor(() =>
+      expect(member.closest(".react-flow__node")).toHaveClass("selected"),
+    );
+    expect(persistedWrites).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /返回|Back/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().workflowEditorOpen).toBe(false),
+    );
+    expect(persistedWrites).toHaveBeenCalledTimes(1);
+    const savedDraft = state.workflows.find(
+      (record) => record.workflow.id === "iteration-showcase",
+    )!.draft.graph;
+    expect(
+      parseWorkflowGraph(savedDraft).nodes.find((node) => node.id === "iter")
+        ?.data.collapsed,
+    ).toBe(true);
+  });
+
+  it("selects surviving ambiguity node IDs after loading the requested draft", async () => {
+    const editor = useWorkflowEditorStore.getState();
+    act(() => {
+      editor.setSelectedWorkflowId("code-review");
+      editor.requestNodeFocus("code-review", [
+        "understand",
+        "review",
+        "deleted-node",
+      ]);
+    });
+    renderEditor();
+    const canvas = await screen.findByLabelText("工作流画布");
+    await waitFor(() => {
+      const selected = [
+        ...canvas.querySelectorAll(".react-flow__node.selected"),
+      ].map((node) => node.getAttribute("data-id"));
+      expect(selected.sort()).toEqual(["review", "understand"]);
+    });
+  });
   beforeEach(() => {
     useWorkflowEditorStore.setState({
       selectedWorkflowId: null,
+      nodeFocusRequest: null,
       managerError: null,
       actions: null,
       importedWorkflowIds: [],

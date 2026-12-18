@@ -1,4 +1,16 @@
+mod asset_impact;
+mod script_confirmation;
 mod script_dry_run;
+
+pub use asset_impact::{
+    GetWorkflowAssetImpactRequest, GetWorkflowAssetImpactResponse, WorkflowAssetRunImpact,
+};
+pub use script_confirmation::{
+    ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
+    PreviewWorkflowRunScriptConfirmationRequest, PreviewWorkflowRunScriptConfirmationResponse,
+    WorkflowRunScriptConfirmationIntent, WorkflowScriptConfirmationItem, WorkflowScriptInputEntry,
+    WorkflowScriptNodeConfirmation, WorkflowScriptRetry,
+};
 
 pub use script_dry_run::{
     CancelWorkflowScriptDryRunRequest, CancelWorkflowScriptDryRunResponse,
@@ -505,110 +517,6 @@ pub struct PreviewWorkflowRunResumeResponse {
     pub published_snapshot_incompatible_reason: Option<String>,
 }
 
-/// Requests a preview of every script node in a workflow run that may require explicit user
-/// confirmation before execution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct PreviewWorkflowRunScriptConfirmationRequest {
-    pub run_id: String,
-    /// Optional target published snapshot when previewing a resume with snapshot switch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub snapshot_id: Option<String>,
-}
-
-/// One named binding and its structured selector shown in the confirmation dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct WorkflowScriptInputEntry {
-    pub name: String,
-    pub selector: Vec<String>,
-}
-
-/// The retry policy presented as part of a script confirmation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct WorkflowScriptRetry {
-    pub enabled: bool,
-    pub max_retries: u32,
-    pub initial_delay_seconds: u32,
-}
-
-/// Inspection details for one script node shown in the interactive confirmation dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct WorkflowScriptConfirmationItem {
-    pub node_id: String,
-    pub node_title: String,
-    pub runtime: String,
-    /// `"inline"` | `"workspace_file"`.
-    pub source_kind: String,
-    pub inline_code: Option<String>,
-    pub file_path: Option<String>,
-    pub file_content: Option<String>,
-    pub file_content_truncated: bool,
-    /// Status of the workspace file preview, including encoding and size refusals.
-    pub file_status: String,
-    pub args: Vec<String>,
-    pub inputs: Vec<WorkflowScriptInputEntry>,
-    pub retry: WorkflowScriptRetry,
-    #[ts(type = "unknown | null")]
-    pub execution_profile: Option<serde_json::Value>,
-    pub working_dir: Option<String>,
-    pub timeout_ms: u32,
-    /// Cryptographic digest binding this node's exact script content and execution config.
-    /// Absent when the script cannot be fully reviewed.
-    pub fingerprint: Option<String>,
-    /// Whether this exact `(workflow_id, node_id, fingerprint)` is already confirmed.
-    pub confirmed: bool,
-}
-
-/// Preview of script nodes requiring user confirmation for a workflow run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct PreviewWorkflowRunScriptConfirmationResponse {
-    pub run_id: String,
-    pub workflow_id: String,
-    pub workflow_origin: String,
-    pub requires_confirmation: bool,
-    pub scripts: Vec<WorkflowScriptConfirmationItem>,
-}
-
-/// One script node confirmation submitted by the user, pinned to the exact reviewed fingerprint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct WorkflowScriptNodeConfirmation {
-    pub node_id: String,
-    pub fingerprint: String,
-}
-
-/// Persists explicit user confirmation for every script node in a workflow run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct ConfirmWorkflowRunScriptsRequest {
-    pub run_id: String,
-    /// Optional target published snapshot when confirming before a resume with snapshot switch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub snapshot_id: Option<String>,
-    pub confirmations: Vec<WorkflowScriptNodeConfirmation>,
-}
-
-/// Result of persisting script confirmations for a workflow run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "workflow-run.ts")]
-pub struct ConfirmWorkflowRunScriptsResponse {
-    pub confirmed_count: u32,
-}
-
 /// Sets the kickoff input of a pending run, used as the start node's input on start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -747,8 +655,69 @@ pub struct DiagnoseWorkflowNodeFailureResponse {
     pub diagnosis: WorkflowNodeAiDiagnosis,
 }
 
+/// Requests whole-graph bare-name skill ambiguity inspection for a workflow snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct InspectWorkflowSkillAmbiguitiesRequest {
+    pub workflow_id: String,
+    pub snapshot_id: Option<String>,
+}
+
+/// One executable agent node referencing an ambiguous bare-name skill group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowSkillAmbiguityNode {
+    pub node_id: String,
+    pub node_title: String,
+}
+
+/// One catalog candidate participating in a bare-name skill ambiguity group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowSkillAmbiguityCandidate {
+    pub catalog_skill_id: String,
+    pub name: String,
+    pub source: crate::skill::SkillSource,
+    pub availability: crate::skill::SkillAvailability,
+    /// Portable target reference written on disambiguation (`local:<name>` or `plugin:<id>:<name>`).
+    pub target_reference: String,
+}
+
+/// One ASCII case-insensitive bare-name ambiguity group collected across the executable graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct WorkflowSkillAmbiguityGroup {
+    pub group_key: String,
+    pub display_name: String,
+    /// All distinct raw reference strings in the whole graph belonging to this group (including
+    /// case variants, historical `ns:name` forms, and disabled bindings).
+    pub old_references: Vec<String>,
+    pub affected_nodes: Vec<WorkflowSkillAmbiguityNode>,
+    pub candidates: Vec<WorkflowSkillAmbiguityCandidate>,
+}
+
+/// Whole-graph bare-name skill ambiguity summary for a target snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct InspectWorkflowSkillAmbiguitiesResponse {
+    pub snapshot_id: String,
+    pub is_current_published: bool,
+    pub draft_matches_published: bool,
+    pub groups: Vec<WorkflowSkillAmbiguityGroup>,
+    /// Enabled plugin namespace references that cannot be resolved by bare-name rewriting.
+    pub blocking_nodes: Vec<WorkflowSkillAmbiguityNode>,
+}
+
 /// Exports every TypeScript binding declared in this module into the target directory.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+    GetWorkflowAssetImpactRequest::export(config)?;
+    WorkflowAssetRunImpact::export(config)?;
+    GetWorkflowAssetImpactResponse::export(config)?;
     WorkflowRunStatus::export(config)?;
     WorkflowNodeStatus::export(config)?;
     WorkflowRun::export(config)?;
@@ -786,6 +755,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     WorkflowFileChange::export(config)?;
     ResumeFailedNodePreview::export(config)?;
     PreviewWorkflowRunResumeResponse::export(config)?;
+    WorkflowRunScriptConfirmationIntent::export(config)?;
     PreviewWorkflowRunScriptConfirmationRequest::export(config)?;
     WorkflowScriptInputEntry::export(config)?;
     WorkflowScriptRetry::export(config)?;
@@ -805,6 +775,11 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     DiagnoseWorkflowNodeFailureRequest::export(config)?;
     WorkflowNodeAiDiagnosis::export(config)?;
     DiagnoseWorkflowNodeFailureResponse::export(config)?;
+    InspectWorkflowSkillAmbiguitiesRequest::export(config)?;
+    WorkflowSkillAmbiguityNode::export(config)?;
+    WorkflowSkillAmbiguityCandidate::export(config)?;
+    WorkflowSkillAmbiguityGroup::export(config)?;
+    InspectWorkflowSkillAmbiguitiesResponse::export(config)?;
     script_dry_run::export(config)
 }
 

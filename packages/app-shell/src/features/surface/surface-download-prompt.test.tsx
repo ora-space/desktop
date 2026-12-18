@@ -1,4 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient } from "../../test/hook-harness";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContractsClient, SkillImportSession } from "@ora/contracts";
@@ -26,6 +28,7 @@ const SESSION: SkillImportSession = {
 /** Prepared-import fixture checked against the production operation request and response types. */
 function createFixture() {
   const handlers = {
+    listInstalledPlugins: async () => ({ plugins: [] }),
     getSkillImport: vi.fn<OperationHandler<"getSkillImport">>(async () => ({
       session: SESSION,
     })),
@@ -53,9 +56,11 @@ function renderPrompt(platform: PlatformAdapter, client: ContractsClient) {
   return render(
     <PlatformProvider adapter={platform}>
       <ContractsClientContext.Provider value={client}>
-        <AppI18nProvider>
-          <SurfaceDownloadPrompt />
-        </AppI18nProvider>
+        <QueryClientProvider client={createTestQueryClient()}>
+          <AppI18nProvider>
+            <SurfaceDownloadPrompt />
+          </AppI18nProvider>
+        </QueryClientProvider>
       </ContractsClientContext.Provider>
     </PlatformProvider>,
   );

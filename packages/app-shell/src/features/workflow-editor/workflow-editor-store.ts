@@ -22,7 +22,15 @@ export interface WorkflowEditorLibraryActions {
   leave: () => Promise<void>;
 }
 
+export interface WorkflowNodeFocusRequest {
+  workflowId: string;
+  nodeIds: readonly string[];
+}
+
 interface WorkflowEditorState {
+  nodeFocusRequest: WorkflowNodeFocusRequest | null;
+  requestNodeFocus: (workflowId: string, nodeIds: readonly string[]) => void;
+  clearNodeFocus: (request: WorkflowNodeFocusRequest) => void;
   selectedWorkflowId: string | null;
   managerError: string | null;
   actions: WorkflowEditorLibraryActions | null;
@@ -54,6 +62,13 @@ interface WorkflowEditorState {
  */
 export const useWorkflowEditorStore = create<WorkflowEditorState>((set) => ({
   selectedWorkflowId: null,
+  nodeFocusRequest: null,
+  requestNodeFocus: (workflowId, nodeIds) =>
+    set({ nodeFocusRequest: { workflowId, nodeIds: [...new Set(nodeIds)] } }),
+  clearNodeFocus: (request) =>
+    set((state) =>
+      state.nodeFocusRequest === request ? { nodeFocusRequest: null } : state,
+    ),
   managerError: null,
   actions: null,
   rewritingWorkflowIds: new Set(),
@@ -65,7 +80,14 @@ export const useWorkflowEditorStore = create<WorkflowEditorState>((set) => ({
         ? state.importedWorkflowIds
         : [...state.importedWorkflowIds, workflowId],
     })),
-  setSelectedWorkflowId: (selectedWorkflowId) => set({ selectedWorkflowId }),
+  setSelectedWorkflowId: (selectedWorkflowId) =>
+    set((state) => ({
+      selectedWorkflowId,
+      nodeFocusRequest:
+        state.nodeFocusRequest?.workflowId === selectedWorkflowId
+          ? state.nodeFocusRequest
+          : null,
+    })),
   setManagerError: (managerError) => set({ managerError }),
   setDraftRewriting: (workflowId, rewriting) =>
     set((state) => {

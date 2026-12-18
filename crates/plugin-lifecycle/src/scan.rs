@@ -15,6 +15,36 @@ where
     StatusPublisher: PluginStatusPublisher,
     NotificationSink: PluginNotificationSink,
 {
+    /// Retries old runtime instances independently of a newly installed instance of the same id.
+    pub(crate) async fn retry_pending_runtime_stops(
+        &self,
+        only: Option<&ora_domain::PluginId>,
+    ) -> Result<(), PluginLifecycleError> {
+        let mut pending = self.inner.pending_runtime_stops.lock().await;
+        let mut failure = None;
+        let mut i = 0;
+        while let Some((id, runtime)) = pending.get(i) {
+            if only.is_some_and(|target| target != id) {
+                i += 1;
+                continue;
+            }
+            match runtime.stop().await {
+                Ok(()) => {
+                    pending.remove(i);
+                }
+                Err(source) => {
+                    ora_warn!(plugin_id = %id, %source, "old plugin runtime cleanup still pending");
+                    failure.get_or_insert_with(|| PluginLifecycleError::RuntimeStop {
+                        plugin_id: id.to_string(),
+                        source,
+                    });
+                    i += 1;
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     /// Rebuilds the installed snapshot while retaining live runtime state when possible.
     pub async fn scan_plugins(
         &self,
@@ -45,6 +75,7 @@ where
             _operations.push(self.acquire_operation(plugin_id).await);
         }
 
+        let _ = self.retry_pending_runtime_stops(/*only*/ None).await;
         let installed = PluginManager::discover(&self.inner.config.data_directory)
             .installed_plugins()
             .to_vec();
@@ -76,13 +107,14 @@ where
                 .collect::<Vec<_>>()
         };
         for (plugin_id, runtime) in removed_runtimes {
-            runtime
-                .stop()
-                .await
-                .map_err(|source| PluginLifecycleError::RuntimeStop {
-                    plugin_id: plugin_id.to_string(),
-                    source,
-                })?;
+            if let Err(source) = runtime.stop().await {
+                ora_warn!(plugin_id = %plugin_id, %source, "will retry stopping an old plugin runtime");
+                self.inner
+                    .pending_runtime_stops
+                    .lock()
+                    .await
+                    .push((plugin_id, runtime));
+            }
         }
 
         let invalid_runtimes = {
@@ -110,13 +142,14 @@ where
                 .collect::<Vec<_>>()
         };
         for (plugin_id, runtime) in invalid_runtimes {
-            runtime
-                .stop()
-                .await
-                .map_err(|source| PluginLifecycleError::RuntimeStop {
-                    plugin_id: plugin_id.to_string(),
-                    source,
-                })?;
+            if let Err(source) = runtime.stop().await {
+                ora_warn!(plugin_id = %plugin_id, %source, "will retry stopping an old plugin runtime");
+                self.inner
+                    .pending_runtime_stops
+                    .lock()
+                    .await
+                    .push((plugin_id, runtime));
+            }
         }
         let changed_ids = {
             let mut state = self.write_state();

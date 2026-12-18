@@ -22,6 +22,7 @@ use ora_db::workflow_debug::{DebugApplyOutcome, DebugClaim, WorkflowDebugStore};
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId};
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -57,6 +58,7 @@ impl DebugSessionStopper for AgentRuntimeManager {
 /// Drives one debug confirmation through fence → quiesce → apply → notify → re-dispatch.
 pub(crate) struct WorkflowDebugCoordinator {
     pool: RepositoryPool,
+    skill_initializer: Option<super::prerequisites::SkillRoleWorkspaceInitializer>,
     run_locks: Arc<KeyedResourceLocks>,
     stopper: Arc<dyn DebugSessionStopper>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
@@ -78,6 +80,7 @@ impl WorkflowDebugCoordinator {
     ) -> Self {
         Self {
             pool,
+            skill_initializer: None,
             run_locks,
             stopper,
             script_attempts: Arc::default(),
@@ -88,6 +91,14 @@ impl WorkflowDebugCoordinator {
         }
     }
 
+    /// Uses the same live Skill catalog as workflow startup to freeze deferred debug dependencies.
+    pub(crate) fn with_skills_root(mut self, skills_root: PathBuf) -> Self {
+        self.skill_initializer = Some(super::prerequisites::SkillRoleWorkspaceInitializer::new(
+            skills_root,
+            self.pool.clone(),
+        ));
+        self
+    }
     /// Attaches the shared script-attempt registry so debug commits stop live script trees.
     pub(crate) fn with_script_attempts(
         mut self,
@@ -151,9 +162,48 @@ impl WorkflowDebugCoordinator {
                 return Ok(operation);
             }
             self.cancel_fences.ensure_open(&request.run_id)?;
-            let graph = store.effective_claim_graph(&request).map_err(store_error)?;
-            check_scripts(&graph)?;
-            let entry = match store.claim(&request).map_err(store_error)? {
+            let candidate = store
+                .effective_claim_dependencies(&request)
+                .map_err(store_error)?;
+            check_scripts(&candidate.graph)?;
+            let mut resolved = ora_application::WorkflowSkillReceipt::default();
+            if let Some(initializer) = &self.skill_initializer {
+                let nodes: Vec<_> = candidate
+                    .graph
+                    .execution_scopes()
+                    .into_iter()
+                    .flat_map(WorkflowGraph::nodes)
+                    .filter(|node| candidate.node_ids.contains(&node.id))
+                    .filter(|node| {
+                        node.agent_config.as_ref().is_some_and(|config| {
+                            config.skills.iter().any(|skill| {
+                                skill.enabled
+                                    && !candidate.receipt.bindings.iter().any(|binding| {
+                                        binding.node_id == node.id
+                                            && binding.skill_id == skill.skill_id
+                                    })
+                            })
+                        })
+                    })
+                    .collect();
+                let validated = initializer
+                    .resolve_nodes(&nodes, Some(&candidate.receipt))
+                    .map_err(ApplicationError::from_start_prerequisites_error)?;
+                resolved.bindings = validated
+                    .bindings
+                    .into_iter()
+                    .filter(|binding| {
+                        !candidate.receipt.bindings.iter().any(|existing| {
+                            binding.node_id == existing.node_id
+                                && binding.skill_id == existing.skill_id
+                        })
+                    })
+                    .collect();
+            }
+            let entry = match store
+                .claim_with_deferred_skills(&request, &resolved)
+                .map_err(store_error)?
+            {
                 DebugClaim::Claimed(entry) => entry,
                 DebugClaim::Existing(entry) => return Ok(entry.operation),
             };

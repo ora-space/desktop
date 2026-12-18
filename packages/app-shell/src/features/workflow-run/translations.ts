@@ -64,6 +64,7 @@ export const workflowRunTranslations = {
     "workflowRun.scriptConfirm.loadFailed": "加载脚本确认信息失败，请重试。",
     "workflowRun.scriptConfirm.confirmedBadge": "已确认",
     "workflowRun.scriptConfirm.unconfirmedBadge": "待确认",
+    "workflowRun.scriptConfirm.applicableScope": "适用范围：{{scope}}",
     "workflowRun.scriptConfirm.sourceInline": "内联脚本",
     "workflowRun.scriptConfirm.sourceWorkspaceFile": "工作区文件",
     "workflowRun.scriptConfirm.filePath": "文件路径",
@@ -248,6 +249,8 @@ export const workflowRunTranslations = {
     "workflowRun.resume.snapshotReason.node_missing": "新版本删掉了节点 {{id}}",
     "workflowRun.resume.snapshotReason.node_type_changed":
       "节点 {{id}} 的类型变了",
+    "workflowRun.resume.snapshotReason.failure_route_removed":
+      "节点 {{id}} 在本次运行中通过失败分支处理了错误。新版本已关闭该分支，你可以用原版本续跑。",
     "workflowRun.resume.snapshotReason.start_node_changed": "开始节点变了",
     "workflowRun.resume.snapshotReason.start_variables_changed":
       "开始节点的输入变量变了",
@@ -255,6 +258,10 @@ export const workflowRunTranslations = {
       "变量 {{id}} 的类型变了",
     "workflowRun.resume.snapshotReason.variable_missing":
       "新版本没有变量 {{id}}",
+    "workflowRun.resume.snapshotReason.failed_handled_requires_v3":
+      "此运行包含已处理失败的历史记录，只能切换到 v3 快照",
+    "workflowRun.resume.snapshotReason.snapshot_resume_changed":
+      "运行或快照在预检后发生变化，请重新预览",
     "workflowRun.stopAction": "终止",
     "workflowRun.stopTitle": "终止此次运行？",
     "workflowRun.stopDescription":
@@ -572,6 +579,44 @@ export const workflowRunTranslations = {
     "workflowRun.runInWorkspaceDescription":
       "将在当前工作区中创建“{{name}}”的工作流运行。",
     "workflowRun.createRun": "创建运行",
+    "workflowRun.disambiguation.title": "工作流存在同名 Skill 歧义",
+    "workflowRun.disambiguation.description":
+      "以下技能名称同时匹配多个来源。请为每个技能选择一个可用来源，确认后将改写草稿并发布新版本以启动运行。",
+    "workflowRun.disambiguation.editorOnlyDescription":
+      "以下技能名称同时匹配多个来源。当前草稿存在未发布改动或目标不是最新已发布版本，为避免误发未确认改动，请前往编辑器处理。",
+    "workflowRun.disambiguation.multiSkillPlugin":
+      "以下节点引用了包含多个 Skill 的插件，无法自动选择具体 Skill：{{nodes}}。请前往编辑器处理。",
+    "workflowRun.disambiguation.noAvailableCandidate":
+      "以下节点的同名 Skill 没有可用候选：{{nodes}}。请前往编辑器处理。",
+    "workflowRun.disambiguation.historicalSnapshot":
+      "目标是历史快照，请前往编辑器处理当前草稿。",
+    "workflowRun.disambiguation.resumeEditorRequired":
+      "续跑不会自动改写或发布工作流，请前往编辑器处理当前草稿。",
+    "workflowRun.disambiguation.unpublishedDraft":
+      "当前草稿存在未发布改动，请前往编辑器处理。",
+    "workflowRun.disambiguation.affectedNodes":
+      "涉及 {{count}} 个节点：{{nodes}}",
+    "workflowRun.disambiguation.sourceLocal": "本地技能",
+    "workflowRun.disambiguation.sourcePlugin": "插件：{{plugin}}",
+    "workflowRun.disambiguation.statusUnavailable": "不可用",
+    "workflowRun.disambiguation.statusUnknown": "读取失败",
+    "workflowRun.disambiguation.confirm": "改写并发布后创建运行",
+    "workflowRun.disambiguation.confirming": "正在发布并创建运行…",
+    "workflowRun.disambiguation.retryWithPublished": "使用已发布新版本重试",
+    "workflowRun.disambiguation.openEditor": "前往编辑器",
+    "workflowRun.disambiguation.refresh": "重新检查",
+    "workflowRun.disambiguation.candidateUnavailable":
+      "所选技能候选已失效，请重新检查后再选择。",
+    "workflowRun.disambiguation.baselineConflict":
+      "草稿存在未发布改动或已发布版本发生变化，未写入草稿。请前往编辑器处理。",
+    "workflowRun.disambiguation.preflightFailed":
+      "改写后的工作流未通过完整技能预检，未写入草稿，请前往编辑器处理：{{detail}}",
+    "workflowRun.disambiguation.saveEditorFailed":
+      "保存编辑器中未保存的草稿失败，已取消改写。",
+    "workflowRun.disambiguation.publishedStartFailed":
+      "新版本已发布，但创建运行失败：{{detail}}。可点击下方按钮直接用新版本重试，不会重复发版。",
+    "workflowRun.disambiguation.noMatches":
+      "未找到可改写的歧义引用，请重新检查。",
     "workflowRun.runRequiredName": "请填写运行名称。",
     "workflowRun.injectLastFailure": "节点重跑时把上次失败原因告诉智能体",
     "workflowRun.kickoffInput": "启动输入（可选）",
@@ -791,6 +836,7 @@ export const workflowRunTranslations = {
       "Failed to load script confirmation details. Please try again.",
     "workflowRun.scriptConfirm.confirmedBadge": "Confirmed",
     "workflowRun.scriptConfirm.unconfirmedBadge": "Needs review",
+    "workflowRun.scriptConfirm.applicableScope": "Applies to: {{scope}}",
     "workflowRun.scriptConfirm.sourceInline": "Inline script",
     "workflowRun.scriptConfirm.sourceWorkspaceFile": "Workspace file",
     "workflowRun.scriptConfirm.filePath": "File path",
@@ -993,6 +1039,8 @@ export const workflowRunTranslations = {
       "The new version removed node {{id}}",
     "workflowRun.resume.snapshotReason.node_type_changed":
       "Node {{id}} changed type",
+    "workflowRun.resume.snapshotReason.failure_route_removed":
+      "Node {{id}} handled a failure through its failure branch in this run. The new version disables that branch. You can resume with the original version.",
     "workflowRun.resume.snapshotReason.start_node_changed":
       "The start node changed",
     "workflowRun.resume.snapshotReason.start_variables_changed":
@@ -1001,6 +1049,10 @@ export const workflowRunTranslations = {
       "Variable {{id}} changed type",
     "workflowRun.resume.snapshotReason.variable_missing":
       "Variable {{id}} no longer exists",
+    "workflowRun.resume.snapshotReason.failed_handled_requires_v3":
+      "This run has handled-failure history and requires a v3 snapshot",
+    "workflowRun.resume.snapshotReason.snapshot_resume_changed":
+      "The run or snapshot changed after the precheck. Preview again",
     "workflowRun.stopAction": "Stop",
     "workflowRun.stopTitle": "Stop this run?",
     "workflowRun.stopDescription":
@@ -1350,6 +1402,45 @@ export const workflowRunTranslations = {
     "workflowRun.runInWorkspaceDescription":
       "Creates a run of “{{name}}” in the current workspace.",
     "workflowRun.createRun": "Create run",
+    "workflowRun.disambiguation.title": "Ambiguous Skill names in workflow",
+    "workflowRun.disambiguation.description":
+      "The following Skill names match more than one source. Choose an available source for each Skill to rewrite the draft, publish a new version, and create the run.",
+    "workflowRun.disambiguation.editorOnlyDescription":
+      "The following Skill names match more than one source. Because the draft has unpublished edits or the target is not the latest published version, open the editor to resolve them without publishing unfinished changes.",
+    "workflowRun.disambiguation.multiSkillPlugin":
+      "These nodes reference a plugin containing multiple Skills, so a specific Skill cannot be selected automatically: {{nodes}}. Open the editor to resolve them.",
+    "workflowRun.disambiguation.noAvailableCandidate":
+      "These nodes have ambiguous Skill names with no available candidate: {{nodes}}. Open the editor to resolve them.",
+    "workflowRun.disambiguation.historicalSnapshot":
+      "The target is a historical snapshot. Open the editor to resolve the current draft.",
+    "workflowRun.disambiguation.resumeEditorRequired":
+      "Resuming does not automatically rewrite or publish the workflow. Open the editor to resolve the current draft.",
+    "workflowRun.disambiguation.unpublishedDraft":
+      "The current draft has unpublished changes. Open the editor to resolve them.",
+    "workflowRun.disambiguation.affectedNodes":
+      "Affects {{count}} node(s): {{nodes}}",
+    "workflowRun.disambiguation.sourceLocal": "Local Skill",
+    "workflowRun.disambiguation.sourcePlugin": "Plugin: {{plugin}}",
+    "workflowRun.disambiguation.statusUnavailable": "Unavailable",
+    "workflowRun.disambiguation.statusUnknown": "Read failed",
+    "workflowRun.disambiguation.confirm": "Rewrite, publish & create run",
+    "workflowRun.disambiguation.confirming": "Publishing and creating run…",
+    "workflowRun.disambiguation.retryWithPublished":
+      "Retry with published version",
+    "workflowRun.disambiguation.openEditor": "Open editor",
+    "workflowRun.disambiguation.refresh": "Re-check",
+    "workflowRun.disambiguation.candidateUnavailable":
+      "A chosen Skill candidate is no longer available. Re-check and pick again.",
+    "workflowRun.disambiguation.baselineConflict":
+      "The draft has unpublished edits or the published version changed. Nothing was written; open the editor to resolve.",
+    "workflowRun.disambiguation.preflightFailed":
+      "The rewritten workflow did not pass full Skill preflight. Nothing was written; open the editor to fix: {{detail}}",
+    "workflowRun.disambiguation.saveEditorFailed":
+      "Unable to save unsaved editor changes; rewrite cancelled.",
+    "workflowRun.disambiguation.publishedStartFailed":
+      "The new version was published, but creating the run failed: {{detail}}. Retry below with the new version without publishing again.",
+    "workflowRun.disambiguation.noMatches":
+      "No matching ambiguous references were found. Re-check to refresh.",
     "workflowRun.runRequiredName": "Enter a run name.",
     "workflowRun.injectLastFailure":
       "Tell the agent why the previous attempt failed when a step runs again",

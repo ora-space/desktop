@@ -2,8 +2,13 @@ import { useState } from "react";
 import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteContractError } from "@ora/contracts";
 import type {
   AvailablePlugin,
   ContractsClient,
@@ -34,6 +39,7 @@ import {
 import { createSkillMemory, skillHandlers } from "../../test/memory/skills";
 import { PluginOperationEventBridge } from "./plugin-operation-event-bridge";
 import { PluginsSettings } from "./plugins-settings";
+import { PackUninstallConfirm } from "./pack-uninstall-confirm";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
@@ -105,7 +111,10 @@ type FixtureState = ReturnType<typeof createFixtureState>;
 
 /** Explicit domain composition for the behaviors exercised by this test file. */
 function createFixtureHandlers(state: FixtureState): TestHandlers {
-  return pluginHandlers(state);
+  return {
+    ...pluginHandlers(state),
+    getWorkflowAssetImpact: async () => ({ runs: [], unreadable: 0 }),
+  };
 }
 
 /** Workflow imports explicitly compose the graph and Skill catalogs their report reads. */
@@ -334,7 +343,7 @@ function renderSettings(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <ContractsClientContext.Provider value={client}>
         <PlatformProvider adapter={platform}>
@@ -347,6 +356,7 @@ function renderSettings(
       </ContractsClientContext.Provider>
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 }
 
 /** Opens the header management menu and picks "Manage plugins" from the marketplace. */
@@ -828,6 +838,36 @@ it("refreshes Pack installations after a reinstall fills a missing member", asyn
   ).toBeInTheDocument();
 });
 
+/** Displays the journaled version even when disk evidence cannot determine a member's state. */
+it("shows separate reasons and recorded versions for undetermined Pack members", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.4.2",
+      ownership: "managed_by_pack",
+      state: { state: "unreadable" },
+    },
+    {
+      memberId: "official/ora-space.python-lint",
+      versionAtInstall: "2.3.1",
+      ownership: "pre_existing",
+      state: { state: "resolver_unsupported" },
+    },
+  ]);
+  renderSettings(client);
+
+  expect(
+    await screen.findByText(/(?:Files unreadable|文件不可读).*1\.4\.2/),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByText(
+      /(?:Desktop version unsupported|Desktop 版本不支持).*2\.3\.1/,
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/^(?:missing|缺失)$/i)).not.toBeInTheDocument();
+});
+
 /** Delisted packs keep their journaled address, which is all that separates two namesakes. */
 it("shows the journaled source of installed Packs that are no longer listed", async () => {
   const { state, client } = clientWithPack();
@@ -1043,7 +1083,143 @@ it("shows a Pack uninstall plan error and keeps confirmation disabled", async ()
 });
 
 /** Backend uninstall failure remains visible and leaves the Pack presentation intact. */
-it("reports a Pack uninstall failure without dismissing the dialog", async () => {
+it.each([false, true])(
+  "reports a Pack uninstall failure and refreshes the retry plan (offline: %s)",
+  async (offline) => {
+    const user = userEvent.setup();
+    const { state, handlers, client } = clientWithPack();
+    seedInstalledPack(state, [
+      {
+        memberId: CORE_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+      {
+        memberId: LINT_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+    ]);
+    let holdPlan = false;
+    let resolvePlan!: () => void;
+    const pendingPlan = new Promise<void>((resolve) => {
+      resolvePlan = resolve;
+    });
+    const readPlan = handlers.packUninstallPlan!;
+    vi.spyOn(handlers, "packUninstallPlan").mockImplementation(
+      async (request) => {
+        if (holdPlan && !offline) await pendingPlan;
+        return readPlan(request);
+      },
+    );
+    vi.spyOn(handlers, "uninstallPlugin").mockImplementationOnce(async () => {
+      holdPlan = true;
+      seedInstalledPack(state, state.packInstallations[0].members.slice(1));
+      if (offline) act(() => onlineManager.setOnline(false));
+      throw new RemoteContractError(
+        {
+          code: "plugin_uninstall_directory_occupied",
+          params: {},
+          requestId: "pack-uninstall",
+        },
+        null,
+      );
+    });
+    const errorToast = vi
+      .spyOn(toast, "error")
+      .mockImplementation(() => "toast");
+    const { queryClient } = renderSettings(client);
+    await user.click(
+      await screen.findByRole("button", { name: /卸载集合包|Uninstall pack/ }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      await within(dialog).findByText(/ora-space.python-core/),
+    ).toBeInTheDocument();
+    try {
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: /确认卸载|Uninstall/,
+        }),
+      );
+
+      await waitFor(() =>
+        expect(errorToast).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /部分成员可能已卸载|Some members may already have been removed/,
+          ),
+          expect.objectContaining({
+            description: expect.stringMatching(
+              /目录被占用|directory is occupied/,
+            ),
+          }),
+        ),
+      );
+      expect(dialog).toBeInTheDocument();
+      expect(state.packInstallations).toHaveLength(1);
+      if (offline) {
+        await waitFor(() => {
+          expect(
+            queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+              ?.fetchStatus,
+          ).toBe("paused");
+          expect(queryClient.isMutating()).toBe(0);
+        });
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeDisabled();
+        expect(
+          within(dialog).getByText(/ora-space.python-core/),
+        ).toBeInTheDocument();
+        expect(
+          within(dialog).getByText(
+            /等待网络恢复|Waiting for the network to reconnect/,
+          ),
+        ).toBeInTheDocument();
+        await act(async () => onlineManager.setOnline(true));
+      } else {
+        await waitFor(() =>
+          expect(
+            queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+              ?.fetchStatus,
+          ).toBe("fetching"),
+        );
+        expect(
+          within(dialog).getByText(/ora-space.python-core/),
+        ).toBeInTheDocument();
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeDisabled();
+        await act(async () => resolvePlan());
+      }
+      await waitFor(() =>
+        expect(
+          within(dialog).queryByText(/ora-space.python-core/),
+        ).not.toBeInTheDocument(),
+      );
+      expect(
+        within(dialog).getByText(/ora-space.python-lint/),
+      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeEnabled(),
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+      );
+      await waitFor(() => expect(state.packInstallations).toHaveLength(0));
+    } finally {
+      resolvePlan();
+      if (offline) await act(async () => onlineManager.setOnline(true));
+    }
+  },
+);
+
+/** Refetching a cached plan blocks confirmation even without an in-flight uninstall mutation. */
+it("blocks a cached Pack uninstall plan during online refresh with no active uninstall", async () => {
   const user = userEvent.setup();
   const { state, handlers, client } = clientWithPack();
   seedInstalledPack(state, [
@@ -1053,25 +1229,81 @@ it("reports a Pack uninstall failure without dismissing the dialog", async () =>
       ownership: "managed_by_pack",
       state: { state: "expected_and_present" },
     },
+    {
+      memberId: LINT_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "expected_and_present" },
+    },
   ]);
-  vi.spyOn(handlers, "uninstallPlugin").mockRejectedValue(
-    new Error("member is locked"),
-  );
-  const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "toast");
-  renderSettings(client);
-  await user.click(
-    await screen.findByRole("button", { name: /卸载集合包|Uninstall pack/ }),
+  const onConfirm = vi.fn();
+  const { queryClient } = renderSettings(
+    client,
+    createStubPlatform(),
+    <PackUninstallConfirm
+      packId={PACK_ID}
+      open
+      busy={false}
+      onConfirm={onConfirm}
+      onOpenChange={vi.fn()}
+    />,
   );
   const dialog = await screen.findByRole("alertdialog");
-  await user.click(
-    await within(dialog).findByRole("button", {
-      name: /确认卸载|Uninstall/,
-    }),
-  );
+  expect(
+    await within(dialog).findByText(/ora-space.python-core/),
+  ).toBeInTheDocument();
+  const confirm = within(dialog).getByRole("button", {
+    name: /确认卸载|Uninstall/,
+  });
+  await waitFor(() => expect(confirm).toBeEnabled());
 
-  await waitFor(() => expect(errorToast).toHaveBeenCalled());
-  expect(dialog).toBeInTheDocument();
-  expect(state.packInstallations).toHaveLength(1);
+  let resolvePlan!: () => void;
+  const pendingPlan = new Promise<void>((resolve) => {
+    resolvePlan = resolve;
+  });
+  const readPlan = handlers.packUninstallPlan!;
+  vi.spyOn(handlers, "packUninstallPlan").mockImplementationOnce(
+    async (request) => {
+      await pendingPlan;
+      return readPlan(request);
+    },
+  );
+  seedInstalledPack(state, state.packInstallations[0].members.slice(1));
+  let refresh!: Promise<void>;
+  act(() => {
+    refresh = queryClient.invalidateQueries({
+      queryKey: pluginKeys.packUninstallPlan(PACK_ID),
+    });
+  });
+  try {
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+          ?.fetchStatus,
+      ).toBe("fetching"),
+    );
+    expect(queryClient.isMutating()).toBe(0);
+    expect(
+      within(dialog).getByText(/ora-space.python-core/),
+    ).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => {
+      resolvePlan();
+      await refresh;
+    });
+  }
+  await waitFor(() =>
+    expect(
+      within(dialog).queryByText(/ora-space.python-core/),
+    ).not.toBeInTheDocument(),
+  );
+  expect(within(dialog).getByText(/ora-space.python-lint/)).toBeInTheDocument();
+  await waitFor(() => expect(confirm).toBeEnabled());
+  await user.click(confirm);
+  expect(onConfirm).toHaveBeenCalledOnce();
 });
 
 /** Pack uninstall removes managed members but preserves packages that predate the relationship. */
@@ -2515,10 +2747,12 @@ it("names the workflows that depend on a plugin before uninstalling it", async (
   await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
-  expect(within(dialog).getByText(/卸载后这些工作流会缺依赖/)).toBeVisible();
+  expect(within(dialog).getByText(/移除后这些工作流会缺依赖/)).toBeVisible();
 
   // The warning reports the impact; it does not take the decision away from the user.
   await user.click(within(dialog).getByRole("button", { name: "卸载" }));
@@ -2545,9 +2779,11 @@ it("leaves the uninstall confirmation unchanged when no workflow depends on it",
 
   const dialog = await screen.findByRole("alertdialog");
   await waitFor(() =>
-    expect(within(dialog).queryByText(/正在检查引用该插件的工作流/)).toBeNull(),
+    expect(
+      within(dialog).queryByText(/正在检查引用待移除资产的工作流/),
+    ).toBeNull(),
   );
-  expect(within(dialog).queryByText(/依赖该插件/)).toBeNull();
+  expect(within(dialog).queryByText(/依赖待移除资产/)).toBeNull();
 });
 
 /** Uninstalling from the plugin detail page surfaces dependent workflows just like the manager. */
@@ -2583,7 +2819,7 @@ it("names affected workflows before uninstalling from the detail page", async ()
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    await within(dialog).findByText(/正在检查引用该插件的工作流/),
+    await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeDisabled();
 
@@ -2592,7 +2828,9 @@ it("names affected workflows before uninstalling from the detail page", async ()
     await Promise.resolve();
   });
 
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled();
@@ -2638,7 +2876,9 @@ it("names workflows whose published snapshot still binds a removed plugin", asyn
   await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
 });
@@ -2690,7 +2930,7 @@ it("disables uninstall confirmation until the workflow impact check finishes", a
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    await within(dialog).findByText(/正在检查引用该插件的工作流/),
+    await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeDisabled();
 
@@ -2699,7 +2939,9 @@ it("disables uninstall confirmation until the workflow impact check finishes", a
     await Promise.resolve();
   });
 
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled();
 });
 
@@ -2742,7 +2984,7 @@ it("re-checks and disables uninstall confirmation while cached workflow data ref
       within(firstDialog).getByRole("button", { name: "卸载" }),
     ).toBeEnabled(),
   );
-  expect(within(firstDialog).queryByText(/依赖该插件/)).toBeNull();
+  expect(within(firstDialog).queryByText(/依赖待移除资产/)).toBeNull();
   await user.click(within(firstDialog).getByRole("button", { name: "取消" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 
@@ -2767,12 +3009,14 @@ it("re-checks and disables uninstall confirmation while cached workflow data ref
 
   const secondDialog = await screen.findByRole("alertdialog");
   expect(
-    await within(secondDialog).findByText(/正在检查引用该插件的工作流/),
+    await within(secondDialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(
     within(secondDialog).getByRole("button", { name: "卸载" }),
   ).toBeDisabled();
-  expect(within(secondDialog).queryByText(/1 个工作流依赖该插件/)).toBeNull();
+  expect(
+    within(secondDialog).queryByText(/1 个工作流依赖待移除资产/),
+  ).toBeNull();
 
   await act(async () => {
     releaseRefetch?.();
@@ -2780,7 +3024,7 @@ it("re-checks and disables uninstall confirmation while cached workflow data ref
   });
 
   expect(
-    await within(secondDialog).findByText(/1 个工作流依赖该插件/),
+    await within(secondDialog).findByText(/1 个工作流依赖待移除资产/),
   ).toBeVisible();
   expect(
     within(secondDialog).getByRole("button", { name: "卸载" }),
@@ -2822,7 +3066,7 @@ it("allows uninstall with an explicit warning when workflow catalogs fail to loa
   const dialog = await screen.findByRole("alertdialog");
   expect(
     await within(dialog).findByText(
-      /无法读取工作流或插件目录，暂时无法确认卸载影响；现在卸载会跳过这项检查/,
+      /无法读取工作流或资产目录，暂时无法确认移除影响；现在移除会跳过这项检查/,
     ),
   ).toBeVisible();
   expect(within(dialog).queryByText(/无法读取工作流库/)).toBeNull();
@@ -2872,7 +3116,9 @@ it("keeps confirmed dependents visible when another workflow draft fails to load
   await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(
     within(dialog).getByText(/1 个工作流的图无法读取，未能确认它们的依赖/),
@@ -2902,7 +3148,7 @@ it("skips fetching workflow drafts when the removed plugin owns no Skill or MCP 
   await waitFor(() =>
     expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled(),
   );
-  expect(within(dialog).queryByText(/依赖该插件/)).toBeNull();
+  expect(within(dialog).queryByText(/依赖待移除资产/)).toBeNull();
   expect(getWorkflowSpy).not.toHaveBeenCalled();
 });
 
@@ -2946,7 +3192,7 @@ it("does not reuse cached draft graphs when the refresh fails", async () => {
 
   const firstDialog = await screen.findByRole("alertdialog");
   expect(
-    await within(firstDialog).findByText(/1 个工作流依赖该插件/),
+    await within(firstDialog).findByText(/1 个工作流依赖待移除资产/),
   ).toBeVisible();
   await user.click(within(firstDialog).getByRole("button", { name: "取消" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -3069,7 +3315,7 @@ it("names the workflows a Pack uninstall would break", async () => {
 
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    await within(dialog).findByText(/正在检查引用该插件的工作流/),
+    await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
   ).toBeVisible();
   expect(
     within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
@@ -3080,7 +3326,9 @@ it("names the workflows a Pack uninstall would break", async () => {
     await Promise.resolve();
   });
 
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(within(dialog).getByText("发布流程")).toBeVisible();
   expect(
     within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
@@ -3278,7 +3526,18 @@ it("warns that retained imported workflows are unknown when the library fails du
  */
 it("lists removable workflow members' surviving copies alongside Pack dependency warnings", async () => {
   const user = userEvent.setup();
-  const { state, client } = packClientWithWorkflowPackage();
+  const { state, handlers, client } = packClientWithWorkflowPackage();
+  const getWorkflowAssetImpact = vi.fn(async () => ({
+    runs: [
+      {
+        runId: "active-pack-run",
+        name: "Pack active run",
+        nodeTitles: ["Builder"],
+      },
+    ],
+    unreadable: 0,
+  }));
+  handlers.getWorkflowAssetImpact = getWorkflowAssetImpact;
   const REMOVABLE_WORKFLOW_ID = "official/ora-space.workflow-removable";
   const PRESERVED_WORKFLOW_ID = "official/ora-space.workflow-preserved";
   state.installedPlugins = [
@@ -3339,12 +3598,19 @@ it("lists removable workflow members' surviving copies alongside Pack dependency
   await user.click(await screen.findByRole("button", { name: /卸载集合包/ }));
 
   const dialog = await screen.findByRole("alertdialog");
-  expect(await within(dialog).findByText(/1 个工作流依赖该插件/)).toBeVisible();
+  expect(
+    await within(dialog).findByText(/1 个工作流依赖待移除资产/),
+  ).toBeVisible();
   expect(
     await within(dialog).findByText(/已导入的 1 个工作流会保留/),
   ).toBeVisible();
   expect(within(dialog).getAllByText("随包移除来源的工作流")).toHaveLength(2);
   expect(within(dialog).queryByText("保留来源的工作流")).toBeNull();
+  expect(within(dialog).getByText("Pack active run · Builder")).toBeVisible();
+  expect(getWorkflowAssetImpact).toHaveBeenCalledWith(
+    { pluginIds: [], skillIds: ["skill-python-core"] },
+    expect.anything(),
+  );
 });
 
 /** A path picker that rejects surfaces an error toast without touching the backend. */
@@ -5818,27 +6084,26 @@ describe("replacing a missing local Skill after import", () => {
     ]);
   });
 
-  it("keeps numbers beyond the JavaScript range in the draft and the new version", async () => {
-    const { user, report, record, references } = await openReport((state) => {
-      const { draft, published } = state.workflows.workflows.find(
-        (item) => item.workflow.id === "wf-local",
-      )!;
-      for (const snapshot of [draft, published[0]!]) {
-        snapshot.graph = snapshot.graph.replace(
-          /^\{/,
-          '{"global":{"metadata":{"recordId":9007199254740993}},',
-        );
-      }
-    });
+  it("leaves the graph to the backend, which rewrites and publishes it in one call", async () => {
+    const { user, client, report } = await openReport();
+    const updateDraft = vi.spyOn(client.workflow, "updateDraft");
+    const publish = vi.spyOn(client.workflow, "publish");
+    const rewrite = vi.spyOn(client.workflow, "rewriteSkillReferences");
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),
     );
     expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
-    expect(record.published).toHaveLength(2);
-    for (const snapshot of [record.draft, ...record.published]) {
-      expect(snapshot.graph).toContain('"recordId":9007199254740993');
-    }
-    expect(references(record.draft)).toEqual([pluginReview.id]);
+    // The frontend would round numbers beyond 2^53 if it wrote the graph itself.
+    expect(updateDraft).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(rewrite).toHaveBeenCalledWith({
+      workflowId: "wf-local",
+      expectedPublishedSnapshotId: "wf-local-v1",
+      replacements: [
+        { oldReference: "local:review", newReference: pluginReview.id },
+      ],
+      validation: "new_references_only",
+    });
   });
 
   it("asks for a choice between several plugins and publishes nothing before it", async () => {
@@ -5910,19 +6175,86 @@ describe("replacing a missing local Skill after import", () => {
     ).toBeVisible();
   });
 
-  it("keeps the rewritten draft and says so when publishing fails", async () => {
-    const { user, client, report, record, references } = await openReport();
-    vi.spyOn(client.workflow, "publish").mockRejectedValue(
-      new Error("disk full"),
+  it("replaces and publishes when only the canvas moved since the last version", async () => {
+    const { user, report, record, references } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const moved = JSON.parse(record.draft.graph);
+      moved.viewport = { x: 240, y: -80, zoom: 1.5 };
+      record.draft.graph = JSON.stringify(moved);
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
     );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.published).toHaveLength(2);
+    expect(references(record.published[1]!)).toEqual([pluginReview.id]);
+    // The moved canvas is what both the draft and the new version keep.
+    for (const snapshot of [record.draft, record.published[1]!]) {
+      expect(JSON.parse(snapshot.graph).viewport).toEqual({
+        x: 240,
+        y: -80,
+        zoom: 1.5,
+      });
+    }
+  });
+
+  it("replaces and publishes when the draft only orders its fields differently", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const { edges, ...rest } = JSON.parse(record.draft.graph);
+      record.draft.graph = JSON.stringify({ edges, ...rest });
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(record.published).toHaveLength(2);
+  });
+
+  it("publishes the chosen Skill while another local Skill stays missing", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const graph = agentGraph({ skills: ["local:review", "local:lint"] });
+      record.draft.graph = graph;
+      record.published[0] = { ...record.published[0]!, graph };
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    const bindings = (snapshot: { graph: string }) =>
+      JSON.parse(snapshot.graph).nodes[0].data.agentConfig.skills.map(
+        (binding: { skillId: string }) => binding.skillId,
+      );
+    expect(bindings(record.published[1]!)).toEqual([
+      pluginReview.id,
+      "local:lint",
+    ]);
+  });
+
+  it("writes nothing and says why when the backend refuses the new version", async () => {
+    const { user, client, report, record } = await openReport();
+    const before = record.draft.graph;
+    vi.spyOn(client.workflow, "rewriteSkillReferences").mockResolvedValue({
+      status: "preflight_failed",
+      snapshot: null,
+      errorCode: "workflow_run_graph_parse",
+      errorMessage: "node agent has no prompt",
+    });
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),
     );
     expect(await within(report).findByRole("alert")).toHaveTextContent(
-      "草稿已替换，但发布失败",
+      "替换失败：node agent has no prompt",
     );
-    expect(within(report).queryByText(/已替换，并发布版本/)).toBeNull();
-    expect(references(record.draft)).toEqual([pluginReview.id]);
+    expect(record.draft.graph).toBe(before);
     expect(record.published).toHaveLength(1);
   });
 
@@ -5945,14 +6277,16 @@ describe("replacing a missing local Skill after import", () => {
         leave: unexpected,
       }),
     );
-    const updateDraft = client.workflow.updateDraft;
+    const rewrite = client.workflow.rewriteSkillReferences;
     let rewritingDuringWrite: string[] = [];
-    vi.spyOn(client.workflow, "updateDraft").mockImplementation((input) => {
-      rewritingDuringWrite = [
-        ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
-      ];
-      return updateDraft(input);
-    });
+    vi.spyOn(client.workflow, "rewriteSkillReferences").mockImplementation(
+      (input) => {
+        rewritingDuringWrite = [
+          ...useWorkflowEditorStore.getState().rewritingWorkflowIds,
+        ];
+        return rewrite(input);
+      },
+    );
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),
     );

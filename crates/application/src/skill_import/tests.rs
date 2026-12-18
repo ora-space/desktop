@@ -1,6 +1,6 @@
 use super::{
     NoopSkillImportProgressPublisher, SkillImportConfig, SkillImportError, SkillImportIdGenerator,
-    SkillImportService,
+    SkillImportRepository, SkillImportService, SkillImportWrite,
 };
 use crate::skill::{
     BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
@@ -105,8 +105,8 @@ fn build_tar_gz(source: &Path, destination: &Path) {
     encoder.finish().unwrap();
 }
 
-type TestService = SkillImportService<
-    Arc<FakeSkillRepository>,
+type TestService<Repository = Arc<FakeSkillRepository>> = SkillImportService<
+    Repository,
     FilesystemSkillStorage,
     SequentialIdGenerator,
     TestClock,
@@ -114,11 +114,11 @@ type TestService = SkillImportService<
 >;
 
 /// Builds one import service over a fake repository and real filesystem storage.
-fn test_service(
-    repository: Arc<FakeSkillRepository>,
+fn test_service<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
+    repository: Repository,
     temp_dir: &TempDir,
     idle_timeout: Duration,
-) -> (TestService, Arc<TestClock>) {
+) -> (TestService<Repository>, Arc<TestClock>) {
     let clock = Arc::new(TestClock::new(1_000_000));
     let config = SkillImportConfig {
         temp_root: temp_dir.path().join("os-temp"),
@@ -151,7 +151,10 @@ fn seed_formal_skill(temp_dir: &TempDir, name: &str, description: &str) {
 }
 
 /// Prepares a folder source and returns the prepared session.
-fn prepare_folder(service: &TestService, source: &Path) -> SkillImportSession {
+fn prepare_folder<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
+    service: &TestService<Repository>,
+    source: &Path,
+) -> SkillImportSession {
     service
         .prepare(PrepareSkillImportRequest {
             source: SkillImportSource::Folder {
@@ -163,7 +166,10 @@ fn prepare_folder(service: &TestService, source: &Path) -> SkillImportSession {
 }
 
 /// Polls a session until the commit finishes or the timeout elapses.
-fn wait_for_completion(service: &TestService, session_id: &str) -> SkillImportSession {
+fn wait_for_completion<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
+    service: &TestService<Repository>,
+    session_id: &str,
+) -> SkillImportSession {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let session = service
@@ -774,6 +780,7 @@ fn concurrent_same_name_imports_do_not_report_storage_failure() {
 struct PausableRepository {
     inner: Arc<FakeSkillRepository>,
     armed: AtomicBool,
+    pause_before_persist: AtomicBool,
     parked: Mutex<bool>,
     parked_count: AtomicUsize,
     released: AtomicBool,
@@ -785,6 +792,7 @@ impl PausableRepository {
         Arc::new(Self {
             inner,
             armed: AtomicBool::new(false),
+            pause_before_persist: AtomicBool::new(false),
             parked: Mutex::new(false),
             parked_count: AtomicUsize::new(0),
             released: AtomicBool::new(false),
@@ -795,11 +803,36 @@ impl PausableRepository {
     fn arm(&self) {
         self.armed.store(true, Ordering::SeqCst);
     }
-    /// Blocks until one importer is parked inside its name lookup.
+    /// Parks at the final catalog write, after the staged package has been promoted.
+    fn arm_persistence(&self) {
+        self.pause_before_persist.store(true, Ordering::SeqCst);
+        self.arm();
+    }
+    /// Parks the first armed operation until another catalog writer has committed.
+    fn park_once(&self) {
+        if self.armed.load(Ordering::SeqCst)
+            && self.parked_count.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            *self.parked.lock().unwrap() = true;
+            self.wake.notify_all();
+            while !self.released.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+    /// Blocks until one importer is parked inside its name lookup or write.
     fn wait_until_parked(&self) {
         let mut parked = self.parked.lock().unwrap();
         while !*parked {
-            parked = self.wake.wait(parked).unwrap();
+            let (guard, timeout) = self
+                .wake
+                .wait_timeout(parked, Duration::from_secs(30))
+                .unwrap();
+            parked = guard;
+            assert!(
+                !timeout.timed_out(),
+                "import did not reach the guarded write"
+            );
         }
     }
     /// Lets the parked importer continue with its stale "name is free" observation.
@@ -821,15 +854,8 @@ impl SkillRepository for Arc<PausableRepository> {
         name: &str,
     ) -> Result<Option<Skill>, RepositoryError> {
         let observed = self.inner.find_skill_by_name(namespace, name)?;
-        if self.armed.load(Ordering::SeqCst)
-            && observed.is_none()
-            && self.parked_count.fetch_add(1, Ordering::SeqCst) == 0
-        {
-            *self.parked.lock().unwrap() = true;
-            self.wake.notify_all();
-            while !self.released.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+        if !self.pause_before_persist.load(Ordering::SeqCst) && observed.is_none() {
+            self.park_once();
         }
         Ok(observed)
     }
@@ -848,8 +874,21 @@ impl SkillRepository for Arc<PausableRepository> {
     }
 }
 
+impl SkillImportRepository for Arc<PausableRepository> {
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError> {
+        if self.pause_before_persist.load(Ordering::SeqCst) {
+            self.park_once();
+        }
+        self.inner.persist_unambiguous_skill(skill, write)
+    }
+}
+
 #[test]
-fn import_that_saw_a_free_name_before_the_winner_committed_reports_stale_conflict() {
+fn queued_same_name_import_reports_stale_conflict_after_first_commits() {
     let temp = TempDir::new().unwrap();
     let inner = FakeSkillRepository::new();
     let repository = PausableRepository::new(inner.clone());
@@ -917,7 +956,7 @@ fn import_that_saw_a_free_name_before_the_winner_committed_reports_stale_conflic
         ora_contracts::SkillImportCandidateStatus::Ready
     );
 
-    // Park whichever importer looks the name up first until the other one has fully committed.
+    // Park the first importer at its lookup while the other queues for the mutation.
     repository.arm();
     for session in [&session_a, &session_b] {
         service
@@ -928,13 +967,6 @@ fn import_that_saw_a_free_name_before_the_winner_committed_reports_stale_conflic
             .unwrap();
     }
     repository.wait_until_parked();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while [&session_a, &session_b].iter().all(|session| {
-        read_session(&session.session_id).status != SkillImportSessionStatus::Completed
-    }) {
-        assert!(Instant::now() <= deadline, "no commit completed in time");
-        std::thread::sleep(Duration::from_millis(5));
-    }
     repository.release();
 
     let completed_a = wait_completed(&session_a.session_id);
@@ -1406,8 +1438,12 @@ impl FakeSkillRepository {
     }
 }
 
-impl SkillRepository for Arc<FakeSkillRepository> {
-    fn create_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
+impl FakeSkillRepository {
+    fn create_with_plugin_guard(
+        &self,
+        skill: Skill,
+        reject_plugin_claim: bool,
+    ) -> Result<Skill, RepositoryError> {
         if self.fail_create.load(Ordering::SeqCst) > 0 {
             self.fail_create.fetch_sub(1, Ordering::SeqCst);
             return Err(RepositoryError::new(std::io::Error::other(
@@ -1424,7 +1460,9 @@ impl SkillRepository for Arc<FakeSkillRepository> {
         let mut skills = self.skills.lock().unwrap();
         // Mirrors `skills_active_namespace_name_unique`: a visible row owns its name atomically.
         let claimed = skills.iter().any(|existing| {
-            existing.namespace == skill.namespace
+            (existing.namespace == skill.namespace
+                || (reject_plugin_claim
+                    && matches!(existing.origin, ora_domain::SkillOrigin::Plugin { .. })))
                 && !existing.audit_fields.is_deleted
                 && existing.name.eq_ignore_ascii_case(&skill.name)
         });
@@ -1437,6 +1475,58 @@ impl SkillRepository for Arc<FakeSkillRepository> {
         skills.push(skill.clone());
         Ok(skill)
     }
+    fn update_with_plugin_guard(
+        &self,
+        skill: Skill,
+        reject_plugin_claim: bool,
+    ) -> Result<Skill, RepositoryError> {
+        let mut skills = self.skills.lock().unwrap();
+        if reject_plugin_claim
+            && skills.iter().any(|existing| {
+                !existing.audit_fields.is_deleted
+                    && matches!(existing.origin, ora_domain::SkillOrigin::Plugin { .. })
+                    && existing.name.eq_ignore_ascii_case(&skill.name)
+            })
+        {
+            return Err(RepositoryError::new(SkillNameClaimedError {
+                namespace: skill.namespace.as_ref().to_string(),
+                name: skill.name.clone(),
+            }));
+        }
+        if let Some(existing) = skills
+            .iter_mut()
+            .find(|existing| existing.id == skill.id && !existing.audit_fields.is_deleted)
+        {
+            *existing = skill.clone();
+            Ok(skill)
+        } else {
+            Err(RepositoryError::new(std::io::Error::other("skill missing")))
+        }
+    }
+}
+
+impl SkillImportRepository for Arc<FakeSkillRepository> {
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError> {
+        match write {
+            SkillImportWrite::Create => {
+                self.create_with_plugin_guard(skill, /*reject_plugin_claim*/ true)
+            }
+            SkillImportWrite::Restore => {
+                self.update_with_plugin_guard(skill, /*reject_plugin_claim*/ true)
+            }
+        }
+    }
+}
+
+impl SkillRepository for Arc<FakeSkillRepository> {
+    fn create_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
+        self.create_with_plugin_guard(skill, /*reject_plugin_claim*/ false)
+    }
+
     fn find_skill(&self, skill_id: &SkillId) -> Result<Option<Skill>, RepositoryError> {
         Ok(self
             .skills
@@ -1467,17 +1557,9 @@ impl SkillRepository for Arc<FakeSkillRepository> {
         Ok(self.snapshot())
     }
     fn update_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
-        let mut skills = self.skills.lock().unwrap();
-        if let Some(existing) = skills
-            .iter_mut()
-            .find(|existing| existing.id == skill.id && !existing.audit_fields.is_deleted)
-        {
-            *existing = skill.clone();
-            Ok(skill)
-        } else {
-            Err(RepositoryError::new(std::io::Error::other("skill missing")))
-        }
+        self.update_with_plugin_guard(skill, /*reject_plugin_claim*/ false)
     }
+
     fn soft_delete_skill(
         &self,
         skill_id: &SkillId,
@@ -1533,4 +1615,521 @@ impl Clock for TestClock {
     fn now_timestamp_millis(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
+}
+
+/// Adds one installed plugin Skill with real package contents to the test catalog.
+fn seed_plugin_skill(
+    repository: &FakeSkillRepository,
+    temp: &TempDir,
+    plugin: &str,
+    name: &str,
+    description: &str,
+) -> std::path::PathBuf {
+    let id = ora_domain::PluginId::new("official", plugin).unwrap();
+    let root = temp.path().join("plugins").join(plugin).join(name);
+    write_manifest(&root, "SKILL.md", name, description);
+    repository.skills.lock().unwrap().push(
+        Skill::new_plugin(
+            SkillId::new(format!("plugin:{id}:{name}")),
+            Namespace::new(id.to_string()).unwrap(),
+            name,
+            description,
+            id,
+            root.clone(),
+            AuditFields::new(1, 1, /*is_deleted*/ false),
+        )
+        .unwrap(),
+    );
+    root
+}
+
+#[test]
+fn plugin_name_conflicts_report_each_matching_digest_and_require_explicit_decisions() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    seed_plugin_skill(&repository, &temp, "a-different", "review", "Other version");
+    seed_plugin_skill(&repository, &temp, "b-matching", "review", "New review");
+    let source = temp.path().join("source");
+    write_manifest(&source, "SKILL.md", "review", "New review");
+    let (service, _) = test_service(repository, &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    let candidate = &session.candidates[0];
+    assert_eq!(
+        candidate.status,
+        ora_contracts::SkillImportCandidateStatus::PluginConflict
+    );
+    assert_eq!(
+        candidate.plugin_matches,
+        vec![
+            ora_contracts::SkillImportPluginMatch {
+                plugin_id: "official/a-different".into(),
+                content_matches: false
+            },
+            ora_contracts::SkillImportPluginMatch {
+                plugin_id: "official/b-matching".into(),
+                content_matches: true
+            },
+        ]
+    );
+    assert!(matches!(
+        service.commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        }),
+        Err(crate::ApplicationError::SkillImport(
+            SkillImportError::DecisionMissing { .. }
+        ))
+    ));
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: candidate.candidate_id.clone(),
+                decision: SkillImportDecision::Rename {
+                    new_name: "review-local".into(),
+                },
+            }],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    assert_eq!(completed.progress.results[0].name, "review-local");
+    let content =
+        fs::read_to_string(temp.path().join("atoms/skills/review-local/SKILL.md")).unwrap();
+    assert!(content.contains("name: review-local"));
+    assert!(content.ends_with("Body.\n"));
+    assert!(!temp.path().join("atoms/skills/review").exists());
+}
+
+#[test]
+fn plugin_claim_after_package_promotion_rolls_back_ready_rename_and_restore() {
+    use ora_contracts::{SkillImportCandidateStatus, SkillImportResultStatus};
+    for (original, target, restore) in [
+        ("ready", "ready", false),
+        ("rename", "new-name", false),
+        ("restore", "restore", true),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let inner = FakeSkillRepository::new();
+        if original != target {
+            seed_plugin_skill(&inner, &temp, "original", original, "Existing plugin");
+        }
+        let formal = temp.path().join("atoms/skills").join(target);
+        if restore {
+            inner.push_skill("existing", target, "Existing local", 1, 1);
+            write_file(&formal, "leftover.txt", "old files");
+        }
+        let repository = PausableRepository::new(inner.clone());
+        let source = temp.path().join("source");
+        write_manifest(&source, "a/SKILL.md", original, "Imported");
+        write_manifest(&source, "z/SKILL.md", "sibling", "Sibling");
+        let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+        let session = prepare_folder(&service, &source);
+        let candidate = &session.candidates[0];
+        let decisions = if original != target {
+            assert_eq!(candidate.status, SkillImportCandidateStatus::PluginConflict);
+            vec![SkillImportConflictDecision {
+                candidate_id: candidate.candidate_id.clone(),
+                decision: SkillImportDecision::Rename {
+                    new_name: target.into(),
+                },
+            }]
+        } else {
+            assert_eq!(candidate.status, SkillImportCandidateStatus::Ready);
+            vec![]
+        };
+        repository.arm_persistence();
+        service
+            .commit(CommitSkillImportRequest {
+                session_id: session.session_id.clone(),
+                decisions,
+            })
+            .unwrap();
+        repository.wait_until_parked();
+        let promoted_before_write = formal.join("SKILL.md").is_file();
+        seed_plugin_skill(&inner, &temp, "winner", target, "Concurrent plugin");
+        repository.release();
+        assert!(
+            promoted_before_write,
+            "test must reach the write after package promotion"
+        );
+        let completed = wait_for_completion(&service, &session.session_id);
+        assert_eq!(
+            completed
+                .progress
+                .results
+                .iter()
+                .map(|result| result.status.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                SkillImportResultStatus::StaleConflict,
+                SkillImportResultStatus::Imported
+            ]
+        );
+        let local = inner
+            .find_skill_by_name(&Namespace::local(), target)
+            .unwrap();
+        if restore {
+            assert_eq!(local.unwrap().description, "Existing local");
+            assert_eq!(
+                fs::read_to_string(formal.join("leftover.txt")).unwrap(),
+                "old files"
+            );
+            assert!(!formal.join("SKILL.md").exists());
+        } else {
+            assert!(local.is_none());
+            assert!(!formal.exists());
+        }
+        assert!(
+            inner
+                .find_skill_by_name(&Namespace::local(), "sibling")
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn plugin_conflict_drift_blocks_only_changed_candidate_and_checks_both_ready_and_rename_targets() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    let root = seed_plugin_skill(&repository, &temp, "review", "review", "Review");
+    seed_plugin_skill(&repository, &temp, "rename", "rename", "Rename");
+    let source = temp.path().join("source");
+    for name in ["review", "ready", "rename", "sibling"] {
+        write_manifest(&source, &format!("{name}/SKILL.md"), name, "Imported");
+    }
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    write_manifest(&root, "SKILL.md", "review", "Content changed");
+    seed_plugin_skill(&repository, &temp, "new-ready", "ready", "Now installed");
+    seed_plugin_skill(&repository, &temp, "occupied", "new-name", "Now occupied");
+    let decisions = session
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            let decision = match candidate.name.as_str() {
+                "review" => SkillImportDecision::ImportLocal,
+                "rename" => SkillImportDecision::Rename {
+                    new_name: "new-name".into(),
+                },
+                _ => return None,
+            };
+            Some(SkillImportConflictDecision {
+                candidate_id: candidate.candidate_id.clone(),
+                decision,
+            })
+        })
+        .collect();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions,
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    let results: std::collections::BTreeMap<_, _> = completed
+        .progress
+        .results
+        .iter()
+        .map(|result| (result.name.as_str(), result.status.clone()))
+        .collect();
+    use ora_contracts::SkillImportResultStatus::{Imported, StaleConflict};
+    assert_eq!(
+        results,
+        std::collections::BTreeMap::from([
+            ("ready", StaleConflict),
+            ("rename", StaleConflict),
+            ("review", StaleConflict),
+            ("sibling", Imported)
+        ])
+    );
+    assert!(
+        repository
+            .find_skill_by_name(&Namespace::local(), "sibling")
+            .unwrap()
+            .is_some()
+    );
+    for name in ["review", "ready", "rename", "new-name"] {
+        assert!(
+            repository
+                .find_skill_by_name(&Namespace::local(), name)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn local_conflict_remains_in_local_partition_even_when_plugin_has_same_name() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    repository.push_skill("skill-1", "review", "Existing", 100, 100);
+    seed_formal_skill(&temp, "review", "Existing");
+    let plugin = seed_plugin_skill(&repository, &temp, "review", "review", "Plugin");
+    let source = temp.path().join("source");
+    write_manifest(&source, "SKILL.md", "review", "Imported");
+    let (service, _) = test_service(repository, &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    assert_eq!(
+        session.candidates[0].status,
+        ora_contracts::SkillImportCandidateStatus::Conflict
+    );
+    assert_eq!(session.candidates[0].plugin_matches.len(), 1);
+    write_manifest(&plugin, "SKILL.md", "review", "Changed");
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: session.candidates[0].candidate_id.clone(),
+                decision: SkillImportDecision::Overwrite,
+            }],
+        })
+        .unwrap();
+    assert_eq!(
+        wait_for_completion(&service, &session.session_id)
+            .progress
+            .results[0]
+            .status,
+        ora_contracts::SkillImportResultStatus::Overwritten
+    );
+}
+
+#[test]
+fn plugin_import_choices_skip_or_create_local_copy_and_duplicate_renames_do_not_write() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    let source = temp.path().join("source");
+    for name in [
+        "copy",
+        "skip",
+        "rename-a",
+        "rename-b",
+        "rename-c",
+        "rename-d",
+        "set-drift",
+    ] {
+        seed_plugin_skill(&repository, &temp, name, name, "Existing");
+        write_manifest(&source, &format!("{name}/SKILL.md"), name, "New");
+    }
+    write_manifest(&source, "ready-extra/SKILL.md", "ready-extra", "Ready");
+    let (service, _) = test_service(repository.clone(), &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    repository.push_skill("claimed", "taken", "Occupied", 1, 1);
+    seed_plugin_skill(&repository, &temp, "extra", "set-drift", "Existing");
+    let decisions = session
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let decision = match candidate.name.as_str() {
+                "copy" => SkillImportDecision::ImportLocal,
+                "skip" | "set-drift" => SkillImportDecision::Skip,
+                "rename-a" => SkillImportDecision::Rename {
+                    new_name: "duplicate".to_string(),
+                },
+                "rename-b" => SkillImportDecision::Rename {
+                    new_name: "DUPLICATE".to_string(),
+                },
+                "rename-c" => SkillImportDecision::Rename {
+                    new_name: "TAKEN".to_string(),
+                },
+                "rename-d" | "ready-extra" => SkillImportDecision::Rename {
+                    new_name: "free-target".to_string(),
+                },
+                name => panic!("unexpected candidate {name}"),
+            };
+            SkillImportConflictDecision {
+                candidate_id: candidate.candidate_id.clone(),
+                decision,
+            }
+        })
+        .collect();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions,
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    let results: std::collections::BTreeMap<_, _> = completed
+        .progress
+        .results
+        .iter()
+        .map(|result| (result.name.as_str(), result.status.clone()))
+        .collect();
+    use ora_contracts::SkillImportResultStatus::{Imported, Skipped, StaleConflict};
+    assert_eq!(
+        results,
+        std::collections::BTreeMap::from([
+            ("copy", Imported),
+            ("free-target", Imported),
+            ("ready-extra", Imported),
+            ("skip", Skipped),
+            ("rename-a", StaleConflict),
+            ("rename-b", StaleConflict),
+            ("rename-c", StaleConflict),
+            ("set-drift", StaleConflict),
+        ])
+    );
+    assert!(
+        repository
+            .find_skill_by_name(&Namespace::local(), "copy")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        repository
+            .find_skill_by_name(&Namespace::local(), "skip")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repository
+            .find_skill_by_name(&Namespace::local(), "duplicate")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn renaming_a_skill_preserves_bom_manifest_body_bytes() {
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    seed_plugin_skill(&repository, &temp, "review", "review", "Plugin");
+    let source = temp.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    let body = "第一行\r\n# Body\r\nท้าย\n";
+    let original = format!("\u{feff}---\r\nname: review\r\ndescription: Example\r\n---\r\n{body}");
+    fs::write(source.join("SKILL.md"), original.as_bytes()).unwrap();
+    let (service, _) = test_service(repository, &temp, Duration::from_secs(30));
+    let session = prepare_folder(&service, &source);
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![SkillImportConflictDecision {
+                candidate_id: session.candidates[0].candidate_id.clone(),
+                decision: SkillImportDecision::Rename {
+                    new_name: "review-new".into(),
+                },
+            }],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed.progress.results[0].status,
+        ora_contracts::SkillImportResultStatus::Imported
+    );
+    let written = fs::read_to_string(temp.path().join("atoms/skills/review-new/SKILL.md")).unwrap();
+    assert_eq!(
+        written
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .split_once("---\n")
+            .unwrap()
+            .1
+            .as_bytes(),
+        body.as_bytes()
+    );
+}
+
+/// A plugin can claim a name during promotion, but an editor must wait for compensation.
+#[test]
+fn editor_saves_after_failed_restore_rolls_back() {
+    use crate::skill::{SkillStorage, UpdateSkillHandler};
+    use ora_contracts::{SkillImportResultStatus, UpdateSkillRequest};
+    use std::sync::mpsc;
+
+    let temp = TempDir::new().unwrap();
+    let inner = FakeSkillRepository::new();
+    inner.push_skill("existing", "restore", "Unavailable", 1, 1);
+    let root = temp.path().join("atoms").join("skills");
+    let formal = root.join("restore");
+    write_file(&formal, "leftover.txt", "old files");
+    let storage = FilesystemSkillStorage::new(root);
+    let repository = PausableRepository::new(inner.clone());
+    let source = temp.path().join("source");
+    write_manifest(&source, "a/SKILL.md", "restore", "Imported");
+    write_manifest(&source, "z/SKILL.md", "sibling", "Sibling");
+    let service = SkillImportService::new(
+        repository.clone(),
+        storage.clone(),
+        SequentialIdGenerator::default(),
+        TestClock::new(100),
+        NoopSkillImportProgressPublisher,
+        SkillImportConfig {
+            temp_root: temp.path().join("os-temp"),
+            ..Default::default()
+        },
+    );
+    let session = prepare_folder(&service, &source);
+    repository.arm_persistence();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    repository.wait_until_parked();
+    let promoted = formal.join("SKILL.md").is_file();
+    let mutation_owned = storage.mutation_lock().try_lock().is_err();
+
+    let editor = UpdateSkillHandler::new(repository.clone(), storage, TestClock::new(200));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (saved_tx, saved_rx) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = editor.handle(UpdateSkillRequest {
+            skill_id: "existing".into(),
+            name: "restore".into(),
+            description: "Saved by user".into(),
+            content: Some("User body".into()),
+        });
+        saved_tx.send(result).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The editor has been launched against the promoted package. It cannot acknowledge a
+    // save while the import owns the mutation, even if it is descheduled before its lookup.
+    let early_save = saved_rx.recv_timeout(Duration::from_millis(100));
+    seed_plugin_skill(&inner, &temp, "winner", "restore", "Concurrent plugin");
+    repository.release();
+    assert!(promoted);
+    assert!(mutation_owned);
+    assert!(matches!(early_save, Err(mpsc::RecvTimeoutError::Timeout)));
+    let saved = saved_rx
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    writer.join().unwrap();
+
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed
+            .progress
+            .results
+            .iter()
+            .map(|result| result.status.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            SkillImportResultStatus::StaleConflict,
+            SkillImportResultStatus::Imported
+        ]
+    );
+    let row = inner
+        .find_skill(&SkillId::new("existing"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.description, "Saved by user");
+    assert_eq!(row.audit_fields.updated_at, 200);
+    assert_eq!(saved.skill.description, row.description);
+    let manifest = fs::read_to_string(formal.join("SKILL.md")).unwrap();
+    assert!(manifest.contains("description: Saved by user"));
+    assert!(manifest.contains("User body"));
+    assert_eq!(
+        fs::read_to_string(formal.join("leftover.txt")).unwrap(),
+        "old files"
+    );
 }

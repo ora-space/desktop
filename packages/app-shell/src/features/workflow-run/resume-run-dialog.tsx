@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -20,7 +20,13 @@ import {
   RadioGroupItem,
   Spinner,
 } from "@ora/ui";
+import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
+import {
+  ambiguityBlockingReasons,
+  ambiguityNodeIds,
+  openEditorForAmbiguity,
+} from "./skill-ambiguity-navigation";
 import {
   usePreviewWorkflowRunResume,
   useResumeWorkflowRun,
@@ -31,6 +37,7 @@ import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 interface ResumeRunDialogProps {
   open: boolean;
   runId: string;
+  workflowId: string;
   onOpenChange: (open: boolean) => void;
   onResumed: () => void;
 }
@@ -38,27 +45,38 @@ interface ResumeRunDialogProps {
 const SNAPSHOT_REASON_KEYS = {
   node_missing: "workflowRun.resume.snapshotReason.node_missing",
   node_type_changed: "workflowRun.resume.snapshotReason.node_type_changed",
+  failure_route_removed:
+    "workflowRun.resume.snapshotReason.failure_route_removed",
   start_node_changed: "workflowRun.resume.snapshotReason.start_node_changed",
   start_variables_changed:
     "workflowRun.resume.snapshotReason.start_variables_changed",
   variable_type_changed:
     "workflowRun.resume.snapshotReason.variable_type_changed",
   variable_missing: "workflowRun.resume.snapshotReason.variable_missing",
+  failed_handled_requires_v3:
+    "workflowRun.resume.snapshotReason.failed_handled_requires_v3",
+  snapshot_resume_changed:
+    "workflowRun.resume.snapshotReason.snapshot_resume_changed",
 } as const;
 
 /** Confirms how to treat the worktree before resuming a failed or cancelled run. */
 export function ResumeRunDialog({
   open,
   runId,
+  workflowId,
   onOpenChange,
   onResumed,
 }: ResumeRunDialogProps) {
   const { t } = useTranslation();
+  const client = useContractsClient();
   const preview = usePreviewWorkflowRunResume();
   const resume = useResumeWorkflowRun();
   const [rollback, setRollback] = useState<ResumeRollbackMode>("keep");
   const [usePublished, setUsePublished] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editorNodeIds, setEditorNodeIds] = useState<string[] | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const activeAttempt = useRef<AbortController | null>(null);
   const [scriptConfirmOpen, setScriptConfirmOpen] = useState(false);
   const [seedKey, setSeedKey] = useState<string | null>(null);
   const previewMutate = preview.mutate;
@@ -69,6 +87,8 @@ export function ResumeRunDialog({
     setRollback("keep");
     setUsePublished(false);
     setError(null);
+    setEditorNodeIds(null);
+    setInspecting(false);
     setScriptConfirmOpen(false);
   }
   if (!open && seedKey !== null) {
@@ -81,6 +101,10 @@ export function ResumeRunDialog({
     }
     previewReset();
     previewMutate({ runId });
+    return () => {
+      activeAttempt.current?.abort();
+      activeAttempt.current = null;
+    };
   }, [open, runId, previewMutate, previewReset]);
 
   const previewData = preview.data;
@@ -96,6 +120,14 @@ export function ResumeRunDialog({
   /** Submits the chosen rollback mode and closes only after the run actually resumes. */
   async function confirm(): Promise<void> {
     setError(null);
+    setEditorNodeIds(null);
+    activeAttempt.current?.abort();
+    const controller = new AbortController();
+    activeAttempt.current = controller;
+    const snapshotId =
+      usePublished && previewData?.publishedSnapshotId != null
+        ? previewData.publishedSnapshotId
+        : (previewData?.currentSnapshotId ?? null);
     try {
       await resume.mutateAsync({
         runId,
@@ -104,9 +136,11 @@ export function ResumeRunDialog({
           ? { snapshotId: previewData.publishedSnapshotId }
           : {}),
       });
+      if (controller.signal.aborted) return;
       onResumed();
       onOpenChange(false);
     } catch (cause) {
+      if (controller.signal.aborted) return;
       if (
         cause instanceof RemoteContractError &&
         cause.code === "workflow_script_origin_blocked"
@@ -114,7 +148,46 @@ export function ResumeRunDialog({
         setScriptConfirmOpen(true);
         return;
       }
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workflow_skill_ambiguous"
+      ) {
+        setInspecting(true);
+        const fallbackNode = cause.payload.params.nodeId;
+        let ids = [fallbackNode];
+        const reasons = [
+          localizeContractError(cause, t),
+          t("workflowRun.disambiguation.resumeEditorRequired"),
+        ];
+        try {
+          const inspection = await client.workflowRun.inspectSkillAmbiguities(
+            { workflowId, snapshotId },
+            { signal: controller.signal },
+          );
+          ids = [...new Set([fallbackNode, ...ambiguityNodeIds(inspection)])];
+          reasons.push(...ambiguityBlockingReasons(inspection, t));
+        } catch {
+          // The original preflight error still identifies a node when the scan fails.
+        }
+        if (controller.signal.aborted) return;
+        setEditorNodeIds(ids);
+        setError(reasons.join("\n"));
+        return;
+      }
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workflow_snapshot_incompatible_with_resume" &&
+        cause.payload.params.reason.startsWith("failure_route_removed:")
+      ) {
+        setError(snapshotReasonText(cause.payload.params.reason, t));
+        return;
+      }
       setError(localizeContractError(cause, t));
+    } finally {
+      if (activeAttempt.current === controller) {
+        activeAttempt.current = null;
+        setInspecting(false);
+      }
     }
   }
 
@@ -123,6 +196,7 @@ export function ResumeRunDialog({
       <ScriptConfirmationDialog
         open
         runId={runId}
+        intent="resume"
         snapshotId={
           usePublished && previewData?.publishedSnapshotId != null
             ? previewData.publishedSnapshotId
@@ -217,8 +291,16 @@ export function ResumeRunDialog({
             <Checkbox
               className="mt-0.5"
               checked={usePublished}
-              disabled={!previewData.publishedSnapshotSwitchable}
-              onCheckedChange={(checked) => setUsePublished(checked === true)}
+              disabled={
+                !previewData.publishedSnapshotSwitchable ||
+                inspecting ||
+                resume.isPending
+              }
+              onCheckedChange={(checked) => {
+                setUsePublished(checked === true);
+                setEditorNodeIds(null);
+                setError(null);
+              }}
             />
             <span className="space-y-1">
               <span className="block">
@@ -316,24 +398,43 @@ export function ResumeRunDialog({
         </p>
 
         {error ? (
-          <p className="mt-2 text-xs text-destructive" role="alert">
+          <p
+            className="mt-2 whitespace-pre-line text-xs text-destructive"
+            role="alert"
+          >
             {error}
           </p>
         ) : null}
 
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          {editorNodeIds !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() =>
+                void openEditorForAmbiguity(workflowId, editorNodeIds).then(
+                  (opened) => {
+                    if (opened) onOpenChange(false);
+                  },
+                )
+              }
+            >
+              {t("workflowRun.disambiguation.openEditor")}
+            </Button>
+          )}
           <Button
             type="button"
             disabled={
               preview.isPending ||
               preview.isError ||
               previewData === undefined ||
+              inspecting ||
               resume.isPending
             }
             onClick={() => void confirm()}
           >
-            {resume.isPending ? (
+            {resume.isPending || inspecting ? (
               <span className="inline-flex items-center gap-1.5">
                 <Spinner className="size-3.5" />
                 {t("workflowRun.resume.confirm")}
@@ -382,6 +483,9 @@ function snapshotReasonText(
   if (prefix === "node_type_changed") {
     return t(SNAPSHOT_REASON_KEYS.node_type_changed, { id });
   }
+  if (prefix === "failure_route_removed") {
+    return t(SNAPSHOT_REASON_KEYS.failure_route_removed, { id });
+  }
   if (prefix === "start_node_changed") {
     return t(SNAPSHOT_REASON_KEYS.start_node_changed);
   }
@@ -393,6 +497,12 @@ function snapshotReasonText(
   }
   if (prefix === "variable_missing") {
     return t(SNAPSHOT_REASON_KEYS.variable_missing, { id });
+  }
+  if (prefix === "failed_handled_requires_v3") {
+    return t(SNAPSHOT_REASON_KEYS.failed_handled_requires_v3);
+  }
+  if (prefix === "snapshot_resume_changed") {
+    return t(SNAPSHOT_REASON_KEYS.snapshot_resume_changed);
   }
   return reason;
 }

@@ -7,7 +7,7 @@ use crate::RepositoryError;
 use crate::workflow_run::engine::graph::WorkflowGraph;
 use ora_domain::{
     SessionId, WorkflowExecutionScope, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowOrigin, WorkflowRun, WorkflowRunId, WorkflowScopeId, WorkflowSnapshotId, Workspace,
+    WorkflowOrigin, WorkflowRun, WorkflowRunId, WorkflowScopeId, Workspace,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -103,6 +103,17 @@ pub trait ScriptExecutionGate: Send + Sync {
         context: &ExecutionContext,
         node: &crate::workflow_run::engine::graph::WorkflowGraphNode,
     ) -> Result<(), Box<NodeFailure>>;
+
+    /// Optional run-level dispatch wave gate override used when a run has active script debug
+    /// revisions. Returning `Ok(None)` falls back to checking the snapshot graph per node;
+    /// `Ok(Some(()))` indicates the wave gate verified every remaining effective script config.
+    fn check_run_wave(
+        &self,
+        _context: &ExecutionContext,
+        _graph: &crate::workflow_run::engine::graph::WorkflowGraph,
+    ) -> Result<Option<()>, Box<NodeFailure>> {
+        Ok(None)
+    }
 }
 
 /// Default Phase 1 script gate: permits `WorkflowOrigin::Local` and blocks all non-local origins
@@ -734,16 +745,6 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         node_ids_to_clear: &[String],
         now: i64,
     ) -> Result<ResumeWorkflowRunResult, RepositoryError>;
-
-    /// Points a Failed/Cancelled run at another snapshot and stores the migrated payload in one
-    /// transaction. `false` when the run is missing or not in a resumable status.
-    fn switch_run_snapshot(
-        &self,
-        run_id: &WorkflowRunId,
-        snapshot_id: &WorkflowSnapshotId,
-        payload_json: &str,
-        now: i64,
-    ) -> Result<bool, RepositoryError>;
 
     /// Sets the kickoff input of a `Pending` run with empty `current_nodes`, so the start node
     /// receives it when the run starts.

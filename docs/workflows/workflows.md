@@ -190,6 +190,17 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   a missing one is never swapped for a same-named plugin Skill on its own.
   Dependency reports and uninstall checks follow the same resolution rules as launch preflight; only
   enabled references count toward launch warnings.
+  If creating a run encounters ambiguous bare-name bindings, the run dialog inspects all enabled
+  ambiguities in the target snapshot at once. Choose an available source for each name to rewrite
+  all corresponding references, including disabled variants, and publish atomically when the draft
+  still matches the current published snapshot (apart from its top-level viewport). If a name has
+  no available candidate or an enabled plugin ID resolves to multiple Skills, the editor is required.
+  When the second inspection finds no ambiguity, creation retries against the inspected snapshot.
+  Opening the editor selects and frames all affected nodes that still exist in the current draft,
+  temporarily revealing collapsed iteration regions without editing the draft. The error distinguishes
+  a multi-Skill plugin reference from an ambiguous name with no available candidate. When resuming
+  an existing run, the selected snapshot is inspected and the editor is opened without automatic
+  rewriting or publishing.
   Unavailable Skills block launch. A Skill whose package cannot be read (`unknown`) also prevents
   launch, and the editor and import reports label it as read failed rather than unavailable so the
   recovery is retrying the read instead of rebuilding or re-uploading the package. Unavailable MCPs
@@ -201,9 +212,12 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   confirmation rewrites every node that binds the Skill, including disabled bindings. Without a
   candidate, all three link to the Skills page to import the local Skill. The preview
   applies it before the workflow is created; the inspector changes only the draft, as one undo step;
-  the import result updates the draft and publishes a new version, unless the draft already differs
-  from the published version, in which case it changes nothing and points to the editor. An open
-  editor saves its pending edits first and unloads the draft until the write ends.
+  the import result rewrites the draft and publishes a new version in one transaction. The baseline
+  comparison ignores the document's top-level `viewport`. In v3 documents, the canvas viewport is
+  stored at `graph.viewport` and still participates in the comparison. If the baseline differs, the
+  import result leaves the draft unchanged and points to the editor. Other references may stay
+  missing; only the chosen plugin Skills must still be available. An open editor saves its pending
+  edits first and unloads the draft until the write ends.
 - **Local Skill digests**: export records the content digest of each local Skill under the top-level
   `skillDigests`, keyed by its `local:<name>` reference. When the recipient's local Skill has another
   digest, the import preview and the import result say that its content differs from the author's. It

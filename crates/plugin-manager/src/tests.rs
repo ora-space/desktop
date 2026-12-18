@@ -144,6 +144,21 @@ fn missing_installed_root_is_empty() {
     assert_eq!(manager.discovery_issues(), &[]);
 }
 
+/// A regular file in place of a name directory is confirmed invalid, not unreadable.
+#[test]
+fn a_non_directory_name_root_does_not_block_missing_reconciliation() {
+    let temp_dir = TempDir::new().unwrap();
+    let id = PluginId::parse("official/example").unwrap();
+    let namespace = super::installed_root(temp_dir.path()).join(id.namespace());
+    fs::create_dir_all(&namespace).unwrap();
+    fs::write(namespace.join(id.name()), b"not a package directory").unwrap();
+
+    let manager = PluginManager::discover(temp_dir.path());
+
+    assert_eq!(manager.installed_plugins(), &[]);
+    assert_eq!(manager.package_blocker(temp_dir.path(), &id), None);
+}
+
 /// Verifies filesystem enumeration order cannot affect the public snapshot order, and that
 /// optional metadata may be omitted.
 #[test]
@@ -341,7 +356,10 @@ fn isolates_malformed_and_unsupported_packages() {
             .collect::<Vec<_>>(),
         vec![
             (PluginDiscoveryIssueKind::InvalidToml, None),
-            (PluginDiscoveryIssueKind::InvalidManifest, Some("resolver")),
+            (
+                PluginDiscoveryIssueKind::UnsupportedResolver,
+                Some("resolver")
+            ),
             (PluginDiscoveryIssueKind::InvalidManifest, Some("workbench")),
         ]
     );

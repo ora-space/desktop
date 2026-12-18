@@ -105,7 +105,12 @@ fn rewrite_manifest_impl(
                 Value::String(description.to_string()),
             );
             let yaml = serde_yaml::to_string(&value).map_err(|_| ManifestError::YamlInvalid)?;
-            Ok(format!("---\n{yaml}---\n{body}"))
+            let bom = if text.starts_with('\u{feff}') {
+                "\u{feff}"
+            } else {
+                ""
+            };
+            Ok(format!("{bom}---\n{yaml}---\n{body}"))
         }
         Err(ManifestError::NameMissing) => Ok(render_manifest(
             name,
@@ -180,7 +185,9 @@ fn read_string_field<'a>(mapping: &'a serde_yaml::Mapping, key: &str) -> Option<
 
 /// Splits front matter into its YAML body and the byte offset where the Markdown body begins.
 fn split_front_matter_parts(text: &str) -> Result<(&str, usize), ManifestError> {
+    let original_len = text.len();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let prefix_len = original_len - text.len();
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().unwrap_or("");
     if !is_fence(first) {
@@ -191,7 +198,8 @@ fn split_front_matter_parts(text: &str) -> Result<(&str, usize), ManifestError> 
     let mut position = start;
     for line in lines {
         if is_fence(line) {
-            let body_start = position + line.len();
+            // Body offsets are consumed against the original string, including any BOM.
+            let body_start = prefix_len + position + line.len();
             return Ok((&text[start..position], body_start));
         }
         position += line.len();

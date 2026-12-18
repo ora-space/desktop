@@ -5,6 +5,8 @@ type AvatarSize = "sm" | "default" | "lg";
 
 interface InitialsAvatarProps {
   name: string;
+  /** What the avatar shows instead of the initials derived from `name`. */
+  initials?: string;
   size?: AvatarSize;
   className?: string;
 }
@@ -17,6 +19,7 @@ interface InitialsAvatarProps {
  */
 export function InitialsAvatar({
   name,
+  initials,
   size = "default",
   className,
 }: InitialsAvatarProps) {
@@ -25,7 +28,7 @@ export function InitialsAvatar({
       <AvatarFallback
         className={cn("bg-muted-foreground font-semibold text-muted")}
       >
-        {getInitials(name)}
+        {initials ?? getInitials(name)}
       </AvatarFallback>
     </Avatar>
   );

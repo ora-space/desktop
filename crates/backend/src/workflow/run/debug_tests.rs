@@ -212,7 +212,8 @@ impl Fixture {
             engine.clone(),
             transitions,
             SystemClock,
-        );
+        )
+        .with_skills_root(temp.path().join("skills"));
         Self {
             _temp: temp,
             pool,
@@ -622,6 +623,67 @@ fn editing_loop_limit_restarts_at_entry_and_retires_the_running_member() {
         assert_eq!(dispatched(&f.executor, "writer"), 3);
         assert_eq!(f.run_status(), WorkflowRunStatus::Failed);
         assert_eq!(f.row("start").id, start.id);
+    });
+}
+
+/// Container replay must stop live Script processes before replacing their attempts.
+#[test]
+fn script_attempts_are_stopped_in_foreach_and_while_debug_plans() {
+    run_test(async {
+        let script = json!({"runtime":"javascript","source":{"kind":"inline","code":"function main() { return { val: 'x' }; }"},"outputs":[{"name":"val","valueType":"string"}]});
+        let foreach_graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","items"],"collectSelector":["script","val"]}}},
+                {"id":"script","parentId":"iter","data":{"kind":"script","scriptConfig":script}},
+                {"id":"out","data":{"kind":"output","outputs":[{"name":"val","variableSelector":["iter","output"]}]}}
+            ],
+            "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"script"},{"source":"iter","target":"out"}]
+        });
+        let while_graph = json!({
+            "schemaVersion":2,
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"loop","data":{"kind":"loop","loopConfig":{"maxIterations":2,"maxIterationsBehavior":"succeed","variables":[],"until":{"logic":"and","conditions":[]},"outputs":[]}}},
+                {"id":"entry","data":{"kind":"start","containerId":"loop"}},
+                {"id":"script","data":{"kind":"script","containerId":"loop","scriptConfig":script}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"loop"},{"source":"entry","target":"script"},{"source":"loop","target":"out"}]
+        });
+        for (graph, inputs, owner) in [
+            (
+                foreach_graph,
+                [("items".into(), json!(["x", "y"]))].into(),
+                "iter",
+            ),
+            (while_graph, Default::default(), "loop"),
+        ] {
+            let f = Fixture::with_inputs(Arc::new(NoSessions), &graph.to_string(), inputs);
+            let script = f.row("script");
+            assert_eq!(script.status, WorkflowNodeStatus::Running);
+            let preview_edit = |row: &WorkflowNodeRun, path: &str, value| {
+                f.coordinator.preview(serde_json::from_value(json!({
+                    "runId": f.run_id.as_ref(), "nodeRunId": row.id.as_ref(), "baseRevision": 0,
+                    "patch": [{"op":"replace","path":path,"value":value}],
+                })).unwrap()).unwrap()
+            };
+            let preview = preview_edit(&script, "/scriptConfig/timeoutMs", json!(5000));
+            assert_eq!(
+                preview.impact.stop,
+                vec![script.id.to_string()],
+                "{owner} member"
+            );
+            if owner == "loop" {
+                let root_preview =
+                    preview_edit(&f.row(owner), "/loopConfig/maxIterations", json!(3));
+                assert_eq!(
+                    root_preview.impact.stop,
+                    vec![script.id.to_string()],
+                    "root rebuild of while"
+                );
+            }
+        }
     });
 }
 
@@ -1099,5 +1161,78 @@ fn an_unprovable_stop_records_stop_failed_and_keeps_the_fence_while_the_sibling_
             .release_failed_stop(f.run_id.as_ref(), "fail-stop")
             .unwrap();
         assert!(f.coordinator.ensure_no_fence(f.run_id.as_ref()).is_ok());
+    });
+}
+
+/// The debug coordinator freezes a newly needed history-only Skill before accepting the
+/// operation, while another branch with no affected dispatch keeps its deferred references.
+#[test]
+fn debug_confirm_prechecks_and_freezes_only_deferred_affected_skills() {
+    use ora_application::SkillRepository;
+    use ora_domain::{AuditFields, Namespace, Skill, SkillId};
+
+    run_test(async {
+        let mut graph: serde_json::Value = serde_json::from_str(GRAPH).unwrap();
+        graph["nodes"][1]["data"]["agentConfig"]["skills"] =
+            json!([{"skillId":"local:review","enabled":true}]);
+        graph["nodes"][3]["data"]["agentConfig"]["skills"] =
+            json!([{"skillId":"local:unrelated","enabled":true}]);
+        let fixture = Fixture::with_graph(Arc::new(NoSessions), &graph.to_string());
+        let preview = fixture.preview(&fixture.row("x").id.to_string(), 0);
+        let request = fixture.commit_request(&preview, "deferred-skill");
+        let rows = node_runs(&fixture.pool, &fixture.run_id);
+        let rejected = fixture
+            .coordinator
+            .commit(request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(
+            fixture
+                .store
+                .existing_operation(&request)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(node_runs(&fixture.pool, &fixture.run_id), rows);
+        assert_eq!(dispatched(&fixture.executor, "x"), 1);
+
+        let skills_root = fixture._temp.path().join("skills");
+        std::fs::create_dir_all(skills_root.join("review")).unwrap();
+        std::fs::write(
+            skills_root.join("review").join("SKILL.md"),
+            "---\nname: review\ndescription: review\n---\n",
+        )
+        .unwrap();
+        ora_db::SqliteSkillRepository::new(fixture.pool.clone())
+            .create_skill(
+                Skill::new(
+                    SkillId::new("exact-review"),
+                    Namespace::local(),
+                    "review",
+                    "review",
+                    AuditFields::new(1, 1, /*is_deleted*/ false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let applied = fixture.coordinator.commit(request).await.unwrap();
+        assert!(matches!(applied.phase, WorkflowDebugPhase::Applied { .. }));
+        let row = SqliteWorkflowRunRepository::new(fixture.pool.clone())
+            .find_run(&fixture.run_id)
+            .unwrap()
+            .unwrap();
+        let payload: ora_application::WorkflowRunPayload =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload.skill_receipt.bindings_for_node("x")[0]
+                .catalog_skill_id
+                .as_deref(),
+            Some("exact-review")
+        );
+        assert!(payload.skill_receipt.bindings_for_node("s").is_empty());
+        assert_eq!(dispatched(&fixture.executor, "x"), 2);
+        assert_eq!(dispatched(&fixture.executor, "s"), 1);
     });
 }

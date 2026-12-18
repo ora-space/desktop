@@ -138,8 +138,6 @@ export const workflowEditorTranslations = {
       "已替换，并发布版本 {{version}}。",
     "settings.workflow.replacement.diverged":
       "这个工作流有未发布的改动，没有自动替换。请在编辑器里替换后发布。",
-    "settings.workflow.replacement.publishFailed":
-      "草稿已替换，但发布失败：{{reason}}。请在编辑器里重新发布。",
     "settings.workflow.replacement.failed": "替换失败：{{reason}}",
     "settings.workflow.replacement.openEditor": "去编辑器处理",
     "settings.workflow.transfer.goConfigure": "去配置",
@@ -495,6 +493,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.env": "环境变量",
     "settings.workflow.script.externalEnvNotice":
       "非本地（含来源未知）的工作流运行前必须移除这里的变量。业务参数请使用脚本输入。",
+    "settings.workflow.script.debugEnvHistoryNotice":
+      "本地环境变量的值会随调试补丁持久化进入调试历史；敏感参数建议通过已有输入变量传入。",
     "settings.workflow.script.envName": "环境变量名称",
     "settings.workflow.script.envValue": "{{key}} 的值",
     "settings.workflow.script.removeEnv": "移除 {{key}}",
@@ -867,8 +867,6 @@ export const workflowEditorTranslations = {
       "Replaced and published as version {{version}}.",
     "settings.workflow.replacement.diverged":
       "This workflow has unpublished changes, so nothing was replaced. Replace the Skill in the editor, then publish.",
-    "settings.workflow.replacement.publishFailed":
-      "The draft was updated, but publishing failed: {{reason}}. Publish it again from the editor.",
     "settings.workflow.replacement.failed": "Replacement failed: {{reason}}",
     "settings.workflow.replacement.openEditor": "Open in editor",
     "settings.workflow.transfer.goConfigure": "Configure",
@@ -1258,6 +1256,8 @@ export const workflowEditorTranslations = {
     "settings.workflow.script.env": "Environment variables",
     "settings.workflow.script.externalEnvNotice":
       "Remove custom environment variables before running a workflow with external or unknown origin. Pass business parameters through script inputs.",
+    "settings.workflow.script.debugEnvHistoryNotice":
+      "Local environment variable values are persisted in debug history with the patch; pass sensitive parameters through input bindings instead.",
     "settings.workflow.script.envName": "Environment variable name",
     "settings.workflow.script.envValue": "Value of {{key}}",
     "settings.workflow.script.removeEnv": "Remove {{key}}",

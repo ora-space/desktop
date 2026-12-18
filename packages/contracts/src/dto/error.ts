@@ -23,6 +23,16 @@ export type ContractError =
     | { "code": "agent_name_conflict"; "params": EmptyErrorParams }
     | { "code": "agent_not_found"; "params": EmptyErrorParams }
     | { "code": "plugin_not_found"; "params": EmptyErrorParams }
+    | { "code": "plugin_operation_busy"; "params": EmptyErrorParams }
+    | { "code": "plugin_package_unreadable"; "params": EmptyErrorParams }
+    | { "code": "plugin_resolver_unsupported"; "params": EmptyErrorParams }
+    | { "code": "plugin_version_already_installed"; "params": EmptyErrorParams }
+    | { "code": "pack_member_unreadable"; "params": PackMemberParams }
+    | { "code": "pack_member_resolver_unsupported"; "params": PackMemberParams }
+    | {
+      "code": "plugin_uninstall_directory_occupied";
+      "params": EmptyErrorParams;
+    }
     | {
       "code": "plugin_log_levels_read_only";
       "params": PluginLogLevelsFileParams;
@@ -356,6 +366,16 @@ export type PublicError =
   | { "code": "agent_name_conflict"; "params": EmptyErrorParams }
   | { "code": "agent_not_found"; "params": EmptyErrorParams }
   | { "code": "plugin_not_found"; "params": EmptyErrorParams }
+  | { "code": "plugin_operation_busy"; "params": EmptyErrorParams }
+  | { "code": "plugin_package_unreadable"; "params": EmptyErrorParams }
+  | { "code": "plugin_resolver_unsupported"; "params": EmptyErrorParams }
+  | { "code": "plugin_version_already_installed"; "params": EmptyErrorParams }
+  | { "code": "pack_member_unreadable"; "params": PackMemberParams }
+  | { "code": "pack_member_resolver_unsupported"; "params": PackMemberParams }
+  | {
+    "code": "plugin_uninstall_directory_occupied";
+    "params": EmptyErrorParams;
+  }
   | {
     "code": "plugin_log_levels_read_only";
     "params": PluginLogLevelsFileParams;

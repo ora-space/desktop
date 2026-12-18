@@ -336,16 +336,6 @@ impl WorkflowRunEngineRepository for RecordingRepository {
         Ok(ResumeWorkflowRunResult::Resumed)
     }
 
-    fn switch_run_snapshot(
-        &self,
-        _run_id: &WorkflowRunId,
-        _snapshot_id: &WorkflowSnapshotId,
-        _payload_json: &str,
-        _now: i64,
-    ) -> Result<bool, RepositoryError> {
-        Ok(true)
-    }
-
     fn update_run_input(
         &self,
         _run_id: &WorkflowRunId,

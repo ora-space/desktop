@@ -1,4 +1,5 @@
 //! Expand editable defaults on a private copy of the frozen graph before replay.
+use ora_application::{DEFAULT_SCRIPT_TIMEOUT_MS, ScriptConfig};
 use serde_json::{Value, json};
 
 pub(super) fn data(data: &mut Value) {
@@ -32,6 +33,33 @@ pub(super) fn data(data: &mut Value) {
                 if let Some(obj) = case.as_object_mut() {
                     obj.entry("logic").or_insert(json!("and"));
                 }
+            }
+        }
+        Some("script") => {
+            if let Some(config) = data.get_mut("scriptConfig").and_then(Value::as_object_mut) {
+                if let Some(source) = config.get_mut("source").and_then(Value::as_object_mut)
+                    && source.get("kind").and_then(Value::as_str).map(str::trim)
+                        == Some("workspaceFile")
+                {
+                    source.entry("args").or_insert(json!([]));
+                }
+                config.entry("inputs").or_insert(json!([]));
+                config.entry("workingDir").or_insert(Value::Null);
+                config
+                    .entry("timeoutMs")
+                    .or_insert(json!(DEFAULT_SCRIPT_TIMEOUT_MS));
+                if matches!(config.get("retry"), None | Some(Value::Null)) {
+                    let defaults = ScriptConfig::default_retry_policy();
+                    config.insert(
+                        "retry".to_string(),
+                        json!({
+                            "enabled": defaults.enabled,
+                            "maxRetries": defaults.max_retries,
+                            "initialDelaySeconds": defaults.initial_delay_seconds,
+                        }),
+                    );
+                }
+                config.entry("env").or_insert(json!({}));
             }
         }
         _ => {}

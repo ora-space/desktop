@@ -60,7 +60,10 @@ jobs:
           cache: true
       # Installs the toolchain pinned by rust-toolchain.toml.
       - name: Install Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - run: deno task check:toolchain
       # The Tauri crate is a member of the single root cargo workspace, so
       # `tauri build` compiles the binary and writes every bundle into the
       # root `target/` directory (there is no separate src-tauri workspace).

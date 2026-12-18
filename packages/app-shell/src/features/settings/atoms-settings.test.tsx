@@ -7,6 +7,7 @@ import {
   RemoteContractError,
   type CommitSkillImportRequest,
   type PrepareSkillImportRequest,
+  type Skill,
   type SkillImportCandidateStatus,
   type SkillImportSession,
 } from "@ora/contracts";
@@ -47,6 +48,9 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
   return {
     ...agentHandlers(state),
     ...skillHandlers(state),
+    getWorkflowAssetImpact: async () => ({ runs: [], unreadable: 0 }),
+    ...workflowHandlers(createWorkflowMemory()),
+    listInstalledPlugins: async () => ({ plugins: [] }),
   };
 }
 
@@ -150,6 +154,65 @@ describe("atom settings content", () => {
         undefined,
       ),
     );
+  });
+
+  it("warns about active runs before deleting a local Skill", async () => {
+    const user = userEvent.setup();
+    const workflows = createWorkflowMemory();
+    const workflow = {
+      id: "workflow-local",
+      namespace: "local",
+      name: "Review workflow",
+      publishedSnapshotId: null,
+      createdAt: 1n,
+      updatedAt: 1n,
+    };
+    workflows.workflows.push({
+      workflow,
+      draft: {
+        id: "draft-local",
+        workflowId: workflow.id,
+        version: "draft",
+        graph: JSON.stringify({
+          nodes: [
+            {
+              id: "reviewer",
+              position: { x: 0, y: 0 },
+              data: {
+                kind: "agent",
+                title: "Review node",
+                agentConfig: {
+                  skills: [{ skillId: "skill-1", enabled: true }],
+                },
+              },
+            },
+          ],
+          edges: [],
+        }),
+        createdAt: 1n,
+        updatedAt: 1n,
+      },
+      published: [],
+    });
+    renderSettings("skill", (handlers) => {
+      Object.assign(handlers, workflowHandlers(workflows));
+      handlers.getWorkflowAssetImpact = async (request) => ({
+        runs: request.skillIds.includes("skill-1")
+          ? [{ runId: "run-1", name: "Review task", nodeTitles: ["Reviewer"] }]
+          : [],
+        unreadable: 0,
+      });
+    });
+    await user.click(await screen.findByRole("button", { name: "删除" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "删除“review-skill”？",
+    });
+    expect(
+      await within(dialog).findByText("Review task · Reviewer"),
+    ).toBeVisible();
+    expect(within(dialog).getByText("Review workflow")).toBeVisible();
+    expect(within(dialog).getByText(/Review node/)).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "删除" })).toBeEnabled();
   });
 
   it("labels every Skill with its origin and opens a plugin Skill's plugin from the tag", async () => {
@@ -427,7 +490,7 @@ describe("atom settings content", () => {
       name: `卸载“${pluginId}”？`,
     });
     expect(
-      await within(dialog).findByText(/正在检查引用该插件的工作流/),
+      await within(dialog).findByText(/正在检查引用待移除资产的工作流/),
     ).toBeVisible();
     expect(
       within(dialog).getByRole("button", { name: "卸载并删除 Skills" }),
@@ -439,7 +502,7 @@ describe("atom settings content", () => {
     });
 
     expect(
-      await within(dialog).findByText(/1 个工作流依赖该插件/),
+      await within(dialog).findByText(/1 个工作流依赖待移除资产/),
     ).toBeVisible();
     expect(within(dialog).getByText("发布流程")).toBeVisible();
     expect(within(dialog).getByText(/用于：编写发布说明/)).toBeVisible();
@@ -1123,6 +1186,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "invalid",
           errorCode: "name_missing",
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1148,6 +1212,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "ready",
           errorCode: null,
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1187,6 +1252,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "ready",
           errorCode: null,
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1218,6 +1284,7 @@ describe("atom settings content", () => {
             totalSize: 12n,
             status: "ready",
             errorCode: null,
+            pluginMatches: [],
             existingSkill: null,
           },
         ],
@@ -1499,6 +1566,7 @@ describe("atom settings content", () => {
             totalSize: 12n,
             status: "ready",
             errorCode: null,
+            pluginMatches: [],
             existingSkill: null,
           },
         ],
@@ -1532,6 +1600,7 @@ describe("atom settings content", () => {
           totalSize: 12n,
           status: "ready",
           errorCode: null,
+          pluginMatches: [],
           existingSkill: null,
         },
       ],
@@ -1566,6 +1635,118 @@ describe("atom settings content", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/请导入名为/)).not.toBeInTheDocument();
   });
+  it("displays the matching plugin and isolates plugin bulk choices from local conflict decisions", async () => {
+    const user = userEvent.setup();
+    const session = skillImportSession([
+      "conflict",
+      "plugin_conflict",
+      "plugin_conflict",
+    ]);
+    session.candidates[0]!.pluginMatches = [
+      { pluginId: "official/local-collision", contentMatches: false },
+    ];
+    session.candidates[1]!.pluginMatches = [
+      { pluginId: "official/different", contentMatches: false },
+      { pluginId: "official/matching", contentMatches: true },
+    ];
+    session.candidates[2]!.pluginMatches = [
+      { pluginId: "official/other", contentMatches: false },
+    ];
+    const { commitRequests } = renderSkillImportDialog(session);
+    expect(
+      screen.getByText(/插件 matching 已提供相同技能/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/同时与插件 local-collision 同名/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+    await user.click(
+      screen.getByRole("button", { name: "插件同名项全部导入本地" }),
+    );
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "覆盖" }));
+    await user.click(
+      screen.getAllByRole("button", { name: "另存为新名称" })[1]!,
+    );
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+    await user.type(
+      screen.getByRole("textbox", { name: "skill-3 的新名称" }),
+      "renamed",
+    );
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+    expect(commitRequests).toEqual([
+      {
+        sessionId: "import-1",
+        decisions: [
+          { candidateId: "candidate-1", decision: "overwrite" },
+          { candidateId: "candidate-2", decision: "import_local" },
+          {
+            candidateId: "candidate-3",
+            decision: { rename: { newName: "renamed" } },
+          },
+        ],
+      },
+    ]);
+  });
+  it("defaults same-name plugin conflicts to skipping even when the local conflict requires a choice", async () => {
+    const user = userEvent.setup();
+    const session = skillImportSession(["conflict", "plugin_conflict"]);
+    session.candidates[1]!.pluginMatches = [
+      { pluginId: "official/other", contentMatches: true },
+    ];
+    const { commitRequests } = renderSkillImportDialog(session);
+    await user.click(screen.getByRole("button", { name: "跳过" }));
+    await user.click(screen.getByRole("button", { name: "确认导入" }));
+    expect(commitRequests[0]?.decisions).toEqual([
+      { candidateId: "candidate-1", decision: "skip" },
+      { candidateId: "candidate-2", decision: "skip" },
+    ]);
+  });
+  it("checks installed Skill names during rename and displays the actual completed name", async () => {
+    const user = userEvent.setup();
+    const session = skillImportSession(["plugin_conflict"]);
+    session.candidates[0]!.pluginMatches = [
+      { pluginId: "official/other", contentMatches: false },
+    ];
+    const installedSkills: Skill[] = [
+      {
+        id: "occupied",
+        namespace: "local",
+        name: "existing-name",
+        description: "Existing",
+        source: { kind: "local" },
+        availability: "available",
+      },
+    ];
+    renderSkillImportDialog(session, { installedSkills });
+    await user.click(screen.getByRole("button", { name: "另存为新名称" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "skill-1 的新名称" }),
+      "Existing-Name",
+    );
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+  });
+  it("uses the actual newly imported name in the completed summary", () => {
+    const session = skillImportSession(["plugin_conflict"]);
+    session.status = "completed";
+    session.progress = {
+      total: 1,
+      processed: 1,
+      results: [
+        {
+          candidateId: "candidate-1",
+          name: "renamed-skill",
+          status: "imported",
+          errorCode: null,
+        },
+      ],
+    };
+    renderSkillImportDialog(session);
+    expect(screen.getByText("renamed-skill")).toBeInTheDocument();
+    expect(
+      screen.queryByText("skill-1", { exact: true }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 /** Builds a prepared session whose candidates are numbered from `candidate-1` in status order. */
@@ -1585,6 +1766,7 @@ function skillImportSession(
       totalSize: 12n,
       status,
       errorCode: status === "invalid" ? "name_missing" : null,
+      pluginMatches: [],
       existingSkill:
         status === "conflict"
           ? {
@@ -1604,12 +1786,17 @@ function skillImportSession(
  */
 function renderSkillImportDialog(
   session: SkillImportSession,
-  extras?: { restoreName?: string; archivePath?: string },
+  extras?: {
+    restoreName?: string;
+    archivePath?: string;
+    installedSkills?: Skill[];
+  },
 ) {
   const prepareRequests: PrepareSkillImportRequest[] = [];
   const commitRequests: CommitSkillImportRequest[] = [];
-  const clientHandlers: TestHandlers =
-    createFixtureHandlers(createFixtureState());
+  const state = createFixtureState();
+  state.skills = extras?.installedSkills ?? [];
+  const clientHandlers: TestHandlers = createFixtureHandlers(state);
   const client = createTestClient(clientHandlers);
   clientHandlers.getSkillImport = async () => ({ session });
   clientHandlers.prepareSkillImport = async (request) => {
