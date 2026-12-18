@@ -65,6 +65,7 @@ import {
 } from "../../i18n/skill-import-reason";
 import { useAgents } from "../../state/hooks/use-agents";
 import { usePluginMutations } from "../../state/hooks/use-plugin-mutations";
+import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
 import { useSkills } from "../../state/hooks/use-skills";
 import {
   useCreateAgent,
@@ -454,6 +455,7 @@ function DeletePluginSkillsDialog({
   const queryClient = useQueryClient();
   const mutations = usePluginMutations(pluginId ?? "");
   const uninstalling = mutations.uninstall.isPending;
+  const conflictingOperation = usePluginOperationConflict(pluginId ?? "");
   const uninstallImpact = useWorkflowUninstallImpact(
     pluginId === null ? [] : [pluginId],
     pluginId !== null,
@@ -483,7 +485,7 @@ function DeletePluginSkillsDialog({
           </AlertDialogCancel>
           <Button
             variant="destructive"
-            disabled={uninstalling || uninstallImpact.checking}
+            disabled={conflictingOperation || uninstallImpact.checking}
             onClick={() =>
               mutations.uninstall.mutate(
                 { dataDisposition: "delete" },

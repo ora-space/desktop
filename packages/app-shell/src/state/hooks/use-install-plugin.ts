@@ -23,7 +23,10 @@ interface InstallPluginVariables {
  * surfaces once the backend settles. The optional `signal` lets the caller
  * cancel the pending request; the installed lookup is refreshed either way.
  */
-export function useInstallPlugin(pluginId: string) {
+export function useInstallPlugin(
+  pluginId: string,
+  members: readonly string[] = [],
+) {
   const client = useContractsClient();
   const queryClient = useQueryClient();
   const activity = usePluginOperationStore(
@@ -58,11 +61,14 @@ export function useInstallPlugin(pluginId: string) {
   });
 
   const mutate = (...args: Parameters<typeof mutation.mutate>) => {
-    if (!usePluginOperationStore.getState().begin(pluginId, "install")) return;
+    if (!usePluginOperationStore.getState().begin(pluginId, "install", members))
+      return;
     mutation.mutate(...args);
   };
   const mutateAsync = (...args: Parameters<typeof mutation.mutateAsync>) => {
-    if (!usePluginOperationStore.getState().begin(pluginId, "install")) {
+    if (
+      !usePluginOperationStore.getState().begin(pluginId, "install", members)
+    ) {
       return Promise.reject(
         new Error(`plugin operation already pending: ${pluginId}`),
       );
