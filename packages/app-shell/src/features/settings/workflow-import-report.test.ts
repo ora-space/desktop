@@ -187,6 +187,42 @@ describe("buildWorkflowImportReport", () => {
     ]);
     expect(report.workflows).toEqual([]);
   });
+
+  it("keeps each Pack member id on refused documents that share a path", () => {
+    const report = buildWorkflowImportReport({
+      fileName: "official/ora-space.pack",
+      outcomes: [
+        {
+          state: "failed",
+          pluginId: "official/ora-space.wf-a",
+          sourceFile: "assets/workflows/1.0.0.json",
+          reason: "document is not valid JSON",
+        },
+        {
+          state: "failed",
+          pluginId: "official/ora-space.wf-b",
+          sourceFile: "assets/workflows/1.0.0.json",
+          reason: "workflow graph is invalid",
+        },
+      ],
+      graphs: new Map(),
+      plugins: [],
+      skills: [],
+    });
+
+    expect(report.refused).toEqual([
+      {
+        pluginId: "official/ora-space.wf-a",
+        sourceFile: "assets/workflows/1.0.0.json",
+        reason: "document is not valid JSON",
+      },
+      {
+        pluginId: "official/ora-space.wf-b",
+        sourceFile: "assets/workflows/1.0.0.json",
+        reason: "workflow graph is invalid",
+      },
+    ]);
+  });
 });
 
 describe("importedArchiveName", () => {
@@ -202,6 +238,47 @@ describe("importedArchiveName", () => {
 });
 
 describe("marketplaceWorkflowReportInput", () => {
+  it("preserves each Pack member id on failed documents that share a path", () => {
+    const report = marketplaceWorkflowReportInput(
+      "official/ora-space.pack",
+      [
+        {
+          state: "failed",
+          pluginId: "official/ora-space.wf-a",
+          sourceFile: "assets/workflows/1.0.0.json",
+          reason: "document is not valid JSON",
+        },
+        {
+          state: "failed",
+          pluginId: "official/ora-space.wf-b",
+          sourceFile: "assets/workflows/1.0.0.json",
+          reason: "workflow graph is invalid",
+        },
+      ],
+      "install",
+    );
+
+    expect(report).toEqual({
+      fileName: "official/ora-space.pack",
+      outcomes: [
+        {
+          state: "failed",
+          pluginId: "official/ora-space.wf-a",
+          sourceFile: "assets/workflows/1.0.0.json",
+          reason: "document is not valid JSON",
+        },
+        {
+          state: "failed",
+          pluginId: "official/ora-space.wf-b",
+          sourceFile: "assets/workflows/1.0.0.json",
+          reason: "workflow graph is invalid",
+        },
+      ],
+      unresolved: [],
+      deletedCopies: [],
+    });
+  });
+
   it("preserves each Pack member id on unresolved and deleted entries", () => {
     const report = marketplaceWorkflowReportInput(
       "official/ora-space.pack",
