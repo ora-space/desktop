@@ -3,8 +3,9 @@
 
 use std::future::Future;
 
+use ora_backend::SavedCloudServer;
 use ora_contracts::CloudConnection;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use super::event::CHANGED_EVENT;
 
@@ -16,8 +17,8 @@ pub(crate) trait BrowserOpener: Send + Sync + 'static {
 
 /// Persists the chosen server origin (not secret) next to the other preferences.
 pub(crate) trait ServerSetting: Send + Sync + 'static {
-    /// The saved origin, if any.
-    fn load(&self) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    /// The saved origin, or whether the address was never set or cleared.
+    fn load(&self) -> impl Future<Output = Result<SavedCloudServer, String>> + Send;
     /// Saves `origin`, or forgets the saved one when `None`.
     fn store(&self, origin: Option<String>) -> impl Future<Output = Result<(), String>> + Send;
 }
@@ -43,7 +44,7 @@ impl BrowserOpener for SystemBrowser {
 
 impl ServerSetting for ora_backend::Settings {
     /// Reads the preference through the backend's settings owner.
-    async fn load(&self) -> Result<Option<String>, String> {
+    async fn load(&self) -> Result<SavedCloudServer, String> {
         self.cloud_server().await.map_err(|error| error.to_string())
     }
 
@@ -77,9 +78,6 @@ impl ConnectionObserver for WebviewObserver {
 
     /// The browser had focus for the approval; returning focus saves a window switch.
     fn signed_in(&self) {
-        if let Some(window) = self.app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        crate::main_window::raise(&self.app);
     }
 }

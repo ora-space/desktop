@@ -10,6 +10,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LocalTransportError,
+  type CloudConnection,
+  type CloudSession,
   type ContractsClient,
   type Project,
   type Session,
@@ -118,6 +120,7 @@ function renderSidebar(
   chatStore?: ChatStore,
   client = createTestClient(createFixtureHandlers(state)),
   queryClient = createTestQueryClient(),
+  followCloudAccount = false,
 ) {
   const store = chatStore ?? createChatStore(client.session);
   const Wrapper = createHookWrapper(client, queryClient, store);
@@ -127,7 +130,10 @@ function renderSidebar(
         <AppI18nProvider>
           <PlatformProvider adapter={createStubPlatform()}>
             <TooltipProvider>
-              <WorkspaceSidebar user={USER} />
+              <WorkspaceSidebar
+                user={USER}
+                followCloudAccount={followCloudAccount}
+              />
             </TooltipProvider>
           </PlatformProvider>
         </AppI18nProvider>
@@ -355,6 +361,186 @@ describe("WorkspaceSidebar", () => {
       kind: "task",
       projectId: PROJECT.id,
     });
+  });
+
+  it("shows the Ora account once signed in and opens the Cloud settings from it", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const signedIn: CloudConnection = {
+      kind: "configured",
+      server: "https://ora.example.com",
+      session: {
+        kind: "signedIn",
+        account: { id: "u-alice", displayName: "Alice" },
+      },
+    };
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => signedIn,
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const chip = await screen.findByRole("button", {
+      name: /Alice 的账户|Alice account/,
+    });
+    expect(chip).toHaveTextContent("ora.example.com");
+    expect(chip).not.toHaveTextContent(USER.email);
+    await user.click(chip);
+    expect(useUiStore.getState()).toMatchObject({
+      settingsOpen: true,
+      settingsCategory: "cloud",
+    });
+  });
+
+  it("invites the sign-in while signed out and starts it from the button", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const configured = (session: CloudSession): CloudConnection => ({
+      kind: "configured",
+      server: "https://ora.example.com",
+      session,
+    });
+    let started = 0;
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () =>
+        configured({ kind: "signedOut", failure: null }),
+      startCloudLogin: async () => {
+        started += 1;
+        return configured({ kind: "signingIn" });
+      },
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const signIn = await screen.findByRole("button", {
+      name: /^(登录|Sign in)$/,
+    });
+    const chip = screen.getByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    expect(chip).toHaveTextContent(/未登录 Ora|Not signed in to Ora/);
+    expect(chip).not.toHaveTextContent(USER.email);
+    await user.click(signIn);
+
+    expect(started).toBe(1);
+    expect(
+      await screen.findByRole("button", { name: /^(取消|Cancel)$/ }),
+    ).toBeInTheDocument();
+    expect(chip).toHaveTextContent(
+      /正在浏览器中登录|Signing in in the browser/,
+    );
+  });
+
+  it("signs in again from an expired sign-in and cancels one in progress", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const configured = (session: CloudSession): CloudConnection => ({
+      kind: "configured",
+      server: "https://ora.example.com",
+      session,
+    });
+    const calls: string[] = [];
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => configured({ kind: "needsSignIn" }),
+      startCloudLogin: async () => {
+        calls.push("start");
+        return configured({ kind: "signingIn" });
+      },
+      cancelCloudLogin: async () => {
+        calls.push("cancel");
+        return configured({ kind: "signedOut", failure: null });
+      },
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    const chip = await screen.findByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    await screen.findByRole("button", { name: /^(重新登录|Sign in again)$/ });
+    expect(chip).toHaveTextContent(/Ora 登录已过期|Ora sign-in expired/);
+    await user.click(
+      screen.getByRole("button", { name: /^(重新登录|Sign in again)$/ }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /^(取消|Cancel)$/ }),
+    );
+
+    expect(calls).toEqual(["start", "cancel"]);
+    expect(
+      await screen.findByRole("button", { name: /^(登录|Sign in)$/ }),
+    ).toBeInTheDocument();
+    expect(chip).toHaveTextContent(/未登录 Ora|Not signed in to Ora/);
+  });
+
+  it("tells a failed sign-in from a declined one and offers no button without the secure store", async () => {
+    const state = workspaceWithOneSession();
+    const show = async (session: CloudSession) => {
+      const client = createTestClient({
+        ...createFixtureHandlers(state),
+        getCloudConnection: async () => ({
+          kind: "configured",
+          server: "https://ora.example.com",
+          session,
+        }),
+      });
+      const view = renderSidebar(state, undefined, client, undefined, true);
+      return view;
+    };
+
+    const failed = await show({ kind: "signedOut", failure: "timedOut" });
+    expect(
+      await screen.findByText(/登录未完成|Sign-in didn't finish/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^(登录|Sign in)$/ }),
+    ).toBeInTheDocument();
+    failed.unmount();
+
+    const declined = await show({ kind: "signedOut", failure: "denied" });
+    expect(
+      await screen.findByText(/未登录 Ora|Not signed in to Ora/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/登录未完成|Sign-in didn't finish/),
+    ).not.toBeInTheDocument();
+    declined.unmount();
+
+    await show({ kind: "storageUnavailable", reason: "locked" });
+    expect(
+      await screen.findByText(/无法保存 Ora 登录|Can't keep the Ora sign-in/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /^(登录|Sign in|重新登录|Sign in again)$/,
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("sends a sign-in without an address to the Cloud settings", async () => {
+    const user = userEvent.setup();
+    const state = workspaceWithOneSession();
+    const client = createTestClient({
+      ...createFixtureHandlers(state),
+      getCloudConnection: async () => ({ kind: "notConfigured" }),
+    });
+    renderSidebar(state, undefined, client, undefined, true);
+
+    await user.click(
+      await screen.findByRole("button", { name: /^(登录|Sign in)$/ }),
+    );
+    expect(useUiStore.getState()).toMatchObject({
+      settingsOpen: true,
+      settingsCategory: "cloud",
+    });
+  });
+
+  it("shows the Git identity while not signed in to Ora", async () => {
+    renderSidebar(workspaceWithOneSession());
+    const chip = await screen.findByRole("button", {
+      name: /Eric 的账户|Eric account/,
+    });
+    expect(chip).toHaveTextContent(USER.email);
   });
 
   it("starts a blank chat from the new-chat control above search", async () => {

@@ -9,7 +9,7 @@ use ora_logging::{ora_info, ora_warn};
 use super::CloudConnectionService;
 use super::state::{Reach, Session};
 use crate::cloud_connection::api::{CallError, CloudApi, CodeExchange};
-use crate::cloud_connection::loopback::{LoopbackError, LoopbackListener};
+use crate::cloud_connection::loopback::{LoopbackError, LoopbackListener, Settled};
 use crate::cloud_connection::ports::{BrowserOpener, ConnectionObserver, ServerSetting};
 use crate::cloud_connection::secure_store::{SecureStore, StoreError, StoredSession};
 use crate::cloud_connection::server::CloudServer;
@@ -111,7 +111,9 @@ where
     /// This task is aborted when the sign-in is cancelled or replaced, but an abort only lands at
     /// an await. Once a code has arrived the server may issue a token at any moment, so the
     /// exchange and everything after it run detached: awaiting the handle here keeps the order,
-    /// and dropping it on abort lets the exchange finish and settle the token either way.
+    /// and dropping it on abort lets the exchange finish and settle the token either way. The
+    /// browser's pending answer goes with it, so the browser learns the settled outcome even when
+    /// the sign-in was cancelled meanwhile.
     pub(super) async fn finish_login(
         &self,
         epoch: u64,
@@ -121,8 +123,12 @@ where
         verifier: String,
     ) {
         let redirect_uri = listener.redirect_uri().to_owned();
-        let code = match tokio::time::timeout(self.inner.timing.login_timeout, listener.wait(state))
-            .await
+        let result_page = server.endpoint("/desktop/authorize/done");
+        let arrival = match tokio::time::timeout(
+            self.inner.timing.login_timeout,
+            listener.wait(state, result_page),
+        )
+        .await
         {
             Err(_) => Err(CloudLoginFailure::TimedOut),
             Ok(Err(LoopbackError::Denied)) => Err(CloudLoginFailure::Denied),
@@ -130,10 +136,10 @@ where
                 ora_warn!(operation = "cloud_connection.login", error = %error, "loopback listener failed");
                 Err(CloudLoginFailure::Denied)
             }
-            Ok(Ok(code)) => Ok(code),
+            Ok(Ok(arrival)) => Ok(arrival),
         };
-        let code = match code {
-            Ok(code) => code,
+        let arrival = match arrival {
+            Ok(arrival) => arrival,
             Err(failure) => {
                 self.end_login(epoch, failure);
                 return;
@@ -141,9 +147,10 @@ where
         };
         let service = self.clone();
         let exchange = self.inner.runtime.spawn(async move {
-            service
-                .exchange_and_settle(epoch, server, code, verifier, redirect_uri)
-                .await
+            let settled = service
+                .exchange_and_settle(epoch, server, arrival.code, verifier, redirect_uri)
+                .await;
+            arrival.reply.settle(settled);
         });
         let _ = exchange.await;
     }
@@ -162,7 +169,8 @@ where
         });
     }
 
-    /// Exchanges the code and settles the issued token; never aborted.
+    /// Exchanges the code and settles the issued token; never aborted. Says whether the token
+    /// ended up applied.
     async fn exchange_and_settle(
         &self,
         epoch: u64,
@@ -170,7 +178,7 @@ where
         code: String,
         verifier: String,
         redirect_uri: String,
-    ) {
+    ) -> Settled {
         let exchange = CodeExchange {
             code: &code,
             verifier: &verifier,
@@ -180,29 +188,29 @@ where
             Ok(issued) => issued,
             Err(CallError::Unreachable(_)) => {
                 self.end_login(epoch, CloudLoginFailure::Unreachable);
-                return;
+                return Settled::Failed;
             }
             Err(CallError::Rejected | CallError::Request(_)) => {
                 self.end_login(epoch, CloudLoginFailure::Rejected);
-                return;
+                return Settled::Failed;
             }
         };
         let stored = StoredSession {
             token: issued.token,
             account: issued.account,
         };
-        self.settle(epoch, &server, stored).await;
+        self.settle(epoch, &server, stored).await
     }
 
     /// Puts an issued token where it belongs: in the secure store and the state when its sign-in
     /// is still current, otherwise nowhere, revoked on the server. Holding the store lock means no
     /// sign-out, server change or check can touch the entry between the save and the decision.
-    async fn settle(&self, epoch: u64, server: &CloudServer, stored: StoredSession) {
+    async fn settle(&self, epoch: u64, server: &CloudServer, stored: StoredSession) -> Settled {
         let store = self.inner.store_lock.lock().await;
         if self.with_state(|state| state.epoch) != epoch {
             drop(store);
             self.revoke_issued(server, &stored, "stale").await;
-            return;
+            return Settled::Failed;
         }
         let saved = self.save(server, stored.clone()).await;
         let applied = self.change(|current| {
@@ -228,10 +236,12 @@ where
             (true, Ok(())) => {
                 drop(store);
                 self.inner.ports.observer.signed_in();
+                Settled::SignedIn
             }
             (true, Err(_)) => {
                 drop(store);
                 self.revoke_issued(server, &stored, "store_refused").await;
+                Settled::Failed
             }
             (false, saved) => {
                 // The sign-in was cancelled or replaced while the token was being written. Nobody
@@ -243,6 +253,7 @@ where
                 }
                 drop(store);
                 self.revoke_issued(server, &stored, "abandoned").await;
+                Settled::Failed
             }
         }
     }
