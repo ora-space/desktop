@@ -4,7 +4,7 @@ use super::mapper::{project_progress, project_session, to_internal_decision};
 use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
     CandidateDecision, CandidateStatus, ConflictSkillInfo, ImportCandidate, ImportSessionState,
-    SkillImportConfig, SkillImportIdGenerator, SkillImportProgressPublisher,
+    SkillImportConfig, SkillImportIdGenerator, SkillImportProgressPublisher, SkillImportRepository,
 };
 use crate::skill::{SkillStorage, has_usable_package};
 use crate::{ApplicationError, Clock, SkillRepository};
@@ -64,7 +64,7 @@ impl<Repository, Storage, IdGenerator, ClockSource, Progress>
 impl<Repository, Storage, IdGenerator, ClockSource, Progress>
     SkillImportService<Repository, Storage, IdGenerator, ClockSource, Progress>
 where
-    Repository: SkillRepository + Clone + Send + Sync + 'static,
+    Repository: SkillImportRepository + Clone + Send + Sync + 'static,
     Storage: SkillStorage + Clone + Send + Sync + 'static,
     IdGenerator: SkillImportIdGenerator + Clone + Send + Sync + 'static,
     ClockSource: Clock + Clone + Send + Sync + 'static,

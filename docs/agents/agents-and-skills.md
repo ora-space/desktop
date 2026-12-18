@@ -89,7 +89,9 @@ Skill import is a two-phase session over one folder tree or one archive (`.zip`,
 3. `commitSkillImport` requires a decision for every conflict in its own section, freezes the
    decisions and imports in the background in stable path order. Plugin-set or digest drift for
    plugin-only conflicts, newly installed same-name plugins for ready candidates, and occupied
-   rename targets produce a per-candidate `staleconflict`. A renamed import updates the Skill name
+   rename targets produce a per-candidate `staleconflict`. Ready and renamed imports also check
+   plugin name ownership atomically with the local catalog write, rolling back promoted files if a
+   plugin claimed the name after the earlier check. A renamed import updates the Skill name
    in its stored `SKILL.md`. Each Skill is promoted atomically with its row, and one
    failure never rolls back its siblings. An accepted commit cannot be cancelled; retrying with the
    same decisions replays the stored results.

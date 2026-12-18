@@ -2,13 +2,13 @@ use crate::RepositoryError;
 use ora_domain::{Namespace, Skill, SkillId};
 use thiserror::Error;
 
-/// Signals that a create lost the race for a namespace/name another visible skill owns.
+/// Signals that another visible Skill claimed the target name before the catalog write.
 ///
-/// The active-name unique index is the only atomic arbiter of a name claim, so adapters must
-/// report its rejection through this error instead of a generic storage failure: callers cannot
-/// rely on a preceding lookup to keep concurrent same-name creates exclusive.
+/// The active-name unique index arbitrates same-namespace claims. Guarded imports also
+/// check cross-source plugin claims as part of their write. Adapters must surface either
+/// rejection through this error so callers can roll back the promoted package.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
-#[error("visible skill `{namespace}/{name}` already claims this name")]
+#[error("another visible skill already claims the target name `{namespace}/{name}`")]
 pub struct SkillNameClaimedError {
     pub namespace: String,
     pub name: String,
