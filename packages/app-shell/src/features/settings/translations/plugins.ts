@@ -260,12 +260,18 @@ export const pluginTranslations = {
       "插件进程会先停止，然后移除已安装的代码。",
     "settings.plugins.deleteConfigurationData": "同时删除配置数据（推荐）",
     "settings.plugins.uninstallDependencyChecking":
-      "正在检查引用该插件的工作流…",
+      "正在检查引用待移除资产的工作流…",
     "settings.plugins.uninstallDependencyUnknown":
-      "无法读取工作流或插件目录，暂时无法确认卸载影响；现在卸载会跳过这项检查。",
-    "settings.plugins.uninstallDependencyTitle": "{{count}} 个工作流依赖该插件",
+      "无法读取工作流或资产目录，暂时无法确认移除影响；现在移除会跳过这项检查。",
+    "settings.plugins.uninstallDependencyTitle":
+      "{{count}} 个工作流依赖待移除资产",
     "settings.plugins.uninstallDependencyDescription":
-      "卸载后这些工作流会缺依赖；缺少 Skill 时，启动会被拒绝。",
+      "移除后这些工作流会缺依赖。缺少 Agent 时，对应节点创建会话会失败；缺少已启用的 MCP 或 Skill 时，启动会被拒绝。",
+    "settings.plugins.activeRunImpactTitle": "有活跃工作流运行依赖待移除资产",
+    "settings.plugins.activeRunImpactDescription":
+      "移除 Agent 或 MCP 可能中断正在执行的节点；缺少 Agent、MCP 或 Skill 可能导致后续节点失败。建议等待运行完成或先取消。",
+    "settings.plugins.activeRunImpactUnknown":
+      "部分活跃运行的影响无法确认，请谨慎继续。",
     "settings.plugins.uninstallDependencyUnreadable":
       "{{count}} 个工作流的图无法读取，未能确认它们的依赖。",
     "settings.plugins.uninstallImportedChecking": "正在检查该插件导入的工作流…",
@@ -781,15 +787,21 @@ export const pluginTranslations = {
     "settings.plugins.deleteConfigurationData":
       "Also delete configuration data (recommended)",
     "settings.plugins.uninstallDependencyChecking":
-      "Checking the workflows that use this plugin…",
+      "Checking workflows that use the assets being removed…",
     "settings.plugins.uninstallDependencyUnknown":
-      "Unable to read the workflows or the plugin catalog, so the uninstall impact can’t be confirmed right now. Uninstalling now skips this check.",
+      "Unable to read the workflows or asset catalog, so the removal impact can’t be confirmed right now. Continuing skips this check.",
     "settings.plugins.uninstallDependencyTitle_one":
-      "{{count}} workflow depends on this plugin",
+      "{{count}} workflow depends on the assets being removed",
     "settings.plugins.uninstallDependencyTitle_other":
-      "{{count}} workflows depend on this plugin",
+      "{{count}} workflows depend on the assets being removed",
     "settings.plugins.uninstallDependencyDescription":
-      "After uninstalling, these workflows will be missing a dependency. Missing Skills prevent them from starting.",
+      "Removing these assets leaves workflows with missing dependencies. A missing Agent causes session creation to fail at its node. Missing enabled MCP or Skill bindings prevent the run from starting.",
+    "settings.plugins.activeRunImpactTitle":
+      "Active runs depend on these assets",
+    "settings.plugins.activeRunImpactDescription":
+      "Removing an Agent or MCP may interrupt executing nodes. Missing Agents, MCPs or Skills may cause later nodes to fail. Wait for the runs to finish or cancel them first.",
+    "settings.plugins.activeRunImpactUnknown":
+      "The impact on some active runs could not be confirmed. Continue with care.",
     "settings.plugins.uninstallDependencyUnreadable_one":
       "The graph of {{count}} workflow could not be read, so its references are unconfirmed.",
     "settings.plugins.uninstallDependencyUnreadable_other":

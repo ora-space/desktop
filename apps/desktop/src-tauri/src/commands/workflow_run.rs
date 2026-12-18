@@ -2,6 +2,13 @@
 
 use ora_contracts::*;
 backend_command!(
+    get_workflow_asset_impact,
+    GetWorkflowAssetImpactRequest,
+    GetWorkflowAssetImpactResponse,
+    workflow_runs.asset_impact,
+    "Checks active runs for dependencies on assets the user is about to remove."
+);
+backend_command!(
     get_workflow_debug_context,
     GetWorkflowDebugContextRequest,
     GetWorkflowDebugContextResponse,

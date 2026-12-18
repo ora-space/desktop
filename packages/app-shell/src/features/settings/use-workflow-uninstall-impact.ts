@@ -5,6 +5,8 @@ import {
 } from "../../state/data/workflows";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
 import { useSkills } from "../../state/hooks/use-skills";
+import { useWorkflowAssetImpact } from "../../state/data/workflow-runs";
+import type { GetWorkflowAssetImpactResponse } from "@ora/contracts";
 import {
   findImportedWorkflowsFromPlugins,
   findWorkflowDependents,
@@ -22,7 +24,7 @@ import {
  * button while a scan or stale background refetch is in flight, without blocking removal when a
  * catalog cannot be read.
  */
-export type WorkflowUninstallImpactState =
+export type WorkflowUninstallImpactState = (
   | {
       status: "idle";
       checking: false;
@@ -38,7 +40,7 @@ export type WorkflowUninstallImpactState =
     }
   | {
       status: "failed";
-      checking: false;
+      checking: boolean;
       impact: null;
       importedWorkflows: null;
       /**
@@ -55,10 +57,14 @@ export type WorkflowUninstallImpactState =
     }
   | {
       status: "ready";
-      checking: false;
+      checking: boolean;
       impact: WorkflowDependencyImpact;
       importedWorkflows: WorkflowImportedByPlugin[];
-    };
+    }
+) & {
+  activeRuns?: GetWorkflowAssetImpactResponse;
+  activeRunsUnknown?: boolean;
+};
 
 /** Treats initial loads and stale background refetches alike so stale data never reads as final. */
 function isQueryRefreshing(query: {
@@ -79,19 +85,23 @@ function isQueryRefreshing(query: {
 export function useWorkflowUninstallImpact(
   pluginIds: readonly string[],
   enabled: boolean,
+  localSkillId?: string,
 ): WorkflowUninstallImpactState {
-  const active = enabled && pluginIds.length > 0;
+  const active =
+    enabled && (pluginIds.length > 0 || localSkillId !== undefined);
   const pluginIdsKey = pluginIds.join("\0");
   const stablePluginIds = useMemo(
     () => (pluginIdsKey === "" ? [] : pluginIdsKey.split("\0")),
     [pluginIdsKey],
   );
 
-  const plugins = useInstalledPlugins(active);
+  const pluginsEnabled = active && stablePluginIds.length > 0;
+  const plugins = useInstalledPlugins(pluginsEnabled);
   const needsSkillCatalog =
-    plugins.data === undefined ||
+    localSkillId !== undefined ||
+    (pluginsEnabled && plugins.data === undefined) ||
     stablePluginIds.some((pluginId) => {
-      const plugin = plugins.data.find(
+      const plugin = plugins.data?.find(
         (candidate) => candidate.id === pluginId,
       );
       return plugin === undefined || plugin.kind === "skill";
@@ -102,22 +112,30 @@ export function useWorkflowUninstallImpact(
   const skillsFailed =
     active && needsSkillCatalog && !skillsRefreshing && skills.isError;
   const catalogsRefreshing =
-    active && (isQueryRefreshing(plugins) || skillsRefreshing);
+    active &&
+    ((pluginsEnabled && isQueryRefreshing(plugins)) || skillsRefreshing);
   const catalogsFailed =
-    active && !catalogsRefreshing && (plugins.isError || skillsFailed);
+    active &&
+    !catalogsRefreshing &&
+    ((pluginsEnabled && plugins.isError) || skillsFailed);
 
   const targets = useMemo(() => {
     if (!active || catalogsRefreshing || catalogsFailed) return [];
-    return uninstallDependencyTargets(
+    const removalTargets = uninstallDependencyTargets(
       stablePluginIds,
       plugins.data ?? [],
       skills.data ?? [],
     );
+    if (localSkillId !== undefined) {
+      removalTargets.push({ kind: "skill", id: localSkillId });
+    }
+    return removalTargets;
   }, [
     active,
     catalogsRefreshing,
     catalogsFailed,
     stablePluginIds,
+    localSkillId,
     plugins.data,
     skills.data,
   ]);
@@ -127,6 +145,34 @@ export function useWorkflowUninstallImpact(
     !catalogsRefreshing &&
     !catalogsFailed &&
     hasWorkflowSourceCandidate(stablePluginIds, plugins.data ?? []);
+
+  const activeRunQueryEnabled =
+    active &&
+    !catalogsRefreshing &&
+    (localSkillId !== undefined || (!catalogsFailed && targets.length > 0));
+  const activeRunQuery = useWorkflowAssetImpact(
+    {
+      pluginIds: [
+        ...new Set(
+          targets
+            .filter((target) => target.kind !== "skill")
+            .map((target) => target.id),
+        ),
+      ],
+      skillIds: [
+        ...new Set([
+          ...targets
+            .filter((target) => target.kind === "skill")
+            .map((target) => target.id),
+          ...(localSkillId === undefined ? [] : [localSkillId]),
+        ]),
+      ],
+    },
+    activeRunQueryEnabled,
+  );
+  const activeRunChecking = activeRunQueryEnabled && activeRunQuery.isPending;
+  const activeRunRefreshing =
+    activeRunQueryEnabled && activeRunQuery.isFetching;
 
   const catalogsSettledEmpty =
     active &&
@@ -159,7 +205,11 @@ export function useWorkflowUninstallImpact(
     shouldScanDrafts && drafts.some((draft) => isQueryRefreshing(draft));
 
   const checking =
-    active && (catalogsRefreshing || libraryRefreshing || draftsRefreshing);
+    active &&
+    (catalogsRefreshing ||
+      libraryRefreshing ||
+      draftsRefreshing ||
+      activeRunChecking);
   const failed = active && !checking && (catalogsFailed || libraryFailed);
 
   const draftsVersion = shouldScanDrafts
@@ -255,18 +305,26 @@ export function useWorkflowUninstallImpact(
   if (failed || impact === null) {
     return {
       status: "failed",
-      checking: false,
+      checking: activeRunRefreshing,
       impact: null,
       importedWorkflows: null,
       dependencyImpactUnknown:
         catalogsFailed || (libraryFailed && targets.length > 0),
       retentionUnknown: libraryFailed && workflowSourceCandidate,
+      activeRuns: activeRunQueryEnabled ? activeRunQuery.data : undefined,
+      activeRunsUnknown:
+        (catalogsFailed && stablePluginIds.length > 0) ||
+        (activeRunQueryEnabled && activeRunQuery.isError),
     };
   }
   return {
     status: "ready",
-    checking: false,
+    checking: activeRunRefreshing,
     impact,
     importedWorkflows,
+    ...(activeRunQueryEnabled && {
+      activeRuns: activeRunQuery.data,
+      activeRunsUnknown: activeRunQuery.isError,
+    }),
   };
 }

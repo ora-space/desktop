@@ -1,4 +1,9 @@
+mod asset_impact;
 mod script_dry_run;
+
+pub use asset_impact::{
+    GetWorkflowAssetImpactRequest, GetWorkflowAssetImpactResponse, WorkflowAssetRunImpact,
+};
 
 pub use script_dry_run::{
     CancelWorkflowScriptDryRunRequest, CancelWorkflowScriptDryRunResponse,
@@ -787,6 +792,9 @@ pub struct InspectWorkflowSkillAmbiguitiesResponse {
 
 /// Exports every TypeScript binding declared in this module into the target directory.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+    GetWorkflowAssetImpactRequest::export(config)?;
+    WorkflowAssetRunImpact::export(config)?;
+    GetWorkflowAssetImpactResponse::export(config)?;
     WorkflowRunStatus::export(config)?;
     WorkflowNodeStatus::export(config)?;
     WorkflowRun::export(config)?;

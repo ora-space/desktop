@@ -15,6 +15,7 @@ use ora_domain::{
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 mod ai_diagnosis;
+mod asset_impact;
 mod bind;
 mod cancel;
 mod current_nodes;

@@ -41,6 +41,181 @@ const MCP_GRAPH: &str = r#"{"nodes":[
     {"id":"reviewer","data":{"kind":"agent","title":"Code review","agentConfig":{"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},"executor":{"agentCli":"official/ora-space.opencode","modelId":"m"},"prompt":"review","mcps":[{"mcpId":"local/github","enabled":true}]}}}
 ],"edges":[{"source":"start","target":"reviewer"}]}"#;
 
+/// A frozen pending run stays visible after editing/publishing a different snapshot,
+/// and a cancelled run no longer contributes to asset removal impact.
+#[tokio::test]
+async fn asset_impact_reads_frozen_skill_and_agent_identity() {
+    let fixture = Fixture::open(SKILL_GRAPH);
+    fixture
+        .install_skill_plugin("review-pack", "code_review")
+        .await;
+    let cancelled = fixture.create_run();
+    fixture.start_and_settle(&cancelled).await;
+    let pending = fixture.create_run();
+    fixture.publish_target(MCP_GRAPH);
+    let same_named_local = fixture
+        .backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: "code_review".into(),
+            description: "Same name, different identity".into(),
+            content: Some("Local review instructions".into()),
+        })
+        .unwrap()
+        .skill;
+
+    let response = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec!["official/ora-space.opencode".into()],
+            skill_ids: vec!["plugin:local/review-pack:code_review".into()],
+        })
+        .unwrap();
+    assert_eq!(
+        response
+            .runs
+            .iter()
+            .map(|run| (run.run_id.clone(), run.node_titles.clone()))
+            .collect::<Vec<_>>(),
+        vec![(pending, vec!["Code review".to_string()])]
+    );
+    assert_eq!(response.unreadable, 0);
+    let skill_only = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec![],
+            skill_ids: vec!["plugin:local/review-pack:code_review".into()],
+        })
+        .unwrap();
+    assert_eq!(skill_only, response);
+    let local_only = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec![],
+            skill_ids: vec![same_named_local.id],
+        })
+        .unwrap();
+    assert_eq!(
+        local_only,
+        ora_contracts::GetWorkflowAssetImpactResponse {
+            runs: vec![],
+            unreadable: 0,
+        },
+    );
+}
+
+/// A corrupt active payload contributes uncertainty without discarding confirmed matches.
+#[tokio::test]
+async fn asset_impact_preserves_confirmed_matches_when_payload_is_unreadable() {
+    let fixture = Fixture::open(&SKILL_GRAPH.replace(
+        "official/ora-space.opencode",
+        " official/ora-space.opencode ",
+    ));
+    fixture
+        .install_skill_plugin("review-pack", "code_review")
+        .await;
+    let confirmed = fixture.create_run();
+    let corrupt = fixture.create_run();
+    let conn = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE workflow_runs SET payload = '{not-json' WHERE id = ?1",
+        rusqlite::params![corrupt],
+    )
+    .unwrap();
+    drop(conn);
+    let response = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec![],
+            skill_ids: vec!["plugin:local/review-pack:code_review".into()],
+        })
+        .unwrap();
+    assert_eq!(response.unreadable, 1);
+    assert_eq!(
+        response
+            .runs
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect::<Vec<_>>(),
+        vec![confirmed]
+    );
+    let agents = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec!["official/ora-space.opencode".into()],
+            skill_ids: vec![],
+        })
+        .unwrap();
+    assert_eq!(agents.runs.len(), 2);
+}
+
+/// MCP selections and local Skill IDs remain visible for a running workflow.
+#[tokio::test]
+async fn asset_impact_includes_mcp_and_local_skill_targets() {
+    let graph = MCP_GRAPH.replace(
+        r#""mcps":[{"mcpId":"local/github","enabled":true}]"#,
+        r#""mcps":[{"mcpId":"local/github","enabled":true}],"skills":[{"skillId":"code_review","enabled":true}]"#,
+    );
+    let fixture = Fixture::open(&graph);
+    let skill = fixture
+        .backend
+        .skills()
+        .create(ora_contracts::CreateSkillRequest {
+            name: "code_review".into(),
+            description: "Local review".into(),
+            content: Some("Review instructions".into()),
+        })
+        .unwrap()
+        .skill;
+    let run = fixture.create_run();
+    // Persist the engine's start transition without dispatching the next node, so the
+    // impact query observes a running workflow deterministically.
+    let repository = ora_db::SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+    let run_id = ora_domain::WorkflowRunId::new(&run);
+    let context = repository.find_execution_context(&run_id).unwrap().unwrap();
+    assert_eq!(
+        repository
+            .start_run(
+                &run_id,
+                &ora_application::NodeRunToStart {
+                    id: ora_domain::WorkflowNodeRunId::new("asset-impact-start"),
+                    scope_id: context.root_scope_id,
+                    node_id: "start".into(),
+                    node_type: "start".into(),
+                    input: None,
+                    iteration: None,
+                },
+                50,
+            )
+            .unwrap(),
+        ora_application::StartWorkflowRunResult::Started,
+    );
+    let by_mcp = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec!["local/github".into()],
+            skill_ids: vec![],
+        })
+        .unwrap();
+    let by_skill = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec![],
+            skill_ids: vec![skill.id],
+        })
+        .unwrap();
+    assert_eq!(by_mcp, by_skill);
+    assert_eq!(
+        by_skill
+            .runs
+            .into_iter()
+            .map(|impact| impact.run_id)
+            .collect::<Vec<_>>(),
+        vec![run]
+    );
+    assert_eq!(by_skill.unreadable, 0);
+}
+
 /// A published graph whose only execution node is a titled Script node.
 const SCRIPT_GRAPH: &str = r#"{"nodes":[
     {"id":"start","data":{"kind":"start"}},
