@@ -188,6 +188,10 @@ export function WorkflowSkillDisambiguationDialog({
 
       const nextSnapshotId = rewriteResult.snapshot.id;
       setPublishedSnapshotId(nextSnapshotId);
+      void queryClient.invalidateQueries({
+        queryKey: workflowKeys.versions(workflowId),
+      });
+      void queryClient.invalidateQueries({ queryKey: workflowKeys.library });
       try {
         await onCreateWithSnapshot(nextSnapshotId);
       } catch (cause) {

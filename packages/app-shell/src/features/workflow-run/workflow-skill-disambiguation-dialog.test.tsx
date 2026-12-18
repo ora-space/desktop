@@ -28,7 +28,28 @@ afterEach(() => {
 });
 
 function renderRunDialog(configure: (handlers: TestHandlers) => void) {
-  const handlers: TestHandlers = {};
+  const snapshot = {
+    id: "snap-v1",
+    workflowId: "wf-1",
+    version: "v1",
+    graph: "{}",
+    createdAt: 1n,
+    updatedAt: null,
+  };
+  const handlers: TestHandlers = {
+    getWorkflow: async () => ({
+      workflow: {
+        id: "wf-1",
+        namespace: "local",
+        name: "发布流程",
+        publishedSnapshotId: snapshot.id,
+        createdAt: 1n,
+        updatedAt: 1n,
+      },
+      draft: { ...snapshot, id: "draft-1", version: "draft" },
+      published: snapshot,
+    }),
+  };
   configure(handlers);
   const client = createTestClient(handlers);
   const queryClient = createTestQueryClient();
@@ -335,20 +356,32 @@ describe("workflow skill disambiguation on run creation", () => {
         },
       }));
     const rewrite = vi.fn();
+    const inspect = vi.fn<
+      NonNullable<TestHandlers["inspectWorkflowSkillAmbiguities"]>
+    >(async (request) => ({
+      snapshotId: request.snapshotId ?? "different-published",
+      isCurrentPublished: false,
+      draftMatchesPublished: true,
+      groups: [],
+      blockingNodes: [],
+    }));
     const { onOpenChange } = renderRunDialog((handlers) => {
       handlers.createWorkflowRun = createWorkflowRun;
-      handlers.inspectWorkflowSkillAmbiguities = async () => ({
-        snapshotId: "snap-v1",
-        isCurrentPublished: true,
-        draftMatchesPublished: true,
-        groups: [],
-        blockingNodes: [],
-      });
+      handlers.inspectWorkflowSkillAmbiguities = inspect;
       handlers.rewriteWorkflowSkillReferences = rewrite;
     });
     await user.click(screen.getByRole("button", { name: "创建运行" }));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(createWorkflowRun).toHaveBeenCalledTimes(2);
+    expect(inspect).toHaveBeenCalledWith(
+      { workflowId: "wf-1", snapshotId: "snap-v1" },
+      undefined,
+    );
+    expect(createWorkflowRun).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ snapshotId: "snap-v1" }),
+      undefined,
+    );
     expect(createWorkflowRun).toHaveBeenLastCalledWith(
       expect.objectContaining({ snapshotId: "snap-v1" }),
       undefined,
@@ -396,5 +429,107 @@ describe("workflow skill disambiguation on run creation", () => {
       screen.getByRole("button", { name: "前往编辑器" }),
     ).toBeInTheDocument();
     expect(rewrite).not.toHaveBeenCalled();
+  });
+  it("does not open source selection when an ambiguity group has no available candidate", async () => {
+    const user = userEvent.setup();
+    const rewrite = vi.fn();
+    renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = async () => {
+        throw new RemoteContractError(
+          {
+            requestId: "req-unavailable",
+            code: "workflow_skill_ambiguous",
+            params: {
+              nodeId: "agent-1",
+              nodeTitle: "评审节点",
+              skillRef: "review",
+              candidates: [],
+            },
+          },
+          "createWorkflowRun",
+        );
+      };
+      handlers.inspectWorkflowSkillAmbiguities = async () => ({
+        snapshotId: "snap-v1",
+        isCurrentPublished: true,
+        draftMatchesPublished: true,
+        blockingNodes: [],
+        groups: [
+          {
+            groupKey: "review",
+            displayName: "review",
+            oldReferences: ["review"],
+            affectedNodes: [{ nodeId: "agent-1", nodeTitle: "评审节点" }],
+            candidates: [
+              {
+                catalogSkillId: "local-review",
+                name: "review",
+                source: { kind: "local" },
+                availability: "unavailable",
+                targetReference: "local:review",
+              },
+            ],
+          },
+        ],
+      });
+      handlers.rewriteWorkflowSkillReferences = rewrite;
+    });
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("评审节点");
+    expect(
+      screen.queryByText("工作流存在同名 Skill 歧义"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "前往编辑器" }),
+    ).toBeInTheDocument();
+    expect(rewrite).not.toHaveBeenCalled();
+  });
+  it("ignores an ambiguity inspection that completes after the run dialog is cancelled", async () => {
+    const user = userEvent.setup();
+    const create = vi.fn(async () => {
+      throw new RemoteContractError(
+        {
+          requestId: "req-cancelled",
+          code: "workflow_skill_ambiguous",
+          params: {
+            nodeId: "agent-1",
+            nodeTitle: "评审节点",
+            skillRef: "review",
+            candidates: [],
+          },
+        },
+        "createWorkflowRun",
+      );
+    });
+    type Inspection = Awaited<
+      ReturnType<NonNullable<TestHandlers["inspectWorkflowSkillAmbiguities"]>>
+    >;
+    let complete: (result: Inspection) => void = () => {
+      throw new Error("inspection was not called");
+    };
+    const inspect = vi.fn(
+      () =>
+        new Promise<Inspection>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const { onOpenChange } = renderRunDialog((handlers) => {
+      handlers.createWorkflowRun = create;
+      handlers.inspectWorkflowSkillAmbiguities = inspect;
+    });
+    await user.click(screen.getByRole("button", { name: "创建运行" }));
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await act(async () =>
+      complete({
+        snapshotId: "snap-v1",
+        isCurrentPublished: true,
+        draftMatchesPublished: true,
+        groups: [],
+        blockingNodes: [],
+      }),
+    );
+    expect(create).toHaveBeenCalledTimes(1);
   });
 });

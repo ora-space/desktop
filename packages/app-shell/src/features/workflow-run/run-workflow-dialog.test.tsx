@@ -35,7 +35,29 @@ function renderDialog(
     },
   })),
 ) {
-  const handlers: TestHandlers = { createWorkflowRun };
+  const snapshot = {
+    id: "snap-1",
+    workflowId: "workflow-1",
+    version: "v1",
+    graph: "{}",
+    createdAt: 1n,
+    updatedAt: null,
+  };
+  const handlers: TestHandlers = {
+    createWorkflowRun,
+    getWorkflow: async () => ({
+      workflow: {
+        id: "workflow-1",
+        namespace: "local",
+        name: "Review",
+        publishedSnapshotId: snapshot.id,
+        createdAt: 1n,
+        updatedAt: 1n,
+      },
+      draft: { ...snapshot, id: "draft-1", version: "draft" },
+      published: snapshot,
+    }),
+  };
   const client = createTestClient(handlers);
   const runtime = createMemoryWorkflowRuntime();
   const Wrapper = createHookWrapper(
@@ -74,6 +96,7 @@ describe("RunWorkflowDialog", () => {
     expect(createWorkflowRun.mock.calls[0]?.[0]).toEqual({
       workspaceId: "workspace-1",
       workflowId: "workflow-1",
+      snapshotId: "snap-1",
       name: "Review",
       locale: "zh-CN",
       injectLastFailure: true,
@@ -97,6 +120,7 @@ describe("RunWorkflowDialog", () => {
     expect(createWorkflowRun.mock.calls[0]?.[0]).toEqual({
       workspaceId: "workspace-1",
       workflowId: "workflow-1",
+      snapshotId: "snap-1",
       name: "Review",
       locale: "zh-CN",
       injectLastFailure: false,

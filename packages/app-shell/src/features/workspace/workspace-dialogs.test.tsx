@@ -31,6 +31,10 @@ import {
   createWorkflowRunMemory,
   workflowRunHandlers,
 } from "../../test/memory/workflow-runs";
+import {
+  createWorkflowMemory,
+  workflowHandlers,
+} from "../../test/memory/workflows";
 import "../../i18n/i18n-instance";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
@@ -44,6 +48,7 @@ function createFixtureState() {
     ...createWorkspaceMemory(),
     ...createSessionMemory(),
     ...createWorkflowRunMemory(),
+    ...createWorkflowMemory(),
   };
 }
 
@@ -55,6 +60,7 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
     ...workspaceHandlers(state),
     ...sessionHandlers(state),
     ...workflowRunHandlers(state),
+    ...workflowHandlers(state),
   };
 }
 
@@ -462,6 +468,26 @@ describe("WorkspaceDialogs workflow run creation", () => {
   it("creates the run in the Workspace selected by the sidebar row", async () => {
     const user = userEvent.setup();
     const state = createFixtureState();
+    const published = {
+      id: "snap-wf1",
+      workflowId: "wf1",
+      version: "v1",
+      graph: "{}",
+      createdAt: 1n,
+      updatedAt: null,
+    };
+    state.workflows.push({
+      workflow: {
+        id: "wf1",
+        namespace: "local",
+        name: "Review",
+        publishedSnapshotId: published.id,
+        createdAt: 1n,
+        updatedAt: 1n,
+      },
+      draft: { ...published, id: "draft-wf1", version: "draft" },
+      published: [published],
+    });
     const baseClientHandlers: TestHandlers = createFixtureHandlers(state);
     const baseClient = createTestClient(baseClientHandlers);
     let submittedWorkspaceId: string | undefined;

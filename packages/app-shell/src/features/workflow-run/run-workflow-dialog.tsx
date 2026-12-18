@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -49,6 +49,8 @@ export function RunWorkflowDialog({
   const [name, setName] = useState("");
   const [injectLastFailure, setInjectLastFailure] = useState(true);
   const [attemptedSubmit, setAttemptedSubmit] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const activeAttempt = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editorRequired, setEditorRequired] = useState(false);
   const [ambiguityInspection, setAmbiguityInspection] =
@@ -62,11 +64,19 @@ export function RunWorkflowDialog({
     open && workflow !== null && target !== null
       ? `${workflow.id}:${workflow.name}:${target.workspaceId}`
       : null;
+  useEffect(
+    () => () => {
+      activeAttempt.current?.abort();
+      activeAttempt.current = null;
+    },
+    [nextSeedKey],
+  );
   if (nextSeedKey !== null && nextSeedKey !== seedKey && workflow !== null) {
     setSeedKey(nextSeedKey);
     setName(workflow.name);
     setInjectLastFailure(true);
     setAttemptedSubmit(false);
+    setSubmitting(false);
     setError(null);
     setEditorRequired(false);
     setAmbiguityInspection(null);
@@ -76,8 +86,11 @@ export function RunWorkflowDialog({
   }
 
   /** Persists the run against the already-selected Workspace and focuses it in the shell. */
-  async function createRunForSnapshot(snapshotId?: string): Promise<void> {
-    if (workflow === null || target === null) return;
+  async function createRunForSnapshot(
+    snapshotId?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (workflow === null || target === null || signal?.aborted) return;
     const result = await createRun.mutateAsync({
       projectId: target.projectId,
       workspaceId: target.workspaceId,
@@ -86,6 +99,7 @@ export function RunWorkflowDialog({
       injectLastFailure,
       ...(snapshotId !== undefined ? { snapshotId } : {}),
     });
+    if (signal?.aborted) return;
     useUiStore.getState().expandProject(target.projectId);
     selectWorkflowRun(result.run.id, target.projectId, target.taskId);
     setAmbiguityInspection(null);
@@ -93,12 +107,16 @@ export function RunWorkflowDialog({
     resetLocalState();
   }
 
-  async function inspectAmbiguities(): Promise<void> {
+  async function inspectAmbiguities(
+    snapshotId = ambiguityInspection?.snapshotId ?? null,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (workflow === null) return;
     const inspection = await client.workflowRun.inspectSkillAmbiguities({
       workflowId: workflow.id,
-      snapshotId: null,
+      snapshotId,
     });
+    if (signal?.aborted) return;
     const unavailableGroups = inspection.groups.filter(
       (group) =>
         !group.candidates.some(
@@ -119,7 +137,7 @@ export function RunWorkflowDialog({
       );
     } else if (inspection.groups.length === 0) {
       setAmbiguityInspection(null);
-      await createRunForSnapshot(inspection.snapshotId);
+      await createRunForSnapshot(inspection.snapshotId, signal);
     } else {
       setAmbiguityInspection(inspection);
     }
@@ -151,33 +169,51 @@ export function RunWorkflowDialog({
   }
 
   async function submit(): Promise<void> {
+    if (submitting) return;
     if (workflow === null || target === null || nameMissing) {
       setAttemptedSubmit(true);
       return;
     }
     setError(null);
     setEditorRequired(false);
+    const controller = new AbortController();
+    activeAttempt.current = controller;
+    setSubmitting(true);
+    let snapshotId: string | undefined;
     try {
-      await createRunForSnapshot();
+      // Pin creation and any follow-up inspection to the same immutable snapshot.
+      const detail = await client.workflow.get({ workflowId: workflow.id });
+      snapshotId = detail.published?.id;
+      await createRunForSnapshot(snapshotId, controller.signal);
     } catch (cause) {
+      if (controller.signal.aborted) return;
       if (
         cause instanceof RemoteContractError &&
         cause.code === "workflow_skill_ambiguous"
       ) {
         try {
-          await inspectAmbiguities();
+          await inspectAmbiguities(snapshotId ?? null, controller.signal);
           return;
         } catch (inspectionError) {
-          setError(resolveRunWorkflowError(inspectionError, t));
+          if (!controller.signal.aborted)
+            setError(resolveRunWorkflowError(inspectionError, t));
           return;
         }
       }
       setError(resolveRunWorkflowError(cause, t));
+    } finally {
+      if (activeAttempt.current === controller) {
+        activeAttempt.current = null;
+        setSubmitting(false);
+      }
     }
   }
 
   /** Clears transient form state whenever the global dialog closes. */
   function resetLocalState(): void {
+    activeAttempt.current?.abort();
+    activeAttempt.current = null;
+    setSubmitting(false);
     setName("");
     setInjectLastFailure(true);
     setAttemptedSubmit(false);
@@ -269,11 +305,14 @@ export function RunWorkflowDialog({
             <Button
               type="button"
               disabled={
-                createRun.isPending || workflow === null || target === null
+                submitting ||
+                createRun.isPending ||
+                workflow === null ||
+                target === null
               }
               onClick={() => void submit()}
             >
-              {createRun.isPending ? (
+              {submitting || createRun.isPending ? (
                 <span className="inline-flex items-center gap-1.5">
                   <Spinner className="size-3.5" />
                   {t("common.creating")}
@@ -293,7 +332,7 @@ export function RunWorkflowDialog({
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setAmbiguityInspection(null);
           }}
-          onRefresh={inspectAmbiguities}
+          onRefresh={() => inspectAmbiguities()}
           onCreateWithSnapshot={createRunForSnapshot}
           onOpenEditor={openWorkflowInEditor}
         />
