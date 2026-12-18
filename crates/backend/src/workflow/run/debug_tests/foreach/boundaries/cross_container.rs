@@ -90,6 +90,14 @@ fn snapshot_resume_preserves_the_parked_foreach_prefix() {
         let context = snapshot_switch::load_context(&f.pool, &f.run_id).unwrap();
         let target = context.published.as_ref().unwrap();
         let basis = snapshot_switch::check_switch(&f.pool, &context, target).unwrap();
+        // The owner remains live, but its pending member replay and downstream consumer
+        // must still pass dependency preflight.
+        for node in ["iter", "member", "consumer", "sibling"] {
+            assert!(
+                basis.possible_dispatch_nodes().contains(node),
+                "missing {node}"
+            );
+        }
         SqliteWorkflowRunEngineRepository::new(f.pool.clone())
             .snapshot_resume(
                 &context.run,

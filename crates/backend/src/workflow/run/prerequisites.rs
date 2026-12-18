@@ -64,7 +64,21 @@ impl SkillRoleWorkspaceInitializer {
         graph: &WorkflowGraph,
         frozen_receipt: Option<&WorkflowSkillReceipt>,
     ) -> Result<WorkflowSkillReceipt, StartPrerequisitesError> {
-        let roles = collect_roles(graph);
+        let nodes: Vec<_> = graph
+            .execution_scopes()
+            .into_iter()
+            .flat_map(WorkflowGraph::nodes)
+            .collect();
+        self.resolve_nodes(&nodes, frozen_receipt)
+    }
+
+    /// Resolves the dependency subset chosen by the recovery plan.
+    pub(super) fn resolve_nodes(
+        &self,
+        nodes: &[&WorkflowGraphNode],
+        frozen_receipt: Option<&WorkflowSkillReceipt>,
+    ) -> Result<WorkflowSkillReceipt, StartPrerequisitesError> {
+        let roles = collect_roles(nodes);
         let agent_repository = SqliteAgentDefinitionRepository::new(self.pool.clone());
         for role_id in &roles {
             if resolve_role(&agent_repository, role_id)?.is_none() {
@@ -74,7 +88,7 @@ impl SkillRoleWorkspaceInitializer {
             }
         }
         let skill_repository = SqliteSkillRepository::new(self.pool.clone());
-        resolve_graph_skill_bindings(&self.skills_root, &skill_repository, graph, frozen_receipt)
+        resolve_graph_skill_bindings(&self.skills_root, &skill_repository, nodes, frozen_receipt)
     }
 }
 
@@ -100,20 +114,18 @@ fn resolve_role(
 }
 
 /// Collects the distinct role ids declared across all agent nodes.
-fn collect_roles(graph: &WorkflowGraph) -> Vec<String> {
+fn collect_roles(nodes: &[&WorkflowGraphNode]) -> Vec<String> {
     let mut roles = Vec::new();
-    for scope in graph.execution_scopes() {
-        for node in scope.nodes() {
-            if node.node_type != NodeType::Agent {
-                continue;
-            }
-            if let Some(config) = &node.agent_config
-                && let Some(role_id) = &config.role_id
-                && !role_id.trim().is_empty()
-                && !roles.contains(role_id)
-            {
-                roles.push(role_id.clone());
-            }
+    for node in nodes {
+        if node.node_type != NodeType::Agent {
+            continue;
+        }
+        if let Some(config) = &node.agent_config
+            && let Some(role_id) = &config.role_id
+            && !role_id.trim().is_empty()
+            && !roles.contains(role_id)
+        {
+            roles.push(role_id.clone());
         }
     }
     roles
@@ -124,15 +136,13 @@ fn collect_roles(graph: &WorkflowGraph) -> Vec<String> {
 fn resolve_graph_skill_bindings(
     skills_root: &Path,
     skill_repository: &SqliteSkillRepository,
-    graph: &WorkflowGraph,
+    nodes: &[&WorkflowGraphNode],
     frozen_receipt: Option<&WorkflowSkillReceipt>,
 ) -> Result<WorkflowSkillReceipt, StartPrerequisitesError> {
     let mut receipt = WorkflowSkillReceipt::default();
     let mut resolved_invocations = HashMap::<String, (String, String)>::new();
-    for node in graph
-        .execution_scopes()
-        .into_iter()
-        .flat_map(WorkflowGraph::nodes)
+    for node in nodes
+        .iter()
         .filter(|node| node.node_type == NodeType::Agent)
     {
         let Some(config) = &node.agent_config else {

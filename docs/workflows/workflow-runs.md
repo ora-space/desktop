@@ -60,8 +60,8 @@ is upgraded mid-run, subsequent nodes read the new version's `SKILL.md`; if unin
 dispatched node fails with `workflow_skill_not_found` instead of falling back to another
 same-named Skill or stale path.
 
-Before start, restart, or resume dispatches a node, Desktop checks the entire graph it will run
-against the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
+Before start or restart dispatches a node, Desktop checks the entire graph it will run. On resume, Desktop checks only the nodes in the target graph that may dispatch after recovery, including nodes in a composite that may execute again.
+Both checks use the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
 Skill whose formal storage `SKILL.md` is present and readable), installed MCP packages, and host
 interpreters for any script nodes. Creation checks roles and Skills; an enabled MCP binding first
 needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script
@@ -73,12 +73,15 @@ start of a running run returns that run; restart of a running run returns
 runtime resolves the frozen Agent identity when it opens the node's session and fails with
 `agent_not_installed` if it is missing.
 
-A resume onto a new snapshot checks the target graph before restoring a checkpoint or changing
-the worktree. It freezes `{ node_id, skill_id, invocation_name }` for the target snapshot's Skills
-when it switches snapshots. Keeping the current snapshot preserves its existing frozen Skill
-receipts. After dispatch, session setup handles an MCP removed or misconfigured before a node
-session opens, as well as missing Agent capabilities; it does not deliver a partial selection.
-
+Both keeping and switching snapshots precheck the actual recovery scope before restoring a
+checkpoint or changing the worktree. The recovery transaction recomputes and verifies the
+prechecked scope before scheduling. If the plan changed, the stale precheck cannot authorize a
+larger dispatch set. Keeping a snapshot preserves its existing frozen Skill identities; switching
+freezes exact catalog IDs for nodes that may dispatch, retains matching bindings of historical
+nodes, and can defer newly declared Skills used only by retained history. A later restart, resume
+or debug confirmation resolves and freezes those identities before dispatch. After dispatch,
+session setup handles an MCP removed or misconfigured before a node session opens, as well as
+missing Agent capabilities; it does not deliver a partial selection.
 Any Agent can run Skill-bound workflow nodes without declaring Skill delivery capabilities; only
 two distinct Skills resolving to the same invocation name within one run are still rejected at
 start. For MCP dependencies, an in-flight run's frozen receipt is checked at the next scheduling

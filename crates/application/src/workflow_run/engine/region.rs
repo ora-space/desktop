@@ -95,6 +95,51 @@ pub fn resume_clear_node_ids(graph: &WorkflowGraph, node_runs: &[WorkflowNodeRun
     clear_resume_triggers(graph, node_runs.iter())
 }
 
+/// Projects possible dispatches from the actual rows and payload retained by the recovery
+/// transition. The database's preview and commit use this same function after applying it.
+pub fn dependency_node_ids_for_retained_rows(
+    graph: &WorkflowGraph,
+    rows: &[WorkflowNodeRun],
+    payload: &WorkflowRunPayload,
+    root_scope: &WorkflowScopeId,
+) -> BTreeSet<String> {
+    use super::branch_projection::{BranchProjection, ProjectedNodeState};
+
+    let retained = rows
+        .iter()
+        .filter(|row| &row.scope_id == root_scope && row.iteration.is_none())
+        .map(|row| (row.node_id.as_str(), row.status));
+    let decisions = payload.resolved_condition_decisions();
+    let projection = BranchProjection::from_outer_statuses(graph, retained, &decisions);
+    let mut possible = BTreeSet::new();
+    for node in graph
+        .nodes()
+        .filter(|node| graph.region_owner(&node.id).is_none())
+    {
+        if matches!(
+            projection.state(&node.id),
+            ProjectedNodeState::Succeeded
+                | ProjectedNodeState::FailedHandled
+                | ProjectedNodeState::Inactive
+                | ProjectedNodeState::Cancelled
+        ) {
+            continue;
+        }
+        possible.insert(node.id.clone());
+        if let Some((_, body)) = graph.loop_body(&node.id) {
+            possible.extend(
+                body.execution_scopes()
+                    .into_iter()
+                    .flat_map(WorkflowGraph::nodes)
+                    .map(|node| node.id.clone()),
+            );
+        } else {
+            possible.extend(resume_unit_member_ids(graph, &node.id));
+        }
+    }
+    possible
+}
+
 /// Preserve settled items only for foreach owners carrying a pending debug replay.
 /// All other containers retain the ordinary whole-container recovery boundary.
 pub fn resume_with_parked_foreach(
@@ -279,6 +324,121 @@ mod tests {
         assert_eq!(
             resume_clear_node_ids(&graph, &rows),
             ["a", "entry", "loop", "out", "writer"].map(str::to_string)
+        );
+    }
+    /// A sibling failure does not re-enter a completed Loop, while a failed Loop may dispatch
+    /// every member of a new round, including members that succeeded on the previous attempt.
+    #[test]
+    fn dependency_scope_follows_composite_recovery() {
+        use super::WorkflowRunPayload;
+        use super::dependency_node_ids_for_retained_rows;
+        use ora_contracts::WorkflowRunLocale;
+        use std::collections::BTreeSet;
+
+        let graph = loop_graph();
+        let payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        let scope = WorkflowScopeId::new("scope");
+        let start = row("start", WorkflowNodeStatus::Succeeded);
+        let writer = row("writer", WorkflowNodeStatus::Succeeded);
+        let completed = [
+            start.clone(),
+            writer.clone(),
+            row("loop", WorkflowNodeStatus::Succeeded),
+            row("out", WorkflowNodeStatus::Succeeded),
+        ];
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &completed, &payload, &scope),
+            BTreeSet::from(["a".to_string()]),
+        );
+        // Recovery cleared the failed Loop, its body rows and the sibling.
+        let failed = [start];
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &failed, &payload, &scope),
+            ["a", "entry", "loop", "out", "writer"]
+                .map(str::to_string)
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+        );
+    }
+    /// A retained handled failure makes the success route definitely inactive, while
+    /// clearing that writer leaves both its future routes possible.
+    #[test]
+    fn dependency_scope_skips_only_a_determined_inactive_route() {
+        use super::{WorkflowRunPayload, dependency_node_ids_for_retained_rows};
+        use ora_contracts::WorkflowRunLocale;
+        use std::collections::BTreeSet;
+
+        let graph = WorkflowGraph::parse(
+            r#"{"schemaVersion":3,"graph":{
+            "nodes":[{"id":"start","data":{"kind":"start"}},
+                {"id":"worker","data":{"kind":"agent","failureStrategy":"failBranch"}},
+                {"id":"success","data":{"kind":"agent"}},
+                {"id":"fallback","data":{"kind":"agent"}}],
+            "edges":[{"source":"start","target":"worker"},
+                {"source":"worker","target":"success"},
+                {"source":"worker","sourceHandle":"fail","target":"fallback"}]
+        }}"#,
+        )
+        .unwrap();
+        let payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        let scope = WorkflowScopeId::new("scope");
+        let start = row("start", WorkflowNodeStatus::Succeeded);
+        let kept = [
+            start.clone(),
+            row("worker", WorkflowNodeStatus::FailedHandled),
+        ];
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &kept, &payload, &scope),
+            BTreeSet::from(["fallback".to_string()])
+        );
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &[start], &payload, &scope),
+            ["worker", "success", "fallback"]
+                .map(str::to_string)
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
+    }
+
+    #[test]
+    fn dependency_scope_reads_legacy_condition_decisions() {
+        use super::{WorkflowRunPayload, dependency_node_ids_for_retained_rows};
+        use ora_contracts::WorkflowRunLocale;
+        use std::collections::BTreeSet;
+
+        let graph = WorkflowGraph::parse(
+            r#"{
+                "nodes":[{"id":"start","data":{"kind":"start"}},
+                    {"id":"condition","data":{"kind":"condition","cases":[{"id":"approved","logic":"and","conditions":[]}]}},
+                    {"id":"selected","data":{"kind":"agent"}},
+                    {"id":"inactive","data":{"kind":"agent"}}],
+                "edges":[{"source":"start","target":"condition"},
+                    {"source":"condition","sourceHandle":"approved","target":"selected"},
+                    {"source":"condition","sourceHandle":"else","target":"inactive"}]
+            }"#,
+        )
+        .unwrap();
+        let mut payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        payload
+            .variable_pool
+            .declare("condition.selected_branch_id", "string", "condition");
+        payload
+            .variable_pool
+            .set(
+                "condition.selected_branch_id",
+                "condition",
+                serde_json::json!("approved"),
+            )
+            .unwrap();
+        let scope = WorkflowScopeId::new("scope");
+        let retained = [
+            row("start", WorkflowNodeStatus::Succeeded),
+            row("condition", WorkflowNodeStatus::Succeeded),
+        ];
+        assert!(payload.condition_decisions.is_empty());
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &retained, &payload, &scope),
+            BTreeSet::from(["selected".to_string()]),
         );
     }
 }

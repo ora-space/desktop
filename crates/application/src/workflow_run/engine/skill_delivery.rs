@@ -20,6 +20,19 @@ impl WorkflowSkillReceipt {
             .filter(|binding| binding.node_id == node_id)
             .collect()
     }
+    /// Freezes previously deferred dependencies while retaining existing binding identities.
+    pub fn add_missing_bindings(&mut self, resolved: Self) -> bool {
+        let mut added = false;
+        for binding in resolved.bindings {
+            if !self.bindings.iter().any(|existing| {
+                existing.node_id == binding.node_id && existing.skill_id == binding.skill_id
+            }) {
+                self.bindings.push(binding);
+                added = true;
+            }
+        }
+        added
+    }
 }
 
 /// Binds one graph node's declared skill to its frozen catalog identifier and invocation name.

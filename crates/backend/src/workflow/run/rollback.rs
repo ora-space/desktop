@@ -381,9 +381,8 @@ pub(super) fn apply_rollback(
 
 /// Plans and applies rollback, then optionally switches snapshot, then resumes through the engine.
 ///
-/// A resume re-executes the graph the run ends up pinned to, so it validates the same dependencies
-/// a start does: a Skill or MCP plugin uninstalled after the run failed cannot be routed around by
-/// resuming instead of restarting. The precheck runs before any worktree mutation.
+/// A resume checks dependencies for the target snapshot's remaining dispatch obligations.
+/// The precheck runs before any worktree mutation.
 pub(super) fn resume_from_failure(
     dependencies: super::precheck::DependencySources<'_>,
     agent_runtime: &AgentRuntimeManager,
@@ -401,18 +400,11 @@ pub(super) fn resume_from_failure(
     if !plan.resumable() {
         return Err(not_resumable());
     }
-    let switch = super::snapshot_switch::prepare_resume(
+    let prepared = super::snapshot_switch::prepare_resume(
         pool,
         &run_id,
         request.snapshot_id.as_deref(),
-        |graph, frozen| {
-            let receipt = match frozen {
-                Some(receipt) => dependencies.validate_frozen_graph(graph, receipt)?,
-                None => dependencies.resolve_graph(graph)?,
-            };
-            dependencies.validate_script_interpreters(graph)?;
-            Ok(receipt)
-        },
+        |nodes, frozen| dependencies.resolve_resume_nodes(nodes, frozen),
     )?;
     super::script::ensure_run_scripts_confirmed(
         pool,
@@ -427,13 +419,9 @@ pub(super) fn resume_from_failure(
         let workspace_root = agent_runtime.workspace_cwd(&workspace_id)?;
         apply_rollback(&workspace_root, &plan, mode, &run_id, now)?
     };
-    let resumed = if let Some(switch) = switch {
-        switch.apply(pool, now)?;
-        transitions.publish_run_invalidated(&run_id);
-        engine.schedule_resumed_run(&run_id)
-    } else {
-        engine.resume_from_failure(request)
-    };
+    prepared.apply(pool, now)?;
+    transitions.publish_run_invalidated(&run_id);
+    let resumed = engine.schedule_resumed_run(&run_id);
     let ResumeWorkflowRunResponse { run, .. } = resumed.map_err(BackendError::from_run_use_case)?;
     Ok(ResumeWorkflowRunResponse {
         run,

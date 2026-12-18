@@ -27,7 +27,7 @@ pub use while_round::restore_while_round;
 pub(crate) use while_round::resume_while_replays;
 mod recovery;
 pub(crate) use operations::attempt_fenced;
-pub use operations::{DebugApplyOutcome, DebugClaim};
+pub use operations::{DebugApplyOutcome, DebugClaim, DebugClaimDependencies};
 pub(crate) use recovery::{REOPENED_CONTAINERS, resume_parked_withdrawals};
 #[cfg(test)]
 mod tests;

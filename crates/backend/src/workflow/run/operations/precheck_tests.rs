@@ -1253,3 +1253,275 @@ async fn missing_script_interpreter_rejects_start_restart_and_resume_with_parame
         ))
     );
 }
+
+/// Exercises all three dependency kinds on retained and redispatched nodes, through both public
+/// resume paths. Seed settled rows to isolate dispatch preparation from the local Agent host.
+#[tokio::test]
+async fn resume_checks_only_dependencies_that_can_dispatch_again() {
+    use ora_application::{
+        FailurePropagation, NodeFailure, NodeFailureKind, NodeRunToStart,
+        WorkflowRunEngineRepository,
+    };
+    use ora_domain::{WorkflowNodeRunId, WorkflowRunId};
+
+    fn missing_interpreter(
+        runtime: ora_application::ScriptRuntime,
+    ) -> Result<
+        crate::workflow::run::script::ResolvedInterpreter,
+        crate::workflow::run::script::AdapterError,
+    > {
+        Err(
+            crate::workflow::run::script::AdapterError::InterpreterNotFound {
+                runtime: runtime.as_str(),
+            },
+        )
+    }
+
+    for (source, node_id, node_type, expected) in [
+        (SKILL_GRAPH, "reviewer", "agent", "workflow_skill_not_found"),
+        (MCP_GRAPH, "reviewer", "agent", "workflow_mcp_not_found"),
+        (
+            SCRIPT_GRAPH,
+            "lint",
+            "script",
+            "workflow_script_interpreter_not_found",
+        ),
+    ] {
+        let mut graph: serde_json::Value = serde_json::from_str(source).unwrap();
+        graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "retry",
+                "data": {"kind":"agent","agentConfig":{
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},
+                    "executor":{"agentCli":"official/ora-space.opencode","modelId":"m"},
+                    "prompt":"retry"
+                }}
+            }));
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "source": node_id, "target": "retry"
+            }));
+        let graph = graph.to_string();
+        for switch_snapshot in [false, true] {
+            for retained in [false, true] {
+                let deferred_skill = switch_snapshot && retained && source == SKILL_GRAPH;
+                let original = if deferred_skill {
+                    let mut original: serde_json::Value = serde_json::from_str(&graph).unwrap();
+                    original["nodes"][1]["data"]["agentConfig"]["skills"][0]["enabled"] =
+                        serde_json::json!(false);
+                    original.to_string()
+                } else {
+                    graph.clone()
+                };
+                let fixture = Fixture::open(&original);
+                if source == SKILL_GRAPH && !deferred_skill {
+                    fixture
+                        .install_skill_plugin("review-pack", "code_review")
+                        .await;
+                }
+                if source == MCP_GRAPH {
+                    install_mcp_package(&fixture).await;
+                }
+                let run_id = fixture.create_run();
+                let repository =
+                    ora_db::SqliteWorkflowRunEngineRepository::new(fixture.runs.pool.clone());
+                let id = WorkflowRunId::new(&run_id);
+                let scope_id = repository
+                    .find_execution_context(&id)
+                    .unwrap()
+                    .unwrap()
+                    .root_scope_id;
+                let node = |name: &str, kind: &str| NodeRunToStart {
+                    id: WorkflowNodeRunId::new(format!("test-{name}")),
+                    scope_id: scope_id.clone(),
+                    node_id: name.to_string(),
+                    node_type: kind.to_string(),
+                    input: None,
+                    iteration: None,
+                };
+                let start = node("start", "start");
+                let dependency = node(node_id, node_type);
+                let retry = node("retry", "agent");
+                repository.start_run(&id, &start, 30).unwrap();
+                repository
+                    .complete_node(
+                        &start.id,
+                        /*output*/ None,
+                        /*structured_output*/ None,
+                        /*stop_reason*/ None,
+                        vec![],
+                        /*payload_patch*/ None,
+                        /*now*/ 31,
+                    )
+                    .unwrap();
+                repository
+                    .start_ready_nodes(&id, std::slice::from_ref(&dependency), 32)
+                    .unwrap();
+                let failed = if retained {
+                    repository
+                        .complete_node(
+                            &dependency.id,
+                            /*output*/ None,
+                            /*structured_output*/ None,
+                            /*stop_reason*/ None,
+                            vec![],
+                            /*payload_patch*/ None,
+                            /*now*/ 33,
+                        )
+                        .unwrap();
+                    repository
+                        .start_ready_nodes(&id, std::slice::from_ref(&retry), 34)
+                        .unwrap();
+                    &retry.id
+                } else {
+                    &dependency.id
+                };
+                repository
+                    .fail_node(
+                        failed,
+                        NodeFailure::new(NodeFailureKind::Session, "fixture failure"),
+                        FailurePropagation::Run,
+                        35,
+                    )
+                    .unwrap();
+
+                if source == SKILL_GRAPH && !deferred_skill {
+                    fixture.uninstall_plugin("local/review-pack").await;
+                }
+                if source == MCP_GRAPH {
+                    fixture.uninstall_plugin("local/github").await;
+                }
+                fixture
+                    .runs
+                    .set_interpreter_probe_for_test(missing_interpreter);
+                if switch_snapshot {
+                    fixture.publish_target(&graph);
+                }
+                let before = fixture.get(&run_id);
+                let result = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                    rollback: None,
+                    snapshot_id: switch_snapshot.then(|| "snapshot-2".to_string()),
+                });
+                if retained {
+                    let resumed = result.expect("a retained node's dependency must not block");
+                    if switch_snapshot {
+                        assert_eq!(resumed.run.snapshot_id, "snapshot-2");
+                    }
+                    let after = fixture.get(&run_id);
+                    assert_eq!(
+                        after.nodes.iter().find(|node| node.node_id == node_id),
+                        before.nodes.iter().find(|node| node.node_id == node_id),
+                    );
+                    if after.run.status == WorkflowRunStatus::Running {
+                        fixture
+                            .runs
+                            .cancel(CancelWorkflowRunRequest {
+                                run_id: run_id.clone(),
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    if deferred_skill {
+                        let restart = RestartWorkflowRunRequest {
+                            run_id: run_id.clone(),
+                        };
+                        assert_eq!(
+                            fixture
+                                .runs
+                                .restart(restart.clone())
+                                .unwrap_err()
+                                .public_error()
+                                .code(),
+                            "workflow_skill_not_found",
+                        );
+                        // A second snapshot switch can retain the same deferred reference
+                        // even though it is no longer a newly introduced reference.
+                        let workflow_repo =
+                            ora_db::SqliteWorkflowRepository::new(fixture.runs.pool.clone());
+                        let workflow_id = ora_domain::WorkflowId::new(&fixture.seeded.workflow_id);
+                        let mut third_graph: serde_json::Value =
+                            serde_json::from_str(&graph).unwrap();
+                        third_graph["nodes"][2]["data"]["agentConfig"]["prompt"] =
+                            serde_json::json!("retry again");
+                        workflow_repo
+                            .update_draft(&workflow_id, third_graph.to_string(), 40)
+                            .unwrap();
+                        workflow_repo
+                            .publish_snapshot(
+                                &workflow_id,
+                                ora_domain::WorkflowSnapshotId::new("snapshot-3"),
+                                "v3".into(),
+                                41,
+                            )
+                            .unwrap();
+                        let historical = fixture
+                            .get(&run_id)
+                            .nodes
+                            .into_iter()
+                            .find(|node| node.node_id == node_id)
+                            .unwrap();
+                        let again = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                            run_id: run_id.clone(), rollback: None, snapshot_id: Some("snapshot-3".to_string()),
+                        }).expect("unchanged deferred history remains irrelevant after a second snapshot switch");
+                        assert_eq!(again.run.snapshot_id, "snapshot-3");
+                        assert_eq!(
+                            fixture
+                                .get(&run_id)
+                                .nodes
+                                .into_iter()
+                                .find(|node| node.node_id == node_id),
+                            Some(historical)
+                        );
+                        if fixture.get(&run_id).run.status == WorkflowRunStatus::Running {
+                            fixture
+                                .runs
+                                .cancel(CancelWorkflowRunRequest {
+                                    run_id: run_id.clone(),
+                                })
+                                .await
+                                .unwrap();
+                        }
+                        fixture
+                            .install_skill_plugin("review-pack", "code_review")
+                            .await;
+                        fixture
+                            .runs
+                            .restart(restart)
+                            .expect("full restart freezes the newly needed Skill");
+                        use ora_application::WorkflowRunRepository;
+                        let row =
+                            ora_db::SqliteWorkflowRunRepository::new(fixture.runs.pool.clone())
+                                .find_run(&ora_domain::WorkflowRunId::new(&run_id))
+                                .unwrap()
+                                .unwrap();
+                        let payload: ora_application::WorkflowRunPayload =
+                            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+                        assert!(
+                            payload
+                                .skill_receipt
+                                .bindings_for_node(node_id)
+                                .iter()
+                                .any(|binding| binding.catalog_skill_id.is_some())
+                        );
+                        if fixture.get(&run_id).run.status == WorkflowRunStatus::Running {
+                            fixture
+                                .runs
+                                .cancel(CancelWorkflowRunRequest { run_id })
+                                .await
+                                .unwrap();
+                        }
+                    }
+                } else {
+                    let error = result.expect_err("the failed node still needs its dependency");
+                    assert_eq!(error.public_error().code(), expected);
+                    assert_eq!(fixture.get(&run_id), before);
+                }
+            }
+        }
+    }
+}

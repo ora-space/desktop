@@ -191,6 +191,7 @@ impl WorkflowRuns {
             setup.transitions.clone(),
             setup.clock,
         )
+        .with_skills_root(setup.skills_root.clone())
         .with_script_attempts(setup.script_attempts.clone())
         .with_cancel_fences(cancel_fences.clone());
         Self {
