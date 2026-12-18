@@ -26,6 +26,12 @@ The root `package.json` owns the workspace TypeScript version; every package use
 API and no child package pins its own compiler. `deno check` uses the compiler bundled with the pinned
 Deno release. Third-party tools such as `ts-to-zod` keep the TypeScript 5 APIs they depend on.
 
+Rust 1.95.0 is the supported minimum and pinned build toolchain for Windows and Linux. Older
+compilers are outside the tested support range. When upgrading Rust, update `rust-toolchain.toml`,
+`[workspace.package].rust-version` in `Cargo.toml`, and both the Rust image tag and
+`RUSTUP_TOOLCHAIN` in `docker/Dockerfile` in the same PR. All workspace members inherit this version.
+Run `deno task check:toolchain` and ensure PR CI passes before merging.
+
 ## Running Desktop
 
 `task run:desktop` builds the debug `ora-reaper` sidecar, runs `cargo xtask reconcile-migrations` against

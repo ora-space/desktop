@@ -24,6 +24,11 @@ task run:desktop        # 以开发模式运行 Desktop
 根目录的 `package.json` 拥有 workspace 的 TypeScript 版本；每个包都使用它的 `tsc` 和编译器 API，子包不固定自己的编译器。
 `deno check` 使用固定版本 Deno 自带的编译器。`ts-to-zod` 这类第三方工具保留它们依赖的 TypeScript 5 API。
 
+Rust 1.95.0 是 Windows 和 Linux 的最低受支持版本及固定构建工具链。旧版编译器不在测试支持范围内。
+升级 Rust 时，在同一个 PR 中同步更新 `rust-toolchain.toml`、`Cargo.toml` 的
+`[workspace.package].rust-version`、`docker/Dockerfile` 的 Rust 镜像标签及 `RUSTUP_TOOLCHAIN`。
+所有 workspace 成员继承此版本。合并前运行 `deno task check:toolchain` 并确保 PR CI 通过。
+
 ## 运行 Desktop
 
 `task run:desktop` 构建 debug 版的 `ora-reaper` sidecar，对仓库的 `.data` 目录运行 `cargo xtask reconcile-migrations`（见
