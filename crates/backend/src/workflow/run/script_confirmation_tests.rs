@@ -2404,6 +2404,7 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
             .id;
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
                 intent: Some(WorkflowRunScriptConfirmationIntent::Start),
                 preview_id: None,
                 run_id: run_id.clone(),
@@ -2412,6 +2413,8 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
             .unwrap();
         assert_eq!(preview.scripts.len(), 2);
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
             intent: Some(WorkflowRunScriptConfirmationIntent::Start),
             preview_id: None,
             run_id: run_id.clone(),
