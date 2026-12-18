@@ -4,9 +4,20 @@ use crate::error::HistoryError;
 use crate::path::history_path;
 use crate::record::{HistoryLine, HistoryRecord};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Classifies the bytes after a history file's last newline so an append starts on a line of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileTail {
+    /// The file is empty or ends with a newline, so an append already starts a record boundary.
+    Aligned,
+    /// The trailing segment decodes as a record and only lacks its terminating newline.
+    MissingNewline,
+    /// The trailing segment is an unfinished write the reader discards as a torn tail.
+    Torn { boundary: u64 },
+}
 
 /// Appends settled records to one session's history file.
 ///
@@ -20,23 +31,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct HistoryWriter<C: HistoryClock> {
     path: PathBuf,
     clock: C,
-    /// Number of bytes this writer has durably appended (plus the file's initial length). This is
-    /// a line-boundary-exact cutoff a load can use to replay only what was written at a given
-    /// moment, before later appends land.
+    /// Number of bytes of durable history in the file, excluding any torn tail left by an earlier
+    /// crash. This is a line-boundary-exact cutoff a load can use to replay only what was written
+    /// at a given moment, before later appends land.
     durable_bytes: AtomicU64,
 }
 
 impl<C: HistoryClock> HistoryWriter<C> {
-    /// Resolves where one session's history lives and records its current length.
+    /// Resolves where one session's history lives and records its durable length.
     ///
-    /// Nothing is created until there is something to write, so a session opened
-    /// and never prompted leaves no empty directories behind.
+    /// A torn tail left by a crash is excluded from that length because the reader
+    /// discards it. Nothing is created until there is something to write, so a
+    /// session opened and never prompted leaves no empty directories behind.
     pub fn open(root: &Path, session_id: &str, clock: C) -> Result<Self, HistoryError> {
         let path = history_path(root, session_id)?;
-        // A resumed session already has durable bytes; a fresh one starts at zero.
-        let durable_bytes = std::fs::metadata(&path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+        // A resumed session already has durable bytes; a fresh one starts at zero. A torn tail is
+        // not durable, so the cutoff stays at the last complete line.
+        let durable_bytes = match File::open(&path) {
+            Ok(mut file) => {
+                let file_len = file
+                    .metadata()
+                    .map_err(|source| HistoryError::Read {
+                        path: path.clone(),
+                        source,
+                    })?
+                    .len();
+                match inspect_tail(&mut file, file_len).map_err(|source| HistoryError::Read {
+                    path: path.clone(),
+                    source,
+                })? {
+                    FileTail::Aligned | FileTail::MissingNewline => file_len,
+                    FileTail::Torn { boundary } => boundary,
+                }
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(source) => return Err(HistoryError::Read { path, source }),
+        };
         Ok(Self {
             path,
             clock,
@@ -44,8 +74,9 @@ impl<C: HistoryClock> HistoryWriter<C> {
         })
     }
 
-    /// Returns the byte length of the history file after every append so far, which always falls on
-    /// a record boundary because appends write whole newline-terminated records.
+    /// Returns the byte length of the durable history after every append so far, which always falls
+    /// on a record boundary because appends repair any torn tail and write whole
+    /// newline-terminated records.
     pub fn durable_bytes(&self) -> u64 {
         self.durable_bytes.load(Ordering::Relaxed)
     }
@@ -82,19 +113,37 @@ impl<C: HistoryClock> HistoryWriter<C> {
             lines.push(line);
         }
         let mut file = self.open_for_append()?;
-        file.write_all(&buffer)
-            .map_err(|source| HistoryError::Append {
-                path: self.path.clone(),
-                source,
-            })?;
-        file.flush().map_err(|source| HistoryError::Append {
+        let append_error = |source| HistoryError::Append {
             path: self.path.clone(),
             source,
-        })?;
+        };
+        let file_len = file.seek(SeekFrom::End(0)).map_err(append_error)?;
+        // A crash can leave the previous line unterminated. Repair the tail first so this batch
+        // starts on its own line instead of merging with bytes the reader would have discarded.
+        let durable_before_batch = match inspect_tail(&mut file, file_len).map_err(append_error)? {
+            FileTail::Aligned => file_len,
+            FileTail::MissingNewline => {
+                // The reader accepts a complete trailing record without its newline, so keep it
+                // and only terminate it. The cursor already sits at end of file.
+                file.write_all(b"\n").map_err(append_error)?;
+                file_len + 1
+            }
+            FileTail::Torn { boundary } => {
+                // The reader ignores a torn tail as an interrupted write; drop those bytes so the
+                // new record is never spliced onto them.
+                file.set_len(boundary).map_err(append_error)?;
+                file.seek(SeekFrom::End(0)).map_err(append_error)?;
+                boundary
+            }
+        };
+        file.write_all(&buffer).map_err(append_error)?;
+        file.flush().map_err(append_error)?;
         // Only advance the cutoff once the bytes are actually on disk, so a load that observes the
         // cutoff never sees a record that is not yet durable.
-        self.durable_bytes
-            .fetch_add(buffer.len() as u64, Ordering::Relaxed);
+        self.durable_bytes.store(
+            durable_before_batch + buffer.len() as u64,
+            Ordering::Relaxed,
+        );
         Ok(lines)
     }
 
@@ -104,7 +153,7 @@ impl<C: HistoryClock> HistoryWriter<C> {
     /// every append after the first finds the directory already there.
     fn open_for_append(&self) -> Result<File, HistoryError> {
         let mut options = OpenOptions::new();
-        let options = options.create(true).append(true);
+        let options = options.create(true).read(true).write(true);
         match options.open(&self.path) {
             Ok(file) => Ok(file),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -127,6 +176,50 @@ impl<C: HistoryClock> HistoryWriter<C> {
                 source,
             }),
         }
+    }
+}
+
+/// Inspects the bytes after a history file's last newline and leaves the cursor at its end.
+///
+/// A final segment that decodes as a record is content the reader keeps, so it only needs its
+/// newline restored; one that fails to decode is the torn tail the reader already tolerates and
+/// must not bleed into the next record.
+fn inspect_tail(file: &mut File, file_len: u64) -> Result<FileTail, std::io::Error> {
+    const SCAN_CHUNK_BYTES: usize = 8 * 1024;
+    if file_len == 0 {
+        return Ok(FileTail::Aligned);
+    }
+    file.seek(SeekFrom::Start(file_len - 1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(FileTail::Aligned);
+    }
+
+    let mut chunk = vec![0u8; SCAN_CHUNK_BYTES];
+    let mut boundary = 0;
+    let mut end = file_len;
+    while end > 0 {
+        let start = end.saturating_sub(SCAN_CHUNK_BYTES as u64);
+        let len = (end - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk[..len])?;
+        if let Some(index) = chunk[..len].iter().rposition(|byte| *byte == b'\n') {
+            boundary = start + index as u64 + 1;
+            break;
+        }
+        end = start;
+    }
+
+    file.seek(SeekFrom::Start(boundary))?;
+    let mut tail = Vec::new();
+    (&mut *file)
+        .take(file_len - boundary)
+        .read_to_end(&mut tail)?;
+    if serde_json::from_slice::<HistoryLine>(&tail).is_ok() {
+        Ok(FileTail::MissingNewline)
+    } else {
+        Ok(FileTail::Torn { boundary })
     }
 }
 
