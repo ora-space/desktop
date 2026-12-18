@@ -2335,6 +2335,65 @@ async fn workflow_document_read_failure_retracts_marketplace_and_local_installat
     );
 }
 
+/// Reads a directory in place of the committed document, producing the real directory-style IO
+/// error a document path that became a directory returns without disturbing the package itself.
+fn read_committed_document_as_a_directory(path: &Path) -> std::io::Result<String> {
+    assert!(
+        path.is_file(),
+        "workflow document has already been committed"
+    );
+    let directory = path.parent().expect("document has a parent directory");
+    std::fs::read_to_string(directory)
+}
+
+/// circus#1813 regression: a non-`InvalidData` read error, such as a document path that is a
+/// directory, fails the whole install instead of settling as a per-document `Unreadable`/`failed`.
+#[tokio::test]
+async fn workflow_document_directory_read_error_fails_the_whole_install() {
+    use crate::plugin::workflow_documents::DOCUMENT_READER;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    const NAME: &str = "workflow-document-directory";
+    let (artifact, _) = build_workflow_artifact(
+        dir.path(),
+        NAME,
+        "1.0.0",
+        &[("workflow.json", WORKFLOW_DOCUMENT)],
+    );
+    let local = || ImportPluginRequest {
+        path: artifact.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let installed = ora_plugin_manager::installed_root(dir.path());
+    let error = DOCUMENT_READER
+        .scope(
+            read_committed_document_as_a_directory,
+            plugins.import(local()),
+        )
+        .await
+        .expect_err("a document path that is a directory must fail the whole import");
+    assert_eq!(error.classification(), ErrorClassification::Internal);
+    assert_eq!(
+        error.to_string(),
+        "failed to read an installed workflow document"
+    );
+    assert!(!installed.join("local").join(NAME).join("1.0.0").exists());
+    assert!(
+        host.lifecycle
+            .installed_plugin(&ora_domain::PluginId::parse(&format!("local/{NAME}")).unwrap())
+            .is_none()
+    );
+    assert_eq!(listed_workflow_names(&pool), Vec::<String>::new());
+
+    plugins
+        .import(local())
+        .await
+        .expect("the import succeeds once the document path is a regular file again");
+    assert_eq!(listed_workflow_names(&pool), vec!["导入流程".to_string()]);
+}
+
 /// A surviving version with unreadable evidence keeps its Skill catalog during rollback.
 #[cfg(windows)]
 #[tokio::test]

@@ -78,8 +78,8 @@ Because validation reuses the run engine's parser, an imported workflow is held 
 a run would apply; a document that could never execute is refused at import. A broken document costs
 only itself, and each document either becomes a workflow with one published snapshot or does not
 become one at all. A document whose bytes are not UTF-8 is refused the same way, as that document's
-`failed` outcome on every import path; only a genuine IO failure of the data directory fails the
-operation itself.
+`failed` outcome on every path that actually attempts its import; only a genuine IO failure of the
+data directory fails the operation itself.
 
 ### Marketplace install and upgrade
 
