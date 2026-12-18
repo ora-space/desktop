@@ -48,7 +48,7 @@ export function PackUninstallConfirm({
   const computed = plan.data?.plan;
   const removable = computed?.remove ?? [];
   const planUnavailable =
-    plan.isFetching ||
+    plan.fetchStatus !== "idle" ||
     plan.isError ||
     computed === null ||
     computed === undefined;
