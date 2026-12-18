@@ -122,8 +122,20 @@ fn snapshot_resume_clears_handled_failure_with_its_foreach_unit() {
         .as_object_mut()
         .unwrap()
         .remove("sourceHandle");
+    let legacy = graph.to_string();
+    super::retry_edge_tests::publish_v2(&h, &legacy);
+    let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
+    let rejected = super::snapshot_switch::check_switch(
+        &h.pool,
+        &context,
+        context.published.as_ref().unwrap(),
+    )
+    .unwrap_err();
+    assert!(matches!(rejected.public_error(),
+        ora_contracts::PublicError::WorkflowSnapshotIncompatibleWithResume(params)
+            if params.reason == "failed_handled_requires_v3"));
     let target = json!({"schemaVersion":3,"graph":graph}).to_string();
-    super::retry_edge_tests::publish_v2(&h, &target);
+    super::snapshot_switch_tests::publish_version(&h.pool, "snapshot-3", "v3", &target, 51);
     let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
     let target = context.published.as_ref().unwrap();
     let before = h.run();
@@ -131,6 +143,29 @@ fn snapshot_resume_clears_handled_failure_with_its_foreach_unit() {
     assert_eq!(h.run(), before);
     assert_eq!(h.rows_of("fix")[0].id, failed);
     let repository = h.repository();
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    let before_rows = repository.list_node_runs(&h.run_id).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_member_retirement BEFORE UPDATE OF is_deleted ON workflow_node_runs
+        WHEN NEW.is_deleted=1 AND OLD.node_id='fix'
+        BEGIN SELECT RAISE(ABORT,'injected clear failure'); END;",
+    )
+    .unwrap();
+    assert!(
+        repository
+            .snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                102,
+            )
+            .is_err()
+    );
+    assert_eq!(h.run(), before);
+    assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), before_rows);
+    db.execute_batch("DROP TRIGGER reject_member_retirement")
+        .unwrap();
     repository
         .snapshot_resume(
             &context.run,
@@ -155,6 +190,20 @@ fn snapshot_resume_clears_handled_failure_with_its_foreach_unit() {
     assert!(!payload.iteration_ledger.contains_key("iter"));
     h.engine.resume(&h.run_id).unwrap();
     assert_ne!(h.running("fix").id, failed);
+    // A later recovery is still protected even though the earlier handled row is soft-deleted.
+    h.fail(&h.running("fix").id, NodeFailureKind::Session, 103);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+    super::snapshot_switch_tests::publish_version(&h.pool, "snapshot-4", "v4", &legacy, 105);
+    let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
+    let rejected = super::snapshot_switch::check_switch(
+        &h.pool,
+        &context,
+        context.published.as_ref().unwrap(),
+    )
+    .unwrap_err();
+    assert!(matches!(rejected.public_error(),
+        ora_contracts::PublicError::WorkflowSnapshotIncompatibleWithResume(params)
+            if params.reason == "failed_handled_requires_v3"));
 }
 
 #[test]

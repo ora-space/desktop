@@ -111,7 +111,8 @@ pub(super) fn snapshot_resume(
             return reject("snapshot_resume_changed");
         }
         let clear = resume_with_parked_foreach(&graph, &rows, &payload, &basis.root);
-        if super::resume::resume_in_transaction(&tx, &run.id, &clear, now)? != ResumeWorkflowRunResult::Resumed {
+        let (result, restored) = super::resume::resume_in_transaction(&tx, &run.id, &clear, now)?;
+        if result != ResumeWorkflowRunResult::Resumed {
             return reject("snapshot_resume_not_resumable");
         }
         let retained = super::super::workflow_run::list_node_runs(&tx, &run.id)?;
@@ -123,7 +124,7 @@ pub(super) fn snapshot_resume(
         let mut resumed: WorkflowRunPayload = raw.as_deref()
             .map(serde_json::from_str).transpose()?.unwrap_or_else(|| payload.clone());
         let plan = match plan_snapshot_resume_switch(
-            &old_graph, &graph, &rows, &retained, &payload.variable_pool, &resumed.variable_pool,
+            &old_graph, &graph, &rows, &retained, &payload.variable_pool, &resumed.variable_pool, &restored,
         ) {
             Ok(plan) => plan,
             Err(error) => return Ok(Err(error)),

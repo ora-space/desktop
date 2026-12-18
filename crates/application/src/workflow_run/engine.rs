@@ -99,7 +99,7 @@ pub use skill_delivery::{
     FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,
 };
 pub use snapshot_switch::{
-    SnapshotIncompatibility, SnapshotSwitchPlan, plan_snapshot_resume_switch, plan_snapshot_switch,
+    SnapshotIncompatibility, SnapshotSwitchPlan, plan_snapshot_resume_switch,
 };
 pub use structured_output::{StructuredOutputError, extract_json_object, validate_against_schema};
 pub use variable_pool::{WorkflowVariablePool, WorkflowVariablePoolError};

@@ -17,15 +17,29 @@ pub struct SnapshotIncompatibility {
     pub reason: String,
 }
 
-/// Checks that `new_graph` can take over a run whose live node runs are `node_runs`, and builds the
-/// migrated variable pool. `node_runs` are the live (not soft-deleted) rows.
-pub fn plan_snapshot_switch(
+/// Plans ordinary graph recovery for the compatibility unit tests.
+#[cfg(test)]
+fn plan_snapshot_switch(
     old_graph: &WorkflowGraph,
     new_graph: &WorkflowGraph,
     node_runs: &[WorkflowNodeRun],
     pool: &WorkflowVariablePool,
 ) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
-    plan_snapshot_resume_switch(old_graph, new_graph, node_runs, node_runs, pool, pool)
+    let clear = super::region::resume_clear_node_ids(new_graph, node_runs);
+    let retained: Vec<_> = node_runs
+        .iter()
+        .filter(|row| !clear.contains(&row.node_id))
+        .cloned()
+        .collect();
+    plan_snapshot_resume_switch(
+        old_graph,
+        new_graph,
+        node_runs,
+        &retained,
+        pool,
+        pool,
+        &BTreeSet::new(),
+    )
 }
 
 /// Checks the original row identities and the failure routes and values surviving recovery.
@@ -36,6 +50,7 @@ pub fn plan_snapshot_resume_switch(
     retained_rows: &[WorkflowNodeRun],
     pool: &WorkflowVariablePool,
     resumed_pool: &WorkflowVariablePool,
+    restored_inputs: &BTreeSet<String>,
 ) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
     let retained_ids: HashSet<_> = retained_rows.iter().map(|row| &row.id).collect();
     for node_run in node_runs {
@@ -85,11 +100,9 @@ pub fn plan_snapshot_resume_switch(
     let start_id = old_start.map(|node| node.id.as_str());
     let mut new_pool = WorkflowVariablePool::from_graph(new_graph);
     for selector in pool.values.keys() {
-        let restored = resumed_pool
-            .values
-            .get(selector)
-            .is_some_and(|value| pool.values.get(selector) != Some(value));
-        if !restored && !should_carry(selector, pool, &succeeded_writers, start_id) {
+        if !restored_inputs.contains(selector)
+            && !should_carry(selector, pool, &succeeded_writers, start_id)
+        {
             continue;
         }
         let withdrawn_error = pool.catalog.get(selector).is_some_and(|definition| {
@@ -132,30 +145,17 @@ pub fn plan_snapshot_resume_switch(
     }
     new_pool.revision = resumed_pool.revision.saturating_add(1);
 
-    // Resume clears failed and cancelled rows using the candidate graph after switching.
-    let resume_unit_owners: HashSet<String> = node_runs
-        .iter()
-        .filter(|node_run| {
-            matches!(
-                node_run.status,
-                WorkflowNodeStatus::Failed | WorkflowNodeStatus::Cancelled
-            )
-        })
-        .filter_map(|node_run| super::region::resume_unit_owner_id(new_graph, &node_run.node_id))
-        .collect();
     for node in old_graph.nodes() {
         let old_loop_config = old_graph.loop_body(&node.id).map(|(config, _)| config);
         if old_graph.region(&node.id).is_none() && old_loop_config.is_none() {
             continue;
         }
-        // A composite that will restart does not reuse its completed result.
-        if resume_unit_owners.contains(&node.id) {
-            continue;
-        }
+        // A parked replay can retain a previously completed container; use actual recovery rows.
         let succeeded = node_runs.iter().any(|row| {
             row.node_id == node.id
                 && row.iteration.is_none()
                 && row.status == WorkflowNodeStatus::Succeeded
+                && retained_ids.contains(&row.id)
         });
         if !succeeded {
             continue;

@@ -17,7 +17,7 @@ pub(super) fn resume_from_failure(
 ) -> Result<ResumeWorkflowRunResult, RepositoryError> {
     pool.with_connection_mut(|connection| {
         let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
-        let result = resume_in_transaction(&transaction, run_id, node_ids_to_clear, now)?;
+        let (result, _) = resume_in_transaction(&transaction, run_id, node_ids_to_clear, now)?;
         transaction.commit()?;
         Ok(result)
     })
@@ -30,7 +30,7 @@ pub(super) fn resume_in_transaction(
     run_id: &WorkflowRunId,
     node_ids_to_clear: &[String],
     now: i64,
-) -> Result<ResumeWorkflowRunResult, crate::DatabaseError> {
+) -> Result<(ResumeWorkflowRunResult, BTreeSet<String>), crate::DatabaseError> {
     let run = transaction
         .query_row(
             "SELECT run_status, payload FROM workflow_runs WHERE id = ?1 AND is_deleted = 0",
@@ -39,7 +39,7 @@ pub(super) fn resume_in_transaction(
         )
         .optional()?;
     let Some((status, serialized_payload)) = run else {
-        return Ok(ResumeWorkflowRunResult::NotFound);
+        return Ok((ResumeWorkflowRunResult::NotFound, BTreeSet::new()));
     };
     // Recovery re-dispatches under the current revision; it must not overtake a confirmation
     // that is still stopping or holds an unreleased fence.
@@ -49,7 +49,7 @@ pub(super) fn resume_in_transaction(
         WorkflowRunStatus::Failed | WorkflowRunStatus::Cancelled
     ) || node_ids_to_clear.is_empty()
     {
-        return Ok(ResumeWorkflowRunResult::NotResumable);
+        return Ok((ResumeWorkflowRunResult::NotResumable, BTreeSet::new()));
     }
     // Container rows parked by the terminal run do not count as live work; see
     // `running_row_blocks_resume`.
@@ -69,7 +69,7 @@ pub(super) fn resume_in_transaction(
         .iter()
         .any(|node_type| running_row_blocks_resume(node_type));
     if has_running_node {
-        return Ok(ResumeWorkflowRunResult::NotResumable);
+        return Ok((ResumeWorkflowRunResult::NotResumable, BTreeSet::new()));
     }
 
     let placeholders = std::iter::repeat_n("?", node_ids_to_clear.len())
@@ -133,7 +133,8 @@ pub(super) fn resume_in_transaction(
         )?;
     }
 
-    crate::workflow_debug::resume_foreach_replays(transaction, run_id.as_ref(), &[])?;
+    let restored =
+        crate::workflow_debug::resume_foreach_replays(transaction, run_id.as_ref(), &[])?;
     crate::workflow_debug::resume_while_replays(transaction, run_id.as_ref(), &[])?;
     let state = current_nodes_to_state(&[])?;
     transaction.execute(
@@ -146,5 +147,5 @@ pub(super) fn resume_in_transaction(
                 now,
             ],
         )?;
-    Ok(ResumeWorkflowRunResult::Resumed)
+    Ok((ResumeWorkflowRunResult::Resumed, restored))
 }

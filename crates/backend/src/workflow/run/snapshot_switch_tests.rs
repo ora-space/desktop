@@ -148,7 +148,7 @@ fn seed_payload(temp: &TempDir, run_id: &WorkflowRunId, graph: &str) {
         .unwrap();
 }
 
-fn publish_version(
+pub(super) fn publish_version(
     pool: &ora_db::RepositoryPool,
     snapshot_id: &str,
     version: &str,
@@ -424,6 +424,50 @@ fn snapshot_resume_rejects_stale_basis_and_rolls_back_failed_baseline() {
         );
         assert_eq!(find_run(&fixture.pool, &fixture.run_id), context.run);
         assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), before);
+    });
+}
+
+/// Neither a newly pinned snapshot nor a later configuration or variable write may be overwritten
+/// by the payload observed before worktree rollback.
+#[test]
+fn snapshot_resume_rejects_changed_run_snapshot_revision_and_payload() {
+    with_trace_logging(|| {
+        for change in [
+            "UPDATE workflow_runs SET run_status=4 WHERE id=?1",
+            "UPDATE workflow_runs SET snapshot_id='snapshot-2' WHERE id=?1",
+            "UPDATE workflow_snapshots SET graph=json_set(graph,'$.name','changed')
+                WHERE id=(SELECT snapshot_id FROM workflow_runs WHERE id=?1)",
+            "UPDATE workflow_snapshots SET graph=json_set(graph,'$.name','changed')
+                WHERE id='snapshot-2' AND EXISTS(SELECT 1 FROM workflow_runs WHERE id=?1)",
+            "UPDATE workflow_runs SET payload=json_set(payload,'$.variablePool.revision',
+                json_extract(payload,'$.variablePool.revision')+1) WHERE id=?1",
+            "INSERT INTO workflow_debug_baselines(run_id,revision,snapshot_id)
+                SELECT id,1,snapshot_id FROM workflow_runs WHERE id=?1",
+        ] {
+            let fixture = fail_c();
+            publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
+            let context = load_context(&fixture.pool, &fixture.run_id).unwrap();
+            let target = context.published.as_ref().unwrap();
+            let basis = check_switch(&fixture.pool, &context, target).unwrap();
+            let db =
+                rusqlite::Connection::open(fixture.temp.path().join("repository.sqlite3")).unwrap();
+            assert_eq!(db.execute(change, [fixture.run_id.as_ref()]).unwrap(), 1);
+            let before = find_run(&fixture.pool, &fixture.run_id);
+            let rows = live_nodes(&fixture.pool, &fixture.run_id);
+            let error = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone())
+                .snapshot_resume(
+                    &context.run,
+                    &context.current,
+                    target,
+                    Some((&basis, &Default::default())),
+                    90,
+                )
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.reason, "snapshot_resume_changed", "{change}");
+            assert_eq!(find_run(&fixture.pool, &fixture.run_id), before);
+            assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), rows);
+        }
     });
 }
 
