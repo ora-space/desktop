@@ -1172,3 +1172,78 @@ async fn local_python_imports_user_site_while_isolated_inline_and_file_scripts_b
         isolated_file_err.stderr
     );
 }
+
+/// The prepared snapshot stays authoritative after the source is rewritten and retains the
+/// original package mode for both CommonJS and ESM entries.
+#[tokio::test]
+async fn private_javascript_snapshot_keeps_bytes_and_original_package_type() {
+    require_node();
+    for (kind, imports) in [
+        ("commonjs", "const fs = require('node:fs');"),
+        ("module", "import fs from 'node:fs';"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            json!({"type": kind}).to_string(),
+        )
+        .unwrap();
+        let original_path = dir.path().join("entry.js");
+        let content = format!(
+            "{imports} fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({{answer: 42}}));"
+        );
+        std::fs::write(&original_path, &content).unwrap();
+        let snapshot = super::confirmation::WorkspaceScriptSnapshot {
+            original_path: original_path.clone(),
+            content,
+        };
+        std::fs::write(&original_path, "throw new Error('changed after snapshot');").unwrap();
+        let mut config = base_config(
+            ScriptRuntime::JavaScript,
+            ScriptSource::WorkspaceFile {
+                path: "entry.js".to_owned(),
+                args: Vec::new(),
+            },
+        );
+        config.outputs = vec![ScriptOutputField {
+            name: "answer".to_owned(),
+            value_type: "integer".to_owned(),
+        }];
+        let actual = super::execute_prepared_script(
+            &config,
+            &Map::new(),
+            dir.path(),
+            &LocalProcessBackend,
+            CancellationToken::new(),
+            Some(snapshot),
+            /*isolated*/ true,
+        )
+        .await
+        .expect("execute the captured contents in the original module mode");
+        assert_eq!(actual.outputs["answer"], json!(42));
+    }
+}
+
+/// A private package must shadow an unrelated package above the temporary directory.
+#[test]
+fn private_javascript_package_shadows_conflicting_parent_mode() {
+    let workspace = tempfile::tempdir().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let original = workspace.path().join("entry.js");
+    let private = temporary.path().join("source");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::write(
+        temporary.path().join("package.json"),
+        r#"{"type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.path().join("package.json"),
+        r#"{"type":"commonjs","scripts":{"start":"ignored"}}"#,
+    )
+    .unwrap();
+    super::adapter::preserve_javascript_package_type(&original, &private).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(private.join("package.json")).unwrap()).unwrap();
+    assert_eq!(manifest, json!({"type":"commonjs"}));
+}

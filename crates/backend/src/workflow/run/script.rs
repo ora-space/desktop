@@ -473,6 +473,9 @@ async fn run_script_process(
             })?;
             let path = directory.join(name);
             adapter::write_private_file(&path, snapshot.content.as_bytes())?;
+            if config.runtime == ora_application::ScriptRuntime::JavaScript {
+                adapter::preserve_javascript_package_type(&snapshot.original_path, &directory)?;
+            }
             Ok::<_, std::io::Error>(path)
         })
         .transpose()
