@@ -1033,7 +1033,7 @@ async fn uninstalls_running_plugin_after_stopping_it() {
                 plugin_id: "official/ora.example".to_string(),
             },
             false,
-            false,
+            true,
             ListInstalledPluginsResponse {
                 plugins: Vec::new(),
             },

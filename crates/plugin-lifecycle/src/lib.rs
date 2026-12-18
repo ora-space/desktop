@@ -573,9 +573,7 @@ where
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(staged);
         }
-        let namespace_root = ora_plugin_manager::installed_root(&self.inner.config.data_directory)
-            .join(plugin_id.namespace());
-        remove_empty_namespace_directory(&namespace_root);
+        // Keep the shared namespace directory available for concurrent installations.
         if matches!(request.data_disposition, PluginDataDisposition::Delete)
             && let Some(namespace_root) = self.inner.log_directories.path_for(&plugin_id).parent()
         {

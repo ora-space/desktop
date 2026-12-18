@@ -370,7 +370,9 @@ where
             .join(&relative_parent)
             .join(&version);
         let data_dir = trusted_root;
-        cache::sweep_leftovers(data_dir)?;
+        let archive_path =
+            cache::release_archive_path(data_dir, namespace, name.as_str(), &version);
+        let _cache = cache::CacheGuard::begin(data_dir, archive_path.clone())?;
         let package_parent = installed_root(data_dir).join(relative_parent);
         let package_dir = package_parent.join(&version);
         if recovery::reuse_target(&package_dir, data_dir, namespace, manifest)? {
@@ -382,18 +384,8 @@ where
             installed_id(namespace, name.as_str()),
             manifest.version().clone(),
         );
-        let archive_path =
-            cache::release_archive_path(data_dir, namespace, name.as_str(), &version);
-        if let Err(error) = self
-            .download_package(&archive_path, source.clone(), progress)
-            .await
-        {
-            // A verified archive is renamed into place only after its digest matches, so a failed
-            // transfer normally leaves nothing behind; the removal covers the window between that
-            // rename and the failure.
-            cache::discard_downloaded_archive(&archive_path);
-            return Err(error);
-        }
+        self.download_package(&archive_path, source.clone(), progress)
+            .await?;
         let outcome = package::materialize_package(
             &archive_path,
             &package_dir,
@@ -403,7 +395,6 @@ where
             source.target(),
             expected_agent_declaration(manifest).as_ref(),
         );
-        cache::discard_downloaded_archive(&archive_path);
         match outcome {
             Ok(()) => Ok(PackageInstallOutcome::Installed(receipt)),
             Err(error) => {
@@ -1141,6 +1132,66 @@ mod tests {
                 .exists(),
             "the emptied namespace directory leaves the cache holding only the registry index"
         );
+    }
+
+    /// A second install must preserve the first verified archive and both packages must commit.
+    #[test]
+    fn disjoint_releases_install_concurrently() {
+        struct CoordinatedDownloader(Arc<std::sync::Barrier>);
+
+        impl HttpDownload for CoordinatedDownloader {
+            fn download(
+                &self,
+                request: DownloadRequest,
+            ) -> impl Future<Output = Result<DownloadOutcome, DownloadError>> + Send {
+                async move {
+                    let first = request.destination.ends_with("weather-1.0.0.orax");
+                    let result = LocalFileDownloader.download(request).await;
+                    if first {
+                        self.0.wait();
+                    }
+                    self.0.wait();
+                    result
+                }
+            }
+        }
+
+        let temp_dir = TempDir::new().unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let install = |name: &str| {
+            let archive = temp_dir.path().join(format!("{name}.orax"));
+            write_orax_zip(
+                &archive,
+                &[
+                    (
+                        "orax.toml",
+                        installed_agent_manifest(name, "1.0.0").as_bytes(),
+                    ),
+                    ("main.js", b"export {};\n"),
+                    ("logo.svg", b"<svg/>"),
+                ],
+            );
+            let digest = sha256_file(&archive);
+            let manifest =
+                PluginManifest::parse(&manifest_with_kind_digest(name, "1.0.0", "agent", digest))
+                    .unwrap();
+            block_on(
+                Installer::new(CoordinatedDownloader(Arc::clone(&barrier))).install(
+                    &manifest,
+                    &PluginNamespace::official(),
+                    ResolvedReleaseSource::universal(DownloadSource::Local(archive), digest),
+                    temp_dir.path(),
+                ),
+            )
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| install("weather"));
+            barrier.wait();
+            let second = install("calendar");
+            assert!(first.join().unwrap().unwrap().join("orax.toml").is_file());
+            assert!(second.unwrap().join("orax.toml").is_file());
+        });
+        assert!(!temp_dir.path().join("plugins/cache/official").exists());
     }
 
     /// A marketplace release whose archive ships no `orax.toml` is refused while it is still
