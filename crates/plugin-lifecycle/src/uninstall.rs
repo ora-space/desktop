@@ -47,7 +47,7 @@ impl UninstallFileSystem for StandardUninstallFileSystem {
     }
 
     fn rename(&self, source: &Path, destination: &Path) -> std::io::Result<()> {
-        std::fs::rename(source, destination)
+        ora_utils::fs::rename_with_retry(source, destination).map(|_| ())
     }
 
     fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {

@@ -223,6 +223,15 @@ impl From<PluginLifecycleError> for BackendError {
                     "plugin log level settings could not be persisted",
                 ),
             },
+            PluginLifecycleError::UninstallStaging { source, .. }
+                if ora_utils::fs::is_windows_rename_contention(source) =>
+            {
+                (
+                    ErrorClassification::Conflict,
+                    PublicError::PluginUninstallDirectoryOccupied(EmptyErrorParams {}),
+                    "plugin uninstall directory remained occupied",
+                )
+            }
             PluginLifecycleError::RuntimeStop { .. }
             | PluginLifecycleError::PackageRemoval { .. }
             | PluginLifecycleError::UninstallStaging { .. }
@@ -607,6 +616,32 @@ mod tests {
                 "repository operation failed",
                 "database connection closed",
             ]
+        );
+    }
+
+    /// Windows staging contention has a stable, actionable public error.
+    #[test]
+    fn maps_uninstall_staging_contention() {
+        let error = BackendError::from(
+            ora_plugin_lifecycle::PluginLifecycleError::UninstallStaging {
+                path: std::path::PathBuf::from("plugin"),
+                source: std::io::Error::from_raw_os_error(32),
+            },
+        );
+        let expected = if cfg!(windows) {
+            (
+                ErrorClassification::Conflict,
+                PublicError::PluginUninstallDirectoryOccupied(EmptyErrorParams {}),
+            )
+        } else {
+            (
+                ErrorClassification::Internal,
+                PublicError::InternalError(EmptyErrorParams {}),
+            )
+        };
+        assert_eq!(
+            (error.classification(), error.public_error()),
+            (expected.0, &expected.1)
         );
     }
 

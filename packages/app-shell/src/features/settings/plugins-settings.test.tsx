@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteContractError } from "@ora/contracts";
 import type {
   AvailablePlugin,
   ContractsClient,
@@ -1054,8 +1055,15 @@ it("reports a Pack uninstall failure without dismissing the dialog", async () =>
       state: { state: "expected_and_present" },
     },
   ]);
-  vi.spyOn(handlers, "uninstallPlugin").mockRejectedValue(
-    new Error("member is locked"),
+  vi.spyOn(handlers, "uninstallPlugin").mockRejectedValueOnce(
+    new RemoteContractError(
+      {
+        code: "plugin_uninstall_directory_occupied",
+        params: {},
+        requestId: "pack-uninstall",
+      },
+      null,
+    ),
   );
   const errorToast = vi.spyOn(toast, "error").mockImplementation(() => "toast");
   renderSettings(client);
@@ -1069,9 +1077,27 @@ it("reports a Pack uninstall failure without dismissing the dialog", async () =>
     }),
   );
 
-  await waitFor(() => expect(errorToast).toHaveBeenCalled());
+  await waitFor(() =>
+    expect(errorToast).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /部分成员可能已卸载|Some members may already have been removed/,
+      ),
+      expect.objectContaining({
+        description: expect.stringMatching(/目录被占用|directory is occupied/),
+      }),
+    ),
+  );
   expect(dialog).toBeInTheDocument();
   expect(state.packInstallations).toHaveLength(1);
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+    ).toBeEnabled(),
+  );
+  await user.click(
+    within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+  );
+  await waitFor(() => expect(state.packInstallations).toHaveLength(0));
 });
 
 /** Pack uninstall removes managed members but preserves packages that predate the relationship. */

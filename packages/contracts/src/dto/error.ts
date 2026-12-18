@@ -24,6 +24,10 @@ export type ContractError =
     | { "code": "agent_not_found"; "params": EmptyErrorParams }
     | { "code": "plugin_not_found"; "params": EmptyErrorParams }
     | {
+      "code": "plugin_uninstall_directory_occupied";
+      "params": EmptyErrorParams;
+    }
+    | {
       "code": "plugin_log_levels_read_only";
       "params": PluginLogLevelsFileParams;
     }
@@ -356,6 +360,10 @@ export type PublicError =
   | { "code": "agent_name_conflict"; "params": EmptyErrorParams }
   | { "code": "agent_not_found"; "params": EmptyErrorParams }
   | { "code": "plugin_not_found"; "params": EmptyErrorParams }
+  | {
+    "code": "plugin_uninstall_directory_occupied";
+    "params": EmptyErrorParams;
+  }
   | {
     "code": "plugin_log_levels_read_only";
     "params": PluginLogLevelsFileParams;

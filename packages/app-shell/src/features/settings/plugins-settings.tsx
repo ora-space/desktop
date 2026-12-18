@@ -194,7 +194,7 @@ export function PluginsSettings({
       setUninstallingPack(null);
     },
     onError: (cause) => {
-      showContractError(cause, t("settings.plugins.uninstallFailed"));
+      showContractError(cause, t("settings.plugins.packUninstallRetry"));
     },
     onSettled: async () => {
       await invalidatePackInstallations(queryClient);

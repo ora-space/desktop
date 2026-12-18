@@ -398,6 +398,7 @@ pub enum PublicError {
     AgentNameConflict(EmptyErrorParams),
     AgentNotFound(EmptyErrorParams),
     PluginNotFound(EmptyErrorParams),
+    PluginUninstallDirectoryOccupied(EmptyErrorParams),
     PluginLogLevelsReadOnly(PluginLogLevelsFileParams),
     PluginLogLevelsWriteFailed(PluginLogLevelsFileParams),
     PluginHostIncompatible(EmptyErrorParams),
@@ -566,6 +567,7 @@ impl PublicError {
             Self::AgentNameConflict(_) => "agent_name_conflict",
             Self::AgentNotFound(_) => "agent_not_found",
             Self::PluginNotFound(_) => "plugin_not_found",
+            Self::PluginUninstallDirectoryOccupied(_) => "plugin_uninstall_directory_occupied",
             Self::PluginLogLevelsReadOnly(_) => "plugin_log_levels_read_only",
             Self::PluginLogLevelsWriteFailed(_) => "plugin_log_levels_write_failed",
             Self::PluginHostIncompatible(_) => "plugin_host_incompatible",
@@ -828,6 +830,7 @@ mod tests {
             PublicError::AgentNameConflict(empty),
             PublicError::AgentNotFound(empty),
             PublicError::PluginNotFound(empty),
+            PublicError::PluginUninstallDirectoryOccupied(empty),
             PublicError::PluginLogLevelsReadOnly(PluginLogLevelsFileParams {
                 path: "plugins/log-levels.json".to_owned(),
             }),
@@ -1080,6 +1083,7 @@ mod tests {
                 | PublicError::AgentNameConflict(_)
                 | PublicError::AgentNotFound(_)
                 | PublicError::PluginNotFound(_)
+                | PublicError::PluginUninstallDirectoryOccupied(_)
                 | PublicError::PluginLogLevelsReadOnly(_)
                 | PublicError::PluginLogLevelsWriteFailed(_)
                 | PublicError::PluginHostIncompatible(_)

@@ -262,6 +262,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("plugin_not_found"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("plugin_uninstall_directory_occupied"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("plugin_log_levels_read_only"),
         "params": pluginLogLevelsFileParamsSchema
     }), z.object({
@@ -741,6 +744,9 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("plugin_not_found"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("plugin_uninstall_directory_occupied"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("plugin_log_levels_read_only"),
