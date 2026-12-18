@@ -31,11 +31,11 @@ describe("ScriptConfirmationDialog", () => {
     await appI18n.changeLanguage("en-US");
   });
 
-  it("displays script content and execution config, submits exact fingerprints, and continues", async () => {
+  it.each([undefined, "checkpoint"] as const)("displays script content and confirms the selected operation (%s)", async (rollback) => {
     const user = userEvent.setup();
     const previewScriptConfirmation = vi.fn<
       NonNullable<TestHandlers["previewWorkflowRunScriptConfirmation"]>
-    >(async () => PREVIEW_WITH_SCRIPTS);
+    >(async () => ({ ...PREVIEW_WITH_SCRIPTS, ...(rollback ? { resumePlanFingerprint: "plan-reviewed" } : {}) }));
     const confirmScripts = vi.fn<
       (
         request: ConfirmWorkflowRunScriptsRequest,
@@ -64,7 +64,8 @@ describe("ScriptConfirmationDialog", () => {
         <ScriptConfirmationDialog
           open
           runId="run-1"
-          intent="restart"
+          intent={rollback ? "resume" : "restart"}
+          rollback={rollback}
           onOpenChange={onOpenChange}
           onConfirmed={onConfirmed}
         />
@@ -74,7 +75,8 @@ describe("ScriptConfirmationDialog", () => {
     expect(await screen.findByText("Transform Data")).toBeInTheDocument();
     expect(previewScriptConfirmation.mock.calls[0]?.[0]).toEqual({
       runId: "run-1",
-      intent: "restart",
+      intent: rollback ? "resume" : "restart",
+      ...(rollback ? { rollback } : {}),
     });
     expect(
       screen.getByText("function main() { return { ok: true }; }"),
@@ -106,7 +108,8 @@ describe("ScriptConfirmationDialog", () => {
       expect(confirmScripts).toHaveBeenCalledTimes(1);
       expect(confirmScripts.mock.calls[0]?.[0]).toEqual({
         runId: "run-1",
-        intent: "restart",
+        intent: rollback ? "resume" : "restart",
+      ...(rollback ? { rollback, resumePlanFingerprint: "plan-reviewed" } : {}),
         confirmations: [
           { nodeId: "s1", fingerprint: "fp-s1-abc" },
           { nodeId: "s2", fingerprint: "fp-s2-def" },
@@ -115,6 +118,7 @@ describe("ScriptConfirmationDialog", () => {
     });
     await waitFor(() => {
       expect(onConfirmed).toHaveBeenCalledTimes(1);
+    expect(onConfirmed).toHaveBeenCalledWith(rollback ? "plan-reviewed" : undefined);
     });
     runtime.dispose();
   });

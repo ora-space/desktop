@@ -437,6 +437,10 @@ pub struct ResumeWorkflowRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snapshot_id: Option<String>,
+    /// Identifies the exact script-confirmation preview of the selected rollback plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub script_confirmation_fingerprint: Option<String>,
 }
 
 /// Returns the resumed and re-running run.
@@ -1241,6 +1245,8 @@ mod tests {
         assert_eq!(
             omitted,
             ResumeWorkflowRunRequest {
+                script_confirmation_fingerprint: None,
+
                 run_id: "r".to_string(),
                 rollback: None,
                 snapshot_id: None,
@@ -1251,6 +1257,8 @@ mod tests {
         assert_eq!(
             node_files,
             ResumeWorkflowRunRequest {
+                script_confirmation_fingerprint: None,
+
                 run_id: "r".to_string(),
                 rollback: Some(ResumeRollbackMode::NodeFiles),
                 snapshot_id: None,

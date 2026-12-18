@@ -87,6 +87,7 @@ fn an_exhausted_retry_fails_the_run_and_a_resume_keeps_counting_attempts() -> Te
                 run_id: run_id.clone(),
                 rollback: Some(ResumeRollbackMode::Keep),
                 snapshot_id: None,
+                script_confirmation_fingerprint: None,
             })?;
         let succeeded = published
             .settle(&run_id, WorkflowRunStatus::Succeeded)

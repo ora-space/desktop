@@ -7,7 +7,12 @@
 //! `workspaceFile` path + full file bytes) and all execution-affecting configuration (`runtime`,
 //! `args`, `workingDir`, `env`, `timeoutMs`, `retry`, `executionProfile`).
 
+mod resume;
+
 use super::adapter::{AdapterError, resolve_workspace_file};
+use super::super::rollback::PreparedRollback;
+pub(in crate::workflow::run) use resume::ensure_rollback_scripts_confirmed;
+use resume::{capture_planned_source, origin_blocked, preview_sources, resume_plan_fingerprint};
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::BackendError;
 use ora_application::{
@@ -18,7 +23,7 @@ use ora_application::{
 use ora_contracts::{
     ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
     PreviewWorkflowRunScriptConfirmationRequest, PreviewWorkflowRunScriptConfirmationResponse,
-    WorkflowRunScriptConfirmationIntent, WorkflowScriptConfirmationItem,
+    ResumeRollbackMode, WorkflowRunScriptConfirmationIntent, WorkflowScriptConfirmationItem,
 };
 use ora_db::workflow_debug::{EffectiveScriptEntry, WorkflowDebugStore};
 use ora_db::{
@@ -47,6 +52,7 @@ pub(crate) enum ScriptFingerprintError {
     FileReadFailed,
     FileTooLarge,
     FileNotUtf8,
+    FileRestoreUnreviewable,
 }
 
 /// Persistent [`ScriptExecutionGate`] consulted by `WorkflowRunEngine` on every script dispatch.
@@ -465,6 +471,9 @@ pub(crate) fn preview_script_confirmation(
     request: PreviewWorkflowRunScriptConfirmationRequest,
 ) -> Result<PreviewWorkflowRunScriptConfirmationResponse, BackendError> {
     let context = load_run_context(pool, &request.run_id)?;
+    if request.rollback.is_some() && (request.preview_id.is_some() || matches!(request.intent, Some(WorkflowRunScriptConfirmationIntent::Start | WorkflowRunScriptConfirmationIntent::Restart))) {
+        return Err(origin_blocked(&context));
+    }
     let entries = resolve_request_script_entries(
         pool,
         &context,
@@ -479,12 +488,16 @@ pub(crate) fn preview_script_confirmation(
             workflow_origin: context.workflow_origin.as_str().to_string(),
             requires_confirmation: false,
             scripts: Vec::new(),
+            resume_plan_fingerprint: None,
         });
     }
     let nodes: Vec<&WorkflowGraphNode> = entries.iter().map(|entry| &entry.node).collect();
     check_script_environments(context.workflow_origin, &nodes)?;
     let workspace_root = agent_runtime.workspace_cwd(&context.workspace.id).ok();
     let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
+    let sources = preview_sources(pool, &request.run_id, workspace_root.as_deref(), request.rollback, &context)?;
+    let mut fingerprints = Vec::with_capacity(entries.len());
+    let mut complete = true;
     let mut items: Vec<WorkflowScriptConfirmationItem> = Vec::with_capacity(entries.len());
     for entry in &entries {
         let Some(config) = entry.node.script_config.as_ref() else {
@@ -497,7 +510,13 @@ pub(crate) fn preview_script_confirmation(
             config,
             workspace_root.as_deref(),
             entry.applicable_scope.clone(),
+            sources.as_ref(),
         )?;
+        if let Some(fp) = &item.fingerprint {
+            fingerprints.push((entry.node.id.clone(), fp.clone(), entry.applicable_scope.clone()));
+        } else {
+            complete = false;
+        }
         // Deduplicate by `(node_id, fingerprint)` while merging applicable scope ranges (D2).
         if let Some(fp) = &item.fingerprint
             && let Some(existing) = items
@@ -518,13 +537,21 @@ pub(crate) fn preview_script_confirmation(
         }
         items.push(item);
     }
-    let requires_confirmation = items.iter().any(|item| !item.confirmed);
+    let requires_confirmation = items.iter().any(|item| !item.confirmed)
+        || request.rollback.is_some_and(|mode| mode != ResumeRollbackMode::Keep)
+        || (request.rollback.is_some() && request.snapshot_id.is_some());
+    let resume_plan_fingerprint = if let Some(sources) = &sources && complete {
+        Some(resume_plan_fingerprint(pool, &context, request.snapshot_id.as_deref(), sources, &fingerprints)?)
+    } else { None };
     Ok(PreviewWorkflowRunScriptConfirmationResponse {
+        resume_plan_fingerprint: None,
+
         run_id: request.run_id,
         workflow_id: context.run.workflow_id.to_string(),
         workflow_origin: context.workflow_origin.as_str().to_string(),
         requires_confirmation,
         scripts: items,
+        resume_plan_fingerprint,
     })
 }
 
@@ -537,6 +564,9 @@ pub(crate) fn confirm_script_execution(
     request: ConfirmWorkflowRunScriptsRequest,
 ) -> Result<ConfirmWorkflowRunScriptsResponse, BackendError> {
     let context = load_run_context(pool, &request.run_id)?;
+    if request.rollback.is_some() && (request.preview_id.is_some() || matches!(request.intent, Some(WorkflowRunScriptConfirmationIntent::Start | WorkflowRunScriptConfirmationIntent::Restart))) {
+        return Err(origin_blocked(&context));
+    }
     let entries = resolve_request_script_entries(
         pool,
         &context,
@@ -561,18 +591,17 @@ pub(crate) fn confirm_script_execution(
         .map(|entry| (entry.node_id.as_str(), entry.fingerprint.as_str()))
         .collect();
     let workspace_root = agent_runtime.workspace_cwd(&context.workspace.id).ok();
+    let sources = preview_sources(pool, &request.run_id, workspace_root.as_deref(), request.rollback, &context)?;
+    let mut fingerprints = Vec::with_capacity(entries.len());
     let mut seen_pairs = HashSet::new();
     let mut to_persist = Vec::with_capacity(entries.len());
     for entry in &entries {
-        let live_fp =
-            compute_node_fingerprint(&entry.node, workspace_root.as_deref()).map_err(|_| {
-                ApplicationError::WorkflowScriptOriginBlocked {
-                    message: script_origin_blocked_message(
-                        &context.run.workflow_id,
-                        context.workflow_origin,
-                    ),
-                }
-            })?;
+        let config = entry.node.script_config.as_ref().ok_or_else(|| origin_blocked(&context))?;
+        let snapshot = capture_planned_source(config, workspace_root.as_deref(), sources.as_ref())
+            .map_err(|_| origin_blocked(&context))?;
+        let live_fp = compute_config_fingerprint(&entry.node.id, config, snapshot.as_ref())
+            .map_err(|_| origin_blocked(&context))?;
+        fingerprints.push((entry.node.id.clone(), live_fp.clone(), entry.applicable_scope.clone()));
         if !submitted.contains(&(entry.node.id.as_str(), live_fp.as_str())) {
             return Err(ApplicationError::WorkflowScriptOriginBlocked {
                 message: format!(
@@ -585,6 +614,12 @@ pub(crate) fn confirm_script_execution(
         }
         if seen_pairs.insert((entry.node.id.clone(), live_fp.clone())) {
             to_persist.push((entry.node.id.clone(), live_fp));
+        }
+    }
+    if let Some(sources) = &sources {
+        let expected = resume_plan_fingerprint(pool, &context, request.snapshot_id.as_deref(), sources, &fingerprints)?;
+        if request.resume_plan_fingerprint.as_deref() != Some(expected.as_str()) {
+            return Err(origin_blocked(&context));
         }
     }
     let count = repo
@@ -623,8 +658,9 @@ fn build_preview_item(
     config: &ScriptConfig,
     workspace_root: Option<&Path>,
     applicable_scope: Option<String>,
+    sources: Option<&PreparedRollback>,
 ) -> Result<WorkflowScriptConfirmationItem, BackendError> {
-    let snapshot = capture_source(config, workspace_root);
+    let snapshot = capture_planned_source(config, workspace_root, sources);
     let fingerprint = snapshot
         .as_ref()
         .ok()
@@ -653,6 +689,7 @@ fn build_preview_item(
                 Err(ScriptFingerprintError::FileInvalidPath(_)) => (None, false, "invalid_path"),
                 Err(ScriptFingerprintError::FileTooLarge) => (None, true, "too_large"),
                 Err(ScriptFingerprintError::FileNotUtf8) => (None, false, "invalid_encoding"),
+                Err(ScriptFingerprintError::FileRestoreUnreviewable) => (None, false, "restore_unreviewable"),
                 _ => (None, false, "missing"),
             };
             (
@@ -705,6 +742,7 @@ fn build_preview_item(
 
 struct LoadedTargetGraph {
     graph: WorkflowGraph,
+    target_fingerprint: String,
 }
 
 /// Reads provenance and the workspace from the currently selected execution context.
@@ -779,7 +817,8 @@ fn load_target_graph(
         None => context.graph_json,
     };
     let graph = WorkflowGraph::parse(&graph_json).map_err(ApplicationError::from)?;
-    Ok(LoadedTargetGraph { graph })
+    let target_fingerprint = ora_utils::hash::sha256_hex(json!({"snapshot": snapshot_id.unwrap_or(context.run.snapshot_id.as_ref()), "graph": graph_json}).to_string().as_bytes());
+    Ok(LoadedTargetGraph { graph, target_fingerprint })
 }
 
 /// Represents input bindings with their complete structured selectors in both preview and digest.

@@ -1,3 +1,4 @@
+use super::ResumeRollbackMode;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -29,6 +30,10 @@ pub struct PreviewWorkflowRunScriptConfirmationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub preview_id: Option<String>,
+    /// Present only when previewing failure resume, including the keep mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rollback: Option<ResumeRollbackMode>,
 }
 
 /// One named binding and its structured selector shown in the confirmation dialog.
@@ -95,6 +100,9 @@ pub struct PreviewWorkflowRunScriptConfirmationResponse {
     pub workflow_origin: String,
     pub requires_confirmation: bool,
     pub scripts: Vec<WorkflowScriptConfirmationItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resume_plan_fingerprint: Option<String>,
 }
 
 /// One script node confirmation submitted by the user, pinned to the exact reviewed fingerprint.
@@ -125,6 +133,13 @@ pub struct ConfirmWorkflowRunScriptsRequest {
     #[ts(optional)]
     pub preview_id: Option<String>,
     pub confirmations: Vec<WorkflowScriptNodeConfirmation>,
+    /// Must match the rollback mode selected for the resume preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rollback: Option<ResumeRollbackMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resume_plan_fingerprint: Option<String>,
 }
 
 /// Result of persisting script confirmations for a workflow run.

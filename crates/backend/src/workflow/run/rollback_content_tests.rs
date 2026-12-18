@@ -4,7 +4,9 @@
 //! fails its node at once as these tests expect; retry behaviour is covered by `retry_tests`.
 
 use super::checkpoint::{record_pre_node_checkpoint, take_checkpoint};
-use super::rollback::{apply_rollback, plan_rollback, preview};
+use super::rollback::{
+    FailedNodeCheckpoint, RollbackPlan, apply_rollback, plan_rollback, prepare_rollback, preview,
+};
 use super::test_fixture::{
     ClockAt, RecordingExecutor, SeqGen, bootstrap, init_git_workspace, started_run_with,
 };
@@ -34,6 +36,97 @@ const LINEAR_GRAPH: &str = r#"{"nodes":[
 const PRE_ROLLBACK_NOW: i64 = 99;
 
 type FixtureEngine = WorkflowRunEngine<SqliteWorkflowRunEngineRepository, SeqGen, ClockAt>;
+
+/// Reviews the exact final restore source when failed nodes changed an overlapping path, and
+/// distinguishes removed entries from files the selected mode does not touch.
+#[test]
+fn rollback_script_sources_follow_restore_order_and_unchanged_paths() {
+    let (temp, _) = bootstrap();
+    let root = init_git_workspace(&temp);
+    run_git(&root, &["config", "core.autocrlf", "false"]);
+    std::fs::write(root.join("entry.js"), "earliest").unwrap();
+    std::fs::write(root.join(".gitignore"), "ignored.js\n").unwrap();
+    let run_id = WorkflowRunId::new("script-sources");
+    let checkpoint = |node: &str| {
+        take_checkpoint(
+            &root,
+            &run_id,
+            node,
+            &ora_domain::WorkflowNodeRunId::new(node),
+        )
+        .commit_oid
+        .unwrap()
+    };
+    let first = checkpoint("first");
+    std::fs::write(root.join("entry.js"), "later").unwrap();
+    let second = checkpoint("second");
+    std::fs::write(root.join("entry.js"), "current").unwrap();
+    std::fs::write(root.join("created.js"), "added").unwrap();
+    std::fs::write(root.join("ignored.js"), "ignored").unwrap();
+    let failed = |node: &str, started_at, checkpoint: String| FailedNodeCheckpoint {
+        node_id: node.into(),
+        node_run_id: node.into(),
+        started_at: Some(started_at),
+        checkpoint: Some(checkpoint),
+        checkpoint_error: None,
+        node_file_changes: ["entry.js", "created.js"]
+            .into_iter()
+            .map(|path| FileChange {
+                path: path.into(),
+                additions: 1,
+                deletions: 0,
+            })
+            .collect(),
+        node_file_changes_complete: true,
+        resume_unit_node_id: None,
+    };
+    let plan = RollbackPlan {
+        run_status: WorkflowRunStatus::Failed,
+        has_running_node: false,
+        failed: vec![
+            failed("first", 1, first.clone()),
+            failed("second", 2, second),
+        ],
+        checkpoint_available: true,
+        checkpoint_unavailable_reason: None,
+        node_files_unavailable_reason: None,
+        checkpoint_oid: Some(first),
+    };
+    for mode in [
+        ResumeRollbackMode::NodeFiles,
+        ResumeRollbackMode::Checkpoint,
+    ] {
+        let prepared = prepare_rollback(Some(&root), &plan, mode).unwrap();
+        assert_eq!(
+            prepared.read("entry.js", 64).unwrap(),
+            Some(Some("earliest".into()))
+        );
+        assert_eq!(prepared.read("created.js", 64).unwrap(), Some(None));
+        assert_eq!(prepared.read("ignored.js", 64).unwrap(), None);
+        assert_eq!(
+            std::fs::read_to_string(root.join("entry.js")).unwrap(),
+            "current"
+        );
+        assert!(root.join("created.js").exists());
+    }
+    apply_rollback(
+        &root,
+        &plan,
+        ResumeRollbackMode::NodeFiles,
+        &run_id,
+        PRE_ROLLBACK_NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("entry.js")).unwrap(),
+        "earliest"
+    );
+    assert!(!root.join("created.js").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("ignored.js")).unwrap(),
+        "ignored"
+    );
+}
 
 /// B7: a workspace that is not a git repository still runs the node and refuses file rollback.
 #[test]

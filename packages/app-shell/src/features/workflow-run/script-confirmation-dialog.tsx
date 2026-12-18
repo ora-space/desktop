@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import {
   RemoteContractError,
   type WorkflowRunScriptConfirmationIntent,
+  type ResumeRollbackMode,
   type WorkflowScriptConfirmationItem,
 } from "@ora/contracts";
 import {
@@ -29,9 +30,10 @@ interface ScriptConfirmationDialogProps {
   intent?: WorkflowRunScriptConfirmationIntent;
   snapshotId?: string;
   previewId?: string;
+  rollback?: ResumeRollbackMode;
   onOpenChange: (open: boolean) => void;
   /** Invoked after backend confirmation succeeds so the caller can retry its blocked action. */
-  onConfirmed: () => Promise<void> | void;
+  onConfirmed: (resumePlanFingerprint?: string) => Promise<void> | void;
 }
 
 const ORIGIN_KEYS: Record<string, string> = {
@@ -58,6 +60,7 @@ export function ScriptConfirmationDialog({
   intent,
   snapshotId,
   previewId,
+  rollback,
   onOpenChange,
   onConfirmed,
 }: ScriptConfirmationDialogProps) {
@@ -69,7 +72,7 @@ export function ScriptConfirmationDialog({
   const [seedKey, setSeedKey] = useState<string | null>(null);
 
   const nextSeedKey = open
-    ? `${runId}:${intent ?? ""}:${snapshotId ?? ""}:${previewId ?? ""}`
+    ? `${runId}:${intent ?? ""}:${snapshotId ?? ""}:${previewId ?? ""}:${rollback ?? ""}`
     : null;
   if (nextSeedKey !== null && nextSeedKey !== seedKey) {
     setSeedKey(nextSeedKey);
@@ -92,8 +95,9 @@ export function ScriptConfirmationDialog({
       ...(intent ? { intent } : {}),
       ...(snapshotId ? { snapshotId } : {}),
       ...(previewId ? { previewId } : {}),
+      ...(rollback ? { rollback } : {}),
     });
-  }, [open, runId, intent, snapshotId, previewId, previewMutate, previewReset]);
+  }, [open, runId, intent, snapshotId, previewId, rollback, previewMutate, previewReset]);
 
   const data = preview.data;
   const scripts = data?.scripts ?? [];
@@ -113,6 +117,10 @@ export function ScriptConfirmationDialog({
         ...(intent ? { intent } : {}),
         ...(snapshotId ? { snapshotId } : {}),
         ...(previewId ? { previewId } : {}),
+        ...(rollback ? { rollback } : {}),
+        ...(data.resumePlanFingerprint
+          ? { resumePlanFingerprint: data.resumePlanFingerprint }
+          : {}),
         confirmations: scripts.map((item) => ({
           nodeId: item.nodeId,
           fingerprint: item.fingerprint!,
@@ -121,12 +129,24 @@ export function ScriptConfirmationDialog({
       setContinuing(true);
       try {
         onOpenChange(false);
-        await onConfirmed();
+        await onConfirmed(data.resumePlanFingerprint);
       } finally {
         setContinuing(false);
       }
     } catch (cause) {
       setError(localizeContractError(cause, t));
+      if (
+        rollback &&
+        cause instanceof RemoteContractError &&
+        cause.code === "workflow_script_origin_blocked"
+      ) {
+        previewMutate({
+          runId,
+          ...(intent ? { intent } : {}),
+          ...(snapshotId ? { snapshotId } : {}),
+          rollback,
+        });
+      }
     }
   }
 
