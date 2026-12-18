@@ -1,3 +1,4 @@
+pub(crate) mod disambiguation;
 #[cfg(test)]
 mod tests;
 

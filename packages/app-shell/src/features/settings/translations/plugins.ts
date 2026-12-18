@@ -11,6 +11,8 @@ export const pluginTranslations = {
     "plugins.origin.marketplaceDescription":
       "第三方插件市场，首次从该市场引入，只读，随插件更新",
     "errors.plugin_not_found": "未找到该插件。",
+    "errors.plugin_uninstall_directory_occupied":
+      "插件目录、数据目录或日志目录被占用。请结束相关会话或关闭占用目录的程序后重试。",
     "errors.plugin_log_levels_read_only":
       "插件日志设置处于只读保护状态。请修复 {{path}} 后重启应用，再修改日志级别。",
     "errors.plugin_log_levels_write_failed":
@@ -73,8 +75,12 @@ export const pluginTranslations = {
     "settings.plugins.packUninstallAlreadyMissing": "以下成员已不存在",
     "settings.plugins.packUninstallConfirm": "确认卸载",
     "settings.plugins.packUninstallPlanLoading": "正在计算卸载范围…",
+    "settings.plugins.packUninstallPlanPaused":
+      "等待网络恢复，连接后将重新计算卸载范围。",
     "settings.plugins.packUninstallPlanFailed": "无法加载集合包卸载计划。",
     "settings.plugins.packUninstallSuccess": "集合包已卸载",
+    "settings.plugins.packUninstallRetry":
+      "集合包卸载失败。部分成员可能已卸载，解除失败原因后再次确认卸载即可从断点继续。",
     "errors.marketplace_s3_credentials_required":
       "启用 S3 签名获取时，请填写 Access Key ID 和 Secret Access Key。",
     "errors.marketplace_artifact_retrieval_field_invalid":
@@ -494,6 +500,8 @@ export const pluginTranslations = {
     "plugins.origin.marketplaceDescription":
       "Third-party plugin marketplace this plugin was first brought in from. Read-only; updates with the plugin.",
     "errors.plugin_not_found": "The plugin was not found.",
+    "errors.plugin_uninstall_directory_occupied":
+      "The plugin, data, or log directory is occupied. End related sessions or close the program using the directory, then retry.",
     "errors.plugin_log_levels_read_only":
       "Plugin log settings are protected as read-only. Repair {{path}} and restart the app before editing log levels.",
     "errors.plugin_log_levels_write_failed":
@@ -560,9 +568,13 @@ export const pluginTranslations = {
       "The following members are already missing",
     "settings.plugins.packUninstallConfirm": "Uninstall",
     "settings.plugins.packUninstallPlanLoading": "Calculating uninstall scope…",
+    "settings.plugins.packUninstallPlanPaused":
+      "Waiting for the network to reconnect before recalculating the uninstall scope.",
     "settings.plugins.packUninstallPlanFailed":
       "Unable to load the pack uninstall plan.",
     "settings.plugins.packUninstallSuccess": "Pack uninstalled",
+    "settings.plugins.packUninstallRetry":
+      "Pack uninstall failed. Some members may already have been removed. Resolve the failure and confirm uninstall again to continue.",
     "errors.marketplace_s3_credentials_required":
       "Enter an Access Key ID and Secret Access Key to enable S3 signed retrieval.",
     "errors.marketplace_artifact_retrieval_field_invalid":

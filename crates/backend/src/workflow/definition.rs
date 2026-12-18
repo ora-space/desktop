@@ -14,10 +14,12 @@ use ora_contracts::{
     GetVersionResponse, GetWorkflowRequest, GetWorkflowResponse, GetWorkflowSnapshotRequest,
     GetWorkflowSnapshotResponse, ListVersionsRequest, ListVersionsResponse, ListWorkflowsRequest,
     ListWorkflowsResponse, PublishWorkflowRequest, PublishWorkflowResponse,
+    RewriteWorkflowSkillReferencesRequest, RewriteWorkflowSkillReferencesResponse,
     RollbackWorkflowRequest, RollbackWorkflowResponse, UpdateDraftRequest, UpdateDraftResponse,
     UpdateWorkflowRequest, UpdateWorkflowResponse,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowDocumentSourceRepository, SqliteWorkflowRepository};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The concrete workflow import use case, composed alongside the other workflow handlers.
@@ -63,6 +65,9 @@ pub(crate) fn marketplace_workflow_import(
 
 /// Groups the concrete workflow handlers shared by runtime adapters.
 pub struct WorkflowApi {
+    pool: RepositoryPool,
+    skills_root: Option<PathBuf>,
+    clock: SystemClock,
     create: CreateWorkflowHandler<SqliteWorkflowRepository, UuidWorkflowIdGenerator, SystemClock>,
     get: GetWorkflowHandler<SqliteWorkflowRepository>,
     list: ListWorkflowsHandler<SqliteWorkflowRepository>,
@@ -101,11 +106,28 @@ impl WorkflowApi {
     }
 
     /// Builds workflow handlers from the shared repository pool.
+    #[cfg(test)]
     pub(crate) fn new(pool: RepositoryPool, clock: SystemClock) -> Self {
-        let repository = Arc::new(SqliteWorkflowRepository::new(pool));
+        Self::build(pool, /*skills_root*/ None, clock)
+    }
+
+    /// Builds workflow handlers with the skill catalog root required by atomic skill-reference rewrites.
+    pub(crate) fn with_skills_root(
+        pool: RepositoryPool,
+        skills_root: PathBuf,
+        clock: SystemClock,
+    ) -> Self {
+        Self::build(pool, Some(skills_root), clock)
+    }
+
+    fn build(pool: RepositoryPool, skills_root: Option<PathBuf>, clock: SystemClock) -> Self {
+        let repository = Arc::new(SqliteWorkflowRepository::new(pool.clone()));
         let id_generator = UuidWorkflowIdGenerator::new();
 
         Self {
+            pool,
+            skills_root,
+            clock,
             create: CreateWorkflowHandler::new((*repository).clone(), id_generator.clone(), clock),
             get: GetWorkflowHandler::new(repository.clone()),
             list: ListWorkflowsHandler::new(repository.clone()),
@@ -235,6 +257,25 @@ impl WorkflowApi {
         self.get_snapshot
             .handle(request)
             .map_err(BackendError::from)
+    }
+
+    /// Atomically verifies the published baseline, rewrites matching skill references in the draft,
+    /// validates the rewritten graph against the live skill catalog, and publishes a new version.
+    pub fn rewrite_skill_references(
+        &self,
+        request: RewriteWorkflowSkillReferencesRequest,
+    ) -> Result<RewriteWorkflowSkillReferencesResponse, BackendError> {
+        let skills_root = self.skills_root.as_deref().ok_or_else(|| {
+            ora_application::ApplicationError::WorkflowRunStartFailed {
+                message: "skill catalog root is not configured on WorkflowApi".to_string(),
+            }
+        })?;
+        crate::workflow::run::prerequisites::disambiguation::rewrite_workflow_skill_references(
+            skills_root,
+            &self.pool,
+            self.clock,
+            request,
+        )
     }
 }
 

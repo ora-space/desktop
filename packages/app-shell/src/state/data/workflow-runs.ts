@@ -173,6 +173,7 @@ export function useCreateWorkflowRun() {
       workflowId: string;
       name: string;
       projectId?: string;
+      snapshotId?: string;
       injectLastFailure?: boolean;
     }) =>
       client.workflowRun.create({
@@ -180,6 +181,9 @@ export function useCreateWorkflowRun() {
         workflowId: input.workflowId,
         name: input.name,
         locale: activeLocale(),
+        ...(input.snapshotId !== undefined
+          ? { snapshotId: input.snapshotId }
+          : {}),
         ...(input.injectLastFailure !== undefined
           ? { injectLastFailure: input.injectLastFailure }
           : {}),
@@ -793,7 +797,13 @@ function projectPersistedNodeStatus(
   }
   return projectNodeStatus(
     nodeRun as {
-      status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+      status:
+        | "pending"
+        | "running"
+        | "succeeded"
+        | "failed"
+        | "cancelled"
+        | "failedHandled";
     },
   );
 }

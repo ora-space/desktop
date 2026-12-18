@@ -7,7 +7,7 @@ use crate::RepositoryError;
 use crate::workflow_run::engine::graph::WorkflowGraph;
 use ora_domain::{
     SessionId, WorkflowExecutionScope, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowOrigin, WorkflowRun, WorkflowRunId, WorkflowScopeId, WorkflowSnapshotId, Workspace,
+    WorkflowOrigin, WorkflowRun, WorkflowRunId, WorkflowScopeId, Workspace,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,6 +41,8 @@ pub enum FailurePropagation {
     /// The row fails but the run stays active; the owning composite runtime records the round
     /// as failed and advances.
     Composite,
+    /// The node committed a handled execution failure and the scheduler follows its fail port.
+    FailureRoute,
 }
 
 /// How one settled iteration round continues, committed in the same transaction as the ledger
@@ -55,6 +57,7 @@ pub enum IterationRoundContinuation {
         round: u32,
         item: serde_json::Value,
         node_runs: Vec<NodeRunToStart>,
+        member_ids: Vec<String>,
     },
     /// Complete the composite node, writing the ledger-derived exposed variables.
     Complete {
@@ -731,16 +734,6 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         node_ids_to_clear: &[String],
         now: i64,
     ) -> Result<ResumeWorkflowRunResult, RepositoryError>;
-
-    /// Points a Failed/Cancelled run at another snapshot and stores the migrated payload in one
-    /// transaction. `false` when the run is missing or not in a resumable status.
-    fn switch_run_snapshot(
-        &self,
-        run_id: &WorkflowRunId,
-        snapshot_id: &WorkflowSnapshotId,
-        payload_json: &str,
-        now: i64,
-    ) -> Result<bool, RepositoryError>;
 
     /// Sets the kickoff input of a `Pending` run with empty `current_nodes`, so the start node
     /// receives it when the run starts.

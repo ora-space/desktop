@@ -1,5 +1,9 @@
 import type { InstalledPlugin, Skill } from "@ora/contracts";
 import {
+  serializeWorkflowGraph,
+  workflowGraphRecord,
+} from "@ora/workflow-runtime";
+import {
   localSkillReference,
   localSkillReferenceName,
   rebindWorkflowSkills,
@@ -7,6 +11,11 @@ import {
   workflowSkillReferenceKey,
 } from "./workflow-skill-reference";
 import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
+import {
+  withSkillDigests,
+  workflowSkillDigests,
+  type LocalSkillDigests,
+} from "./workflow-skill-digest";
 import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
@@ -41,7 +50,7 @@ export type WorkflowImportFailure =
 
 /** Outcome of reading one exported workflow file before anything is persisted. */
 export type WorkflowImportParseResult =
-  | { ok: true; workflow: DemoWorkflow }
+  | { ok: true; workflow: DemoWorkflow; skillDigests: LocalSkillDigests }
   | { ok: false; failure: WorkflowImportFailure };
 
 /** Plugin families a workflow graph references by identity. */
@@ -188,11 +197,16 @@ export function parseWorkflowImportFile(
   if (typeof value.name !== "string" || value.name.trim() === "") {
     return { ok: false, failure: { reason: "missingName" } };
   }
-  if (!Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
+  const graph = workflowGraphRecord(value);
+  if (
+    graph === null ||
+    !Array.isArray(graph.nodes) ||
+    !Array.isArray(graph.edges)
+  ) {
     return { ok: false, failure: { reason: "missingGraph" } };
   }
   const knownKinds: readonly string[] = WORKFLOW_NODE_KINDS;
-  for (const node of value.nodes) {
+  for (const node of graph.nodes) {
     const data = isRecord(node) && isRecord(node.data) ? node.data : undefined;
     const kind = data?.kind;
     if (typeof kind !== "string" || !knownKinds.includes(kind)) {
@@ -220,17 +234,48 @@ export function parseWorkflowImportFile(
   }
   return {
     ok: true,
+    skillDigests: workflowSkillDigests(value),
     workflow: {
-      ...(value as unknown as DemoWorkflow),
+      ...(graph as unknown as DemoWorkflow),
+      name: value.name,
       id: typeof value.id === "string" ? value.id : "",
       description:
-        typeof value.description === "string" ? value.description : "",
+        typeof graph.description === "string" ? graph.description : "",
       updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
-      viewport: isRecord(value.viewport)
-        ? (value.viewport as unknown as DemoWorkflow["viewport"])
+      viewport: isRecord(graph.viewport)
+        ? (graph.viewport as unknown as DemoWorkflow["viewport"])
         : { x: 0, y: 0, zoom: 1 },
     },
   };
+}
+
+/**
+ * Writes an export document as the text of its file.
+ *
+ * The storage codec chooses the graph shape; exchange identity and digests stay at the root of
+ * either shape. Import checks the size before it parses anything, so digests that would push the
+ * file over the limit are left out: a reminder must not make the workflow impossible to import.
+ */
+export function serializeWorkflowExport(
+  workflow: DemoWorkflow,
+  skillDigests: Readonly<Record<string, string>>,
+): string {
+  const graphDocument: unknown = JSON.parse(serializeWorkflowGraph(workflow));
+  const document =
+    isRecord(graphDocument) && graphDocument.schemaVersion === 3
+      ? {
+          ...graphDocument,
+          name: workflow.name,
+          id: workflow.id,
+          description: workflow.description,
+          updatedAt: workflow.updatedAt,
+        }
+      : workflow;
+  const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
+  const complete = write(withSkillDigests(document, skillDigests));
+  return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES
+    ? write(document)
+    : complete;
 }
 
 /** Summarizes executable content; editor annotations are not counted as nodes. */
@@ -340,6 +385,9 @@ export function collectWorkflowDependencies(
       });
     }
     for (const binding of config.skills ?? []) {
+      // The backend accepts a disabled binding without a `skillId`. It names nothing to install or
+      // replace, so it is no dependency, and it stays in the graph untouched.
+      if (typeof binding.skillId !== "string") continue;
       add("skill", binding.skillId, node.data.title, binding.enabled, () => {
         const resolved = resolveWorkflowSkill(
           binding.skillId,

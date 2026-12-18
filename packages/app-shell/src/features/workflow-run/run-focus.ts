@@ -16,6 +16,7 @@ const ACTIVE_STATUSES: ReadonlySet<GraphWorkflowNodeStatus> = new Set([
 ]);
 
 const TERMINAL_NODE_STATUSES: ReadonlySet<GraphWorkflowNodeStatus> = new Set([
+  "failed_handled",
   "succeeded",
   "failed",
   "cancelled",

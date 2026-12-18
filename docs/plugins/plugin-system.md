@@ -89,6 +89,11 @@ have no process and stay `stopped`. All plugins start stopped when the lifecycle
   `installed/<namespace>/<name>` (and, when requested, its data and log trees) before committing the
   removal; a staging failure rolls the moves back. See [Plugin logging](plugin-logging.md#lifecycle)
   for the delete-data case.
+- On Windows, uninstall staging retries access, sharing and lock violations with a bounded
+  backoff of up to one second per rename. If contention persists, the host reports
+  `plugin_uninstall_directory_occupied`. After ending related sessions or closing programs that
+  hold the affected directory, users can retry. A pack uninstall keeps unfinished member
+  relationships in its journal, so retrying continues with the remaining members.
 
 ### Launch
 

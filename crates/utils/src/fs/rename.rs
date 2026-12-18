@@ -12,11 +12,18 @@ use std::time::{Duration, Instant};
 pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<usize> {
     let started = Instant::now();
     let mut attempts = 0;
+    let mut delay = Duration::from_millis(25);
     loop {
         attempts += 1;
         match fs::rename(from, to) {
-            Err(error) if retryable(&error) && started.elapsed() < Duration::from_secs(1) => {
-                std::thread::sleep(Duration::from_millis(50));
+            Err(error)
+                if is_windows_rename_contention(&error)
+                    && started.elapsed() < Duration::from_secs(1) =>
+            {
+                std::thread::sleep(
+                    delay.min(Duration::from_secs(1).saturating_sub(started.elapsed())),
+                );
+                delay = (delay * 2).min(Duration::from_millis(200));
             }
             result => return result.map(|()| attempts),
         }
@@ -24,7 +31,7 @@ pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<usize> {
 }
 
 /// PermissionDenied alone is insufficient: non-Windows permissions must not be retried.
-fn retryable(error: &io::Error) -> bool {
+pub fn is_windows_rename_contention(error: &io::Error) -> bool {
     cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 

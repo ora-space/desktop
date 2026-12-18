@@ -145,10 +145,11 @@ impl PluginApi {
             if let Err(error) = result {
                 // The member keeps its journal row: the next uninstall re-plans and continues
                 // from exactly this member.
-                return Err(BackendError::new(
+                return Err(BackendError::with_source(
                     error.classification(),
                     error.public_error().clone(),
-                    format!("pack member {member_id} could not be uninstalled: {error}"),
+                    format!("pack member {member_id} could not be uninstalled"),
+                    error,
                 ));
             }
             self.pack_installations

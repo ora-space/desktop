@@ -78,4 +78,9 @@ pub(super) const BINDINGS: &[Binding] = &[
         handler: "commands::workflow::get_workflow_snapshot",
         permission: Permission::MainWebview,
     },
+    Binding::Unary {
+        operation: "rewriteWorkflowSkillReferences",
+        handler: "commands::workflow::rewrite_workflow_skill_references",
+        permission: Permission::MainWebview,
+    },
 ];

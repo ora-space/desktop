@@ -4,6 +4,7 @@ import type { GraphWorkflowNodeStatus, WorkflowDefinition } from "./types";
 type ProjectedNodeState =
   | "succeeded"
   | "failed"
+  | "failed_handled"
   | "cancelled"
   | "running"
   | "inactive"
@@ -32,8 +33,8 @@ export function computeInactiveNodes(
     const projection =
       status === "succeeded"
         ? ("succeeded" as const)
-        : status === "failed"
-          ? ("failed" as const)
+        : status === "failed" || status === "failed_handled"
+          ? status
           : status === "cancelled"
             ? ("cancelled" as const)
             : // A waiting retry is a live `running` row on the backend, so its branch is
@@ -136,7 +137,13 @@ function resolveEdge(
           : sourceHandle === selected;
       return active ? "active" : "inactive";
     }
-    return "active";
+    return sourceNode?.data.failureStrategy === "failBranch" &&
+      sourceHandle === "fail"
+      ? "inactive"
+      : "active";
+  }
+  if (sourceState === "failed_handled") {
+    return sourceHandle === "fail" ? "active" : "inactive";
   }
   if (sourceState === "inactive" || sourceState === "cancelled") {
     return "inactive";

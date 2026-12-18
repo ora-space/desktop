@@ -19,6 +19,7 @@ fn project_candidate(candidate: &super::ports::ImportCandidate) -> SkillImportCa
     let status = match candidate.status {
         CandidateStatus::Ready => SkillImportCandidateStatus::Ready,
         CandidateStatus::Conflict => SkillImportCandidateStatus::Conflict,
+        CandidateStatus::PluginConflict => SkillImportCandidateStatus::PluginConflict,
         CandidateStatus::Invalid => SkillImportCandidateStatus::Invalid,
     };
     let existing_skill = candidate
@@ -39,6 +40,16 @@ fn project_candidate(candidate: &super::ports::ImportCandidate) -> SkillImportCa
         status,
         error_code: candidate.error_code.clone(),
         existing_skill,
+        plugin_matches: candidate
+            .plugin_matches
+            .iter()
+            .map(|plugin| ora_contracts::SkillImportPluginMatch {
+                plugin_id: plugin.plugin_id.clone(),
+                content_matches: plugin.available
+                    && plugin.digest.is_some()
+                    && plugin.digest == candidate.source_digest,
+            })
+            .collect(),
     }
 }
 
@@ -75,5 +86,9 @@ pub(crate) fn to_internal_decision(
     match decision {
         ora_contracts::SkillImportDecision::Skip => CandidateDecision::Skip,
         ora_contracts::SkillImportDecision::Overwrite => CandidateDecision::Overwrite,
+        ora_contracts::SkillImportDecision::ImportLocal => CandidateDecision::ImportLocal,
+        ora_contracts::SkillImportDecision::Rename { new_name } => CandidateDecision::Rename {
+            new_name: new_name.clone(),
+        },
     }
 }

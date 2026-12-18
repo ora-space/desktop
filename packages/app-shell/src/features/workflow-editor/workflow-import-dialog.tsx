@@ -35,6 +35,8 @@ import {
   type WorkflowDependency,
   type WorkflowImportFailure,
 } from "./workflow-transfer";
+import { useDifferingLocalSkills } from "./use-local-skill-digests";
+import type { LocalSkillDigests } from "./workflow-skill-digest";
 import { WorkflowTransferDependencies } from "./workflow-transfer-dependencies";
 import {
   plannedLocalSkillReplacements,
@@ -58,6 +60,8 @@ export type WorkflowImportState =
       stage: "preview";
       file: WorkflowImportFileInfo;
       workflow: DemoWorkflow;
+      /** What the author's local Skills contained, when the file records it. */
+      skillDigests: LocalSkillDigests;
       suggestedVersion: string | null;
     }
   | {
@@ -478,6 +482,10 @@ function PreviewStage({
   const [name, setName] = useState(workflow.name.trim());
   const [version, setVersion] = useState(state.suggestedVersion ?? "");
   const [publish, setPublish] = useState(true);
+  const differingSkills = useDifferingLocalSkills(
+    dependencies,
+    state.skillDigests,
+  );
   const [skillChoices, setSkillChoices] = useState<LocalSkillChoices>({});
   const replacements = plannedLocalSkillReplacements(
     dependencies,
@@ -619,6 +627,7 @@ function PreviewStage({
           title={t("settings.workflow.transfer.dependencies")}
           dependencies={dependencies}
           variant="import"
+          differingSkills={differingSkills}
           replacement={{
             choices: skillChoices,
             disabled: busy,

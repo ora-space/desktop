@@ -182,7 +182,10 @@ import {
   importPublishVersion,
   parseWorkflowImportFile,
   workflowExportDocument,
+  serializeWorkflowExport,
 } from "./workflow-transfer";
+import { useLocalSkillDigests } from "./use-local-skill-digests";
+import { localSkillNames } from "./workflow-skill-digest";
 import { useWorkflowDraftAutosave } from "./use-workflow-draft-autosave";
 import { useWorkflowHistory } from "./use-workflow-history";
 import {
@@ -922,10 +925,17 @@ function WorkflowEditorContent({
       skillsQuery.retiredSkillIds,
     ],
   );
+  const exportSkillNames = useMemo(
+    () => localSkillNames(exportDependencies),
+    [exportDependencies],
+  );
+  const exportSkillDigests = useLocalSkillDigests(exportSkillNames);
   const exportPreviewJson = useMemo(
     () =>
-      exportDocument === null ? null : JSON.stringify(exportDocument, null, 2),
-    [exportDocument],
+      exportDocument === null
+        ? null
+        : serializeWorkflowExport(exportDocument, exportSkillDigests),
+    [exportDocument, exportSkillDigests],
   );
   /** Plugin references of the previewed import file. */
   const importDependencies = useMemo(
@@ -1793,6 +1803,7 @@ function WorkflowEditorContent({
             stage: "preview",
             file: info,
             workflow: parsed.workflow,
+            skillDigests: parsed.skillDigests,
             suggestedVersion: importPublishVersion(
               file.name,
               parsed.workflow.name.trim(),
@@ -2016,9 +2027,18 @@ function WorkflowEditorContent({
         names.data?.localSkillNamesForExport ??
           skillsQuery.localSkillNamesForExport,
       );
+      // Read again at write time: a package may have changed while the dialog was open. Digests
+      // only back a reminder, so the file is still written without them.
+      const { digests } = await client.skill
+        .digestLocal({
+          names: localSkillNames(
+            collectWorkflowDependencies(exported.nodes, [], []),
+          ),
+        })
+        .catch(() => ({ digests: {} }));
       const written = await platform.saveTextFile({
         defaultFileName: fileName,
-        content: `${JSON.stringify(exported, null, 2)}\n`,
+        content: serializeWorkflowExport(exported, digests),
       });
       if (written) {
         toast.success(
@@ -3557,6 +3577,18 @@ function WorkflowEditorContent({
                       nodes: current.nodes.map((node) =>
                         node.id === updatedNode.id ? updatedNode : node,
                       ),
+                      edges:
+                        current.nodes.some(
+                          (node) =>
+                            node.id === updatedNode.id &&
+                            node.data.failureStrategy === "failBranch",
+                        ) && updatedNode.data.failureStrategy !== "failBranch"
+                          ? current.edges.filter(
+                              (edge) =>
+                                edge.source !== updatedNode.id ||
+                                edge.sourceHandle !== "fail",
+                            )
+                          : current.edges,
                     }),
                     {
                       history: {

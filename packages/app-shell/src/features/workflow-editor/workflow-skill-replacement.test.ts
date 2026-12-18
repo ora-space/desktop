@@ -156,6 +156,47 @@ describe("rewriting bindings", () => {
     ]);
   });
 
+  it("skips bindings without a Skill and still rewrites the others", () => {
+    const start = {
+      id: "start",
+      data: { agentConfig: { skills: [{ enabled: false }] } },
+    };
+    const graph = {
+      nodes: [
+        start,
+        {
+          data: {
+            agentConfig: {
+              skills: [
+                { enabled: false },
+                { skillId: "local:review", enabled: true },
+                { enabled: false },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    expect(
+      JSON.parse(replaceLocalSkillsInGraph(JSON.stringify(graph), plan)),
+    ).toEqual({
+      nodes: [
+        start,
+        {
+          data: {
+            agentConfig: {
+              skills: [
+                { enabled: false },
+                { skillId: review.id, enabled: true },
+                { enabled: false },
+              ],
+            },
+          },
+        },
+      ],
+    });
+  });
+
   it("keeps unknown graph fields when rewriting a persisted draft", () => {
     const graph = {
       nodes: [
@@ -171,5 +212,15 @@ describe("rewriting bindings", () => {
       ...graph,
       nodes: [node({ skillId: review.id, enabled: true }), graph.nodes[1]],
     });
+  });
+
+  it("preserves the v3 exchange envelope and exact numbers while replacing Skills", () => {
+    const graph =
+      '{"schemaVersion":3,"name":"Imported","metadata":9007199254740993,' +
+      '"graph":{"schemaVersion":2,"nodes":[{"id":"agent","data":{"failureStrategy":"failBranch",' +
+      '"agentConfig":{"skills":[{"skillId":"local:review","enabled":false}]}}}],"edges":[]}}';
+    expect(replaceLocalSkillsInGraph(graph, plan)).toBe(
+      graph.replace("local:review", review.id),
+    );
   });
 });

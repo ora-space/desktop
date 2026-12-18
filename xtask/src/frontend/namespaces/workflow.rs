@@ -125,4 +125,12 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_type: "GetWorkflowSnapshotResponse",
         response_mode: FrontendResponseMode::Unary,
     },
+    FrontendEndpoint {
+        operation_name: "rewriteWorkflowSkillReferences",
+        namespace: NAMESPACE,
+        member_name: "rewriteSkillReferences",
+        request_type: "RewriteWorkflowSkillReferencesRequest",
+        response_type: "RewriteWorkflowSkillReferencesResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
 ];

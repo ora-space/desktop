@@ -329,8 +329,17 @@ restarts from round 1; partial in-container resume is not supported. A run may r
 published snapshot when the graphs are compatible; removed nodes, changed node types and Start
 contract changes are reported (`node_missing:<id>`, `node_type_changed:<id>`, `start_node_changed`,
 `start_variables_changed`, `variable_type_changed:<selector>`, `variable_missing:<selector>`), and a
-completed Iteration outside the resume unit cannot change its configuration or members. The snapshot a
-node last ran is recorded as `payload.snapshot_id`.
+completed Loop or Iteration outside the resume unit must retain its configuration and members. The
+snapshot a node last ran is recorded as `payload.snapshot_id`.
+
+On a snapshot switch, a retained `FailedHandled` row still needs its failure route and compatible
+assigned error variables. Only rows and error values withdrawn by this recovery can bypass those
+checks. A run with any historical `FailedHandled` row (including soft-deleted rows) requires a
+target frozen v3 document. Preview and commit check the same recovery plan, and commit rejects
+changes to its precheck state. The snapshot, configuration revision, retired attempts, scopes,
+variable pool, replay state and running status commit in one database transaction before scheduling.
+The worktree rollback still precedes this transaction, so a rejected commit can leave the worktree
+rolled back. Its pre-rollback checkpoint remains available.
 
 ### Rollback
 

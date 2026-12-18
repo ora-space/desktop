@@ -1,9 +1,10 @@
-import { Fragment, memo, useState } from "react";
+import { Fragment, memo, useEffect, useState } from "react";
 import {
   Handle,
   NodeResizer,
   Position,
   useReactFlow,
+  useUpdateNodeInternals,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -70,6 +71,13 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
   const conditionCases =
     data.kind === "condition" ? resolveConditionCases(data) : [];
   const iterationActions = useWorkflowIterationActions();
+  const failureRoute = data.failureStrategy === "failBranch";
+  const updateNodeInternals = useUpdateNodeInternals();
+  useEffect(() => {
+    if (data.kind === "agent" || data.kind === "script") {
+      updateNodeInternals(id);
+    }
+  }, [data.kind, failureRoute, id, updateNodeInternals]);
 
   if (data.kind === "iteration") {
     return (
@@ -206,22 +214,48 @@ export const WorkflowFlowNodeView = memo(function WorkflowFlowNodeView({
               />
             </>
           ) : (
-            <ContainerOutputPort
-              nodeId={id}
-              top={WORKFLOW_NODE_ANCHOR_Y}
-              connectLabel={t("settings.workflow.connectFrom", {
-                name: data.title,
-              })}
-              plusLabel={t("settings.workflow.iteration.appendOutput", {
-                name: data.title,
-              })}
-              insertion={
-                parentId !== undefined
-                  ? iterationActions.outputInsertion(id)
-                  : null
-              }
-              isOutputCandidate={isOutputCandidate}
-            />
+            <>
+              <ContainerOutputPort
+                nodeId={id}
+                top={WORKFLOW_NODE_ANCHOR_Y}
+                connectLabel={t("settings.workflow.connectFrom", {
+                  name: data.title,
+                })}
+                plusLabel={t("settings.workflow.iteration.appendOutput", {
+                  name: data.title,
+                })}
+                insertion={
+                  parentId !== undefined
+                    ? iterationActions.outputInsertion(id)
+                    : null
+                }
+                isOutputCandidate={isOutputCandidate}
+              />
+              {failureRoute && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-2 -translate-y-1/2 text-[10px] font-medium text-orange-700 dark:text-orange-300"
+                    style={{ top: WORKFLOW_NODE_ANCHOR_Y + 20 }}
+                  >
+                    {t("settings.workflow.failurePort")}
+                  </span>
+                  <ContainerOutputPort
+                    nodeId={id}
+                    handleId="fail"
+                    top={WORKFLOW_NODE_ANCHOR_Y + 20}
+                    connectLabel={t("settings.workflow.failurePort")}
+                    plusLabel={t("settings.workflow.failurePort")}
+                    insertion={
+                      parentId !== undefined
+                        ? iterationActions.outputInsertion(id, "fail")
+                        : null
+                    }
+                    isOutputCandidate={isOutputCandidate}
+                  />
+                </>
+              )}
+            </>
           )
         }
       />

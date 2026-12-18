@@ -92,7 +92,10 @@ export function RunTheaterPathRail({
     const done = pathStages.filter((stage) => {
       const status = run.nodeStates[stage.nodeId]?.status;
       return (
-        status === "succeeded" || status === "failed" || status === "cancelled"
+        status === "succeeded" ||
+        status === "failed" ||
+        status === "cancelled" ||
+        status === "failed_handled"
       );
     }).length;
     return { done, total, percent: Math.round((done / total) * 100) };

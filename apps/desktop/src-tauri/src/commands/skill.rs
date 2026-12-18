@@ -24,6 +24,13 @@ backend_command!(
     "Lists skills through the shared Backend."
 );
 backend_command!(
+    digest_local_skills,
+    DigestLocalSkillsRequest,
+    DigestLocalSkillsResponse,
+    skills.digest_local,
+    "Digests the content of local skills through the shared Backend."
+);
+backend_command!(
     update_skill,
     UpdateSkillRequest,
     UpdateSkillResponse,

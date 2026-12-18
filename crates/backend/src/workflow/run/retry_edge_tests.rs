@@ -55,6 +55,135 @@ fn exhaust(h: &Harness, node_id: &str, mut now: i64) -> (Vec<(u32, u32, u32, u32
     }
 }
 
+/// A waiting retry has no selected route; exhausting it makes the fallback runnable.
+#[test]
+fn fail_branch_dispatches_fallback_only_after_exhausting_retry() {
+    let mut graph: Value = serde_json::from_str(&linear(retry(true, 1, 10))).unwrap();
+    graph["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = graph["nodes"][1].clone();
+    fallback["id"] = json!("fallback");
+    fallback["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("failureStrategy");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source": "a", "target": "fallback", "sourceHandle": "fail",
+    }));
+    let document = json!({"schemaVersion":3, "graph":graph}).to_string();
+    let harness = Harness::start(&document);
+    harness.fail(&harness.running("a").id, NodeFailureKind::Session, 1_000);
+    let waiting = harness.running("a");
+    assert!(Harness::wait_of(&waiting).is_some());
+    assert!(harness.rows_of("fallback").is_empty());
+    harness.wake(&waiting.id, 11_000);
+    harness.fail(&waiting.id, NodeFailureKind::Session, 12_000);
+    assert_eq!(
+        harness.rows_of("a")[0].status,
+        WorkflowNodeStatus::FailedHandled
+    );
+    assert!(harness.rows_of("out").is_empty());
+    harness.complete(&harness.running("fallback").id, "recovered", 13_000);
+    assert_eq!(harness.run().status, WorkflowRunStatus::Succeeded);
+    assert_eq!(harness.run().output.as_deref(), Some("recovered"));
+}
+
+/// A routed failure preceding a failed fallback remains live when the fallback is rerun.
+#[test]
+fn snapshot_resume_protects_retained_failure_and_error_value() {
+    for (keep_route, version_three, historical_only) in [
+        (true, true, false),
+        (false, true, false),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        let mut graph: Value = serde_json::from_str(&linear(retry(false, 1, 10))).unwrap();
+        graph["nodes"][1]["data"]["failureStrategy"] = json!("failBranch");
+        graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(super::retry_tests::agent("fallback", retry(false, 1, 10)));
+        graph["edges"].as_array_mut().unwrap().push(json!({
+            "source":"a","target":"fallback","sourceHandle":"fail"
+        }));
+        let h = Harness::start(&json!({"schemaVersion":3,"graph":graph}).to_string());
+        let handled = h.running("a").id;
+        h.fail(&handled, NodeFailureKind::Session, 100);
+        h.fail(&h.running("fallback").id, NodeFailureKind::Session, 101);
+        assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+        if historical_only {
+            let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE workflow_node_runs SET is_deleted=1 WHERE id=?1",
+                [handled.as_ref()],
+            )
+            .unwrap();
+            assert!(h.rows_of("a").is_empty());
+        }
+        if !keep_route {
+            graph["nodes"][1]["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove("failureStrategy");
+            graph["edges"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("sourceHandle");
+        }
+        let target = if version_three {
+            json!({"schemaVersion":3,"graph":graph})
+        } else {
+            graph
+        };
+        publish_v2(&h, &target.to_string());
+        let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
+        let target = context.published.as_ref().unwrap();
+        let before = h.run();
+        let preview = super::snapshot_switch::check_switch(&h.pool, &context, target);
+        assert_eq!(h.run(), before);
+        if keep_route {
+            let basis = preview.unwrap();
+            h.repository()
+                .snapshot_resume(
+                    &context.run,
+                    &context.current,
+                    target,
+                    Some((&basis, &Default::default())),
+                    102,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(h.rows_of("a")[0].id, handled);
+            let payload: ora_application::WorkflowRunPayload =
+                serde_json::from_str(h.run().payload.as_deref().unwrap()).unwrap();
+            assert_eq!(
+                payload.variable_pool.values["a.errorMessage"],
+                "Session at 100"
+            );
+            h.engine.resume(&h.run_id).unwrap();
+            assert_eq!(h.rows_of("a")[0].status, WorkflowNodeStatus::FailedHandled);
+            assert!(h.rows_of("out").is_empty());
+            assert_eq!(h.running("fallback").status, WorkflowNodeStatus::Running);
+        } else {
+            let reason = if version_three {
+                "failure_route_removed:a"
+            } else {
+                "failed_handled_requires_v3"
+            };
+            assert!(matches!(
+                preview.unwrap_err().public_error(),
+                ora_contracts::PublicError::WorkflowSnapshotIncompatibleWithResume(params)
+                    if params.reason == reason
+            ));
+            assert_eq!(h.run(), before);
+        }
+    }
+}
+
 /// Records the level of every logging event, to prove a path logs no warning or error.
 #[derive(Clone, Default)]
 struct LevelRecorder(Arc<Mutex<Vec<Level>>>);
@@ -240,7 +369,7 @@ fn resume_is_refused_while_an_attempt_waits_and_the_preview_says_not_resumable()
 }
 
 /// Publishes `graph` as snapshot `snapshot-2` (`v2`) of the harness workflow.
-fn publish_v2(h: &Harness, graph: &str) {
+pub(super) fn publish_v2(h: &Harness, graph: &str) {
     let repository = SqliteWorkflowRepository::new(h.pool.clone());
     let workflow_id = WorkflowId::new("workflow-1");
     assert!(matches!(
@@ -291,10 +420,7 @@ fn a_resume_that_switches_snapshots_retries_under_the_new_policy() {
             .unwrap()
         );
         h.set_now(20_000);
-        assert_eq!(
-            h.engine.resume_from_failure(&h.run_id).unwrap(),
-            ResumeWorkflowRunResult::Resumed
-        );
+        h.engine.resume(&h.run_id).unwrap();
         h.fail(&h.running("a").id, NodeFailureKind::Session, 21_000);
         let row = h.rows_of("a").pop().unwrap();
         let expected_status = match expected_wait {

@@ -216,7 +216,11 @@ pub(super) fn resolve(
                     && (key == &format!("{writer}.item") || key == &format!("{writer}.index")))
                 || rows.iter().any(|row| {
                     row.node_id == *writer
-                        && row.status == ora_domain::WorkflowNodeStatus::Succeeded
+                        && matches!(
+                            row.status,
+                            ora_domain::WorkflowNodeStatus::Succeeded
+                                | ora_domain::WorkflowNodeStatus::FailedHandled
+                        )
                         && ((row.scope_id.as_ref() == pos.scope_id && row.iteration == pos.index)
                             || (row.scope_id.as_ref() == pos.root_scope_id
                                 && row.iteration.is_none()))
@@ -225,7 +229,13 @@ pub(super) fn resolve(
     });
     let completed: Vec<_> = scoped
         .iter()
-        .filter(|n| n.status == ora_domain::WorkflowNodeStatus::Succeeded)
+        .filter(|n| {
+            matches!(
+                n.status,
+                ora_domain::WorkflowNodeStatus::Succeeded
+                    | ora_domain::WorkflowNodeStatus::FailedHandled
+            )
+        })
         .map(|n| n.id.as_ref())
         .collect();
     let mut proven_payload = payload;

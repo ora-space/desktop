@@ -132,7 +132,9 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 
 ### 恢复失败的运行
 
-恢复会软删除失败或已取消的节点运行及其所有后代，然后从剩下的状态重新调度。尝试按 `(run, node, iteration)` 编号，Loop 体内的行按 Loop 轮次编号。容器内任何东西的恢复单位都是所属的 Loop 或 Iteration，它从第 1 轮重新开始；不支持在容器内部分恢复。当两张图兼容时，运行可以在更新的发布快照上恢复；删除的节点、改变的节点类型和 Start 契约变化会被报告（`node_missing:<id>`、`node_type_changed:<id>`、`start_node_changed`、`start_variables_changed`、`variable_type_changed:<selector>`、`variable_missing:<selector>`），恢复单位之外已完成的 Iteration 不能改变配置或成员。节点最后运行的快照记录为 `payload.snapshot_id`。
+恢复会软删除失败或已取消的节点运行及其所有后代，然后从剩下的状态重新调度。尝试按 `(run, node, iteration)` 编号，Loop 体内的行按 Loop 轮次编号。容器内任何东西的恢复单位都是所属的 Loop 或 Iteration，它从第 1 轮重新开始；不支持在容器内部分恢复。当两张图兼容时，运行可以在更新的发布快照上恢复；删除的节点、改变的节点类型和 Start 契约变化会被报告（`node_missing:<id>`、`node_type_changed:<id>`、`start_node_changed`、`start_variables_changed`、`variable_type_changed:<selector>`、`variable_missing:<selector>`），恢复单位之外已完成的 Loop 或 Iteration 必须保留原有配置和成员。节点最后运行的快照记录为 `payload.snapshot_id`。
+
+切换快照时，仍保留的 `FailedHandled` 行需要保留失败路由及兼容的已赋值错误变量。只有本次恢复实际清除的行和撤销的错误值可豁免对应检查。运行中存在任何历史 `FailedHandled` 行（包括软删除的行）时，目标冻结文档必须为 v3。预览和提交使用相同的恢复计划，预检后的状态变化会导致提交被拒绝。快照、配置修订、旧尝试清除、作用域、变量池、重放状态和运行状态在同一数据库事务中提交，随后启动调度。工作区回滚仍先于数据库事务，提交失败时工作区可能已回滚，可通过回滚前的 checkpoint 找回文件。
 
 ### 回滚
 

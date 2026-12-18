@@ -43,6 +43,40 @@ pub(super) struct ExecutionDocument {
 }
 
 impl WorkflowGraph {
+    /// Selects the inner graph in a versioned document without discarding exchange metadata.
+    /// Debug replay edits this value while retaining the snapshot's original wire shape.
+    pub fn document_graph_mut(document: &mut Value) -> Result<&mut Value, GraphError> {
+        if !document.is_object() {
+            return Err(GraphError::InvalidJson);
+        }
+        if document["schemaVersion"] == 3 {
+            if document.get("nodes").is_some() || document.get("edges").is_some() {
+                return Err(invalid(
+                    "v3 workflow documents cannot contain root graph arrays",
+                ));
+            }
+            let graph = document
+                .get_mut("graph")
+                .filter(|graph| graph.is_object())
+                .ok_or_else(|| invalid("v3 workflow document requires an inner graph"))?;
+            if !graph["nodes"].is_array() {
+                return Err(GraphError::MissingNodes);
+            }
+            if !graph["edges"].is_array() {
+                return Err(GraphError::MissingEdges);
+            }
+            return Ok(graph);
+        }
+        if document["nodes"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["data"]["failureStrategy"] == "failBranch")
+        }) {
+            return Err(invalid("failBranch requires a v3 workflow document"));
+        }
+        Ok(document)
+    }
+
     /// Returns unused authoring nodes without requiring executable node configuration.
     ///
     /// The list includes unrecognized kinds that are also unreachable. Execution uses that
@@ -73,10 +107,8 @@ impl WorkflowGraph {
 
 /// Validates ownership before following edges, so filtering cannot hide corrupt boundaries.
 pub(super) fn project(source: &str) -> Result<ExecutionDocument, GraphError> {
-    let mut document: Value = serde_json::from_str(source).map_err(|_| GraphError::InvalidJson)?;
-    if !document.is_object() {
-        return Err(GraphError::InvalidJson);
-    }
+    let mut source: Value = serde_json::from_str(source).map_err(|_| GraphError::InvalidJson)?;
+    let mut document = WorkflowGraph::document_graph_mut(&mut source)?.take();
     let raw_nodes = document["nodes"]
         .as_array()
         .ok_or(GraphError::MissingNodes)?;

@@ -6,17 +6,23 @@ use crate::skill_revision::{CountedSkillRepository, CountedSkillStorage, SkillRe
 use ora_application::{
     CreateSkillHandler, DeleteSkillHandler, FilesystemSkillStorage, GetSkillHandler,
     ListSkillsHandler, NoopSkillImportProgressPublisher, SkillImportConfig, SkillImportService,
-    UpdateSkillHandler, UuidSkillIdGenerator, UuidSkillImportIdGenerator,
+    SkillRepository, UpdateSkillHandler, UuidSkillIdGenerator, UuidSkillImportIdGenerator,
+    skill_package_is_usable,
 };
 use ora_contracts::{
     CancelSkillImportRequest, CancelSkillImportResponse, CommitSkillImportRequest,
     CommitSkillImportResponse, CreateSkillRequest, CreateSkillResponse, DeleteSkillRequest,
-    DeleteSkillResponse, GetSkillImportSessionRequest, GetSkillImportSessionResponse,
-    GetSkillRequest, GetSkillResponse, ListSkillsRequest, ListSkillsResponse,
-    PrepareSkillImportRequest, PrepareSkillImportResponse, UpdateSkillRequest, UpdateSkillResponse,
+    DeleteSkillResponse, DigestLocalSkillsRequest, DigestLocalSkillsResponse,
+    GetSkillImportSessionRequest, GetSkillImportSessionResponse, GetSkillRequest, GetSkillResponse,
+    ListSkillsRequest, ListSkillsResponse, PrepareSkillImportRequest, PrepareSkillImportResponse,
+    UpdateSkillRequest, UpdateSkillResponse,
 };
 use ora_db::{RepositoryPool, SqlitePluginSourceNamespaceRepository, SqliteSkillRepository};
+use ora_domain::SkillOrigin;
+use ora_logging::ora_warn;
+use ora_utils::directory::digest_directory_content;
 use ora_utils::path::strip_verbatim_prefix;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[cfg(test)]
@@ -130,6 +136,47 @@ impl SkillApi {
                 .map_err(|error| BackendError::internal("read retired Skill identities", error))?,
         );
         Ok(response)
+    }
+
+    /// Digests the content of the named local Skills, leaving out those it cannot.
+    ///
+    /// Names match like a workflow's `local:<name>` references do: only the local library, ignoring
+    /// ASCII case.
+    pub fn digest_local(
+        &self,
+        request: DigestLocalSkillsRequest,
+    ) -> Result<DigestLocalSkillsResponse, BackendError> {
+        let mut digests = BTreeMap::new();
+        if request.names.is_empty() {
+            return Ok(DigestLocalSkillsResponse { digests });
+        }
+        let skills = self
+            .repository
+            .list_skills()
+            .map_err(|error| BackendError::internal("read local Skills to digest", error))?;
+        let storage = FilesystemSkillStorage::new(self.skills_root.clone());
+        for name in request.names {
+            let Some(skill) = skills.iter().find(|skill| {
+                matches!(skill.origin, SkillOrigin::Local) && skill.name.eq_ignore_ascii_case(&name)
+            }) else {
+                continue;
+            };
+            if !matches!(skill_package_is_usable(&storage, skill), Ok(true)) {
+                continue;
+            }
+            match digest_directory_content(&skill_package_dir(&self.skills_root, skill)) {
+                Ok(digest) => {
+                    digests.insert(name, digest.to_string());
+                }
+                Err(error) => ora_warn!(
+                    skill_id = %skill.id,
+                    skill_name = %skill.name,
+                    error = %error,
+                    "failed to digest a local skill package; leaving its digest out"
+                ),
+            }
+        }
+        Ok(DigestLocalSkillsResponse { digests })
     }
 
     /// Executes skill replacement through the application handler.

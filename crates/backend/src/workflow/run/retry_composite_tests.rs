@@ -61,6 +61,246 @@ fn iteration_run(graph: &str) -> Harness {
     h
 }
 
+#[test]
+fn fail_branch_missing_foreach_value_respects_the_container_policy() {
+    for (strategy, expected) in [
+        ("continue", WorkflowRunStatus::Succeeded),
+        ("fail", WorkflowRunStatus::Failed),
+    ] {
+        let mut graph: Value =
+            serde_json::from_str(&iteration_graph(strategy, retry(false, 1, 10), None)).unwrap();
+        graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+        let mut fallback = agent("fallback", json!({}));
+        fallback["parentId"] = json!("iter");
+        graph["nodes"].as_array_mut().unwrap().push(fallback);
+        graph["edges"].as_array_mut().unwrap().push(json!({
+            "source":"fix","target":"fallback","sourceHandle":"fail"
+        }));
+        let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+        run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+        run.complete(&run.running("fallback").id, "no collect value", 101);
+        if strategy == "continue" {
+            run.complete(&run.running("fix").id, "second", 102);
+            run.complete(&run.running("fix").id, "third", 103);
+            let output: Value = serde_json::from_str(run.run().output.as_deref().unwrap()).unwrap();
+            assert_eq!(output["failedCount"], 1);
+        }
+        assert_eq!(run.run().status, expected);
+    }
+}
+
+/// A member's handled failure may lose its route only when recovery retires the whole region.
+#[test]
+fn snapshot_resume_clears_handled_failure_with_its_foreach_unit() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("fail", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", retry(false, 1, 10));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source":"fix","target":"fallback","sourceHandle":"fail"
+    }));
+    let h = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    let failed = h.running("fix").id;
+    h.fail(&failed, NodeFailureKind::Session, 100);
+    h.fail(&h.running("fallback").id, NodeFailureKind::Session, 101);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+    assert_eq!(
+        h.rows_of("fix")[0].status,
+        WorkflowNodeStatus::FailedHandled
+    );
+    graph["nodes"][2]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("failureStrategy");
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("sourceHandle");
+    let legacy = graph.to_string();
+    super::retry_edge_tests::publish_v2(&h, &legacy);
+    let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
+    let rejected = super::snapshot_switch::check_switch(
+        &h.pool,
+        &context,
+        context.published.as_ref().unwrap(),
+    )
+    .unwrap_err();
+    assert!(matches!(rejected.public_error(),
+        ora_contracts::PublicError::WorkflowSnapshotIncompatibleWithResume(params)
+            if params.reason == "failed_handled_requires_v3"));
+    let target = json!({"schemaVersion":3,"graph":graph}).to_string();
+    super::snapshot_switch_tests::publish_version(&h.pool, "snapshot-3", "v3", &target, 51);
+    let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
+    let target = context.published.as_ref().unwrap();
+    let before = h.run();
+    let basis = super::snapshot_switch::check_switch(&h.pool, &context, target).unwrap();
+    assert_eq!(h.run(), before);
+    assert_eq!(h.rows_of("fix")[0].id, failed);
+    let repository = h.repository();
+    let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    let before_rows = repository.list_node_runs(&h.run_id).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_member_retirement BEFORE UPDATE OF is_deleted ON workflow_node_runs
+        WHEN NEW.is_deleted=1 AND OLD.node_id='fix'
+        BEGIN SELECT RAISE(ABORT,'injected clear failure'); END;",
+    )
+    .unwrap();
+    assert!(
+        repository
+            .snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                102,
+            )
+            .is_err()
+    );
+    assert_eq!(h.run(), before);
+    assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), before_rows);
+    db.execute_batch("DROP TRIGGER reject_member_retirement")
+        .unwrap();
+    repository
+        .snapshot_resume(
+            &context.run,
+            &context.current,
+            target,
+            Some((&basis, &Default::default())),
+            102,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(h.run().status, WorkflowRunStatus::Running);
+    assert_eq!(h.run().snapshot_id, target.id);
+    assert!(h.rows_of("fix").is_empty());
+    let payload: WorkflowRunPayload =
+        serde_json::from_str(h.run().payload.as_deref().unwrap()).unwrap();
+    assert!(
+        !payload
+            .variable_pool
+            .values
+            .contains_key("fix.errorMessage")
+    );
+    assert!(!payload.iteration_ledger.contains_key("iter"));
+    h.engine.resume(&h.run_id).unwrap();
+    assert_ne!(h.running("fix").id, failed);
+    // A later recovery is still protected even though the earlier handled row is soft-deleted.
+    h.fail(&h.running("fix").id, NodeFailureKind::Session, 103);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+    super::snapshot_switch_tests::publish_version(&h.pool, "snapshot-4", "v4", &legacy, 105);
+    let context = super::snapshot_switch::load_context(&h.pool, &h.run_id).unwrap();
+    let rejected = super::snapshot_switch::check_switch(
+        &h.pool,
+        &context,
+        context.published.as_ref().unwrap(),
+    )
+    .unwrap_err();
+    assert!(matches!(rejected.public_error(),
+        ora_contracts::PublicError::WorkflowSnapshotIncompatibleWithResume(params)
+            if params.reason == "failed_handled_requires_v3"));
+}
+
+#[test]
+fn fail_branch_absent_error_value_on_success_follows_foreach_continue() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("continue", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] =
+        json!(["fix", "errorMessage"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source":"fix","target":"fallback","sourceHandle":"fail"
+    }));
+    let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+    run.complete(&run.running("fallback").id, "handled", 101);
+    run.complete(&run.running("fix").id, "second", 102);
+    run.complete(&run.running("fix").id, "third", 103);
+    let finished = run.run();
+    assert_eq!(finished.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(finished.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["collected"].as_array().unwrap().len(), 1);
+    assert_eq!(output["failedCount"], 2);
+}
+
+#[test]
+fn fail_branch_collects_mixed_foreach_results_without_stale_errors() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("continue", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["agg", "output"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["nodes"].as_array_mut().unwrap().push(json!({
+        "id":"agg", "parentId":"iter", "data":{"kind":"aggregator",
+            "aggregatorConfig":{"variables":[["fallback","output"],["fix","output"]]}}
+    }));
+    graph["edges"].as_array_mut().unwrap().extend([
+        json!({"source":"fix","target":"agg"}),
+        json!({"source":"fix","target":"fallback","sourceHandle":"fail"}),
+        json!({"source":"fallback","target":"agg"}),
+    ]);
+    let run = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    run.fail(&run.running("fix").id, NodeFailureKind::Session, 100);
+    run.complete(&run.running("fallback").id, "first fallback", 101);
+    run.complete(&run.running("fix").id, "second", 102);
+    run.complete(&run.running("fix").id, "third", 103);
+    let result = run.run();
+    assert_eq!(result.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(result.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["collected"][0], "first fallback");
+    assert_eq!(output["collected"][1], "second");
+    assert_eq!(output["collected"][2], "third");
+    assert_eq!(output["failedCount"], 0);
+}
+
+/// The member's failure is handled within its item, and debug admission still finds its owner.
+#[test]
+fn fail_branch_recovers_foreach_items_and_retains_v3_debug_evidence() {
+    let mut graph: Value =
+        serde_json::from_str(&iteration_graph("fail", retry(false, 1, 10), None)).unwrap();
+    graph["nodes"][1]["data"]["iterationConfig"]["collectSelector"] = json!(["fallback", "output"]);
+    graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+    let mut fallback = agent("fallback", json!({}));
+    fallback["parentId"] = json!("iter");
+    graph["nodes"].as_array_mut().unwrap().push(fallback);
+    graph["edges"].as_array_mut().unwrap().push(json!({
+        "source":"fix", "target":"fallback", "sourceHandle":"fail",
+    }));
+    let h = iteration_run(&json!({"schemaVersion":3,"graph":graph}).to_string());
+    let owner = h.running("iter").id;
+    for item in 0..3 {
+        let fix = h.running("fix");
+        h.fail(&fix.id, NodeFailureKind::Session, 100 + 2 * item);
+        let fallback = h.running("fallback");
+        let db = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+        let (container, saw_failure): (String, bool) = db.query_row(
+                "SELECT container_attempt, EXISTS(SELECT 1 FROM json_each(entry_state, '$.completedAttempts') WHERE value=?2)
+                 FROM workflow_debug_attempts WHERE node_run_id=?1",
+                [fallback.id.as_ref(), fix.id.as_ref()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((container.as_str(), saw_failure), (owner.as_ref(), true));
+        h.complete(&fallback.id, "fallback", 101 + 2 * item);
+    }
+    let run = h.run();
+    assert_eq!(run.status, WorkflowRunStatus::Succeeded);
+    let output: Value = serde_json::from_str(run.output.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        output,
+        json!({"collected":["fallback","fallback","fallback"],"failedCount":0})
+    );
+}
+
 /// A Loop (at most three rounds, until `writer` answers `done`) whose body is `entry → writer`,
 /// optionally next to an outer agent `a`.
 pub(super) fn loop_graph(writer: Value, sibling: Option<Value>) -> String {
