@@ -63,7 +63,7 @@ export function WorkflowScrollSelectedNode({
       onFocusComplete?.(request);
       return;
     }
-    onRevealHiddenSelection?.(targetIds);
+    // The editor has already revealed any hidden target ancestors in session-only presentation.
     let frame = 0;
     let cancelled = false;
     const frameNodes = async (attempt: number): Promise<void> => {

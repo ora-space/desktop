@@ -397,7 +397,7 @@ describe("workflow skill disambiguation on run creation", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("guides to the editor for an enabled multi-Skill plugin ambiguity without rewriting", async () => {
+  it("guides to all editor nodes in a mixed blocking and resolvable ambiguity without rewriting", async () => {
     const user = userEvent.setup();
     const rewrite = vi.fn();
     renderRunDialog((handlers) => {
@@ -420,7 +420,38 @@ describe("workflow skill disambiguation on run creation", () => {
         snapshotId: "snap-v1",
         isCurrentPublished: true,
         draftMatchesPublished: true,
-        groups: [],
+        groups: [
+          {
+            groupKey: "review",
+            displayName: "review",
+            oldReferences: ["review"],
+            affectedNodes: [{ nodeId: "agent-2", nodeTitle: "评审节点" }],
+            candidates: [
+              {
+                catalogSkillId: "local-review",
+                name: "review",
+                source: { kind: "local" },
+                availability: "available",
+                targetReference: "local:review",
+              },
+            ],
+          },
+          {
+            groupKey: "deploy",
+            displayName: "deploy",
+            oldReferences: ["deploy"],
+            affectedNodes: [{ nodeId: "agent-3", nodeTitle: "部署节点" }],
+            candidates: [
+              {
+                catalogSkillId: "local-deploy",
+                name: "deploy",
+                source: { kind: "local" },
+                availability: "unavailable",
+                targetReference: "local:deploy",
+              },
+            ],
+          },
+        ],
         blockingNodes: [{ nodeId: "agent-1", nodeTitle: "评审节点" }],
       });
       handlers.rewriteWorkflowSkillReferences = rewrite;
@@ -429,6 +460,7 @@ describe("workflow skill disambiguation on run creation", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "包含多个 Skill 的插件",
     );
+    expect(screen.getByRole("alert")).toHaveTextContent("没有可用候选");
     expect(
       screen.queryByText("工作流存在同名 Skill 歧义"),
     ).not.toBeInTheDocument();
@@ -439,7 +471,7 @@ describe("workflow skill disambiguation on run creation", () => {
     await user.click(screen.getByRole("button", { name: "前往编辑器" }));
     expect(useWorkflowEditorStore.getState().nodeFocusRequest).toEqual({
       workflowId: "wf-1",
-      nodeIds: ["agent-1"],
+      nodeIds: ["agent-1", "agent-2", "agent-3"],
     });
   });
   it("does not open source selection when an ambiguity group has no available candidate", async () => {

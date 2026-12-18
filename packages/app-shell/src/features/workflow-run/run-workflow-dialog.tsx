@@ -23,7 +23,11 @@ import { localizeContractError } from "../../i18n/contract-error";
 import { useCreateWorkflowRun } from "../../state/data/workflow-runs";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
-import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
+import {
+  ambiguityBlockingReasons,
+  ambiguityNodeIds,
+  openEditorForAmbiguity,
+} from "./skill-ambiguity-navigation";
 import { WorkflowSkillDisambiguationDialog } from "./workflow-skill-disambiguation-dialog";
 
 interface RunWorkflowDialogProps {
@@ -119,46 +123,11 @@ export function RunWorkflowDialog({
       snapshotId,
     });
     if (signal?.aborted) return;
-    const unavailableGroups = inspection.groups.filter(
-      (group) =>
-        !group.candidates.some(
-          (candidate) => candidate.availability === "available",
-        ),
-    );
-    if (inspection.blockingNodes.length > 0 || unavailableGroups.length > 0) {
-      const unavailableNodes = unavailableGroups.flatMap(
-        (group) => group.affectedNodes,
-      );
-      setBlockedNodeIds([
-        ...new Set(
-          [...inspection.blockingNodes, ...unavailableNodes].map(
-            (node) => node.nodeId,
-          ),
-        ),
-      ]);
+    const reasons = ambiguityBlockingReasons(inspection, t);
+    if (reasons.length > 0) {
+      setBlockedNodeIds(ambiguityNodeIds(inspection));
       setAmbiguityInspection(null);
       setEditorRequired(true);
-      const reasons = [];
-      if (inspection.blockingNodes.length > 0) {
-        reasons.push(
-          t("workflowRun.disambiguation.multiSkillPlugin", {
-            nodes: [
-              ...new Set(
-                inspection.blockingNodes.map((node) => node.nodeTitle),
-              ),
-            ].join("、"),
-          }),
-        );
-      }
-      if (unavailableNodes.length > 0) {
-        reasons.push(
-          t("workflowRun.disambiguation.noAvailableCandidate", {
-            nodes: [
-              ...new Set(unavailableNodes.map((node) => node.nodeTitle)),
-            ].join("、"),
-          }),
-        );
-      }
       setError(reasons.join("\n"));
     } else if (inspection.groups.length === 0) {
       setAmbiguityInspection(null);
@@ -168,36 +137,14 @@ export function RunWorkflowDialog({
     }
   }
 
-  function openWorkflowInEditor(): void {
+  async function openWorkflowInEditor(): Promise<void> {
     if (workflow === null) return;
-    const editor = useWorkflowEditorStore.getState();
-    const ui = useUiStore.getState();
-    const nodeIds =
-      ambiguityInspection?.groups.flatMap((group) =>
-        group.affectedNodes.map((node) => node.nodeId),
-      ) ?? blockedNodeIds;
-    const focusAndOpen = () => {
-      useWorkflowEditorStore.getState().requestNodeFocus(workflow.id, nodeIds);
-      ui.setWorkflowEditorOpen(true);
-    };
-    const closeDialogs = () => {
-      setAmbiguityInspection(null);
+    const nodeIds = ambiguityInspection
+      ? ambiguityNodeIds(ambiguityInspection)
+      : blockedNodeIds;
+    if (await openEditorForAmbiguity(workflow.id, nodeIds)) {
       onOpenChange(false);
       resetLocalState();
-    };
-    if (editor.actions) {
-      void editor.actions.select(workflow.id).then(() => {
-        if (
-          useWorkflowEditorStore.getState().selectedWorkflowId !== workflow.id
-        )
-          return;
-        focusAndOpen();
-        closeDialogs();
-      });
-    } else {
-      editor.setSelectedWorkflowId(workflow.id);
-      focusAndOpen();
-      closeDialogs();
     }
   }
 

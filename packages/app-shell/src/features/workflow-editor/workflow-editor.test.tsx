@@ -624,6 +624,39 @@ function openWorkflowActions(name: string): void {
 }
 
 describe("WorkflowEditor", () => {
+  it("temporarily reveals a focused member without writing the collapsed draft", async () => {
+    const state = createFixtureState();
+    seedIterationShowcase(state);
+    const draft = state.workflows[0]!.draft;
+    const graph = parseWorkflowGraph(draft.graph);
+    graph.nodes.find((node) => node.id === "iter")!.data.collapsed = true;
+    draft.graph = serializeWorkflowGraph(graph);
+    const before = draft.graph;
+    act(() => {
+      useWorkflowEditorStore
+        .getState()
+        .setSelectedWorkflowId("iteration-showcase");
+      useWorkflowEditorStore
+        .getState()
+        .requestNodeFocus("iteration-showcase", ["member"]);
+    });
+    renderEditor(undefined, state, undefined, false);
+    const member = await screen.findByLabelText("Agent节点: 评审成员");
+    await waitFor(() =>
+      expect(member.closest(".react-flow__node")).toHaveClass("selected"),
+    );
+    await act(async () => {
+      await useWorkflowEditorStore
+        .getState()
+        .actions?.saveDraft("iteration-showcase");
+    });
+    expect(draft.graph).toBe(before);
+    expect(
+      parseWorkflowGraph(draft.graph).nodes.find((node) => node.id === "iter")
+        ?.data.collapsed,
+    ).toBe(true);
+  });
+
   it("selects surviving ambiguity node IDs after loading the requested draft", async () => {
     const editor = useWorkflowEditorStore.getState();
     act(() => {

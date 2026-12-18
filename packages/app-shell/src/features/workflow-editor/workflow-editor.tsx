@@ -569,6 +569,10 @@ function WorkflowEditorContent({
   );
   const [appliedFocusRequest, setAppliedFocusRequest] =
     useState<typeof nodeFocusRequest>(null);
+  const [focusExpansion, setFocusExpansion] = useState<{
+    workflowId: string;
+    iterationIds: ReadonlySet<string>;
+  } | null>(null);
   const [workflow, setWorkflow] = useState<DemoWorkflow | null>(null);
   /** Selected workflow id whose draft is currently mounted in the editor. */
   const [hydratedWorkflowId, setHydratedWorkflowId] = useState<string | null>(
@@ -976,6 +980,13 @@ function WorkflowEditorContent({
     }).format(new Date(Number(updatedAt)));
   }, [draftQuery.data?.draft.updatedAt, i18n.resolvedLanguage]);
 
+  if (
+    focusExpansion &&
+    (focusExpansion.workflowId !== resolvedWorkflowId || draftRewriting)
+  ) {
+    setFocusExpansion(null);
+  }
+
   // Focus only after the requested draft is hydrated. Historical node IDs that have
   // since been removed are ignored, and selection itself does not write the draft.
   if (
@@ -986,6 +997,21 @@ function WorkflowEditorContent({
     !draftRewriting
   ) {
     const ids = new Set(nodeFocusRequest.nodeIds);
+    const ancestors = collapsedIterationAncestorIds(
+      nodeFocusRequest.nodeIds,
+      workflow.nodes,
+    );
+    if (ancestors.length > 0) {
+      setFocusExpansion({
+        workflowId: workflow.id,
+        iterationIds: new Set([
+          ...(focusExpansion?.workflowId === workflow.id
+            ? focusExpansion.iterationIds
+            : []),
+          ...ancestors,
+        ]),
+      });
+    }
     if (workflow.nodes.some((node) => ids.has(node.id))) {
       setWorkflow({
         ...workflow,
@@ -2475,6 +2501,18 @@ function WorkflowEditorContent({
     if (iteration === undefined || iteration.data.kind !== "iteration") {
       return;
     }
+    // A manually collapsed temporary reveal restores the authored presentation without editing it.
+    if (
+      iteration.data.collapsed === true &&
+      focusExpansion !== null &&
+      focusExpansion.workflowId === current?.id &&
+      focusExpansion.iterationIds.has(iterationId)
+    ) {
+      const iterationIds = new Set(focusExpansion.iterationIds);
+      iterationIds.delete(iterationId);
+      setFocusExpansion({ ...focusExpansion, iterationIds });
+      return;
+    }
     updateWorkflow(
       (workflow) => ({
         ...workflow,
@@ -3413,6 +3451,12 @@ function WorkflowEditorContent({
                   annotations={displayedWorkflow.annotations ?? []}
                   edges={displayedWorkflow.edges}
                   initialViewport={displayedWorkflow.viewport}
+                  temporarilyExpandedIterationIds={
+                    previewedVersion === null &&
+                    focusExpansion?.workflowId === displayedWorkflow.id
+                      ? focusExpansion.iterationIds
+                      : undefined
+                  }
                   onNodesChange={changeNodes}
                   onEdgesChange={changeEdges}
                   onAddNode={addNode}

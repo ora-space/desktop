@@ -49,7 +49,7 @@ describe("workflow canvas viewport controls", () => {
     document.body.replaceChildren();
   });
 
-  it("reveals and frames only surviving requested nodes", async () => {
+  it("frames only surviving requested nodes without changing authored collapse state", async () => {
     const request = { workflowId: "wf", nodeIds: ["a", "deleted", "b"] };
     const reveal = vi.fn();
     const complete = vi.fn();
@@ -64,7 +64,7 @@ describe("workflow canvas viewport controls", () => {
         />
       </AppI18nProvider>,
     );
-    expect(reveal).toHaveBeenCalledWith(["a", "b"]);
+    expect(reveal).not.toHaveBeenCalled();
     await waitFor(() => expect(complete).toHaveBeenCalledWith(request));
     expect(fitView).toHaveBeenCalledWith(
       expect.objectContaining({ nodes: [{ id: "a" }, { id: "b" }] }),
