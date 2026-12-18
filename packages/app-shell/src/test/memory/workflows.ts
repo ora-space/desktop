@@ -26,14 +26,27 @@ export function createWorkflowMemory(): WorkflowMemoryState {
   return { workflows: [] };
 }
 
-/** Drops the top-level canvas position, the one difference a rewrite ignores. */
+/**
+ * Drops the top-level canvas position, the one difference a rewrite ignores, and orders object keys
+ * so that documents stored with another field order still compare equal, as in the backend.
+ */
 function withoutViewport(graph: string): string {
   const document = JSON.parse(graph) as Record<string, unknown>;
   delete document.viewport;
-  return JSON.stringify(document);
+  return JSON.stringify(document, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+    const fields = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(fields)
+        .sort()
+        .map((key) => [key, fields[key]]),
+    );
+  });
 }
 
-/** Rewrites exact Skill references like the backend, merging bindings that end up equal. */
+/** Rewrites exact Skill references like the backend. */
 function rewriteSkillReferences(
   graph: string,
   replacements: ReadonlyMap<string, string>,
@@ -51,23 +64,27 @@ function rewriteSkillReferences(
   for (const node of nodes) {
     const skills = node.data?.agentConfig?.skills;
     if (skills === undefined) continue;
-    const merged: Binding[] = [];
-    for (const binding of skills) {
+    // Like the backend, only bindings this rewrite made equal are merged; others stay as they are.
+    const rewrittenIds = new Set<string>();
+    const rewritten = skills.map((binding) => {
       const target =
         typeof binding.skillId === "string"
           ? replacements.get(binding.skillId)
           : undefined;
-      const next =
-        target === undefined || target === binding.skillId
-          ? binding
-          : { ...binding, skillId: target };
-      changed ||= next !== binding;
+      if (target === undefined || target === binding.skillId) return binding;
+      rewrittenIds.add(target);
+      return { ...binding, skillId: target };
+    });
+    if (rewrittenIds.size === 0) continue;
+    changed = true;
+    const merged: Binding[] = [];
+    for (const binding of rewritten) {
       const duplicate =
-        typeof next.skillId === "string"
-          ? merged.find((item) => item.skillId === next.skillId)
+        typeof binding.skillId === "string" && rewrittenIds.has(binding.skillId)
+          ? merged.find((item) => item.skillId === binding.skillId)
           : undefined;
-      if (duplicate === undefined) merged.push(next);
-      else duplicate.enabled ||= next.enabled;
+      if (duplicate === undefined) merged.push(binding);
+      else if (binding.enabled === true) duplicate.enabled = true;
     }
     node.data!.agentConfig!.skills = merged;
   }

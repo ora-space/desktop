@@ -115,6 +115,8 @@ export function useReplaceImportedSkills(workflowId: string) {
         queryClient.invalidateQueries({
           queryKey: workflowKeys.versions(workflowId),
         }),
+        // The library lists each workflow's published version.
+        queryClient.invalidateQueries({ queryKey: workflowKeys.library }),
       ]);
       setDraftRewriting(workflowId, false);
     }

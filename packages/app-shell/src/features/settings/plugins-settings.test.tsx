@@ -5927,6 +5927,21 @@ describe("replacing a missing local Skill after import", () => {
     expect(references(record.published[1]!)).toEqual([pluginReview.id]);
   });
 
+  it("replaces and publishes when the draft only orders its fields differently", async () => {
+    const { user, report, record } = await openReport((state) => {
+      const record = state.workflows.workflows.find(
+        (item) => item.workflow.id === "wf-local",
+      )!;
+      const { nodes, ...rest } = JSON.parse(record.draft.graph);
+      record.draft.graph = JSON.stringify({ nodes, ...rest });
+    });
+    await user.click(
+      within(report).getByRole("button", { name: "替换并发布新版本" }),
+    );
+    expect(await within(report).findByText(/已替换，并发布版本/)).toBeVisible();
+    expect(record.published).toHaveLength(2);
+  });
+
   it("publishes the chosen Skill while another local Skill stays missing", async () => {
     const { user, report, record } = await openReport((state) => {
       const record = state.workflows.workflows.find(
