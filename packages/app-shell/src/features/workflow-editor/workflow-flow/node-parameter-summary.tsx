@@ -183,6 +183,7 @@ function configuredParameters(
       .map((choice) => ({ label: choice.label, parts: choice.parts }));
     const enabledMcps = config.mcps
       .filter((mcp) => mcp.enabled)
+      .slice(0, 3)
       .map((mcp) => ({ label: mcpNameById.get(mcp.mcpId) ?? mcp.mcpId }));
     parameters.push(
       {
