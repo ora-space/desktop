@@ -225,6 +225,35 @@ fn restore_paths_restores_modified_and_deletes_added_without_touching_index() {
     assert_real_index_untouched(&scaffold);
 }
 
+/// Restore treats recorded filenames literally, so previewing one path cannot authorize another.
+#[test]
+fn restore_paths_does_not_expand_file_name_as_pathspec() {
+    let scaffold = TestScaffold::new("checkpoint-restore-literal").unwrap();
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    let literal = scaffold.repo_path().join("note[1].txt");
+    let sibling = scaffold.repo_path().join("note1.txt");
+    std::fs::write(&literal, "literal").unwrap();
+    std::fs::write(&sibling, "sibling").unwrap();
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "literal",
+            message: "literal restore test",
+        })
+        .unwrap();
+    std::fs::write(&literal, "changed literal").unwrap();
+    std::fs::write(&sibling, "changed sibling").unwrap();
+    git.restore_paths(RestorePathsRequest {
+        worktree: &worktree,
+        commit_oid: &checkpoint.commit_oid,
+        paths: &["note[1].txt".to_string()],
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(literal).unwrap(), "literal");
+    assert_eq!(std::fs::read_to_string(sibling).unwrap(), "changed sibling");
+}
+
 /// Restoring every changed path returns the worktree to the checkpoint tree.
 #[test]
 fn restore_all_matches_the_checkpoint_tree_without_touching_index() {

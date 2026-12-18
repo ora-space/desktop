@@ -270,7 +270,7 @@ impl<R: GitRunner> Git<R> {
                         format!("--source={}", request.commit_oid),
                         "--worktree".to_string(),
                         "--".to_string(),
-                        path.clone(),
+                        format!(":(literal){path}"),
                     ],
                     GitEnv::default(),
                     GitIntent::Mutating,
