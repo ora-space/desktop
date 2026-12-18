@@ -81,12 +81,20 @@ export type SkillImportCandidate = {
    * Present only for `conflict` candidates.
    */
   existingSkill: SkillConflictInfo | null;
+  /**
+   * Each same-name installed plugin and its content comparison result.
+   */
+  pluginMatches: Array<SkillImportPluginMatch>;
 };
 
 /**
  * Classifies one candidate's readiness for commit.
  */
-export type SkillImportCandidateStatus = "ready" | "conflict" | "invalid";
+export type SkillImportCandidateStatus =
+  | "ready"
+  | "conflict"
+  | "plugin_conflict"
+  | "invalid";
 
 /**
  * Carries the explicit decision for one conflict candidate.
@@ -99,7 +107,17 @@ export type SkillImportConflictDecision = {
 /**
  * The user-selected handling for one conflict candidate.
  */
-export type SkillImportDecision = "skip" | "overwrite";
+export type SkillImportDecision = "skip" | "overwrite" | "import_local" | {
+  "rename": { newName: string };
+};
+
+/**
+ * Reports the individual source comparison, allowing the UI to identify matching plugins.
+ */
+export type SkillImportPluginMatch = {
+  pluginId: string;
+  contentMatches: boolean;
+};
 
 /**
  * Reports the running progress and completed per-item results of a commit.

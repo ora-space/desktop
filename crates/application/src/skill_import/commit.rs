@@ -1,3 +1,4 @@
+use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
     CandidateDecision, CandidateResultStatus, ConflictSkillInfo, ImportCandidate, ImportResult,
     ImportSessionState, SkillImportProgressEvent,
@@ -8,7 +9,12 @@ use crate::skill::{
 };
 use crate::{ApplicationError, Clock, SkillRepository};
 use ora_domain::{AuditFields, Namespace, Skill, SkillId};
+use ora_skill_package::{
+    Limits,
+    manifest::{parse_manifest, rewrite_manifest},
+};
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -79,20 +85,46 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
     let snapshot = SnapshotHandle {
         root: session_root.join("snapshot"),
     };
+    let mut reserved_names: HashSet<String> = candidates
+        .iter()
+        .filter(|candidate| candidate.status != super::ports::CandidateStatus::Invalid)
+        .map(|candidate| candidate.name.to_ascii_lowercase())
+        .collect();
+    let mut duplicate_renames = HashSet::new();
+    for candidate in &candidates {
+        if candidate.status == super::ports::CandidateStatus::PluginConflict
+            && let Some(CandidateDecision::Rename { new_name }) =
+                decisions.get(&candidate.candidate_id)
+            && !reserved_names.insert(new_name.to_ascii_lowercase())
+        {
+            duplicate_renames.insert(new_name.to_ascii_lowercase());
+        }
+    }
     let mut ordered = candidates;
     ordered.sort_by(|left, right| left.source_path.cmp(&right.source_path));
 
     for candidate in &ordered {
-        let outcome = commit_candidate(
-            &repository,
-            &storage,
-            &id_generator,
-            &clock,
-            &snapshot,
-            candidate,
-            &decisions,
-        );
-        let result = outcome.into_result(candidate);
+        let outcome = if matches!(decisions.get(&candidate.candidate_id), Some(CandidateDecision::Rename { new_name }) if duplicate_renames.contains(&new_name.to_ascii_lowercase()))
+        {
+            CandidateOutcome::StaleConflict
+        } else {
+            commit_candidate(
+                &repository,
+                &storage,
+                &id_generator,
+                &clock,
+                &snapshot,
+                candidate,
+                &decisions,
+            )
+        };
+        let mut result = outcome.into_result(candidate);
+        if result.status == CandidateResultStatus::Imported
+            && let Some(CandidateDecision::Rename { new_name }) =
+                decisions.get(&candidate.candidate_id)
+        {
+            result.name = new_name.clone();
+        }
         if let Ok(mut state) = session.lock() {
             state.processed += 1;
             state.results.push(result);
@@ -127,6 +159,25 @@ where
     IdGenerator: super::ports::SkillImportIdGenerator,
     ClockSource: Clock,
 {
+    if matches!(
+        candidate.status,
+        super::ports::CandidateStatus::Ready | super::ports::CandidateStatus::PluginConflict
+    ) {
+        let current = match plugin_matches(repository, storage, &candidate.name) {
+            Ok(current) => current,
+            Err(_) => {
+                return CandidateOutcome::Failed {
+                    error_code: "skill_repository_error".to_string(),
+                };
+            }
+        };
+        if current != candidate.plugin_matches
+            || (!current.is_empty()
+                && boundary_digest(&snapshot.root, &candidate.boundary) != candidate.source_digest)
+        {
+            return CandidateOutcome::StaleConflict;
+        }
+    }
     match candidate.status {
         super::ports::CandidateStatus::Invalid => CandidateOutcome::Failed {
             error_code: "invalid_candidate".to_string(),
@@ -138,7 +189,47 @@ where
             clock,
             snapshot,
             candidate,
+            /*new_name*/ None,
         ),
+        super::ports::CandidateStatus::PluginConflict => match decisions
+            .get(&candidate.candidate_id)
+        {
+            Some(CandidateDecision::Skip) => CandidateOutcome::Skipped,
+            Some(CandidateDecision::ImportLocal) => import_new(
+                repository,
+                storage,
+                id_generator,
+                clock,
+                snapshot,
+                candidate,
+                /*new_name*/ None,
+            ),
+            Some(CandidateDecision::Rename { new_name }) => {
+                let occupied = repository.list_skills().map(|skills| {
+                    skills.iter().any(|skill| {
+                        !skill.audit_fields.is_deleted && skill.name.eq_ignore_ascii_case(new_name)
+                    })
+                });
+                match occupied {
+                    Ok(false) => import_new(
+                        repository,
+                        storage,
+                        id_generator,
+                        clock,
+                        snapshot,
+                        candidate,
+                        Some(new_name),
+                    ),
+                    Ok(true) => CandidateOutcome::StaleConflict,
+                    Err(_) => CandidateOutcome::Failed {
+                        error_code: "skill_repository_error".to_string(),
+                    },
+                }
+            }
+            Some(CandidateDecision::Overwrite) | None => CandidateOutcome::Failed {
+                error_code: "decision_missing".to_string(),
+            },
+        },
         super::ports::CandidateStatus::Conflict => match decisions.get(&candidate.candidate_id) {
             Some(CandidateDecision::Skip) => CandidateOutcome::Skipped,
             Some(CandidateDecision::Overwrite) => overwrite_existing(
@@ -149,9 +240,11 @@ where
                 snapshot,
                 candidate,
             ),
-            None => CandidateOutcome::Failed {
-                error_code: "decision_missing".to_string(),
-            },
+            Some(CandidateDecision::ImportLocal | CandidateDecision::Rename { .. }) | None => {
+                CandidateOutcome::Failed {
+                    error_code: "decision_missing".to_string(),
+                }
+            }
         },
     }
 }
@@ -164,6 +257,7 @@ fn import_new<Repository, Storage, IdGenerator, ClockSource>(
     clock: &ClockSource,
     snapshot: &SnapshotHandle,
     candidate: &ImportCandidate,
+    new_name: Option<&str>,
 ) -> CandidateOutcome
 where
     Repository: SkillRepository,
@@ -173,7 +267,26 @@ where
 {
     let now = clock.now_timestamp_millis();
     let namespace = Namespace::local();
-    let existing = match repository.find_skill_by_name(&namespace, &candidate.name) {
+    let name = new_name.unwrap_or(&candidate.name);
+    let renamed_manifest = if new_name.is_some() {
+        let content = std::fs::read(candidate.boundary.manifest_path.to_path(&snapshot.root)).ok();
+        let manifest = content
+            .and_then(|content| rewrite_manifest(&content, name, &candidate.description).ok())
+            .filter(|content| {
+                parse_manifest(content.as_bytes(), Limits::default().max_manifest_bytes)
+                    .is_ok_and(|manifest| manifest.name == name)
+            });
+        let Some(manifest) = manifest else {
+            return CandidateOutcome::Failed {
+                error_code: "skill_name_invalid".to_string(),
+            };
+        };
+        Some(manifest)
+    } else {
+        None
+    };
+    let existing = match repository.find_skill_by_name(&namespace, name) {
+        Ok(Some(_)) if new_name.is_some() => return CandidateOutcome::StaleConflict,
         Ok(Some(existing)) => match has_usable_package(storage, &existing.name) {
             Ok(true) => return CandidateOutcome::StaleConflict,
             Ok(false) => Some(existing),
@@ -191,7 +304,10 @@ where
         }
     };
 
-    let had_untracked_package = existing.is_none() && storage.formal_exists(&candidate.name);
+    let had_untracked_package = existing.is_none() && storage.formal_exists(name);
+    if new_name.is_some() && had_untracked_package {
+        return CandidateOutcome::StaleConflict;
+    }
     let updated_at = existing.as_ref().map_or(now, |skill| {
         next_updated_at(skill.audit_fields.updated_at, now)
     });
@@ -201,7 +317,7 @@ where
             .map(|skill| skill.id.clone())
             .unwrap_or_else(|| SkillId::new(id_generator.generate_import_id())),
         namespace,
-        candidate.name.clone(),
+        name.to_string(),
         candidate.description.clone(),
         AuditFields::new(
             existing
@@ -239,6 +355,16 @@ where
     if let Err(error_code) = stage_boundary(storage, &staging, snapshot, candidate) {
         let _ = storage.remove_temp(&staging);
         return CandidateOutcome::Failed { error_code };
+    }
+    if let Some(manifest) = renamed_manifest
+        && storage
+            .write_manifest(&staging, manifest.as_bytes())
+            .is_err()
+    {
+        let _ = storage.remove_temp(&staging);
+        return CandidateOutcome::Failed {
+            error_code: "skill_storage_error".to_string(),
+        };
     }
     let promoted = if let Some(existing) = &existing {
         match commit_restored_package(
