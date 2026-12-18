@@ -388,16 +388,20 @@ fn read_v2(
 /// (`max_updated`, not just the newest one), deletions (`row_count`) and session revision
 /// updates.
 fn v2_generation(connection: &Connection, native_session_id: &str) -> rusqlite::Result<String> {
-    let (session_updated, max_seq, latest_updated): (i64, i64, i64) = connection.query_row(
-        "SELECT COALESCE((SELECT time_updated FROM session_v2 WHERE id = ?1), 0),
-                COALESCE((SELECT MAX(seq) FROM session_message WHERE session_id = ?1), -1),
-                COALESCE((SELECT time_updated FROM session_message
-                          WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1), 0)",
-        [native_session_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    let (session_updated, row_count, max_seq, max_updated): (i64, i64, i64, i64) = connection
+        .query_row(
+            "SELECT COALESCE((SELECT time_updated FROM session_v2 WHERE id = ?1), 0),
+                    COUNT(*),
+                    COALESCE(MAX(seq), -1),
+                    COALESCE(MAX(time_updated), 0)
+             FROM session_message
+             WHERE session_id = ?1
+               AND type NOT IN ('system', 'idle', 'model-switched', 'synthetic')",
+            [native_session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
     Ok(format!(
-        "opencode:v2:{session_updated}:{max_seq}:{latest_updated}"
+        "opencode:v2:{session_updated}:{row_count}:{max_seq}:{max_updated}"
     ))
 }
 
