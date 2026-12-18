@@ -56,7 +56,7 @@ impl PreparedRollback {
         let git = self
             .git
             .as_ref()
-            .expect("restore sources have a Git worktree");
+            .ok_or_else(|| std::io::Error::other("restore plan has no Git worktree"))?;
         git.git
             .read_restored_file(&git.worktree, checkpoint, restore_path, max_bytes)
             .map(Some)
@@ -120,7 +120,7 @@ pub(in crate::workflow::run) fn prepare_rollback(
         }
         ResumeRollbackMode::Checkpoint => {
             let checkpoint = plan.checkpoint_oid.as_deref().ok_or_else(not_resumable)?;
-            let git = git.as_ref().expect("checkpoint mode has a Git worktree");
+            let git = git.as_ref().ok_or_else(not_resumable)?;
             let paths = git
                 .git
                 .restore_all_paths(ChangedSinceRequest {
