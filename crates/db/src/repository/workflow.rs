@@ -24,6 +24,11 @@ impl SqliteWorkflowRepository {
     pub fn new(pool: RepositoryPool) -> Self {
         Self { pool }
     }
+
+    /// Exposes the shared pool to sibling workflow persistence modules.
+    pub(super) fn pool(&self) -> &RepositoryPool {
+        &self.pool
+    }
 }
 
 impl WorkflowRepository for SqliteWorkflowRepository {

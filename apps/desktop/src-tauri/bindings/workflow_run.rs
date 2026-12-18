@@ -123,4 +123,9 @@ pub(super) const BINDINGS: &[Binding] = &[
         handler: "commands::workflow_run::cancel_workflow_script_dry_run",
         permission: Permission::MainWebview,
     },
+    Binding::Unary {
+        operation: "inspectWorkflowSkillAmbiguities",
+        handler: "commands::workflow_run::inspect_workflow_skill_ambiguities",
+        permission: Permission::MainWebview,
+    },
 ];
