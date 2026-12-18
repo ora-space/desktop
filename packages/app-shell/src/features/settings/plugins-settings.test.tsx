@@ -1098,7 +1098,20 @@ it.each([false, true])(
         state: { state: "expected_and_present" },
       },
     ]);
+    let holdPlan = false;
+    let resolvePlan!: () => void;
+    const pendingPlan = new Promise<void>((resolve) => {
+      resolvePlan = resolve;
+    });
+    const readPlan = handlers.packUninstallPlan!;
+    vi.spyOn(handlers, "packUninstallPlan").mockImplementation(
+      async (request) => {
+        if (holdPlan && !offline) await pendingPlan;
+        return readPlan(request);
+      },
+    );
     vi.spyOn(handlers, "uninstallPlugin").mockImplementationOnce(async () => {
+      holdPlan = true;
       seedInstalledPack(state, state.packInstallations[0].members.slice(1));
       if (offline) act(() => onlineManager.setOnline(false));
       throw new RemoteContractError(
@@ -1162,6 +1175,20 @@ it.each([false, true])(
           ),
         ).toBeInTheDocument();
         await act(async () => onlineManager.setOnline(true));
+      } else {
+        await waitFor(() =>
+          expect(
+            queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+              ?.fetchStatus,
+          ).toBe("fetching"),
+        );
+        expect(
+          within(dialog).getByText(/ora-space.python-core/),
+        ).toBeInTheDocument();
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeDisabled();
+        await act(async () => resolvePlan());
       }
       await waitFor(() =>
         expect(
@@ -1181,6 +1208,7 @@ it.each([false, true])(
       );
       await waitFor(() => expect(state.packInstallations).toHaveLength(0));
     } finally {
+      resolvePlan();
       if (offline) await act(async () => onlineManager.setOnline(true));
     }
   },
