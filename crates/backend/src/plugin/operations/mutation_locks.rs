@@ -3,7 +3,7 @@ use crate::BackendError;
 use crate::error::ErrorClassification;
 use ora_contracts::{EmptyErrorParams, PublicError};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Default)]
 pub(super) struct MutationLocks {
@@ -20,7 +20,7 @@ impl MutationLocks {
     /// a partial set or waits for another mutation. The mutex protects only admission.
     pub(super) fn claim(self: &Arc<Self>, ids: Vec<String>) -> Result<MutationGuard, BackendError> {
         let keys: BTreeSet<_> = ids.into_iter().collect();
-        let mut held = self.held.lock().expect("mutation lock state poisoned");
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if !held.is_disjoint(&keys) {
             return Err(BackendError::new(
                 ErrorClassification::Conflict,
@@ -49,7 +49,7 @@ impl Drop for MutationGuard {
             .locks
             .held
             .lock()
-            .expect("mutation lock state poisoned");
+            .unwrap_or_else(PoisonError::into_inner);
         for key in &self.keys {
             held.remove(key);
         }
