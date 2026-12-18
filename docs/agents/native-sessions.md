@@ -124,8 +124,12 @@ was dropped: dropped rows and unscanned files are readable only in the owning ag
   chat uses. Before running the synchronous line diff it caps the input at 800 lines and
   100,000 characters and shows an explicit "diff too large" notice instead of freezing the
   UI; the cap applies to Ora's own main-chat tool-call blocks as well, not only to native
-  sessions. Tool and shell output is folded behind a bounded block (first 400 lines and
-  64,000 characters) with an explicit control to show the full output.
+  sessions. Above the cap the view still shows what was written: each side renders a bounded
+  raw preview (first 200 lines and 20,000 characters, sliced without splitting the whole
+  string) plus a copy control that hands over that side's complete content, so an oversized
+  write never degrades into a notice with nothing to read. Tool and shell output is folded
+  behind a bounded block (first 400 lines and 64,000 characters) with an explicit control to
+  show the full output.
 - **Paging with a generation token**: transcripts load page by page, and every page carries a
   `generation` token (Claude Code and CodeAgentCLI main and subagent file stamps, Pi file
   stamps plus the active leaf id, OpenCode's session-level fingerprint). When a later page

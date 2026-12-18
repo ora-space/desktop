@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppI18nProvider } from "../../i18n/i18n";
 import { appI18n } from "../../i18n/i18n-instance";
 import { NativeActivityGroup } from "./native-session-activity";
@@ -84,6 +84,56 @@ describe("NativeActivityGroup diff and tool output bounds", () => {
       await screen.findByText(/Diff is too large \(4000 lines\)/i),
     ).toBeInTheDocument();
     expect(screen.queryByText("new-1999")).not.toBeInTheDocument();
+  });
+
+  it("keeps an oversized write readable through bounded previews and on-demand copies", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const hugeNew = Array.from({ length: 2000 }, (_, i) => `new-${i}`).join(
+      "\n",
+    );
+    renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t6",
+          name: "Write",
+          kind: "edit",
+          summary: "src/generated.ts",
+          input: { content: hugeNew },
+          resultText: null,
+          isError: false,
+          diff: {
+            path: "src/generated.ts",
+            oldText: "",
+            newText: hugeNew,
+          },
+          shellCommand: null,
+        },
+      },
+    ]);
+
+    await user.click(screen.getByText(/1 step/i));
+    const after = await screen.findByRole("region", {
+      name: "Content after the change",
+    });
+    expect(after.textContent).toContain("new-0");
+    expect(after.textContent).not.toContain("new-1999");
+    expect(
+      screen.getByText(/Preview truncated; use the copy button/i),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Copy content after" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(hugeNew);
+    expect(
+      await screen.findByRole("button", { name: "Copied" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps a diff at the line limit when both sides end with a newline", async () => {
