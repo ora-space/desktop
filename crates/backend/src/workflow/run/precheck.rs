@@ -147,20 +147,20 @@ pub(super) fn ensure_dependencies_available(
             workspace_root.as_deref(),
             dependencies.interpreter_probe,
         )?;
-        return Ok(());
+    } else {
+        super::script::ensure_scripts_confirmed(
+            dependencies.pool,
+            &context.run.workflow_id,
+            context.workflow_origin,
+            &graph,
+            workspace_root.as_deref(),
+        )?;
+        validate_script_prerequisites(
+            &graph,
+            workspace_root.as_deref(),
+            dependencies.interpreter_probe,
+        )?;
     }
-    super::script::ensure_scripts_confirmed(
-        dependencies.pool,
-        &context.run.workflow_id,
-        context.workflow_origin,
-        &graph,
-        workspace_root.as_deref(),
-    )?;
-    validate_script_prerequisites(
-        &graph,
-        workspace_root.as_deref(),
-        dependencies.interpreter_probe,
-    )?;
     // A switched snapshot may have deferred binding a Skill used only by retained history.
     // Full scheduling must freeze those missing identities before dispatch.
     if let (Some(raw), Some(payload)) = (context.run.payload.as_deref(), payload.as_mut())
