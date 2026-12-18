@@ -375,15 +375,18 @@ fn read_v2(
     Ok((entries, has_more, next_offset, generation))
 }
 
-/// Builds the 2.x transcript generation token from indexed revision columns, never from
-/// message JSON bodies.
+/// Builds the 2.x transcript generation token from conversation-row statistics and the
+/// session's revision column, never from message JSON bodies.
 ///
-/// The earlier aggregate scanned every matching message row with `SUM(LENGTH(data))` before
-/// each page's `LIMIT`, so the first page of a long read-only session cost as much as its whole
-/// history. The session row is a primary-key lookup, and `MAX(seq)` / the newest row's
-/// `time_updated` use OpenCode's `session_message(session_id, seq)` index, keeping the token
-/// lookup constant-work as the session grows. Appending a message changes `max_seq`; updating
-/// the newest message or the session row changes the matching `time_updated`.
+/// The earlier aggregate also computed `SUM(LENGTH(data))` before each page's `LIMIT`, so every
+/// page scanned all matching message JSON bodies and the first page of a long read-only session
+/// cost as much as its whole history. The remaining aggregate filters conversation rows through
+/// OpenCode's `session_message(session_id, type, seq)` index and reads only the narrow
+/// `time_updated` column; it never evaluates `data` or `LENGTH(data)`. Token work is therefore
+/// linear in the session's conversation row count, independent of message body size and page
+/// width. The token still notices appends (`max_seq`), edits to any conversation row
+/// (`max_updated`, not just the newest one), deletions (`row_count`) and session revision
+/// updates.
 fn v2_generation(connection: &Connection, native_session_id: &str) -> rusqlite::Result<String> {
     let (session_updated, max_seq, latest_updated): (i64, i64, i64) = connection.query_row(
         "SELECT COALESCE((SELECT time_updated FROM session_v2 WHERE id = ?1), 0),
@@ -1062,42 +1065,59 @@ mod tests {
             .unwrap()
     }
 
-    /// A long no-WAL session opened read-only keeps first-page work tied to the page width
-    /// rather than the transcript length: 64 and 512 large messages execute nearly the same
-    /// SQLite VM instruction count for the token and for a fixed page width, while a wider
-    /// page costs more.
+    /// A long no-WAL session opened read-only keeps page-query work tied to the page width,
+    /// while the token aggregate stays linear in conversation row count and independent of
+    /// message body size: 64 and 512 large messages pay token work proportional to row counts
+    /// (big and tiny bodies cost the same at 512 rows), but the first-page query beyond the
+    /// token costs the same for both session lengths, and a wider page costs more.
     #[test]
-    fn long_v2_first_page_read_cost_scales_with_page_width_not_session_length() {
+    fn long_v2_token_cost_ignores_body_size_and_first_page_scales_with_page_width() {
         let root = tempfile::tempdir().unwrap();
         let short_path = root.path().join("short.db");
         let long_path = root.path().join("long.db");
+        let long_small_path = root.path().join("long-small.db");
         v2_long_database(&short_path, 64, 4096);
         v2_long_database(&long_path, 512, 4096);
-        for path in [&short_path, &long_path] {
+        // Same row count as the long fixture, tiny bodies: token cost must not depend on them.
+        v2_long_database(&long_small_path, 512, 64);
+        for path in [&short_path, &long_path, &long_small_path] {
             assert!(
                 !path.with_extension("db-wal").exists(),
                 "fixture must stay without a WAL sidecar"
             );
         }
 
+        // The token selects only narrow columns: it grows with row count (8x rows here), not
+        // with message body size, and never computes over the `data` JSON bodies.
         let short_token = generation_instructions(&short_path, "ses_long");
         let long_token = generation_instructions(&long_path, "ses_long");
+        let long_small_token = generation_instructions(&long_small_path, "ses_long");
         assert!(
-            long_token <= short_token + 64,
-            "token query must not grow with session length: short={short_token}, long={long_token}"
+            long_token > short_token,
+            "token aggregate must still visit the wider row set: short={short_token}, long={long_token}"
+        );
+        assert!(
+            long_token <= short_token * 10,
+            "token aggregate must stay linear in row count: short={short_token}, long={long_token}"
+        );
+        assert!(
+            long_token.abs_diff(long_small_token) <= 64,
+            "token aggregate must not depend on message body size: large={long_token}, small={long_small_token}"
         );
 
-        let short_two = first_page_instructions(&short_path, "ses_long", 2);
-        let long_two = first_page_instructions(&long_path, "ses_long", 2);
-        let short_twenty = first_page_instructions(&short_path, "ses_long", 20);
-        let long_twenty = first_page_instructions(&long_path, "ses_long", 20);
+        // Subtracting the token leaves the page query itself, which must not grow with the
+        // session length (only with the page width and its lookahead row).
+        let short_two = first_page_instructions(&short_path, "ses_long", 2) - short_token;
+        let long_two = first_page_instructions(&long_path, "ses_long", 2) - long_token;
+        let short_twenty = first_page_instructions(&short_path, "ses_long", 20) - short_token;
+        let long_twenty = first_page_instructions(&long_path, "ses_long", 20) - long_token;
         assert!(
             long_two <= short_two + 128,
-            "first-page work must not grow with session length: short={short_two}, long={long_two}"
+            "first-page read must not grow with session length: short={short_two}, long={long_two}"
         );
         assert!(
             long_twenty <= short_twenty + 128,
-            "wide first-page work must not grow with session length: short={short_twenty}, long={long_twenty}"
+            "wide first-page read must not grow with session length: short={short_twenty}, long={long_twenty}"
         );
         assert!(
             long_twenty > long_two,
@@ -1441,5 +1461,38 @@ mod tests {
             .unwrap();
         let after_session = read_transcript(&path, "ses_1", 0, 1).unwrap();
         assert_ne!(after_edit.generation, after_session.generation);
+    }
+
+    /// Editing or deleting a message that is not the newest one must still change the
+    /// generation, so a reader never stitches pages across a rewritten or shortened transcript.
+    #[test]
+    fn transcript_generation_tracks_middle_message_edits_and_deletes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_database(&path);
+
+        let before = read_transcript(&path, "ses_1", 0, 1).unwrap();
+
+        // Rewrite a middle message's body and revision timestamp, newer than the newest row.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE session_message
+                 SET data = '{\"text\":\"why does login fail — edited\"}', time_updated = ?1
+                 WHERE id = 'msg_1'",
+                [T0 + 60_000],
+            )
+            .unwrap();
+        let after_edit = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        assert_ne!(before.generation, after_edit.generation);
+
+        // Delete that middle message: the row count shrinks even though seq/max updated stay
+        // inside the existing range.
+        Connection::open(&path)
+            .unwrap()
+            .execute("DELETE FROM session_message WHERE id = 'msg_1'", [])
+            .unwrap();
+        let after_delete = read_transcript(&path, "ses_1", 0, 1).unwrap();
+        assert_ne!(after_edit.generation, after_delete.generation);
     }
 }
