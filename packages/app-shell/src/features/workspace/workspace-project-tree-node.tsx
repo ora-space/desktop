@@ -7,7 +7,12 @@ import {
   IconGitBranch,
   IconTrash,
 } from "@tabler/icons-react";
-import type { Project, Session, Task } from "@ora/contracts";
+import type {
+  Project,
+  Session,
+  Task,
+  WorkflowRunSummary,
+} from "@ora/contracts";
 import type { DraftPlacement } from "../../state/stores/draft-sessions-store";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
@@ -19,10 +24,7 @@ import {
 import { DraftSessionTreeRow } from "./draft-session-tree-row";
 import { SessionTreeRow } from "./session-tree-row";
 import { SidebarCreateMenu } from "./sidebar-create-menu";
-import {
-  SidebarSectionEmpty,
-  SidebarSectionHeader,
-} from "./sidebar-section-header";
+import { SidebarSectionEmpty, SidebarSection } from "./sidebar-section-header";
 import { WorkflowRunStatusFilterMenu } from "./workflow-run-status-filter-menu";
 import {
   ProjectWorkflowRunRows,
@@ -30,6 +32,9 @@ import {
   TreeRow,
 } from "./workspace-tree-row";
 
+import { useWorkflowRunsByProject } from "../../state/data/workflow-runs";
+import { localizeContractError } from "../../i18n/contract-error";
+const EMPTY_RUNS: WorkflowRunSummary[] = [];
 const EMPTY_SESSIONS: Session[] = [];
 const EMPTY_DRAFTS: DraftPlacement[] = [];
 
@@ -105,6 +110,14 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
   const projectOpen =
     useUiStore((s) => s.expandedProjects.has(project.id)) || forceExpanded;
 
+  // The project owns the query even when every section is hidden or collapsed.
+  const runs = useWorkflowRunsByProject(project.id, { enabled: projectOpen });
+  const projectRuns = runs.data ?? EMPTY_RUNS;
+  const showMain =
+    !runs.isSuccess ||
+    projectRuns.some((run) => run.workspaceId === mainWorkspaceId);
+  const filter = <WorkflowRunStatusFilterMenu projectId={project.id} />;
+  const section = { projectId: project.id, forceExpanded };
   const projectSelected = useWorkspaceSelectionStore(
     (s) =>
       s.selection.projectId === project.id &&
@@ -208,86 +221,106 @@ export const ProjectTreeNode = memo(function ProjectTreeNode({
         ]}
       />
       <TreeBranch expanded={projectOpen} retainWhenCollapsed={!forceExpanded}>
-        <section>
-          <SidebarSectionHeader
+        {showMain && (
+          <SidebarSection
+            {...section}
+            group="workflows"
             label={t("sidebar.sectionWorkflows")}
-            action={<WorkflowRunStatusFilterMenu projectId={project.id} />}
-          />
-          <ProjectWorkflowRunRows
-            projectId={project.id}
-            workspaceId={mainWorkspaceId}
-            depth={1}
-            listEnabled={projectOpen}
-            searchNeedle={searchNeedle}
-            emptyLabel={t("sidebar.emptyWorkflows")}
-            emptyFilteredLabel={t("sidebar.emptyWorkflowsFiltered")}
-            activeRunId={activeRunId}
-            onSelectRun={(runId) =>
-              useWorkspaceSelectionStore
-                .getState()
-                .selectWorkflowRun(runId, project.id)
-            }
-            onDeleteRun={(run) =>
-              useUiStore.getState().setDeleteTarget({
-                kind: "workflowRun",
-                id: run.id,
-                name: run.name,
-                projectId: project.id,
-              })
-            }
-          />
-        </section>
-        <section>
-          <SidebarSectionHeader label={t("sidebar.sectionSessions")} />
-          {directDrafts.length === 0 && directSessions.length === 0 ? (
-            <SidebarSectionEmpty>
-              {t("sidebar.emptySessions")}
-            </SidebarSectionEmpty>
-          ) : null}
-          {directDrafts.map((draft) => (
-            <DraftSessionTreeRow key={draft.id} draftId={draft.id} depth={1} />
-          ))}
-          {directSessions.map((session) => (
-            <SessionTreeRow
-              key={session.id}
-              sessionId={session.id}
-              taskId={null}
-              projectId={project.id}
-              depth={1}
-              title={session.title ?? t("sidebar.newSession")}
-              deleteAs="session"
-            />
-          ))}
-        </section>
-        <section>
-          <SidebarSectionHeader label={t("sidebar.sectionWorktrees")} />
-          {tasks.length === 0 ? (
-            <SidebarSectionEmpty>
-              {t("sidebar.emptyWorktrees")}
-            </SidebarSectionEmpty>
-          ) : null}
-          {tasks.map((task) => {
-            const taskSessions =
-              sessionsByWorkspaceId.get(task.workspaceId) ?? EMPTY_SESSIONS;
-            return (
-              <WorktreeTaskNode
-                key={task.id}
-                task={task}
+            action={filter}
+          >
+            {runs.isPending && (
+              <SidebarSectionEmpty>{t("sidebar.loading")}</SidebarSectionEmpty>
+            )}
+            {runs.isError && (
+              <SidebarSectionEmpty>
+                <span role="alert">{localizeContractError(runs.error, t)}</span>
+              </SidebarSectionEmpty>
+            )}
+            {runs.isSuccess && (
+              <ProjectWorkflowRunRows
                 projectId={project.id}
-                sessions={taskSessions}
-                drafts={worktreeDraftsByTaskId.get(task.id) ?? EMPTY_DRAFTS}
-                forceExpanded={forceExpanded}
+                workspaceId={mainWorkspaceId}
+                depth={1}
+                projectRuns={projectRuns}
                 searchNeedle={searchNeedle}
+                emptyLabel={t("sidebar.noMatchingRuns")}
+                emptyFilteredLabel={t("sidebar.emptyWorkflowsFiltered")}
+                activeRunId={activeRunId}
+                onSelectRun={(runId) =>
+                  useWorkspaceSelectionStore
+                    .getState()
+                    .selectWorkflowRun(runId, project.id)
+                }
+                onDeleteRun={(run) =>
+                  useUiStore.getState().setDeleteTarget({
+                    kind: "workflowRun",
+                    id: run.id,
+                    name: run.name,
+                    projectId: project.id,
+                  })
+                }
               />
-            );
-          })}
-        </section>
+            )}
+          </SidebarSection>
+        )}
+        {(directDrafts.length > 0 || directSessions.length > 0) && (
+          <SidebarSection
+            {...section}
+            group="sessions"
+            label={t("sidebar.sectionSessions")}
+          >
+            {directDrafts.map((draft) => (
+              <DraftSessionTreeRow
+                key={draft.id}
+                draftId={draft.id}
+                depth={1}
+              />
+            ))}
+            {directSessions.map((session) => (
+              <SessionTreeRow
+                key={session.id}
+                sessionId={session.id}
+                taskId={null}
+                projectId={project.id}
+                depth={1}
+                title={session.title ?? t("sidebar.newSession")}
+                deleteAs="session"
+              />
+            ))}
+          </SidebarSection>
+        )}
+        {tasks.length > 0 && (
+          <SidebarSection
+            {...section}
+            group="worktrees"
+            label={t("sidebar.sectionWorktrees")}
+            action={!showMain && projectRuns.length > 0 ? filter : undefined}
+          >
+            {tasks.map((task) => {
+              const taskSessions =
+                sessionsByWorkspaceId.get(task.workspaceId) ?? EMPTY_SESSIONS;
+              return (
+                <WorktreeTaskNode
+                  key={task.id}
+                  projectRuns={projectRuns}
+                  task={task}
+                  projectId={project.id}
+                  sessions={taskSessions}
+                  drafts={worktreeDraftsByTaskId.get(task.id) ?? EMPTY_DRAFTS}
+                  forceExpanded={forceExpanded}
+                  searchNeedle={searchNeedle}
+                />
+              );
+            })}
+          </SidebarSection>
+        )}
       </TreeBranch>
     </div>
   );
 }, projectTreeNodePropsEqual);
 
 interface WorktreeTaskNodeProps {
+  projectRuns: readonly WorkflowRunSummary[];
   task: Task;
   projectId: string;
   sessions: readonly Session[];
@@ -301,6 +334,7 @@ interface WorktreeTaskNodeProps {
  * does not rebuild sibling task session lists.
  */
 const WorktreeTaskNode = memo(function WorktreeTaskNode({
+  projectRuns,
   task,
   projectId,
   sessions,
@@ -394,7 +428,13 @@ const WorktreeTaskNode = memo(function WorktreeTaskNode({
           projectId={projectId}
           workspaceId={task.workspaceId}
           depth={2}
-          listEnabled={taskOpen}
+          emptyLabel={
+            projectRuns.some((run) => run.workspaceId === task.workspaceId)
+              ? t("sidebar.noMatchingRuns")
+              : undefined
+          }
+          emptyFilteredLabel={t("sidebar.emptyWorkflowsFiltered")}
+          projectRuns={projectRuns}
           searchNeedle={searchNeedle}
           activeRunId={activeRunId}
           onSelectRun={(runId) =>
