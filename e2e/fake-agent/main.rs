@@ -2,6 +2,7 @@
 
 mod acp;
 mod journal;
+mod mcp_http;
 mod plugin;
 
 #[tokio::main]
