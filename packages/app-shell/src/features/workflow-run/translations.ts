@@ -588,6 +588,8 @@ export const workflowRunTranslations = {
       "以下节点的同名 Skill 没有可用候选：{{nodes}}。请前往编辑器处理。",
     "workflowRun.disambiguation.historicalSnapshot":
       "目标是历史快照，请前往编辑器处理当前草稿。",
+    "workflowRun.disambiguation.resumeEditorRequired":
+      "续跑不会自动改写或发布工作流，请前往编辑器处理当前草稿。",
     "workflowRun.disambiguation.unpublishedDraft":
       "当前草稿存在未发布改动，请前往编辑器处理。",
     "workflowRun.disambiguation.affectedNodes":
@@ -1395,6 +1397,8 @@ export const workflowRunTranslations = {
       "These nodes have ambiguous Skill names with no available candidate: {{nodes}}. Open the editor to resolve them.",
     "workflowRun.disambiguation.historicalSnapshot":
       "The target is a historical snapshot. Open the editor to resolve the current draft.",
+    "workflowRun.disambiguation.resumeEditorRequired":
+      "Resuming does not automatically rewrite or publish the workflow. Open the editor to resolve the current draft.",
     "workflowRun.disambiguation.unpublishedDraft":
       "The current draft has unpublished changes. Open the editor to resolve them.",
     "workflowRun.disambiguation.affectedNodes":

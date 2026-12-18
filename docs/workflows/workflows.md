@@ -198,7 +198,9 @@ structured output, interactivity, retry and prompt inactivity. The runtime meani
   When the second inspection finds no ambiguity, creation retries against the inspected snapshot.
   Opening the editor selects and frames all affected nodes that still exist in the current draft,
   temporarily revealing collapsed iteration regions without editing the draft. The error distinguishes
-  a multi-Skill plugin reference from an ambiguous name with no available candidate.
+  a multi-Skill plugin reference from an ambiguous name with no available candidate. When resuming
+  an existing run, the selected snapshot is inspected and the editor is opened without automatic
+  rewriting or publishing.
   Unavailable Skills block launch. A Skill whose package cannot be read (`unknown`) also prevents
   launch, and the editor and import reports label it as read failed rather than unavailable so the
   recovery is retrying the read instead of rebuilding or re-uploading the package. Unavailable MCPs

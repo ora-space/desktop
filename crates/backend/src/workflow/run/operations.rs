@@ -24,6 +24,7 @@ use ora_logging::{ora_info, ora_warn};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod asset_impact;
 mod script_confirmation;
 
 #[cfg(test)]
