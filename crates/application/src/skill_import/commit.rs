@@ -1,7 +1,7 @@
 use super::plugin_matches::{boundary_digest, plugin_matches};
 use super::ports::{
     CandidateDecision, CandidateResultStatus, ConflictSkillInfo, ImportCandidate, ImportResult,
-    ImportSessionState, SkillImportProgressEvent,
+    ImportSessionState, SkillImportProgressEvent, SkillImportRepository, SkillImportWrite,
 };
 use crate::skill::{
     SkillNameClaimedError, SkillStorage, commit_existing_package, commit_restored_package,
@@ -66,7 +66,7 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
     progress_publisher: Progress,
     session: Arc<Mutex<ImportSessionState>>,
 ) where
-    Repository: SkillRepository + Send + Sync + 'static,
+    Repository: SkillImportRepository + Send + Sync + 'static,
     Storage: SkillStorage + Send + Sync + 'static,
     IdGenerator: super::ports::SkillImportIdGenerator + Send + Sync + 'static,
     ClockSource: Clock + Send + Sync + 'static,
@@ -156,7 +156,7 @@ fn commit_candidate<Repository, Storage, IdGenerator, ClockSource>(
     decisions: &HashMap<String, CandidateDecision>,
 ) -> CandidateOutcome
 where
-    Repository: SkillRepository,
+    Repository: SkillImportRepository,
     Storage: SkillStorage,
     IdGenerator: super::ports::SkillImportIdGenerator,
     ClockSource: Clock,
@@ -262,7 +262,7 @@ fn import_new<Repository, Storage, IdGenerator, ClockSource>(
     new_name: Option<&str>,
 ) -> CandidateOutcome
 where
-    Repository: SkillRepository,
+    Repository: SkillImportRepository,
     Storage: SkillStorage,
     IdGenerator: super::ports::SkillImportIdGenerator,
     ClockSource: Clock,
@@ -393,15 +393,26 @@ where
             Err(error) => return promote_failure(storage, &staging, error),
         }
     };
-    let persisted = if existing.is_some() {
-        persist_promoted_package(storage, &promoted, || repository.update_skill(skill))
-    } else {
-        persist_promoted_package(storage, &promoted, || repository.create_skill(skill))
-    };
+    let prevents_ambiguity =
+        new_name.is_some() || candidate.status == super::ports::CandidateStatus::Ready;
+    let persisted = persist_promoted_package(storage, &promoted, || {
+        if prevents_ambiguity {
+            let write = if existing.is_some() {
+                SkillImportWrite::Restore
+            } else {
+                SkillImportWrite::Create
+            };
+            repository.persist_unambiguous_skill(skill, write)
+        } else if existing.is_some() {
+            repository.update_skill(skill)
+        } else {
+            repository.create_skill(skill)
+        }
+    });
     match persisted {
         Ok(_) => CandidateOutcome::Imported,
-        // The active-name index is the atomic arbiter: a concurrent import claimed the name
-        // after the lookup above, so the package this candidate promoted was rolled back.
+        // The catalog write rejected a concurrent local or plugin name claim. The package
+        // promoted before that write has already been rolled back.
         Err(error) if error.is::<SkillNameClaimedError>() => CandidateOutcome::StaleConflict,
         Err(_) => CandidateOutcome::Failed {
             error_code: "skill_repository_error".to_string(),

@@ -54,7 +54,7 @@ pub use skill::{
 pub use skill_import::{
     DuplicateSkillName, NoopSkillImportProgressPublisher, SkillImportConfig, SkillImportError,
     SkillImportIdGenerator, SkillImportProgressEvent, SkillImportProgressPublisher,
-    SkillImportService, UuidSkillImportIdGenerator,
+    SkillImportRepository, SkillImportService, SkillImportWrite, UuidSkillImportIdGenerator,
 };
 pub use task::{
     CleanupJobDisposition, CleanupStage, CreateScheduledWorktreeTaskHandler,

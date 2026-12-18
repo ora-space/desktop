@@ -1,4 +1,5 @@
-use ora_domain::SkillId;
+use crate::{RepositoryError, SkillRepository};
+use ora_domain::{Skill, SkillId};
 use ora_skill_package::{Limits, SkillBoundary};
 use ora_utils::path::StrictRelativePath;
 use std::path::PathBuf;
@@ -33,6 +34,25 @@ impl Default for SkillImportConfig {
             preparation_timeout: Duration::from_secs(120),
         }
     }
+}
+
+/// Whether an unambiguous import creates a catalog row or restores an existing local row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SkillImportWrite {
+    Create,
+    Restore,
+}
+
+/// Catalog persistence for imports that must not introduce a new cross-source ambiguity.
+pub trait SkillImportRepository: SkillRepository {
+    /// Commits a local import only if no visible plugin Skill claims the target name.
+    /// The plugin-name check and local write must share one database write boundary.
+    /// A rejected claim returns [`crate::SkillNameClaimedError`] so the caller rolls back files.
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError>;
 }
 
 /// Supplies unpredictable identifiers for import sessions and candidates.
