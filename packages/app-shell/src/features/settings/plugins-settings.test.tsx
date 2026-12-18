@@ -5940,8 +5940,8 @@ describe("replacing a missing local Skill after import", () => {
       const record = state.workflows.workflows.find(
         (item) => item.workflow.id === "wf-local",
       )!;
-      const { nodes, ...rest } = JSON.parse(record.draft.graph);
-      record.draft.graph = JSON.stringify({ nodes, ...rest });
+      const { edges, ...rest } = JSON.parse(record.draft.graph);
+      record.draft.graph = JSON.stringify({ edges, ...rest });
     });
     await user.click(
       within(report).getByRole("button", { name: "替换并发布新版本" }),

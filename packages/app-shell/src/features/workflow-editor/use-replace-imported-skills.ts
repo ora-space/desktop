@@ -115,16 +115,15 @@ export function useReplaceImportedSkills(workflowId: string) {
         queryClient.invalidateQueries({
           queryKey: workflowKeys.versions(workflowId),
         }),
-        // The library lists each workflow's published version.
-        queryClient.invalidateQueries({ queryKey: workflowKeys.library }),
       ]);
       setDraftRewriting(workflowId, false);
     }
     switch (response.status) {
       case "published":
-        return response.snapshot === null
-          ? { state: "stale" }
-          : { state: "published", version: response.snapshot.version };
+        if (response.snapshot === null) return { state: "stale" };
+        // The library lists each workflow's published version; its refetch need not hold the result.
+        void queryClient.invalidateQueries({ queryKey: workflowKeys.library });
+        return { state: "published", version: response.snapshot.version };
       case "baseline_conflict":
         return { state: "diverged" };
       // The published graph no longer binds the chosen references, or a chosen Skill went away.
