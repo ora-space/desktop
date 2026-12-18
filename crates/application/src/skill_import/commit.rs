@@ -161,6 +161,13 @@ where
     IdGenerator: super::ports::SkillImportIdGenerator,
     ClockSource: Clock,
 {
+    // Hold the local mutation until the candidate commits or rolls back. Plugin names
+    // are still revalidated atomically at the catalog boundary.
+    let Ok(_mutation) = storage.mutation_lock().lock() else {
+        return CandidateOutcome::Failed {
+            error_code: "skill_storage_error".to_string(),
+        };
+    };
     if matches!(
         candidate.status,
         super::ports::CandidateStatus::Ready | super::ports::CandidateStatus::PluginConflict

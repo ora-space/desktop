@@ -888,7 +888,7 @@ impl SkillImportRepository for Arc<PausableRepository> {
 }
 
 #[test]
-fn import_that_saw_a_free_name_before_the_winner_committed_reports_stale_conflict() {
+fn queued_same_name_import_reports_stale_conflict_after_first_commits() {
     let temp = TempDir::new().unwrap();
     let inner = FakeSkillRepository::new();
     let repository = PausableRepository::new(inner.clone());
@@ -956,7 +956,7 @@ fn import_that_saw_a_free_name_before_the_winner_committed_reports_stale_conflic
         ora_contracts::SkillImportCandidateStatus::Ready
     );
 
-    // Park whichever importer looks the name up first until the other one has fully committed.
+    // Park the first importer at its lookup while the other queues for the mutation.
     repository.arm();
     for session in [&session_a, &session_b] {
         service
@@ -967,13 +967,6 @@ fn import_that_saw_a_free_name_before_the_winner_committed_reports_stale_conflic
             .unwrap();
     }
     repository.wait_until_parked();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while [&session_a, &session_b].iter().all(|session| {
-        read_session(&session.session_id).status != SkillImportSessionStatus::Completed
-    }) {
-        assert!(Instant::now() <= deadline, "no commit completed in time");
-        std::thread::sleep(Duration::from_millis(5));
-    }
     repository.release();
 
     let completed_a = wait_completed(&session_a.session_id);
@@ -2040,5 +2033,103 @@ fn renaming_a_skill_preserves_bom_manifest_body_bytes() {
             .1
             .as_bytes(),
         body.as_bytes()
+    );
+}
+
+/// A plugin can claim a name during promotion, but an editor must wait for compensation.
+#[test]
+fn editor_saves_after_failed_restore_rolls_back() {
+    use crate::skill::{SkillStorage, UpdateSkillHandler};
+    use ora_contracts::{SkillImportResultStatus, UpdateSkillRequest};
+    use std::sync::mpsc;
+
+    let temp = TempDir::new().unwrap();
+    let inner = FakeSkillRepository::new();
+    inner.push_skill("existing", "restore", "Unavailable", 1, 1);
+    let root = temp.path().join("atoms").join("skills");
+    let formal = root.join("restore");
+    write_file(&formal, "leftover.txt", "old files");
+    let storage = FilesystemSkillStorage::new(root);
+    let repository = PausableRepository::new(inner.clone());
+    let source = temp.path().join("source");
+    write_manifest(&source, "a/SKILL.md", "restore", "Imported");
+    write_manifest(&source, "z/SKILL.md", "sibling", "Sibling");
+    let service = SkillImportService::new(
+        repository.clone(),
+        storage.clone(),
+        SequentialIdGenerator::default(),
+        TestClock::new(100),
+        NoopSkillImportProgressPublisher,
+        SkillImportConfig {
+            temp_root: temp.path().join("os-temp"),
+            ..Default::default()
+        },
+    );
+    let session = prepare_folder(&service, &source);
+    repository.arm_persistence();
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: session.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    repository.wait_until_parked();
+    let promoted = formal.join("SKILL.md").is_file();
+    let mutation_owned = storage.mutation_lock().try_lock().is_err();
+
+    let editor = UpdateSkillHandler::new(repository.clone(), storage, TestClock::new(200));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (saved_tx, saved_rx) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = editor.handle(UpdateSkillRequest {
+            skill_id: "existing".into(),
+            name: "restore".into(),
+            description: "Saved by user".into(),
+            content: Some("User body".into()),
+        });
+        saved_tx.send(result).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The editor has been launched against the promoted package. It cannot acknowledge a
+    // save while the import owns the mutation, even if it is descheduled before its lookup.
+    let early_save = saved_rx.recv_timeout(Duration::from_millis(100));
+    seed_plugin_skill(&inner, &temp, "winner", "restore", "Concurrent plugin");
+    repository.release();
+    assert!(promoted);
+    assert!(mutation_owned);
+    assert!(matches!(early_save, Err(mpsc::RecvTimeoutError::Timeout)));
+    let saved = saved_rx
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    writer.join().unwrap();
+
+    let completed = wait_for_completion(&service, &session.session_id);
+    assert_eq!(
+        completed
+            .progress
+            .results
+            .iter()
+            .map(|result| result.status.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            SkillImportResultStatus::StaleConflict,
+            SkillImportResultStatus::Imported
+        ]
+    );
+    let row = inner
+        .find_skill(&SkillId::new("existing"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.description, "Saved by user");
+    assert_eq!(row.audit_fields.updated_at, 200);
+    assert_eq!(saved.skill.description, row.description);
+    let manifest = fs::read_to_string(formal.join("SKILL.md")).unwrap();
+    assert!(manifest.contains("description: Saved by user"));
+    assert!(manifest.contains("User body"));
+    assert_eq!(
+        fs::read_to_string(formal.join("leftover.txt")).unwrap(),
+        "old files"
     );
 }
