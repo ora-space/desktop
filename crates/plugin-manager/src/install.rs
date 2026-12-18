@@ -265,6 +265,87 @@ pub struct InstalledPackage {
     pub id: PluginId,
 }
 
+/// Owns a validated local archive staging tree until the caller admits its identity.
+pub struct PreparedLocalInstall {
+    staging: tempfile::TempDir,
+    manifest: PluginManifest,
+    namespace: PluginNamespace,
+    id: PluginId,
+    reported_dir: PathBuf,
+    destination: PathBuf,
+    trusted_root: PathBuf,
+    configured_root: PathBuf,
+}
+
+impl PreparedLocalInstall {
+    /// The exact identifier verified from the staged archive.
+    pub fn id(&self) -> &PluginId {
+        &self.id
+    }
+
+    /// Commits the already validated tree after the caller has admitted its identity.
+    pub fn commit(
+        self,
+    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
+        let trusted_root = self.trusted_root.clone();
+        let configured_root = self.configured_root.clone();
+        self.commit_inner()
+            .map_err(|error| error.with_configured_path(&trusted_root, &configured_root))
+    }
+
+    /// Performs the filesystem mutation with the staged manifest and no archive reread.
+    fn commit_inner(
+        self,
+    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
+        let Self {
+            staging,
+            manifest,
+            namespace,
+            id,
+            reported_dir,
+            destination,
+            trusted_root,
+            ..
+        } = self;
+        let data_dir = trusted_root.as_path();
+        let receipt = CommittedPluginVersion::capture(
+            data_dir,
+            reported_dir.clone(),
+            id.clone(),
+            manifest.version().clone(),
+        );
+        if let Some(parent) = destination.parent() {
+            ora_utils::path::create_directories_without_symlinks(parent).map_err(|source| {
+                InstallError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                }
+            })?;
+        }
+        // The staged tree is fully materialized and validated, so one rename commits the package
+        // atomically; the disposable staging root is cleaned up when it drops afterwards.
+        let receipt = if recovery::reuse_target(&destination, data_dir, &namespace, &manifest)? {
+            None
+        } else {
+            recovery::commit(
+                staging.path(),
+                &destination,
+                data_dir,
+                &namespace,
+                &manifest,
+            )?;
+            Some(receipt)
+        };
+        Ok((
+            InstalledPackage {
+                package_dir: reported_dir,
+                id,
+            },
+            receipt,
+        ))
+    }
+}
+
 /// Orchestrates one plugin installation and stays backend-agnostic.
 ///
 /// The downloader is injected so the orchestration never names a concrete transport; production
@@ -546,19 +627,30 @@ where
         data_dir: &Path,
         host_target: HostTarget<'_>,
     ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
+        self.prepare_local_install(archive_path, data_dir, host_target)?
+            .commit()
+    }
+
+    /// Extracts and validates the exact archive before claiming its installed identity.
+    pub fn prepare_local_install(
+        &self,
+        archive_path: &Path,
+        data_dir: &Path,
+        host_target: HostTarget<'_>,
+    ) -> Result<PreparedLocalInstall, InstallError> {
         let trusted_root = prepare_data_root(data_dir)?;
-        self.install_local_at(archive_path, data_dir, &trusted_root, host_target)
+        self.prepare_local_at(archive_path, data_dir, &trusted_root, host_target)
             .map_err(|error| error.with_configured_path(&trusted_root, data_dir))
     }
 
-    /// Imports below the trusted root while reporting paths relative to the configured root.
-    fn install_local_at(
+    /// Prepares a disposable staged tree, without mutating the installed package directory.
+    fn prepare_local_at(
         &self,
         archive_path: &Path,
         data_dir: &Path,
         trusted_root: &Path,
         host_target: HostTarget<'_>,
-    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
+    ) -> Result<PreparedLocalInstall, InstallError> {
         let plugins_dir = trusted_root.join("plugins");
         // Importing may target a profile that never synced the marketplace, so the plugins
         // root is created here; a missing `plugins/` directory would otherwise fail the
@@ -614,8 +706,8 @@ where
             .join(name.as_str())
             .join(&version);
         let reported_dir = installed_root(data_dir).join(&relative_dir);
-        let data_dir = trusted_root;
-        let destination = installed_root(data_dir).join(relative_dir);
+        let configured_root = data_dir;
+        let destination = installed_root(trusted_root).join(relative_dir);
         crate::validation::validate(staging.path(), &manifest, &namespace, /*logo*/ None)
             .map_err(InstallError::invalid_package)?;
         // Any package that self-declares a target must match the host it is imported onto, and an
@@ -636,41 +728,16 @@ where
             return Err(InstallError::MissingArtifactTarget);
         }
         let id = installed_id(&namespace, name.as_str());
-        let receipt = CommittedPluginVersion::capture(
-            data_dir,
-            reported_dir.clone(),
-            id.clone(),
-            manifest.version().clone(),
-        );
-        if let Some(parent) = destination.parent() {
-            ora_utils::path::create_directories_without_symlinks(parent).map_err(|source| {
-                InstallError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                }
-            })?;
-        }
-        // The staged tree is fully materialized and validated, so one rename commits the package
-        // atomically; the disposable staging root is cleaned up when it drops afterwards.
-        let receipt = if recovery::reuse_target(&destination, data_dir, &namespace, &manifest)? {
-            None
-        } else {
-            recovery::commit(
-                staging.path(),
-                &destination,
-                data_dir,
-                &namespace,
-                &manifest,
-            )?;
-            Some(receipt)
-        };
-        Ok((
-            InstalledPackage {
-                package_dir: reported_dir,
-                id,
-            },
-            receipt,
-        ))
+        Ok(PreparedLocalInstall {
+            staging,
+            manifest,
+            namespace,
+            id,
+            reported_dir,
+            destination,
+            trusted_root: trusted_root.to_path_buf(),
+            configured_root: configured_root.to_path_buf(),
+        })
     }
 
     /// Fetches and verifies one release archive into `archive_path`.
