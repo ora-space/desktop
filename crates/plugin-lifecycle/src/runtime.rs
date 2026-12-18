@@ -11,7 +11,7 @@ use ora_plugin_runtime::{
     HostRequestError, HostRequestHandler, PluginLogSetup, PluginProcessExit, PluginRegistration,
     PluginRuntime as ProcessPluginRuntime, PluginRuntimeConfig, PluginRuntimeError,
 };
-use ora_process::{ProcessSpawner, TokioManagedProcess, TokioProcessSpawner};
+use ora_process::{ProcessSpawner, TokioProcessSpawner};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -145,7 +145,8 @@ impl DenoPluginRuntime {
 impl<E, S> PluginRuntimeLauncher for DenoPluginRuntimeLauncher<E, S>
 where
     E: ChildProcessEnvironmentProvider,
-    S: ProcessSpawner<Process = TokioManagedProcess> + Clone + Send + Sync + 'static,
+    S: ProcessSpawner + Clone + Send + Sync + 'static,
+    S::Process: Send + Sync + 'static,
 {
     type Runtime = DenoPluginRuntime;
 

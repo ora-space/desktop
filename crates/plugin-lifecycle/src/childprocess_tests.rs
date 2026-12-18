@@ -770,6 +770,88 @@ async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, payload: 
     writer.flush().await.expect("flush frame");
 }
 
+/// The Deno adapter must repeat host-child cleanup after the first stop failed.
+#[tokio::test]
+async fn deno_runtime_stop_retries_host_child_cleanup() {
+    use crate::ports::{PluginLaunchRequest, PluginRuntime, PluginRuntimeLauncher};
+    use crate::{AgentDataDirAccess, DenoPluginRuntimeLauncher, PluginRuntimeTimeouts};
+    ora_logging::initialize_test_clock();
+    let dir = tempfile::tempdir().unwrap();
+    let entrypoint = dir.path().join("plugin.js");
+    std::fs::write(&entrypoint, "").unwrap();
+    let spawner = FakeChildSpawner::new();
+    let launcher = DenoPluginRuntimeLauncher::new(PluginRuntimeTimeouts::default())
+        .with_spawner(spawner.clone());
+    let request = PluginLaunchRequest {
+        plugin_id: ora_domain::PluginId::parse("official/fixture").unwrap(),
+        deno_path: PathBuf::from("deno"),
+        entrypoint,
+        package_root: dir.path().to_path_buf(),
+        data_dir: dir.path().to_path_buf(),
+        permissions: Vec::new(),
+        allow_childprocess: true,
+        agent_data_dir_access: AgentDataDirAccess::Disabled,
+    };
+    let root = dir.path().join("logs");
+    let launch = tokio::spawn(async move {
+        launcher
+            .launch(
+                request,
+                ora_plugin_runtime::PluginLogSetup {
+                    directory: root.join("official").join("fixture"),
+                    root,
+                    host_session_id: "test".into(),
+                    generation: 1,
+                    level: watch::channel(ora_logging::LogLevel::Info).1,
+                    redactions: watch::channel(ora_plugin_runtime::Redactions::default()).1,
+                },
+            )
+            .await
+    });
+    timeout(Duration::from_secs(5), async {
+        while spawner.calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut main = spawner.last_handle();
+    write_frame(
+        &mut main.stdout_peer,
+        br#"{"jsonrpc":"2.0","method":"ora/register","params":{"methods":[],"emits":[]}}"#,
+    )
+    .await;
+    let launched = launch.await.unwrap().unwrap();
+    write_frame(&mut main.stdout_peer, br#"{"jsonrpc":"2.0","id":"child-1","method":"ora/childprocess/spawn","params":{"command":"fixture"}}"#).await;
+    let response = timeout(Duration::from_secs(5), read_frame(&mut main.stdin_peer))
+        .await
+        .unwrap()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert!(response["result"]["processId"].is_string(), "{response}");
+    let child = spawner.last_handle();
+    child.fail_kill_once.store(true, Ordering::Release);
+    // A process closes its output pipes when terminated; emulate that without signaling exit early.
+    let mut exited = main.exit_tx.subscribe();
+    let close_pipes = tokio::spawn(async move {
+        while exited.borrow().is_none() {
+            exited.changed().await.unwrap();
+        }
+        drop(main);
+    });
+    drop(child.stdout_peer);
+    drop(child.stderr_peer);
+    assert!(launched.runtime.stop().await.is_err());
+    assert!(!child.killed.load(Ordering::Acquire));
+    launched
+        .runtime
+        .stop()
+        .await
+        .expect("retry must confirm the child tree cleanup");
+    assert!(child.killed.load(Ordering::Acquire));
+    close_pipes.await.unwrap();
+}
+
 /// Reads one frame using the same envelope; returns `None` at a clean EOF.
 async fn read_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Option<Vec<u8>> {
     let mut header = [0_u8; 4];
