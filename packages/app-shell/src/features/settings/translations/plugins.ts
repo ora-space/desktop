@@ -60,6 +60,8 @@ export const pluginTranslations = {
     "settings.plugins.packUninstallAlreadyMissing": "以下成员已不存在",
     "settings.plugins.packUninstallConfirm": "确认卸载",
     "settings.plugins.packUninstallPlanLoading": "正在计算卸载范围…",
+    "settings.plugins.packUninstallPlanPaused":
+      "等待网络恢复，连接后将重新计算卸载范围。",
     "settings.plugins.packUninstallPlanFailed": "无法加载集合包卸载计划。",
     "settings.plugins.packUninstallSuccess": "集合包已卸载",
     "settings.plugins.packUninstallRetry":
@@ -535,6 +537,8 @@ export const pluginTranslations = {
       "The following members are already missing",
     "settings.plugins.packUninstallConfirm": "Uninstall",
     "settings.plugins.packUninstallPlanLoading": "Calculating uninstall scope…",
+    "settings.plugins.packUninstallPlanPaused":
+      "Waiting for the network to reconnect before recalculating the uninstall scope.",
     "settings.plugins.packUninstallPlanFailed":
       "Unable to load the pack uninstall plan.",
     "settings.plugins.packUninstallSuccess": "Pack uninstalled",

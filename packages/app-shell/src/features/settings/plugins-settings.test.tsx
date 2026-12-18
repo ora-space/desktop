@@ -1126,6 +1126,11 @@ it.each([false, true])(
         expect(
           within(dialog).getByText(/ora-space.python-core/),
         ).toBeInTheDocument();
+        expect(
+          within(dialog).getByText(
+            /等待网络恢复|Waiting for the network to reconnect/,
+          ),
+        ).toBeInTheDocument();
         await act(async () => onlineManager.setOnline(true));
       }
       await waitFor(() =>

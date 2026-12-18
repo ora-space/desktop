@@ -72,6 +72,11 @@ export function PackUninstallConfirm({
             a package operation into its consequence for the runs the user already built. */}
         <WorkflowUninstallImpact state={uninstallImpact} />
         <div className="max-h-64 space-y-3 overflow-y-auto text-sm">
+          {plan.fetchStatus === "paused" && (
+            <p role="status" className="text-muted-foreground">
+              {t("settings.plugins.packUninstallPlanPaused")}
+            </p>
+          )}
           {plan.isLoading && (
             <p className="text-muted-foreground">
               {t("settings.plugins.packUninstallPlanLoading")}
