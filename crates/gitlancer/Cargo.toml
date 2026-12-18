@@ -2,6 +2,7 @@
 name = "gitlancer"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 ora-utils = { workspace = true }
