@@ -128,13 +128,20 @@ pub(crate) fn run_commit<Repository, Storage, IdGenerator, ClockSource, Progress
             result.name = new_name.clone();
         }
         if let Ok(mut state) = session.lock() {
-            state.processed += 1;
+            // Preparation only counts importable candidates in `total`; invalid candidates still
+            // report their failure result but must not advance `processed` or progress events.
+            let counts_progress = candidate.status != super::ports::CandidateStatus::Invalid;
+            if counts_progress {
+                state.processed += 1;
+            }
             state.results.push(result);
-            progress_publisher.publish(SkillImportProgressEvent {
-                session_id: state.id.clone(),
-                total: state.total,
-                processed: state.processed,
-            });
+            if counts_progress {
+                progress_publisher.publish(SkillImportProgressEvent {
+                    session_id: state.id.clone(),
+                    total: state.total,
+                    processed: state.processed,
+                });
+            }
         }
     }
 
