@@ -104,6 +104,51 @@ async fn asset_impact_reads_frozen_skill_and_agent_identity() {
     );
 }
 
+/// A corrupt active payload contributes uncertainty without discarding confirmed matches.
+#[tokio::test]
+async fn asset_impact_preserves_confirmed_matches_when_payload_is_unreadable() {
+    let fixture = Fixture::open(&SKILL_GRAPH.replace(
+        "official/ora-space.opencode",
+        " official/ora-space.opencode ",
+    ));
+    fixture
+        .install_skill_plugin("review-pack", "code_review")
+        .await;
+    let confirmed = fixture.create_run();
+    let corrupt = fixture.create_run();
+    let conn = rusqlite::Connection::open(fixture.temporary.path().join("ora.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE workflow_runs SET payload = '{not-json' WHERE id = ?1",
+        rusqlite::params![corrupt],
+    )
+    .unwrap();
+    drop(conn);
+    let response = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec![],
+            skill_ids: vec!["plugin:local/review-pack:code_review".into()],
+        })
+        .unwrap();
+    assert_eq!(response.unreadable, 1);
+    assert_eq!(
+        response
+            .runs
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect::<Vec<_>>(),
+        vec![confirmed]
+    );
+    let agents = fixture
+        .runs
+        .asset_impact(ora_contracts::GetWorkflowAssetImpactRequest {
+            plugin_ids: vec!["official/ora-space.opencode".into()],
+            skill_ids: vec![],
+        })
+        .unwrap();
+    assert_eq!(agents.runs.len(), 2);
+}
+
 /// MCP selections and local Skill IDs remain visible for a running workflow.
 #[tokio::test]
 async fn asset_impact_includes_mcp_and_local_skill_targets() {

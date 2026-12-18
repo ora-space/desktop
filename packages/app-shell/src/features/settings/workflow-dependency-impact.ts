@@ -196,7 +196,7 @@ export function findWorkflowDependents(input: {
             input.targets.some(
               (target) =>
                 target.kind === "agent" &&
-                target.id === node.data.agentConfig?.executor?.agentCli,
+                target.id === node.data.agentConfig?.executor?.agentCli?.trim(),
             ) &&
             !nodeTitles.includes(node.data.title)
           ) {

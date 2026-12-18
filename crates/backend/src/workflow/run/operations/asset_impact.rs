@@ -9,7 +9,7 @@ use ora_contracts::{
     GetWorkflowAssetImpactRequest, GetWorkflowAssetImpactResponse, WorkflowAssetRunImpact,
 };
 use ora_db::{SqliteSkillRepository, SqliteWorkflowRunEngineRepository};
-use ora_domain::WorkflowRunStatus;
+use ora_domain::{AgentRef, WorkflowRunStatus};
 
 impl WorkflowRuns {
     /// Checks nonterminal runs against their own frozen graph and Skill receipt.
@@ -84,7 +84,8 @@ impl WorkflowRuns {
             let Some(config) = node.agent_config.as_ref() else {
                 continue;
             };
-            let plugin_affected = request.plugin_ids.contains(&config.executor.agent_cli)
+            let plugin_affected = AgentRef::parse(&config.executor.agent_cli)
+                .is_ok_and(|agent| request.plugin_ids.iter().any(|id| id == agent.as_str()))
                 || config.mcps.iter().any(|binding| {
                     binding.enabled && request.plugin_ids.contains(&binding.mcp_id.canonical())
                 });

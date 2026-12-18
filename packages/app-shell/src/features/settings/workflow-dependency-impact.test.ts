@@ -136,7 +136,10 @@ describe("findWorkflowDependents", () => {
             workflowId: "workflow-1",
             name: "Release",
             draftGraph: graph({ agentCli: "other/agent" }),
-            publishedGraph: graph({ agentCli: agent.id }, "Release agent"),
+            publishedGraph: graph(
+              { agentCli: " " + agent.id + " " },
+              "Release agent",
+            ),
           },
         ],
         plugins: [agent],
