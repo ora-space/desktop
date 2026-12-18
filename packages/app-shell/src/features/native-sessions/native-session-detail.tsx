@@ -614,9 +614,12 @@ const TurnView = memo(function TurnView({
         {block.model && (
           <span className="font-mono text-[10.5px]">{block.model}</span>
         )}
-        {block.subagentOf && (
-          <span className="rounded border border-border px-1.5 py-px font-mono text-[10px]">
-            {block.subagentOf}
+        {block.subagentLabel && (
+          <span
+            title={block.subagentOf ?? undefined}
+            className="rounded border border-border px-1.5 py-px font-mono text-[10px]"
+          >
+            {block.subagentLabel}
           </span>
         )}
         <div className="flex-1" />

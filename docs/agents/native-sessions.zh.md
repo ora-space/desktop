@@ -12,12 +12,12 @@ Ora 可以集中展示 Claude Code、OpenCode、Pi Agent 与 CodeAgentCLI 在本
 
 每个 Agent 拥有自己的存储，Ora 按与各自 CLI 一致的优先级解析：
 
-| Agent       | 位置                                                                                                     | 格式                                                                                      |
-| ----------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Claude Code | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录           |
-| OpenCode    | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message` |
-| Pi Agent    | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数          |
-| CodeAgentCLI | `$CODEAGENT3_CONFIG_DIR`，否则 `~/.cac`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`              | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<agentId>.jsonl`（旁车 `.meta.json` 不读）；超大工具输出外溢到 `<session-uuid>/tool-results/`，记录内保留指针与前 2KB 预览，阅读器原样渲染预览、不读外溢文件 |
+| Agent        | 位置                                                                                                     | 格式                                                                                                                                                                                                                                                                                        |
+| ------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code  | `$CLAUDE_CONFIG_DIR`，否则 `~/.claude`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`               | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<id>.jsonl` 目录                                                                                                                                                                                                             |
+| OpenCode     | `$OPENCODE_DB`，否则 `$XDG_DATA_HOME/opencode/opencode.db`（全平台遵循 XDG，包括 Windows）               | WAL 模式 SQLite；1.x 为 `session`/`message`/`part`，2.x 为 `session_v2`/`session_message`                                                                                                                                                                                                   |
+| Pi Agent     | `$PI_CODING_AGENT_SESSION_DIR`，否则 `$PI_CODING_AGENT_DIR/sessions`，否则 `~/.pi/agent/sessions/<cwd>/` | 树状 v3 JSONL（`id`/`parentId`）；默认沿最新活跃叶子回溯主分支展示并统计总分支数                                                                                                                                                                                                            |
+| CodeAgentCLI | `$CODEAGENT3_CONFIG_DIR`，否则 `~/.cac`，其下 `projects/<encoded-cwd>/<session-uuid>.jsonl`              | 只追加 JSONL；子代理转录在同级 `<session-uuid>/subagents/agent-<agentId>.jsonl`（每个转录旁的 `.meta.json` 旁车用其 `description` 作为子代理展示标签，分组仍按文件 stem）；超大工具输出外溢到 `<session-uuid>/tool-results/`，记录内保留指针与前 2KB 预览，阅读器原样渲染预览、不读外溢文件 |
 
 存储在每次请求时重新发现，运行期间新安装的 Agent 不必重启即可出现。列表接口返回 `harnesses[]` 元数据（名称、本次返回的会话数、可用状态 `available` / `not_installed` / `unsupported_layout` / `read_failed`、截断标记 `truncated`，以及截断原因 `truncationReason`：`session_cap` 表示条数上限丢弃了更旧会话，`scan_budget` 表示单次扫描预算耗尽、剩余文件未扫描），供侧栏下拉筛选器动态渲染。
 
@@ -40,14 +40,14 @@ CodeAgentCLI 目前按整个 harness **失败关闭**：官方 CodeAgent 插件�
 
 浏览本机历史有界；超限按声明的方式显式降级，而不是无界读取：
 
-| 资源                            | 上限                        | 降级方式                                                                           |
-| ------------------------------- | --------------------------- | ---------------------------------------------------------------------------------- |
-| 单 harness 列表条数             | 2000 条，按最近活动倒序     | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示                                   |
+| 资源                            | 上限                        | 降级方式                                                                                                 |
+| ------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 单 harness 列表条数             | 2000 条，按最近活动倒序     | 丢弃更旧条目；描述符 `truncated: true`；侧栏提示                                                         |
 | 单个 JSONL 文件的列表元数据扫描 | 8 MiB（头尾各 4 MiB 窗口）  | 身份取头窗口（`cwd` 可回退尾窗口）、最近活动取尾窗口；计数与用量为下界（`statsTruncated`，显示「至少」） |
-| 单 harness 单次列表总扫描       | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示                       |
-| 单个 JSONL 转录读取字节         | 64 MiB 末尾窗口             | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示                       |
-| SQLite 快照复制（主库+WAL）     | 合计 256 MiB                | 不复制、不打开；该 harness 状态 `read_failed`                                      |
-| 单页转录条数                    | 500 条（默认 200）          | 超限请求直接拒绝                                                                   |
+| 单 harness 单次列表总扫描       | 256 MiB，按文件修改时间倒序 | 预算耗尽停止扫描剩余文件；描述符 `truncated: true`；侧栏提示                                             |
+| 单个 JSONL 转录读取字节         | 64 MiB 末尾窗口             | 从窗口内第一个完整行起读；响应 `truncated: true`；阅读器提示                                             |
+| SQLite 快照复制（主库+WAL）     | 合计 256 MiB                | 不复制、不打开；该 harness 状态 `read_failed`                                                            |
+| 单页转录条数                    | 500 条（默认 200）          | 超限请求直接拒绝                                                                                         |
 
 完整历史始终归外部 Agent 所有；超出上限的部分请用其原生 CLI 查阅。
 
@@ -56,7 +56,7 @@ CodeAgentCLI 目前按整个 harness **失败关闭**：官方 CodeAgent 插件�
 ## 界面与格式化呈现
 
 - **两栏布局**：进入「本地会话」后，可拖拽宽度的左侧边栏直接切换为虚拟滚动的本地会话列表（按今天 / 昨天 / 近 7 天 / 更早分组，支持搜索、Agent 多选筛选、项目筛选及默认隐藏 0 消息空会话），右侧全宽用于阅读对话。
-- **对齐主聊天页的阅读体验**：用户提问与助手正文均走 `MarkdownDocument`（GFM + Shiki 高亮）；自动折叠 OpenCode/Claude 等注入在用户消息前的 XML 上下文块（如 `<available_skills>`、`<system-reminder>`）；连续的思考与已配对的工具调用归并为折叠式活动时间线，文件编辑工具直接渲染彩色行级 Diff，终端命令用命令块展示。图片只渲染会话记录内嵌的数据（可点击预览）；其他来源一律显示占位、不发起请求（主 WebView 未配置 CSP）。
+- **对齐主聊天页的阅读体验**：用户提问与助手正文均走 `MarkdownDocument`（GFM + Shiki 高亮）；自动折叠 OpenCode/Claude 等注入在用户消息前的 XML 上下文块（如 `<available_skills>`、`<system-reminder>`）；连续的思考与已配对的工具调用归并为折叠式活动时间线，文件编辑工具直接渲染彩色行级 Diff，终端命令用命令块展示。子代理块按稳定的转录文件 stem（`agent-<agentId>`）分组，展示标签优先取 `.meta.json` 的 `description`，旁车缺失或不可读时回退该 stem。图片只渲染会话记录内嵌的数据（可点击预览）；其他来源一律显示占位、不发起请求（主 WebView 未配置 CSP）。
 - **Diff 与工具输出有界**：文件编辑复用 Ora 主聊天同一个 `DiffView`，在跑同步行级 Diff 之前先对输入施加 800 行 / 100,000 字符上限，超限则显示「变更过大」的显式提示而不冻结界面；这个上限同样作用于 Ora 主聊天的工具调用块，不只作用于本地会话。超限时仍能看到写了什么：修改前、修改后两侧各渲染一段有界原文预览（前 200 行 / 20,000 字符，切片时不拆分整段字符串），并各带一个复制按钮用于按需取得该侧的完整内容，超限写入不会退化成只有一句提示。工具与命令输出默认折叠在有界块内（先显示前 400 行 / 64,000 字符），并提供「展开全部输出」的显式入口。
 - **带代际标记的分页**：转录按页加载，每页都带 `generation` 代际标记（Claude Code 与 CodeAgentCLI 主文件与子代理文件指纹、Pi 文件指纹加当前活跃叶子 id、OpenCode 会话级指纹）。后续页的代际与第 1 页不一致时，阅读器丢弃已读各页、重置回第 1 页，并提示「分页期间该会话在后台发生了更新」。
 

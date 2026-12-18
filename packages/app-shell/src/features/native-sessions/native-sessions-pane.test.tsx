@@ -271,6 +271,7 @@ describe("native sessions formatting and layout", () => {
         timestamp: null,
         model: "claude-sonnet",
         subagentOf: null,
+        subagentLabel: null,
         parts: [
           { kind: "thinking", text: "Checking file" },
           {
@@ -290,6 +291,7 @@ describe("native sessions formatting and layout", () => {
         timestamp: null,
         model: null,
         subagentOf: null,
+        subagentLabel: null,
         parts: [
           {
             kind: "tool_result",
@@ -304,6 +306,7 @@ describe("native sessions formatting and layout", () => {
         timestamp: null,
         model: "claude-sonnet",
         subagentOf: null,
+        subagentLabel: null,
         parts: [{ kind: "text", text: "Updated `a` to `2`." }],
       },
     ]);
@@ -392,6 +395,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [
               {
                 kind: "text",
@@ -404,6 +408,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: "glm-5.4",
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Answer with **markdown**" }],
           },
         ],
@@ -478,6 +483,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: "glm-5.4",
             subagentOf: null,
+            subagentLabel: null,
             parts: [
               { kind: "thinking", text: "Checking repository status" },
               {
@@ -493,6 +499,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [
               {
                 kind: "tool_result",
@@ -733,6 +740,89 @@ describe("native sessions formatting and layout", () => {
     }
   });
 
+  it("labels subagent blocks with their description while keeping duplicate descriptions in separate groups", async () => {
+    const user = userEvent.setup();
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            harness: "codeagentcli",
+            title: "Delegated recounts",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "codeagentcli",
+            displayName: "CodeAgentCLI",
+            sessionCount: 1,
+            status: "available",
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+      },
+      transcript: {
+        entries: [
+          {
+            role: "user",
+            timestamp: "2026-01-01T00:00:00Z",
+            model: null,
+            subagentOf: null,
+            subagentLabel: null,
+            parts: [{ kind: "text", text: "Delegate two recounts" }],
+          },
+          {
+            role: "assistant",
+            timestamp: "2026-01-01T00:00:01Z",
+            model: "test-model",
+            subagentOf: "agent-a",
+            subagentLabel: "Recount files",
+            parts: [{ kind: "text", text: "First subagent reply" }],
+          },
+          {
+            role: "assistant",
+            timestamp: "2026-01-01T00:00:03Z",
+            model: "test-model",
+            subagentOf: "agent-b",
+            subagentLabel: "Recount files",
+            parts: [{ kind: "text", text: "Second subagent reply" }],
+          },
+          {
+            role: "assistant",
+            timestamp: "2026-01-01T00:00:05Z",
+            model: "test-model",
+            subagentOf: "agent-c",
+            subagentLabel: "agent-c",
+            parts: [{ kind: "text", text: "Fallback label reply" }],
+          },
+        ],
+        usage: EMPTY_USAGE,
+        nextOffset: null,
+        truncated: false,
+        generation: "gen-1",
+      },
+    });
+
+    await user.click(await screen.findByText("Delegated recounts"));
+    expect(await screen.findByText("First subagent reply")).toBeInTheDocument();
+    expect(screen.getByText("Second subagent reply")).toBeInTheDocument();
+    expect(screen.getByText("Fallback label reply")).toBeInTheDocument();
+
+    // Both duplicate descriptions render as labels, but each subagent keeps its own group.
+    const badges = screen.getAllByText("Recount files");
+    expect(badges).toHaveLength(2);
+    const firstGroup = badges[0]?.closest("div.ml-3");
+    const secondGroup = badges[1]?.closest("div.ml-3");
+    expect(firstGroup).not.toBeNull();
+    expect(secondGroup).not.toBeNull();
+    expect(firstGroup).not.toBe(secondGroup);
+
+    const fallbackBadge = screen.getByText("agent-c");
+    expect(fallbackBadge).toBeInTheDocument();
+    expect(fallbackBadge.closest("div.ml-3")).not.toBeNull();
+    expect(screen.queryByText("agent-a")).toBeNull();
+  });
+
   it("shows a truncation banner when the transcript only covers the tail window", async () => {
     const user = userEvent.setup();
     renderWithClient({
@@ -756,6 +846,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Recent tail answer" }],
           },
         ],
@@ -860,6 +951,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: body }],
           },
           {
@@ -867,6 +959,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: body }],
           },
         ],
@@ -924,6 +1017,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [
               { kind: "text", text: "Look at this" },
               { kind: "image", mimeType: "image/jpeg", data: "BBBB" },
@@ -981,6 +1075,7 @@ describe("native sessions formatting and layout", () => {
                 timestamp: null,
                 model: null,
                 subagentOf: null,
+                subagentLabel: null,
                 parts: [{ kind: "text", text: "First page entry" }],
               },
             ],
@@ -997,6 +1092,7 @@ describe("native sessions formatting and layout", () => {
               timestamp: null,
               model: null,
               subagentOf: null,
+              subagentLabel: null,
               parts: [{ kind: "text", text: "Second page entry" }],
             },
           ],
@@ -1057,6 +1153,7 @@ describe("native sessions formatting and layout", () => {
                 timestamp: null,
                 model: null,
                 subagentOf: null,
+                subagentLabel: null,
                 parts: [{ kind: "text", text: "Old page 1 entry" }],
               },
             ],
@@ -1075,6 +1172,7 @@ describe("native sessions formatting and layout", () => {
                 timestamp: null,
                 model: null,
                 subagentOf: null,
+                subagentLabel: null,
                 parts: [{ kind: "text", text: "Mismatched page 2 entry" }],
               },
             ],
@@ -1091,6 +1189,7 @@ describe("native sessions formatting and layout", () => {
               timestamp: null,
               model: null,
               subagentOf: null,
+              subagentLabel: null,
               parts: [{ kind: "text", text: "Fresh reloaded page 1 entry" }],
             },
           ],
@@ -1316,6 +1415,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Loaded body" }],
           },
         ],
@@ -1397,6 +1497,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Beta transcript content" }],
           },
         ],
@@ -1418,6 +1519,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Alpha transcript content" }],
           },
         ],
@@ -1497,6 +1599,7 @@ describe("native sessions formatting and layout", () => {
             timestamp: null,
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [
               {
                 kind: "text",

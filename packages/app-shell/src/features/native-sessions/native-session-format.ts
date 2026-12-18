@@ -324,6 +324,7 @@ export type NormalizedBlock =
       kind: "user";
       timestamp: string | null;
       subagentOf: string | null;
+      subagentLabel: string | null;
       text: string;
       images: Array<{ mimeType: string; data: string }>;
     }
@@ -332,6 +333,7 @@ export type NormalizedBlock =
       timestamp: string | null;
       model: string | null;
       subagentOf: string | null;
+      subagentLabel: string | null;
       segments: Array<
         | { kind: "activity"; steps: ActivityStep[] }
         | { kind: "text"; text: string }
@@ -394,6 +396,7 @@ export function normalizeTranscript(
         kind: "user",
         timestamp: entry.timestamp,
         subagentOf: entry.subagentOf,
+        subagentLabel: entry.subagentLabel ?? entry.subagentOf,
         text: joined,
         images,
       });
@@ -414,6 +417,7 @@ export function normalizeTranscript(
               timestamp: entry.timestamp,
               model: entry.model,
               subagentOf: entry.subagentOf,
+              subagentLabel: entry.subagentLabel ?? entry.subagentOf,
               segments: [],
             };
             blocks.push(created);
@@ -497,7 +501,8 @@ export function areNormalizedBlocksEqual(
   if (
     left.kind !== right.kind ||
     left.timestamp !== right.timestamp ||
-    left.subagentOf !== right.subagentOf
+    left.subagentOf !== right.subagentOf ||
+    left.subagentLabel !== right.subagentLabel
   ) {
     return false;
   }

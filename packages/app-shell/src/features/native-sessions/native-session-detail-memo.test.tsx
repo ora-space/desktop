@@ -75,6 +75,7 @@ describe("NativeSessionDetail turn memoization", () => {
             timestamp: "2026-01-01T00:00:00Z",
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Page one user prompt" }],
           },
           {
@@ -82,6 +83,7 @@ describe("NativeSessionDetail turn memoization", () => {
             timestamp: "2026-01-01T00:00:01Z",
             model: "glm-5.4",
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Page one assistant reply" }],
           },
         ],
@@ -97,6 +99,7 @@ describe("NativeSessionDetail turn memoization", () => {
             timestamp: "2026-01-01T00:00:02Z",
             model: null,
             subagentOf: null,
+            subagentLabel: null,
             parts: [{ kind: "text", text: "Page two user prompt" }],
           },
         ],
