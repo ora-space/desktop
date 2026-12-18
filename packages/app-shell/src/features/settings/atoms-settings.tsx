@@ -1259,6 +1259,9 @@ export function SkillImportDialog({
     session?.candidates.filter(
       (candidate) => candidate.status === "plugin_conflict",
     ) ?? [];
+  const knownSkills = useSkills(
+    open && session?.status === "prepared" && pluginCandidates.length > 0,
+  );
   const pluginDecision = (id: string): SkillImportDecision =>
     decisions[id] ?? "skip";
   const renameNames = pluginCandidates.flatMap((candidate) => {
@@ -1271,6 +1274,9 @@ export function SkillImportDialog({
       (candidate) =>
         candidate.status !== "invalid" &&
         candidate.name.toLowerCase() === name.toLowerCase(),
+    ) ||
+    knownSkills.data?.some(
+      (skill) => skill.name.toLowerCase() === name.toLowerCase(),
     ) ||
     renameNames.filter((other) => other.toLowerCase() === name.toLowerCase())
       .length > 1;
@@ -1603,7 +1609,9 @@ export function SkillImportDialog({
                     <div className="flex items-center justify-between gap-3">
                       <OverflowText
                         keyboardReachable
-                        text={candidate.name || candidate.sourcePath}
+                        text={
+                          result?.name || candidate.name || candidate.sourcePath
+                        }
                         className="font-medium"
                       />
                       <span

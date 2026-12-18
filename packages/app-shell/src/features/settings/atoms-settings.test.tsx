@@ -7,6 +7,7 @@ import {
   RemoteContractError,
   type CommitSkillImportRequest,
   type PrepareSkillImportRequest,
+  type Skill,
   type SkillImportCandidateStatus,
   type SkillImportSession,
 } from "@ora/contracts";
@@ -47,6 +48,7 @@ function createFixtureHandlers(state: FixtureState): TestHandlers {
   return {
     ...agentHandlers(state),
     ...skillHandlers(state),
+    listInstalledPlugins: async () => ({ plugins: [] }),
   };
 }
 
@@ -1639,6 +1641,51 @@ describe("atom settings content", () => {
       { candidateId: "candidate-2", decision: "skip" },
     ]);
   });
+  it("checks installed Skill names during rename and displays the actual completed name", async () => {
+    const user = userEvent.setup();
+    const session = skillImportSession(["plugin_conflict"]);
+    session.candidates[0]!.pluginMatches = [
+      { pluginId: "official/other", contentMatches: false },
+    ];
+    const installedSkills: Skill[] = [
+      {
+        id: "occupied",
+        namespace: "local",
+        name: "existing-name",
+        description: "Existing",
+        source: { kind: "local" },
+        availability: "available",
+      },
+    ];
+    renderSkillImportDialog(session, { installedSkills });
+    await user.click(screen.getByRole("button", { name: "另存为新名称" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "skill-1 的新名称" }),
+      "Existing-Name",
+    );
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeDisabled();
+  });
+  it("uses the actual newly imported name in the completed summary", () => {
+    const session = skillImportSession(["plugin_conflict"]);
+    session.status = "completed";
+    session.progress = {
+      total: 1,
+      processed: 1,
+      results: [
+        {
+          candidateId: "candidate-1",
+          name: "renamed-skill",
+          status: "imported",
+          errorCode: null,
+        },
+      ],
+    };
+    renderSkillImportDialog(session);
+    expect(screen.getByText("renamed-skill")).toBeInTheDocument();
+    expect(
+      screen.queryByText("skill-1", { exact: true }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 /** Builds a prepared session whose candidates are numbered from `candidate-1` in status order. */
@@ -1678,12 +1725,17 @@ function skillImportSession(
  */
 function renderSkillImportDialog(
   session: SkillImportSession,
-  extras?: { restoreName?: string; archivePath?: string },
+  extras?: {
+    restoreName?: string;
+    archivePath?: string;
+    installedSkills?: Skill[];
+  },
 ) {
   const prepareRequests: PrepareSkillImportRequest[] = [];
   const commitRequests: CommitSkillImportRequest[] = [];
-  const clientHandlers: TestHandlers =
-    createFixtureHandlers(createFixtureState());
+  const state = createFixtureState();
+  state.skills = extras?.installedSkills ?? [];
+  const clientHandlers: TestHandlers = createFixtureHandlers(state);
   const client = createTestClient(clientHandlers);
   clientHandlers.getSkillImport = async () => ({ session });
   clientHandlers.prepareSkillImport = async (request) => {

@@ -139,7 +139,7 @@ export const skillTranslations = {
     "settings.skills.importPluginRenameHint":
       "如果工作流仍引用原名称，请同步更新引用。",
     "settings.skills.importPluginNameInvalid":
-      "请输入合法且未在本批次使用的新名称。",
+      "请输入合法且未被本批次或已安装技能使用的新名称。",
     "settings.skills.importStatus.invalid": "无效",
     "settings.skills.importStatus.imported": "已导入",
     "settings.skills.importStatus.overwritten": "已覆盖",
@@ -327,7 +327,7 @@ export const skillTranslations = {
     "settings.skills.importPluginRenameHint":
       "Update any workflow that still refers to the original name.",
     "settings.skills.importPluginNameInvalid":
-      "Enter a valid new name that is not already used in this batch.",
+      "Enter a valid new name not used in this batch or by an installed Skill.",
     "settings.skills.importStatus.invalid": "Invalid",
     "settings.skills.importStatus.imported": "Imported",
     "settings.skills.importStatus.overwritten": "Overwritten",
