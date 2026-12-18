@@ -2112,6 +2112,113 @@ async fn local_install_projection_failure_retracts_only_the_new_version() {
     );
 }
 
+/// Fails only the post-commit document read, after the package has passed discovery.
+fn fail_committed_document_read(path: &Path) -> std::io::Result<String> {
+    assert!(
+        path.is_file(),
+        "workflow document has already been committed"
+    );
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "injected workflow document read failure",
+    ))
+}
+
+/// Both public installation entry points retract the committed version when document I/O fails.
+#[tokio::test]
+async fn workflow_document_read_failure_retracts_marketplace_and_local_installations() {
+    use crate::plugin::workflow_documents::DOCUMENT_READER;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    const NAME: &str = "workflow-read-failure";
+    const OFFICIAL: &str = "official/workflow-read-failure";
+    let (artifact, sha) = build_workflow_artifact(
+        dir.path(),
+        NAME,
+        "1.0.0",
+        &[("workflow.json", WORKFLOW_DOCUMENT)],
+    );
+    stage_marketplace_checkout(dir.path(), &[(NAME, workflow_listing(NAME, "1.0.0", &sha))]);
+    host.use_local_marketplace_release(OFFICIAL, artifact.clone());
+    let marketplace = || InstallPluginRequest {
+        plugin_id: OFFICIAL.to_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let local = || ImportPluginRequest {
+        path: artifact.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let installed = ora_plugin_manager::installed_root(dir.path());
+    let error = DOCUMENT_READER
+        .scope(fail_committed_document_read, plugins.install(marketplace()))
+        .await
+        .expect_err("marketplace read must fail");
+    assert_eq!(error.classification(), ErrorClassification::Internal);
+    assert_eq!(
+        error.to_string(),
+        "failed to read an installed workflow document"
+    );
+    assert!(!installed.join("official").join(NAME).join("1.0.0").exists());
+    assert!(
+        host.lifecycle
+            .installed_plugin(&ora_domain::PluginId::parse(OFFICIAL).unwrap())
+            .is_none()
+    );
+    plugins
+        .install(marketplace())
+        .await
+        .expect("marketplace retry installs normally");
+
+    plugins
+        .import(local())
+        .await
+        .expect("install previous local version");
+    let (new, _) = build_workflow_artifact(
+        dir.path(),
+        NAME,
+        "2.0.0",
+        &[("workflow.json", WORKFLOW_DOCUMENT)],
+    );
+    let new_local = || ImportPluginRequest {
+        path: new.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let error = DOCUMENT_READER
+        .scope(fail_committed_document_read, plugins.import(new_local()))
+        .await
+        .expect_err("local document read must fail");
+    assert_eq!(error.classification(), ErrorClassification::Internal);
+    assert_eq!(
+        error.to_string(),
+        "failed to read an installed workflow document"
+    );
+    assert!(!installed.join("local").join(NAME).join("2.0.0").exists());
+    assert!(installed.join("local").join(NAME).join("1.0.0").is_dir());
+    let local_id = ora_domain::PluginId::parse("local/workflow-read-failure").unwrap();
+    assert_eq!(
+        host.lifecycle
+            .installed_plugin(&local_id)
+            .unwrap()
+            .version
+            .to_string(),
+        "1.0.0"
+    );
+    plugins
+        .import(new_local())
+        .await
+        .expect("local retry installs normally");
+    assert_eq!(
+        host.lifecycle
+            .installed_plugin(&local_id)
+            .unwrap()
+            .version
+            .to_string(),
+        "2.0.0"
+    );
+}
+
 /// A surviving version with unreadable evidence keeps its Skill catalog during rollback.
 #[cfg(windows)]
 #[tokio::test]
@@ -3522,6 +3629,106 @@ async fn marketplace_member_version_bump_updates_through_production_flow() {
             .expect("load the pack ledger"),
         None,
         "a standalone update creates no pack ownership"
+    );
+}
+
+/// A failed Skill projection still exposes the committed new version.
+#[tokio::test]
+async fn update_converges_after_projection_failure() {
+    verify_update_after_finalization_failure(/*retirement_failure*/ false).await;
+}
+
+/// A sharing violation prevents retirement while the new version remains usable.
+#[cfg(windows)]
+#[tokio::test]
+async fn update_converges_after_old_version_cleanup_failure() {
+    verify_update_after_finalization_failure(/*retirement_failure*/ true).await;
+}
+
+/// Runs the normal marketplace update with a failure after its new package is committed.
+async fn verify_update_after_finalization_failure(retirement_failure: bool) {
+    use ora_application::SkillRepository;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    const NAME: &str = "update-convergence";
+    const ID: &str = "official/update-convergence";
+    let listing = |version: &str, sha: &str| {
+        format!(
+            "resolver = 1\nidentifier = \"{NAME}\"\nkind = \"skill\"\nversion = \"{version}\"\ndescription = \"Skill\"\nurl = \"https://example.com/{NAME}-{version}.orax\"\nsha256 = \"{sha}\"\n"
+        )
+    };
+    let (old, old_sha) = build_skill_artifact_v(dir.path(), NAME, "1.0.0");
+    stage_marketplace_checkout(dir.path(), &[(NAME, listing("1.0.0", &old_sha))]);
+    host.use_local_marketplace_release(ID, old);
+    plugins
+        .install(InstallPluginRequest {
+            plugin_id: ID.to_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .unwrap();
+    let id = ora_domain::PluginId::parse(ID).unwrap();
+    let old_root = host.lifecycle.installed_plugin(&id).unwrap().package_root;
+    let (new, new_sha) = build_skill_artifact_v(dir.path(), NAME, "2.0.0");
+    publish_listing(
+        dir.path(),
+        NAME,
+        &listing("2.0.0", &new_sha),
+        "publish version 2",
+    );
+    plugins
+        .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
+        .unwrap();
+    host.use_local_marketplace_release(ID, new);
+    let db = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+    #[cfg(windows)]
+    let _retirement_guard = retirement_failure.then(|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(old_root.join("orax.toml"))
+            .unwrap()
+    });
+    if !retirement_failure {
+        db.execute_batch("CREATE TRIGGER reject_update_skill BEFORE INSERT ON skills WHEN INSTR(NEW.package_root, '2.0.0') > 0 BEGIN SELECT RAISE(ABORT, 'injected update projection failure'); END;").unwrap();
+    }
+    let result = plugins
+        .update(UpdatePluginRequest {
+            plugin_id: ID.to_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await;
+    assert_eq!(result.is_ok(), retirement_failure);
+    if !retirement_failure {
+        assert_eq!(
+            result.unwrap_err().classification(),
+            ErrorClassification::Internal
+        );
+    }
+    let current = host
+        .lifecycle
+        .installed_plugin(&id)
+        .expect("updated package remains in snapshot");
+    assert_eq!(current.version.to_string(), "2.0.0");
+    assert!(current.package_root.join("orax.toml").is_file());
+    assert_eq!(old_root.exists(), retirement_failure);
+    let skills = ora_db::SqliteSkillRepository::new(pool)
+        .list_skills()
+        .unwrap();
+    assert_eq!(skills.len(), 1);
+    let expected_root = if retirement_failure {
+        &current.package_root
+    } else {
+        &old_root
+    };
+    let expected_skill_root = expected_root.join("assets").join("python-core");
+    assert!(
+        matches!(&skills[0].origin, ora_domain::SkillOrigin::Plugin { package_root, .. } if package_root == &expected_skill_root),
+        "unexpected Skill projection: {:?}",
+        skills[0].origin
     );
 }
 
