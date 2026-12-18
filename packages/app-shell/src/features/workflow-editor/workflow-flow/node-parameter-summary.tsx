@@ -2,10 +2,12 @@ import {
   resolveWorkflowSkill,
   unresolvedWorkflowSkillLabel,
   workflowSkillLabel,
+  workflowSkillNameAndSource,
 } from "../workflow-skill-reference";
 import { useTranslation } from "react-i18next";
 import { OverflowText } from "../../../components/overflow-text";
-import { type WorkflowNodeData } from "@ora/workflow-mock";
+import { type WorkflowChoice, type WorkflowNodeData } from "@ora/workflow-mock";
+import { WorkflowSkillStatusBadge } from "../workflow-skill-status-badge";
 import {
   conditionBranchesSummary,
   createWorkflowSummaryLabels,
@@ -21,9 +23,15 @@ import {
 } from "../../../state/hooks/use-installed-plugins";
 import { normalizeWorkflowAgentConfig } from "@ora/workflow-mock";
 
+/** A summarized value; a Skill keeps its parts so its status badge survives a truncated name. */
+interface NodeParameterValue {
+  label: string;
+  parts?: WorkflowChoice["parts"];
+}
+
 interface NodeParameter {
   label: string;
-  values: string[];
+  values: NodeParameterValue[];
 }
 
 /** Displays the persisted node configuration without introducing card-level editing controls. */
@@ -53,13 +61,12 @@ export function WorkflowNodeParameterSummary({
       if (resolved.status === "missing" || resolved.status === "ambiguous") {
         return [
           binding.skillId,
-          unresolvedWorkflowSkillLabel(binding.skillId, resolved.status, t)
-            .label,
+          unresolvedWorkflowSkillLabel(binding.skillId, resolved.status, t),
         ];
       }
       return [
         binding.skillId,
-        workflowSkillLabel(resolved.skill, pluginSourceName, t).label,
+        workflowSkillLabel(resolved.skill, pluginSourceName, t),
       ];
     }),
   );
@@ -96,14 +103,30 @@ export function WorkflowNodeParameterSummary({
             {parameter.label}
           </dt>
           <div className="space-y-1">
-            {parameter.values.map((value) => (
-              <dd
-                key={`${parameter.label}:${value}`}
-                className="m-0 rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
-              >
-                <OverflowText text={value} lines={2} />
-              </dd>
-            ))}
+            {parameter.values.map((value) => {
+              const parts = value.parts;
+              return (
+                <dd
+                  key={`${parameter.label}:${value.label}`}
+                  className="m-0 rounded-md bg-muted px-2 py-1 text-[10px] leading-4 text-foreground/85 shadow-inner"
+                >
+                  {parts === undefined ? (
+                    <OverflowText text={value.label} lines={2} />
+                  ) : (
+                    <span className="flex min-w-0 items-start gap-1">
+                      <OverflowText
+                        text={workflowSkillNameAndSource(value)}
+                        lines={2}
+                        className="min-w-0 flex-1"
+                      />
+                      {parts.status !== undefined && (
+                        <WorkflowSkillStatusBadge status={parts.status} />
+                      )}
+                    </span>
+                  )}
+                </dd>
+              );
+            })}
           </div>
         </div>
       ))}
@@ -116,7 +139,7 @@ function configuredParameters(
   data: WorkflowNodeData,
   t: (key: string, options?: Record<string, unknown>) => string,
   agentNameById: ReadonlyMap<string, string>,
-  skillNameById: ReadonlyMap<string, string>,
+  skillNameById: ReadonlyMap<string, Pick<WorkflowChoice, "label" | "parts">>,
   mcpNameById: ReadonlyMap<string, string>,
   labels: WorkflowSummaryLabels,
   locale: "zh-CN" | "en-US",
@@ -132,15 +155,17 @@ function configuredParameters(
           : "Inline script";
     parameters.push({
       label: locale === "zh-CN" ? "运行环境" : "Runtime",
-      values: [`${config.runtime} · ${sourceLabel}`],
+      values: [{ label: `${config.runtime} · ${sourceLabel}` }],
     });
     if (config.outputs.length > 0) {
       parameters.push({
         label: locale === "zh-CN" ? "输出变量" : "Outputs",
         values: [
-          config.outputs
-            .map((field) => `${field.name}: ${field.valueType}`)
-            .join(", "),
+          {
+            label: config.outputs
+              .map((field) => `${field.name}: ${field.valueType}`)
+              .join(", "),
+          },
         ],
       });
     }
@@ -150,32 +175,40 @@ function configuredParameters(
     const config = normalizeWorkflowAgentConfig(data.agentConfig);
     const enabledSkills = config.skills
       .filter((skill) => skill.enabled)
-      .map((skill) => skillNameById.get(skill.skillId) ?? skill.skillId);
+      .map(
+        (skill): Pick<WorkflowChoice, "label" | "parts"> =>
+          skillNameById.get(skill.skillId) ?? { label: skill.skillId },
+      )
+      .slice(0, 3)
+      .map((choice) => ({ label: choice.label, parts: choice.parts }));
     const enabledMcps = config.mcps
       .filter((mcp) => mcp.enabled)
-      .map((mcp) => mcpNameById.get(mcp.mcpId) ?? mcp.mcpId);
+      .slice(0, 3)
+      .map((mcp) => ({ label: mcpNameById.get(mcp.mcpId) ?? mcp.mcpId }));
     parameters.push(
       {
         label: t("settings.workflow.field.role"),
-        values: [agentNameById.get(config.roleId) ?? config.roleId],
+        values: [{ label: agentNameById.get(config.roleId) ?? config.roleId }],
       },
       {
         label: t("settings.workflow.field.agentModel"),
         values: [
-          `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`,
+          {
+            label: `${config.executor.agentCli || "—"} · ${config.executor.modelId || "—"}`,
+          },
         ],
       },
     );
     if (enabledSkills.length > 0) {
       parameters.push({
         label: t("settings.workflow.field.skills"),
-        values: enabledSkills.slice(0, 3),
+        values: enabledSkills,
       });
     }
     if (enabledMcps.length > 0) {
       parameters.push({
         label: t("settings.workflow.field.mcps"),
-        values: enabledMcps.slice(0, 3),
+        values: enabledMcps,
       });
     }
     return parameters;
@@ -291,7 +324,7 @@ function configuredParameters(
     if (selectors.length > 0) {
       parameters.push({
         label: t("settings.workflow.field.aggregation"),
-        values: selectors,
+        values: selectors.map((selector) => ({ label: selector })),
       });
     }
     return parameters;
@@ -319,6 +352,9 @@ function appendParameter(
     .map((entry) => entry?.trim())
     .filter((entry): entry is string => entry !== undefined && entry !== "");
   if (populated.length > 0) {
-    parameters.push({ label, values: populated });
+    parameters.push({
+      label,
+      values: populated.map((value) => ({ label: value })),
+    });
   }
 }
