@@ -109,6 +109,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "retryBlockedWorkflowNode",
+        handler: "commands::workflow_run::retry_blocked_workflow_node",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "completeWorkflowNode",
         handler: "commands::workflow_run::complete_workflow_node",
         permission: Permission::MainWebview,

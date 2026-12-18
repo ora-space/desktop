@@ -79,7 +79,8 @@ export interface WorkflowAgentCompletion {
 /** Stores the execution contract for an Agent node without relying on display labels. */
 export interface WorkflowAgentConfig {
   /** Shape version; declaring `completion` or `completionSignal` requires version 4. */
-  schemaVersion: 3 | 4;
+  schemaVersion: 3 | 4 | 5;
+  failureBlock?: { criteria: string } | null;
   executor: {
     agentCli: string;
     modelId: string;

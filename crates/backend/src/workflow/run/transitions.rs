@@ -159,6 +159,10 @@ impl WorkflowRunTransitions {
             && let Some(node_run) = repository.find_node_run_by_id(node_run_id)?
         {
             self.events.publish_run_invalidated(&node_run.run_id);
+            // A late blocked verdict can commit directly to Failed after a sibling failure.
+            if node_run.status != WorkflowNodeStatus::Pending {
+                return Ok(Parked { result, deferred });
+            }
             let fact = parked_node_attention(&node_run, completion);
             match attention {
                 ParkAttention::Publish => self.attention.publish_attention(fact),
@@ -614,5 +618,88 @@ mod tests {
 
             assert_eq!(*recording.published.lock().unwrap(), Vec::new());
         });
+    }
+
+    /// Both callback orders converge the blocked verdict and suppress late attention.
+    #[test]
+    fn task_verdict_parallel_failure_converges_in_both_orders() {
+        use crate::workflow::run::test_fixture::TWO_AGENT_GRAPH;
+        use ora_application::{
+            FailurePropagation, NodeFailure, NodeFailureKind, WorkflowRunEngineRepository,
+        };
+        use ora_db::SqliteWorkflowRunEngineRepository;
+        use ora_domain::WorkflowRunStatus;
+        use serde_json::json;
+
+        for park_first in [true, false] {
+            let (temp, pool) = bootstrap();
+            let mut graph: serde_json::Value = serde_json::from_str(TWO_AGENT_GRAPH).unwrap();
+            let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+            config["schemaVersion"] = json!(5);
+            config["failureBlock"] = json!({"criteria":"checks pass"});
+            let (run, rows) = started_run(&temp, &pool, &graph.to_string());
+            let blocked = rows.iter().find(|row| row.node_id == "l").unwrap();
+            let sibling = rows.iter().find(|row| row.node_id == "r").unwrap();
+            let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+            let (transitions, attention) = attention_transitions(&pool);
+            let snapshot = json!({
+                "taskVerdict":{"status":"failed","reason":"checks failed"},
+                "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,
+                    "stopReason":"end_turn","fileChanges":[{"path":"changed.rs","additions":2,"deletions":1}]}
+            });
+            let park = || {
+                transitions
+                    .park_node_run(&run, &blocked.id, &snapshot, ParkAttention::Publish)
+                    .unwrap();
+            };
+            let fail = || {
+                repository
+                    .fail_node(
+                        &sibling.id,
+                        NodeFailure::new(NodeFailureKind::Session, "sibling failed"),
+                        FailurePropagation::Run,
+                        60,
+                    )
+                    .unwrap();
+            };
+            if park_first {
+                park();
+                assert_eq!(
+                    repository
+                        .find_node_run_by_id(&blocked.id)
+                        .unwrap()
+                        .unwrap()
+                        .status,
+                    WorkflowNodeStatus::Pending
+                );
+                fail();
+            } else {
+                fail();
+                park();
+            }
+            let row = repository
+                .find_node_run_by_id(&blocked.id)
+                .unwrap()
+                .unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(row.status, WorkflowNodeStatus::Failed);
+            assert_eq!(
+                SqliteWorkflowRunRepository::new(pool.clone())
+                    .find_run(&run)
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                WorkflowRunStatus::Failed
+            );
+            assert_eq!(
+                payload["file_changes"],
+                snapshot["blockedOutcome"]["fileChanges"]
+            );
+            assert_eq!(
+                attention.published.lock().unwrap().len(),
+                usize::from(park_first)
+            );
+        }
     }
 }

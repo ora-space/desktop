@@ -69,7 +69,7 @@ pub enum IterationRoundContinuation {
 }
 
 /// One file's incremental change made by a node execution, captured from the worktree git diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileChange {
     /// Worktree-relative file path.
     pub path: String,

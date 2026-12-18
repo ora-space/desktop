@@ -1,0 +1,168 @@
+//! Run-owned admission for explicitly retrying a parked automatic Agent.
+
+use super::*;
+use crate::error::ErrorClassification;
+use ora_domain::{WorkflowNodeRunId, WorkflowRunId};
+
+impl WorkflowRuns {
+    /// Replaces and dispatches a single blocked attempt under the run's scheduling gate.
+    pub async fn retry_blocked_node(
+        &self,
+        request: RetryBlockedWorkflowNodeRequest,
+    ) -> Result<RetryBlockedWorkflowNodeResponse, BackendError> {
+        let prompt = request
+            .additional_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if prompt.is_some_and(|text| text.chars().count() > 4000) {
+            return Err(BackendError::new(
+                ErrorClassification::InvalidRequest,
+                PublicError::InvalidRequest(EmptyErrorParams {}),
+                "additionalPrompt exceeds 4000 characters",
+            ));
+        }
+        let prompt = prompt.map(str::to_owned);
+        let pool = self.pool.clone();
+        let run_locks = self.run_locks.clone();
+        let cancel_fences = self.cancel_fences.clone();
+        let engine = self.engine.clone();
+        spawn_repository_work(move || {
+            let run_id = WorkflowRunId::new(&request.run_id);
+            let _gate = run_locks.acquire_exclusive(run_id.as_ref());
+            cancel_fences.ensure_open(run_id.as_ref())?;
+            let previous = WorkflowNodeRunId::new(&request.node_run_id);
+            let next = WorkflowNodeRunId::new(uuid::Uuid::new_v4().to_string());
+            let row = SqliteWorkflowRunEngineRepository::new(pool)
+                .retry_blocked_agent(
+                    &run_id,
+                    &previous,
+                    &next,
+                    prompt.as_deref(),
+                    SystemClock.now_timestamp_millis(),
+                )
+                .map_err(super::super::debug::store_error)?
+                .ok_or_else(|| ApplicationError::WorkflowNodeNotAwaitingInput {
+                    node_id: request.node_run_id,
+                })?;
+            engine.dispatch_blocked_retry(&row)?;
+            Ok(RetryBlockedWorkflowNodeResponse {
+                node_run_id: next.to_string(),
+            })
+        })
+        .await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::run::test_fixture::{AGENT_GRAPH, bootstrap, started_run};
+    use ora_application::{
+        BlockedTaskVerdict, NodeFailure, NodeFailureKind, NodeRetryToSchedule,
+        ScheduleNodeRetryResult, WorkflowRetryRepository, WorkflowRunEngineRepository,
+        retry_chain_from_payload,
+    };
+    use ora_domain::WorkflowNodeStatus;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    /// Retry retires the blocked attempt, preserves its rollback chain and rejects stale ids.
+    #[test]
+    fn task_verdict_retry_replaces_only_the_blocked_attempt() {
+        let (temp, pool) = bootstrap();
+        let mut graph: serde_json::Value = serde_json::from_str(AGENT_GRAPH).unwrap();
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["schemaVersion"] = json!(5);
+        config["failureBlock"] = json!({ "criteria": "checks pass" });
+        let (run, rows) = started_run(&temp, &pool, &graph.to_string());
+        let blocked = rows.iter().find(|row| row.node_id == "agent").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool);
+        repository.park_node_run(&blocked.id, &json!({
+            "taskVerdict": {"status":"failed", "reason":"checks failed"},
+            "blockedOutcome": {
+                "output":"candidate", "outputContractSatisfied":true, "stopReason":"end_turn",
+                "fileChanges":[{"path":"changed.rs","additions":2,"deletions":1}]
+            }
+        }), 50).unwrap();
+        let parked = repository
+            .find_node_run_by_id(&blocked.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+        assert!(matches!(
+            BlockedTaskVerdict::from_payload(parked.payload.as_deref()),
+            Some(BlockedTaskVerdict::Failed)
+        ));
+        let next = WorkflowNodeRunId::new("replacement");
+        let replacement = repository
+            .retry_blocked_agent(&run, &blocked.id, &next, Some("check again"), 60)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replacement.status, WorkflowNodeStatus::Running);
+        assert_eq!(
+            retry_chain_from_payload(replacement.payload.as_deref()),
+            vec![blocked.id.to_string()]
+        );
+        let prior = repository
+            .find_last_failed_attempt(&run, "agent", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior.output.as_deref(), Some("candidate"));
+        let payload: serde_json::Value =
+            serde_json::from_str(prior.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["file_changes"],
+            json!([{"path":"changed.rs","additions":2,"deletions":1}])
+        );
+        assert!(
+            repository
+                .retry_blocked_agent(
+                    &run,
+                    &blocked.id,
+                    &WorkflowNodeRunId::new("stale"),
+                    None,
+                    70
+                )
+                .unwrap()
+                .is_none()
+        );
+        let automatic = WorkflowNodeRunId::new("automatic-replacement");
+        assert_eq!(
+            repository
+                .schedule_node_retry(
+                    &next,
+                    &NodeFailure::new(NodeFailureKind::Session, "technical failure"),
+                    &NodeRetryToSchedule {
+                        node_run_id: automatic.clone(),
+                        retry: 1,
+                        max_retries: 2,
+                        delay_ms: 100,
+                        due_at: 180
+                    },
+                    80
+                )
+                .unwrap(),
+            ScheduleNodeRetryResult::Scheduled,
+        );
+        let automatic_row = repository.find_node_run_by_id(&automatic).unwrap().unwrap();
+        let automatic_payload: serde_json::Value =
+            serde_json::from_str(automatic_row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            automatic_payload["taskRetryAdditionalPrompt"],
+            json!("check again")
+        );
+        assert_eq!(
+            retry_chain_from_payload(automatic_row.payload.as_deref()),
+            vec![blocked.id.to_string(), next.to_string()]
+        );
+        let start = rows.iter().find(|row| row.node_id == "start").unwrap();
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&start.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Succeeded
+        );
+    }
+}

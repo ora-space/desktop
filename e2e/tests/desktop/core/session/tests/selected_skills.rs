@@ -83,10 +83,13 @@ fn picked_namesakes_reach_the_agent_by_path_and_stay_out_of_history() -> TestRes
             .ok_or("missing selected skills")?;
         assert!(before.trim_end().ends_with(sent), "prompt: {received}");
         assert!(block.ends_with("</selected_skills>"), "prompt: {received}");
-        let plugin = plugin_root.join("assets/review/SKILL.md");
+        let plugin = plugin_root.join("assets").join("review").join("SKILL.md");
         let local = paths
             .app_data_directory
-            .join("atoms/skills/review/SKILL.md");
+            .join("atoms")
+            .join("skills")
+            .join("review")
+            .join("SKILL.md");
         assert_eq!(
             block
                 .lines()

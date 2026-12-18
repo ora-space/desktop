@@ -70,6 +70,7 @@ function allowed(
     case "turn_failed":
       return switches.chatTurns;
     case "node_awaiting_input":
+    case "node_task_blocked":
     case "node_parked_abnormally":
       return switches.workflowAwaiting;
     case "run_succeeded":
@@ -311,7 +312,7 @@ async function nodeReminder(
   fact: AttentionFact,
   runId: string,
   nodeId: string,
-  kind: "node_awaiting_input" | "node_parked_abnormally",
+  kind: "node_awaiting_input" | "node_parked_abnormally" | "node_task_blocked",
 ): Promise<Reminder> {
   const t = appI18n.t.bind(appI18n);
   const cached = await runDetail(deps, runId, "cached");
@@ -324,18 +325,20 @@ async function nodeReminder(
   const title = nodeTitle(detail, nodeId);
   const awaiting = kind === "node_awaiting_input";
   const body =
-    title === undefined
-      ? t(
-          awaiting
-            ? "notification.nodeAwaitingInputUnnamed"
-            : "notification.nodeParkedAbnormallyUnnamed",
-        )
-      : t(
-          awaiting
-            ? "notification.nodeAwaitingInput"
-            : "notification.nodeParkedAbnormally",
-          { node: title },
-        );
+    kind === "node_task_blocked"
+      ? t("notification.nodeTaskBlocked")
+      : title === undefined
+        ? t(
+            awaiting
+              ? "notification.nodeAwaitingInputUnnamed"
+              : "notification.nodeParkedAbnormallyUnnamed",
+          )
+        : t(
+            awaiting
+              ? "notification.nodeAwaitingInput"
+              : "notification.nodeParkedAbnormally",
+            { node: title },
+          );
   return {
     key: fact.key,
     target: `node:${runId}:${nodeId}`,
@@ -450,6 +453,7 @@ export async function attentionReminder(
         ? sessionReminder(deps, fact, target.sessionId, kind)
         : null;
     case "node_awaiting_input":
+    case "node_task_blocked":
     case "node_parked_abnormally":
       return target.kind === "workflow_node"
         ? nodeReminder(deps, fact, target.runId, target.nodeId, kind)

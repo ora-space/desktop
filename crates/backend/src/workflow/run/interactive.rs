@@ -1,11 +1,15 @@
 //! Coordination for human interaction with workflow node sessions.
 
 mod agent_signal;
+mod task_verdict;
+pub(crate) use task_verdict::{TaskVerdictAttempt, Verdict};
 mod auto_accept_attention;
+mod blocked_completion;
 #[cfg(test)]
 mod cleanup_tests;
 mod completion;
 mod completion_files;
+pub(crate) use completion_files::completion_file_changes;
 mod completion_server;
 #[cfg(test)]
 mod completion_tests;
@@ -21,8 +25,8 @@ use std::collections::HashSet;
 
 pub(crate) use agent_signal::AgentSignalStore;
 pub(crate) use completion::{
-    CompletionApproval, claim_node_for_completion, completion_file_changes, merge_completion_patch,
-    prepare_completion, revalidate_completion, signal_fingerprint,
+    CompletionApproval, claim_node_for_completion, merge_completion_patch, prepare_completion,
+    revalidate_completion, signal_fingerprint,
 };
 pub(crate) use completion_server::CompletionMcpServer;
 #[allow(unused_imports)]

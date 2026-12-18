@@ -7,7 +7,7 @@ use super::super::completion_snapshot::{
 use super::completion::{CompletionApproval, prepare_completion};
 use super::session::{begin_human_turn, end_human_turn, restore_human_turn};
 use crate::workflow::run::test_fixture::{
-    AGENT_GRAPH, INTERACTIVE_AGENT_GRAPH, bind_and_park, bootstrap, end_fixture_turn, locks,
+    INTERACTIVE_AGENT_GRAPH, bind_and_park, bootstrap, end_fixture_turn, locks,
     recording_transitions, run_test, started_run, write_open_turn,
 };
 use agent_client_protocol_schema::v1::StopReason;
@@ -37,7 +37,7 @@ fn parked_node(pool: &RepositoryPool, run_id: &WorkflowRunId, node_id: &str) -> 
 fn cleanup_polls_until_the_turn_ended_is_durable() {
     run_test(async {
         let (temp, pool) = bootstrap();
-        let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+        let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
         let agent = node_runs
             .iter()
             .find(|node| node.node_id == "agent")
@@ -112,7 +112,7 @@ fn cleanup_polls_until_the_turn_ended_is_durable() {
 fn cleanup_parks_provisionally_when_the_turn_never_ends() {
     run_test(async {
         let (temp, pool) = bootstrap();
-        let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+        let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
         let agent = node_runs
             .iter()
             .find(|node| node.node_id == "agent")

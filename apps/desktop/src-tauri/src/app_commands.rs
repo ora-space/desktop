@@ -144,6 +144,7 @@ desktop_command_registry! {
     commands::workflow_run::restart_workflow_run,
     commands::session::resume_session_history,
     commands::workflow_run::resume_workflow_run_from_failure,
+    commands::workflow_run::retry_blocked_workflow_node,
     commands::plugin::retry_workflow_import,
     commands::scheduled_task::revoke_scheduled_task_approval,
     commands::workflow::rewrite_workflow_skill_references,

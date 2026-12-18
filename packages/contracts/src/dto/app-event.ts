@@ -44,6 +44,7 @@ export type AttentionKind =
   | "turn_failed"
   | "node_awaiting_input"
   | "node_parked_abnormally"
+  | "node_task_blocked"
   | "run_succeeded"
   | "run_failed";
 

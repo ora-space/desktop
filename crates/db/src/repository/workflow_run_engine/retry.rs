@@ -119,11 +119,17 @@ impl WorkflowRetryRepository for SqliteWorkflowRunEngineRepository {
                 // exhaustion can roll back all of them as one unit.
                 let mut chain = retry_chain_from_payload(payload.as_deref());
                 chain.push(failed_node_run_id.to_string());
-                let payload = Value::Object(Map::from_iter([
+                let additional_prompt = payload.as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .and_then(|value| value.get("taskRetryAdditionalPrompt").cloned());
+                let mut payload = Value::Object(Map::from_iter([
                     (RETRY_WAIT_KEY.to_string(), serde_json::to_value(&wait)?),
                     (AUTO_RETRY_KEY.to_string(), serde_json::to_value(marker)?),
                     (RETRY_CHAIN_KEY.to_string(), serde_json::to_value(chain)?),
                 ]));
+                if let Some(prompt) = additional_prompt {
+                    payload["taskRetryAdditionalPrompt"] = prompt;
+                }
                 // `started_at` stays NULL until the wait elapses; the row is `Running` so every
                 // scheduling, cancel, and boot-sweep rule already treats it as in flight.
                 transaction.execute(

@@ -105,6 +105,19 @@ pub(crate) fn parked_node_attention(
     node_run: &WorkflowNodeRun,
     completion: &Value,
 ) -> AttentionFact {
+    if matches!(
+        completion["taskVerdict"]["status"].as_str(),
+        Some("failed" | "missing")
+    ) {
+        return AttentionFact {
+            key: format!("node:{}:task_blocked", node_run.id),
+            target: AttentionTarget::WorkflowNode {
+                run_id: node_run.run_id.to_string(),
+                node_id: node_run.node_id.clone(),
+            },
+            kind: AttentionKind::NodeTaskBlocked,
+        };
+    }
     // Only the two fields the fact needs are read, so a payload that lacks unrelated snapshot
     // fields still yields the kind and key it does carry.
     let view = completion

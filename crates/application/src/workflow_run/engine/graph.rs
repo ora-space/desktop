@@ -464,6 +464,16 @@ impl WorkflowGraph {
                     }
                 })?;
             }
+            if node
+                .agent_config
+                .as_ref()
+                .is_some_and(|config| config.failure_block_criteria.is_some())
+                && (wire_node.parent_id.is_some())
+            {
+                return Err(GraphError::InvalidNode {
+                    reason: format!("node {id} failureBlock is only supported outside containers"),
+                });
+            }
             containment.push((
                 id.clone(),
                 wire_node.parent_id,

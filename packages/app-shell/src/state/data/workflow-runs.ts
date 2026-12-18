@@ -380,6 +380,22 @@ export function useUpdateWorkflowRunInput() {
   });
 }
 
+/** Restarts only the blocked attempt selected by the user. */
+export function useRetryBlockedWorkflowNode() {
+  const client = useContractsClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: {
+      runId: string;
+      nodeRunId: string;
+      additionalPrompt?: string;
+    }) => client.workflowRun.retryBlockedNode(request),
+    onSettled: (_result, _error, request) => {
+      invalidateRunViews(queryClient, request.runId);
+    },
+  });
+}
+
 /** Completes one awaiting interactive node so the workflow advances. */
 export function useCompleteWorkflowNode() {
   const client = useContractsClient();
@@ -809,6 +825,8 @@ type PersistedNodeRunProjection = Parameters<
 function projectPersistedNodeStatus(
   nodeRun: PersistedNodeRunProjection,
   retryWait: WorkflowNodeRetryWait | undefined,
+  taskVerdict:
+    NonNullable<GraphWorkflowNodeState["taskVerdict"]>["status"] | undefined,
 ): GraphWorkflowNodeStatus {
   if (
     nodeRun.status === "running" &&
@@ -817,17 +835,11 @@ function projectPersistedNodeStatus(
   ) {
     return "retry_waiting";
   }
-  return projectNodeStatus(
-    nodeRun as {
-      status:
-        | "pending"
-        | "running"
-        | "succeeded"
-        | "failed"
-        | "cancelled"
-        | "failedHandled";
-    },
-  );
+  return projectNodeStatus({
+    status: nodeRun.status as
+      "pending" | "running" | "succeeded" | "failed" | "cancelled" | "failedHandled",
+    ...(taskVerdict === undefined ? {} : { taskVerdict }),
+  });
 }
 
 /** Maps one execution instance without mixing it with another Loop round sharing the node id. */
@@ -848,7 +860,15 @@ function projectPersistedNodeState(
   const errorDetail = parseErrorDetail(payload?.error_detail);
   const aiDiagnosis = parseAiDiagnosis(payload?.ai_diagnosis);
   const parsedRetryWait = parseRetryWait(payload?.retry_wait);
-  const status = projectPersistedNodeStatus(nodeRun, parsedRetryWait);
+  const taskVerdict =
+    nodeKind === "agent"
+      ? parseTaskVerdict(payload?.taskVerdict, payload?.blockedOutcome)
+      : undefined;
+  const status = projectPersistedNodeStatus(
+    nodeRun,
+    parsedRetryWait,
+    taskVerdict?.status,
+  );
   const retryWait = status === "retry_waiting" ? parsedRetryWait : undefined;
   const autoRetry = parseAutoRetry(payload?.auto_retry);
   const failedAttempts = projectFailedAttempts(
@@ -876,6 +896,7 @@ function projectPersistedNodeState(
     ...(nodeRun.id !== undefined ? { nodeRunId: nodeRun.id } : {}),
     ...(nodeRun.iteration != null ? { iteration: nodeRun.iteration } : {}),
     status,
+    ...(taskVerdict === undefined ? {} : { taskVerdict }),
     ...(nodeRun.sessionId != null && nodeRun.sessionId !== ""
       ? { sessionId: nodeRun.sessionId }
       : {}),
@@ -969,6 +990,8 @@ function conversationFromNodeOutput(
  * `payload` JSON, tolerating malformed payloads. */
 function parseNodePayload(payload: string): {
   stop_reason?: string;
+  taskVerdict?: unknown;
+  blockedOutcome?: unknown;
   file_changes?: WorkflowNodeFileChange[];
   error_detail?: unknown;
   snapshot_id?: string;
@@ -986,6 +1009,8 @@ function parseNodePayload(payload: string): {
   try {
     const value = JSON.parse(payload) as {
       stop_reason?: unknown;
+      taskVerdict?: unknown;
+      blockedOutcome?: unknown;
       file_changes?: Array<{
         path?: unknown;
         additions?: unknown;
@@ -1005,6 +1030,8 @@ function parseNodePayload(payload: string): {
       autoAcceptAgentCompletion?: unknown;
     };
     return {
+      taskVerdict: value.taskVerdict,
+      blockedOutcome: value.blockedOutcome,
       ...(typeof value.stop_reason === "string"
         ? { stop_reason: value.stop_reason }
         : {}),
@@ -1063,6 +1090,37 @@ function parseNodePayload(payload: string): {
   } catch {
     return null;
   }
+}
+
+/** Projects the parked fact from persisted JSON without querying the session or workspace. */
+function parseTaskVerdict(
+  value: unknown,
+  outcome: unknown,
+): GraphWorkflowNodeState["taskVerdict"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const verdict = value as Record<string, unknown>;
+  const { status, criteriaSnapshot, reason, unmetCriteria } = verdict;
+  if (
+    (status !== "passed" && status !== "failed" && status !== "missing") ||
+    typeof criteriaSnapshot !== "string"
+  )
+    return undefined;
+  const candidateValid =
+    typeof outcome === "object" &&
+    outcome !== null &&
+    "outputContractSatisfied" in outcome &&
+    outcome.outputContractSatisfied === true;
+  return {
+    status,
+    criteria: criteriaSnapshot,
+    ...(status !== "missing" && typeof reason === "string" ? { reason } : {}),
+    unmetCriteria: Array.isArray(unmetCriteria)
+      ? unmetCriteria.filter(
+          (entry): entry is string => typeof entry === "string",
+        )
+      : [],
+    candidateValid,
+  };
 }
 
 /**

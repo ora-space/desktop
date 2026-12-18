@@ -12,15 +12,15 @@ use super::super::completion_snapshot::{
     unknown_completion_snapshot, with_file_check_warning,
 };
 use super::super::executor::apply_output_contract;
-use super::super::worktree::{
-    compute_file_changes, load_worktree_baseline, worktree_baseline_available,
-};
+use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
+use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
 use super::completion_files::declared_file_blockers;
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    ApplicationError, Clock, FileChange, WorkflowGraph, WorkflowRunEngineRepository,
+    ApplicationError, BlockedTaskVerdict, Clock, FileChange, WorkflowGraph,
+    WorkflowRunEngineRepository,
 };
 use ora_contracts::{
     EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeCompletionBlocker,
@@ -40,6 +40,7 @@ use std::sync::Arc;
 /// The assembled result of validating and preparing one interactive node completion.
 #[derive(Debug)]
 pub(crate) struct PreparedCompletion {
+    pub parked_file_changes: Option<Vec<FileChange>>,
     pub node_run_id: WorkflowNodeRunId,
     pub output: Option<String>,
     pub structured_output: Option<serde_json::Value>,
@@ -169,6 +170,18 @@ pub(crate) fn claim_node_for_completion(
     if completion_is_fenced(&repository, run_id, &attempt)? {
         return Err(rejected().into());
     }
+    if BlockedTaskVerdict::from_payload(node_run.payload.as_deref()).is_some() {
+        ensure_debug_inactive(pool, run_id)?;
+        if observed.is_none()
+            || approval.confirm_initial_turn
+            || approval.confirm_agent_completion.is_some()
+            || approval.auto_confirm
+        {
+            return Err(completion_rejected(PublicError::InvalidRequest(
+                EmptyErrorParams {},
+            )));
+        }
+    }
     if approval.force && approval.confirm_initial_turn {
         validate_first_turn_force_confirmation(&node_run)?;
     }
@@ -242,6 +255,9 @@ pub(crate) fn revalidate_completion(
         .ok_or_else(|| ApplicationError::WorkflowRunNotFound {
             run_id: run_id.to_string(),
         })?;
+    if BlockedTaskVerdict::from_payload(node_run.payload.as_deref()).is_some() {
+        ensure_debug_inactive(pool, run_id)?;
+    }
     if context.run.status != WorkflowRunStatus::Running
         || &node_run.run_id != run_id
         || node_run.node_id != node_id
@@ -308,6 +324,12 @@ pub(crate) fn prepare_completion(
     let agent_config = graph
         .execution_node(&node_run.node_id)
         .and_then(|node| node.agent_config.as_ref());
+    if agent_config
+        .is_some_and(|config| !config.interactive && config.failure_block_criteria.is_some())
+        && let Some(verdict) = BlockedTaskVerdict::from_payload(node_run.payload.as_deref())
+    {
+        return prepare_blocked_completion(node_run, approval, verdict);
+    }
     let interactive = agent_config.is_some_and(|config| config.interactive);
     if !interactive {
         return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
@@ -572,6 +594,7 @@ pub(crate) fn prepare_completion(
     };
 
     Ok(PreparedCompletion {
+        parked_file_changes: None,
         node_run_id: node_run.id,
         output,
         structured_output,
@@ -771,50 +794,6 @@ fn to_contract_turn_key(key: super::super::completion_snapshot::TurnKey) -> Work
     }
 }
 
-/// Computes the node's own file changes from its persisted baseline and the live worktree.
-///
-/// A missing baseline means the node's changes cannot be attributed; reporting an empty diff is
-/// safer than claiming the whole tree changed (ADR D9/E5).
-pub(crate) fn completion_file_changes(
-    baselines_root: &Path,
-    node_run_id: &WorkflowNodeRunId,
-    worktree_root: &Path,
-    completion: Option<&ora_application::AgentCompletion>,
-) -> Vec<FileChange> {
-    match load_worktree_baseline(baselines_root, node_run_id) {
-        Some(baseline) => {
-            // New baselines recorded declared ignored files, so the current side must add them
-            // too or an unchanged deliverable would look deleted. A legacy text-only baseline
-            // never observed ignored files at all; adding them now would instead turn a
-            // pre-existing ignored file into a fabricated addition. Keep the old Git-visible
-            // current set for legacy baselines. A current snapshot that exceeded its budget still
-            // yields no display diff rather than reporting the whole baseline as deleted.
-            let current = crate::workflow::run::worktree::capture_worktree_snapshot(worktree_root)
-                .map(|mut snapshot| {
-                    if !baseline.legacy
-                        && let Some(completion) = completion
-                    {
-                        snapshot.extend(
-                            crate::workflow::run::worktree::capture_declared_worktree_files(
-                                worktree_root,
-                                completion,
-                            ),
-                        );
-                    }
-                    snapshot
-                });
-            compute_file_changes(Some(&baseline), current.as_ref())
-        }
-        None => {
-            ora_warn!(
-                node_run_id = %node_run_id,
-                "completing interactive node without a persisted worktree baseline; reporting no file changes"
-            );
-            Vec::new()
-        }
-    }
-}
-
 /// Maps a workflow engine repository failure onto the public backend error.
 fn repository_error(source: ora_application::RepositoryError) -> BackendError {
     BackendError::from(ApplicationError::WorkflowRunRepository { source })
@@ -834,7 +813,7 @@ fn incomplete(node_id: &str, blockers: &[CompletionBlocker]) -> BackendError {
 }
 
 /// Rejects a completion whose snapshot no longer supports it, without exposing history details.
-fn completion_rejected(public: PublicError) -> BackendError {
+pub(super) fn completion_rejected(public: PublicError) -> BackendError {
     BackendError::new(
         ErrorClassification::Conflict,
         public,

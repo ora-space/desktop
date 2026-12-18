@@ -267,6 +267,15 @@ where
             .update_run_input(run_id, input, variables, now)?)
     }
 
+    /// Dispatches a manually retried task after storage commits its replacement.
+    pub fn dispatch_blocked_retry(
+        &self,
+        run_id: &WorkflowRunId,
+        node_run: &WorkflowNodeRun,
+    ) -> Result<(), EngineError> {
+        self.dispatch_committed_retry(run_id, node_run)
+    }
+
     /// Marks one node-run succeeded and continues the scheduling wave.
     ///
     /// Late or duplicate callbacks are rejected idempotently by the repository and become no-ops.

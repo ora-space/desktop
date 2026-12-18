@@ -599,6 +599,15 @@ export const workflowEditorTranslations = {
     "settings.workflow.autoAcceptAgentCompletion.hint":
       "回合正常结算且智能体已上报完成时，无需人工确认直接推进；异常停靠和首轮不会自动接受。",
     "settings.workflow.field.structuredOutput": "结构化输出",
+    "settings.workflow.failureBlock.toggle": "任务未达标时阻塞工作流",
+    "settings.workflow.failureBlock.criteria": "成功判定标准",
+    "settings.workflow.failureBlock.example":
+      "例如，所有测试通过，且输出列出修改过的文件",
+    "settings.workflow.failureBlock.invalid": "请输入 1 到 4000 个字符。",
+    "settings.workflow.failureBlock.unavailable":
+      "仅支持容器外的自动 Agent 节点。",
+    "settings.workflow.failureBlock.requiresMcp":
+      "Agent 需要支持 HTTP MCP 才能提交任务判定。",
     "settings.workflow.field.completionFiles": "完成时检查的文件",
     "settings.workflow.completion.hint":
       "点击完成时检查运行 workspace：声明的文件缺失或未变更会阻止完成，补齐或修改后可再次点击完成。路径须是 workspace 内的相对路径，可使用 *、**、?。",
@@ -1366,6 +1375,16 @@ export const workflowEditorTranslations = {
     "settings.workflow.autoAcceptAgentCompletion.hint":
       "Advance without human confirmation once the turn settled normally and the agent reported completion. Abnormal parks and the first turn are never auto-accepted.",
     "settings.workflow.field.structuredOutput": "Structured output",
+    "settings.workflow.failureBlock.toggle":
+      "Block the workflow if the task fails its criteria",
+    "settings.workflow.failureBlock.criteria": "Success criteria",
+    "settings.workflow.failureBlock.example":
+      "For example, all tests pass and the output lists the changed files",
+    "settings.workflow.failureBlock.invalid": "Enter 1 to 4,000 characters.",
+    "settings.workflow.failureBlock.unavailable":
+      "Available for automatic Agent nodes outside containers.",
+    "settings.workflow.failureBlock.requiresMcp":
+      "The Agent needs HTTP MCP support to report a verdict.",
     "settings.workflow.field.completionFiles": "Files checked on completion",
     "settings.workflow.completion.hint":
       "Files are checked when you click complete: a missing file or an unchanged `mustChange` file blocks completion, and you can fix the workspace and retry. Paths are workspace-relative and may use *, **, and ?.",

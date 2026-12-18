@@ -161,7 +161,39 @@ describe("agent completion declarations", () => {
       ),
     ).toBe(false);
     expect(
+      isDemoWorkflow(workflowWithAgentConfig({ ...base, schemaVersion: 6 })),
+    ).toBe(false);
+  });
+
+  it("requires v5 and an automatic Agent for a task verdict", () => {
+    const base = {
+      ...firstAgentConfig(),
+      interactive: false,
+      failureBlock: { criteria: "All checks pass" },
+    };
+    expect(
       isDemoWorkflow(workflowWithAgentConfig({ ...base, schemaVersion: 5 })),
+    ).toBe(true);
+    expect(
+      isDemoWorkflow(workflowWithAgentConfig({ ...base, schemaVersion: 4 })),
+    ).toBe(false);
+    expect(
+      isDemoWorkflow(
+        workflowWithAgentConfig({
+          ...base,
+          schemaVersion: 5,
+          interactive: true,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isDemoWorkflow(
+        workflowWithAgentConfig({
+          ...base,
+          schemaVersion: 5,
+          failureBlock: { criteria: "  " },
+        }),
+      ),
     ).toBe(false);
   });
 

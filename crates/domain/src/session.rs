@@ -95,13 +95,15 @@ pub enum SessionHostCapabilities {
     None,
     /// The workflow completion MCP server is injected for interactive agent-policy turns.
     WorkflowCompletion,
+    /// Task verdict delivery is scoped to the lifetime of an automatic workflow turn.
+    WorkflowTaskVerdict,
 }
 
 impl SessionHostCapabilities {
     /// Returns the stable text stored in the sessions table.
     pub fn database_value(self) -> &'static str {
         match self {
-            Self::None => "none",
+            Self::None | Self::WorkflowTaskVerdict => "none",
             Self::WorkflowCompletion => "workflow_completion",
         }
     }

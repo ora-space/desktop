@@ -77,7 +77,9 @@
 
 自动重试的最后一次尝试没有产生可用结果时，步骤显示「节点运行失败」。普通完成与自动完成都会被拦住，后继保持未启动。点击「重试本步」可在原会话继续，恢复后仍保留先前的失败记录。空重试的警告为 `retry_without_result`，失败记录保存在 `payload.promptFailures`。确认强制完成时覆盖原因写入 `completion_forced.retry_reason`。停靠、普通完成、自动接受与强制完成均采用最终尝试的同一产出窗口。
 
-节点可以在 `agentConfig.completion.files` 声明 1–32 个 workspace 相对的产出物路径或受限 glob：支持 `*`（不跨 `/`）、`**`（跨目录）和 `?`，不支持字符类、花括号、转义与取反；匹配大小写敏感、不做 Unicode 归一化，目录、gitlink 和逃出 workspace 的符号链接都不算匹配。声明 `completion` 的图必须写 `agentConfig.schemaVersion: 4`；版本 3 携带 `completion`、版本大于 4、或出现 `criteria`、`checklist` 等未定义字段时，图校验直接拒绝，而不是静默丢弃。编辑器在首次添加文件时写入版本 4，移除最后一个文件时清空声明并回到版本 3。
+节点可以在 `agentConfig.completion.files` 声明 1–32 个 workspace 相对的产出物路径或受限 glob：支持 `*`（不跨 `/`）、`**`（跨目录）和 `?`，不支持字符类、花括号、转义与取反；匹配大小写敏感、不做 Unicode 归一化，目录、gitlink 和逃出 workspace 的符号链接都不算匹配。声明 `completion` 的图需要 Agent 配置版本 4 或 5；版本 3 携带 `completion`、版本大于 5、或出现 `criteria`、`checklist` 等未定义字段时，图校验直接拒绝，而不是静默丢弃。编辑器在首次添加文件时写入版本 4，移除最后一个文件时清空声明，若没有其他完成策略则回到版本 3。
+
+foreach 和 while 容器外的自动 Agent 节点可以开启**任务未达标时阻塞工作流**，并在节点设置中填写成功判定标准。支持 HTTP MCP 的 Agent 可以在任务结束后提交判定。判定未达标或缺失时，下游暂停。可以在运行检查器中查看原因并重试该节点，重试时可补充提示词。候选产出符合输出契约时可选择**强制放行**。开启此功能需要 Desktop Agent 配置版本 5。
 
 文件检查在每次点击完成时按现场 workspace 执行，不写入 `payload.completion`：每个声明至少要有一个匹配的普通文件存在，`mustChange: true` 还要求至少一个匹配文件相对节点启动时持久化的 worktree 基线发生变化。缺失或未变更分别返回 `file_missing` / `file_unchanged`，blocker 的 `params.path` 是原始声明；补齐或修改文件后可以直接重试，不需要重新停靠；`force` 可以覆盖这些 blocker 并写入 `completion_forced` 审计。基线缺失或损坏时，存在性仍然检查，`mustChange` 无法判定而降级为 `file_check_unavailable` warning，随完成快照投影可见并在完成后保留。Git 忽略的文件或内容快照超出预算时，存在性仍按 workspace 内的实际普通文件判定；旧基线用 `null` 记录、无法证明二进制文件是否变更时，同样只产生这个 warning。
 

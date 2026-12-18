@@ -150,6 +150,13 @@ backend_command!(
     "Updates the kickoff input of one workflow run through the shared Backend."
 );
 async_backend_command!(
+    retry_blocked_workflow_node,
+    RetryBlockedWorkflowNodeRequest,
+    RetryBlockedWorkflowNodeResponse,
+    workflow_runs.retry_blocked_node,
+    "Starts one replacement attempt for a blocked automatic Agent node."
+);
+async_backend_command!(
     complete_workflow_node,
     CompleteWorkflowNodeRequest,
     CompleteWorkflowNodeResponse,

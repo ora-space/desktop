@@ -146,6 +146,9 @@ pub(crate) async fn begin_human_turn(
             .agent_config
             .as_ref()
             .ok_or_else(|| node_not_awaiting(&node_run.node_id))?;
+        if !config.interactive {
+            return Err(node_not_awaiting(&node_run.node_id));
+        }
         let prompt_inactivity = config.prompt_inactivity;
         let completion_policy = match config.completion_signal {
             ora_application::AgentCompletionSignal::Agent => CompletionPolicy::Agent,
@@ -597,7 +600,7 @@ mod tests {
     fn completing_node_rejects_prompt() {
         run_test(async {
             let (temp, pool) = bootstrap();
-            let (_run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let (_run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
             let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
             let (session_id, node_run_id) = bind_and_park(&pool, agent);
 
@@ -625,7 +628,7 @@ mod tests {
     fn awaiting_node_flips_to_running() {
         run_test(async {
             let (temp, pool) = bootstrap();
-            let (_run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let (_run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
             let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
             let (session_id, _node_run_id) = bind_and_park(&pool, agent);
 
@@ -712,7 +715,7 @@ mod tests {
     fn beginning_a_human_turn_publishes_one_run_invalidation() {
         run_test(async {
             let (temp, pool) = bootstrap();
-            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
             let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
             let (session_id, _node_run_id) = bind_and_park(&pool, agent);
 
@@ -754,7 +757,7 @@ mod tests {
     fn ending_a_human_turn_publishes_one_run_invalidation() {
         run_test(async {
             let (temp, pool) = bootstrap();
-            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
             let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
             let (session_id, _node_run_id) = bind_and_park(&pool, agent);
             let sessions_root = temp.path().join("sessions");

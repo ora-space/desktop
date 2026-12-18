@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod asset_impact;
+mod blocked_retry;
 mod script_confirmation;
 
 #[cfg(test)]
@@ -595,12 +596,14 @@ impl WorkflowRuns {
                     (&node_id, &attempt),
                     approval,
                 )?;
-                let file_changes = crate::workflow::run::interactive::completion_file_changes(
-                    &baselines_root,
-                    &prepared.node_run_id,
-                    &worktree_root,
-                    prepared.completion.as_ref(),
-                );
+                let file_changes = prepared.parked_file_changes.clone().unwrap_or_else(|| {
+                    crate::workflow::run::interactive::completion_file_changes(
+                        &baselines_root,
+                        &prepared.node_run_id,
+                        &worktree_root,
+                        prepared.completion.as_ref(),
+                    )
+                });
                 Ok((prepared, file_changes))
             })
             .await

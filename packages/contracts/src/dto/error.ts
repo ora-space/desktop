@@ -768,6 +768,8 @@ export type WorkflowNodeCompletionBlockerKind =
   | "turn_unconfirmed"
   | "agent_signal_pending"
   | "agent_confirmation_pending"
+  | "task_verdict_failed"
+  | "task_verdict_missing"
   | "structured_invalid"
   | "output_missing"
   | "file_missing"

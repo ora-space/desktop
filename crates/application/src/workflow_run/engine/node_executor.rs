@@ -109,6 +109,7 @@ pub trait WorkflowRunCallback: Send + Sync {
     /// incremental file changes.
     ///
     /// `structured_output` is the parsed, schema-validated object of a structured-output contract.
+    #[allow(clippy::too_many_arguments)]
     fn complete_node(
         &self,
         run_id: &WorkflowRunId,
@@ -117,6 +118,7 @@ pub trait WorkflowRunCallback: Send + Sync {
         structured_output: Option<serde_json::Value>,
         stop_reason: Option<String>,
         file_changes: Vec<FileChange>,
+        payload_patch: Option<serde_json::Value>,
     );
 
     /// Reports a failed node execution with a classified failure and any accumulated output.

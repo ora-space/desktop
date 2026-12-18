@@ -260,6 +260,9 @@ pub(super) fn fail(
                     WorkflowRunStatus::Running.database_value(),
                 ],
             )?;
+            if changed > 0 {
+                super::blocked_retry::settle_blocked_agents(&transaction, run_id.as_ref(), now)?;
+            }
             transaction.commit()?;
             Ok(RunEndingAdvanceResult::Advanced {
                 run: RunTransition::from_changed_rows(changed),

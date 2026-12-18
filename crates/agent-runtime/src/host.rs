@@ -191,6 +191,11 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         self.with_selection(selection)
     }
 
+    /// Creates a workflow-owned view with the ephemeral task-verdict capability.
+    fn task_verdict_view(&self, selection: SessionMcpSelection) -> Self {
+        self.with_selection(selection)
+    }
+
     /// Creates the session view implied by the capabilities the session was created with.
     ///
     /// The frozen node decides whether the completion tool is present, and the persisted session
@@ -203,6 +208,7 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         match capabilities {
             SessionHostCapabilities::None => self.with_selection(selection),
             SessionHostCapabilities::WorkflowCompletion => self.workflow_view(selection),
+            SessionHostCapabilities::WorkflowTaskVerdict => self.task_verdict_view(selection),
         }
     }
 

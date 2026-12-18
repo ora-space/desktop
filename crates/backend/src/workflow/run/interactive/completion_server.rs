@@ -6,6 +6,7 @@
 //! later binds it to the turn that attempt settled.
 
 use super::agent_signal::AgentSignalStore;
+use super::task_verdict::{Report, TOOL_NAME};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -56,6 +57,11 @@ impl CompletionMcpServer {
         })
     }
 
+    /// Returns the isolated task-verdict endpoint for automatic Agent nodes.
+    pub(crate) fn verdict_endpoint(&self) -> String {
+        format!("http://{}/mcp/verdict/{}", self.addr, self.token)
+    }
+
     /// Returns the endpoint URL the session MCP snapshot should carry.
     pub(crate) fn endpoint(&self) -> String {
         format!("http://{}/mcp/{}", self.addr, self.token)
@@ -93,9 +99,13 @@ fn serve_connection(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let path = parts.next().unwrap_or_default().to_string();
-    if !path.ends_with(&format!("/mcp/{server_token}")) {
+    let tool = if path == format!("/mcp/{server_token}") {
+        HostTool::Completion
+    } else if path == format!("/mcp/verdict/{server_token}") {
+        HostTool::Verdict
+    } else {
         return write_response(&mut stream, 401, None);
-    }
+    };
     let mut content_length = 0_usize;
     loop {
         refresh_read_timeout(&stream, started)?;
@@ -134,7 +144,7 @@ fn serve_connection(
                 // Notifications (initialized, cancelled) have no JSON-RPC response.
                 return write_response(&mut stream, 202, None);
             }
-            let response = handle_rpc(store, &message);
+            let response = handle_rpc(store, &message, tool);
             write_response(&mut stream, 200, Some(&response))
         }
         _ => write_response(&mut stream, 405, None),
@@ -179,8 +189,48 @@ fn write_response(
     stream.flush()
 }
 
+/// Limits each host endpoint to a single capability and parameter schema.
+#[derive(Clone, Copy)]
+enum HostTool {
+    Completion,
+    Verdict,
+}
+
+impl HostTool {
+    /// Provides the one tool this endpoint makes available.
+    fn definition(self) -> Value {
+        match self {
+            Self::Completion => json!({
+                "name": COMPLETION_TOOL,
+                "description": "Report that this workflow step is complete. Pass the attempt token from the step boundary.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "attemptToken": { "type": "string" } },
+                    "required": ["attemptToken"],
+                    "additionalProperties": false
+                }
+            }),
+            Self::Verdict => json!({
+                "name": TOOL_NAME,
+                "description": "Report whether the completed task meets its success criteria.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "attemptToken": { "type": "string" },
+                        "passed": { "type": "boolean" },
+                        "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                        "unmetCriteria": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 500 } }
+                    },
+                    "required": ["attemptToken", "passed", "reason"],
+                    "additionalProperties": false
+                }
+            }),
+        }
+    }
+}
+
 /// Handles one JSON-RPC request; notifications are filtered by the caller.
-fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value) -> Value {
+fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value, tool: HostTool) -> Value {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     match method {
@@ -198,23 +248,29 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value) -> Value {
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "tools": [{
-                    "name": COMPLETION_TOOL,
-                    "description": "Report that this workflow step is complete. Pass the attempt token from the step boundary.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "attemptToken": { "type": "string" }
-                        },
-                        "required": ["attemptToken"],
-                        "additionalProperties": false
-                    }
-                }]
+                "tools": [tool.definition()]
             }
         }),
         "tools/call" => {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if matches!(tool, HostTool::Verdict) {
+                if name != TOOL_NAME {
+                    return rpc_error(id, -32602, "unknown tool");
+                }
+                let Ok(report) = serde_json::from_value::<Report>(params["arguments"].clone())
+                else {
+                    return rpc_error(id, -32602, "invalid task verdict arguments");
+                };
+                return match store.task_verdicts.accept(report) {
+                    Ok(verdict_id) => tool_response(
+                        id,
+                        &json!({ "accepted": true, "verdictId": verdict_id }).to_string(),
+                        false,
+                    ),
+                    Err(reason) => tool_response(id, reason, true),
+                };
+            }
             if name != COMPLETION_TOOL {
                 return rpc_error(id, -32602, "unknown tool");
             }
@@ -250,6 +306,18 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value) -> Value {
         }
         _ => rpc_error(id, -32601, "method not found"),
     }
+}
+
+/// Wraps the tool outcome as an MCP text result.
+fn tool_response(id: Value, text: &str, is_error: bool) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text }],
+            "isError": is_error,
+        }
+    })
 }
 
 /// Builds one JSON-RPC error response.

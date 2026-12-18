@@ -301,7 +301,9 @@ fn replace(
         let allowed = match (kind, parts.as_slice()) {
             (
                 "agent",
-                ["", "agentConfig", "prompt"] | ["", "agentConfig", "executor", "modelId"],
+                ["", "agentConfig", "prompt"]
+                | ["", "agentConfig", "executor", "modelId"]
+                | ["", "agentConfig", "failureBlock", "criteria"],
             ) => true,
             ("condition", ["", "cases", i, "logic"]) => index(i),
             (
@@ -344,7 +346,9 @@ fn replace(
         // Validate field shapes before graph parsing loses the edited JSON pointer. Condition
         // comparison values deliberately accept arbitrary JSON, including null.
         let wrong_type = match parts.last().copied() {
-            Some("prompt" | "modelId") if !value.is_string() => Some(Reason::ExpectedText),
+            Some("prompt" | "modelId" | "criteria") if !value.is_string() => {
+                Some(Reason::ExpectedText)
+            }
             // Older releases checked agent text per operation, and validated the other
             // field shapes on the final graph after all replacements had been applied.
             _ if source == PatchSource::Recorded => None,

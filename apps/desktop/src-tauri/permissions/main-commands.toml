@@ -147,6 +147,7 @@ commands.allow = [
     "restart_workflow_run",
     "resume_session_history",
     "resume_workflow_run_from_failure",
+    "retry_blocked_workflow_node",
     "retry_workflow_import",
     "revoke_scheduled_task_approval",
     "rewrite_workflow_skill_references",

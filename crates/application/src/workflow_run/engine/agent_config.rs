@@ -77,6 +77,8 @@ pub struct AgentConfig {
     pub prompt_inactivity: PromptInactivityPolicy,
     /// Optional deliverables checked against the run workspace when the node is completed.
     pub completion: Option<AgentCompletion>,
+    /// Frozen success criteria for an automatic Agent's task verdict.
+    pub failure_block_criteria: Option<String>,
 }
 
 /// One node's declared completion deliverables, frozen with the graph.
@@ -161,6 +163,8 @@ pub(super) struct WireAgentConfig {
     /// node and field in the reason rather than silently ignored by serde.
     #[serde(default)]
     completion: Option<serde_json::Value>,
+    #[serde(default)]
+    failure_block: Option<serde_json::Value>,
     #[serde(default)]
     executor: Option<WireAgentExecutor>,
     #[serde(default)]
@@ -249,7 +253,7 @@ impl WireAgentConfig {
         let has_version_4_field = completion.is_some()
             || self.completion_signal.is_some()
             || self.auto_accept_agent_completion.is_some();
-        if has_version_4_field && schema_version != Some(4) {
+        if has_version_4_field && schema_version.unwrap_or_default() < 4 {
             return Err(GraphError::InvalidNode {
                 reason: format!(
                     "node {node_id} declares a version-4 agent completion field, which requires agentConfig.schemaVersion 4 (found {})",
@@ -258,6 +262,24 @@ impl WireAgentConfig {
                 ),
             });
         }
+        let failure_block_criteria = self
+            .failure_block
+            .map(|value| {
+                if schema_version.unwrap_or_default() < 5 {
+                    return Err(GraphError::InvalidNode {
+                        reason: format!(
+                            "node {node_id} failureBlock requires agentConfig.schemaVersion 5"
+                        ),
+                    });
+                }
+                if self.interactive == Some(true) {
+                    return Err(GraphError::InvalidNode {
+                        reason: format!("node {node_id} failureBlock requires an automatic Agent"),
+                    });
+                }
+                parse_failure_block(node_id, value)
+            })
+            .transpose()?;
         let prompt_inactivity = self
             .prompt_inactivity
             .map(|value| {
@@ -311,8 +333,32 @@ impl WireAgentConfig {
             retry: parse_retry_policy(node_id, self.retry.as_ref())?,
             prompt_inactivity,
             completion,
+            failure_block_criteria,
         })
     }
+}
+
+/// Validates task-verdict configuration without discarding malformed author input.
+fn parse_failure_block(node_id: &str, value: serde_json::Value) -> Result<String, GraphError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FailureBlock {
+        criteria: String,
+    }
+
+    let block: FailureBlock =
+        serde_json::from_value(value).map_err(|source| GraphError::InvalidNode {
+            reason: format!("node {node_id} has invalid failureBlock: {source}"),
+        })?;
+    let criteria = block.criteria.trim();
+    if criteria.is_empty() || criteria.chars().count() > 4000 {
+        return Err(GraphError::InvalidNode {
+            reason: format!(
+                "node {node_id} failureBlock.criteria must contain 1 to 4000 characters"
+            ),
+        });
+    }
+    Ok(criteria.to_owned())
 }
 
 /// Deserializes a present boolean/null into `Some(value)` while leaving an absent field to
@@ -326,7 +372,7 @@ where
 
 /// Validates the optional `agentConfig.schemaVersion` against the versions this Desktop reads.
 ///
-/// A missing version stays the legacy shape. Versions below 3 or above 4 are refused instead of
+/// A missing version stays the legacy shape. Versions below 3 or above 5 are refused instead of
 /// being treated as the nearest known shape: a declaration must never run under semantics it was
 /// not written for.
 fn parse_schema_version(
@@ -341,13 +387,13 @@ fn parse_schema_version(
     })?;
     let version = u32::try_from(version).map_err(|_| GraphError::InvalidNode {
         reason: format!(
-            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 and 4"
+            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 5"
         ),
     })?;
-    if !(3..=4).contains(&version) {
+    if !(3..=5).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
-                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 and 4"
+                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 5"
             ),
         });
     }
@@ -680,6 +726,49 @@ mod tests {
         );
     }
 
+    /// Only v5 automatic Agents may declare nonempty task success criteria.
+    #[test]
+    fn parses_failure_block_without_downgrading_older_completion_fields() {
+        let graph = parse_config(json!({
+            "schemaVersion": 5,
+            "completionSignal": "end_turn",
+            "failureBlock": { "criteria": "  checks pass  " }
+        }))
+        .unwrap();
+        let config = graph.node("agent").unwrap().agent_config.as_ref().unwrap();
+        assert_eq!(
+            config.failure_block_criteria.as_deref(),
+            Some("checks pass")
+        );
+
+        let graph = parse_config(json!({ "schemaVersion": 3, "failureBlock": null })).unwrap();
+        assert_eq!(
+            graph
+                .node("agent")
+                .unwrap()
+                .agent_config
+                .as_ref()
+                .unwrap()
+                .failure_block_criteria,
+            None
+        );
+
+        for config in [
+            json!({ "schemaVersion": 4, "failureBlock": { "criteria": "checks pass" } }),
+            json!({ "schemaVersion": 5, "interactive": true, "failureBlock": { "criteria": "checks pass" } }),
+            json!({ "schemaVersion": 5, "failureBlock": { "criteria": " " } }),
+            json!({ "schemaVersion": 5, "failureBlock": { "criteria": "界".repeat(4001) } }),
+            json!({ "schemaVersion": 5, "failureBlock": { "criteria": "checks pass", "enabled": false } }),
+        ] {
+            assert!(
+                parse_config(config)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("failureBlock")
+            );
+        }
+    }
+
     /// Versions this Desktop does not implement are refused even without a completion declaration.
     #[test]
     fn rejects_unsupported_agent_config_versions() {
@@ -687,7 +776,7 @@ mod tests {
             json!(0),
             json!(1),
             json!(2),
-            json!(5),
+            json!(6),
             json!(99),
             json!("3"),
         ] {

@@ -92,6 +92,56 @@ impl<H: AgentRuntimeHost> Drop for ProviderSessionRelease<H> {
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
+    /// Creates, configures, persists, and binds one session on first use.
+    pub async fn start_session(
+        &self,
+        request: StartSessionRequest,
+    ) -> Result<StartSessionResponse, RuntimeError> {
+        self.start_session_with_visibility(
+            SessionId::new(uuid::Uuid::new_v4().to_string()),
+            request,
+            SessionVisibility::Published,
+            // Ordinary sessions never receive workflow-only host capabilities.
+            self.inner
+                .session_mcp
+                .with_selection(SessionMcpSelection::Automatic),
+            ora_domain::SessionHostCapabilities::None,
+        )
+        .await
+    }
+
+    /// Starts a workflow-owned session while keeping it out of ordinary list snapshots.
+    ///
+    /// `host_capabilities` decides whether the session may carry host-only tools; the caller
+    /// derives it from the frozen node so a node without the completion policy cannot acquire
+    /// the capability through a session-level default.
+    pub async fn start_workflow_node_session(
+        &self,
+        request: StartSessionRequest,
+        selection: SessionMcpSelection,
+        host_capabilities: ora_domain::SessionHostCapabilities,
+    ) -> Result<StartSessionResponse, RuntimeError> {
+        let session_mcp = self
+            .inner
+            .session_mcp
+            .view_for_session(selection, host_capabilities);
+        if host_capabilities == ora_domain::SessionHostCapabilities::WorkflowTaskVerdict
+            && session_mcp.host_mcp_servers().is_empty()
+        {
+            return Err(crate::support::runtime_unavailable_because(
+                "workflow task verdict MCP server is unavailable",
+            ));
+        }
+        self.start_session_with_visibility(
+            SessionId::new(uuid::Uuid::new_v4().to_string()),
+            request,
+            SessionVisibility::UnpublishedWorkflow,
+            session_mcp,
+            host_capabilities,
+        )
+        .await
+    }
+
     /// Resolves a workspace's execution directory without consulting a Task projection.
     pub fn workspace_cwd(&self, workspace_id: &WorkspaceId) -> Result<PathBuf, RuntimeError> {
         self.inner.directory.workspace_cwd(workspace_id)

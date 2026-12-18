@@ -194,6 +194,18 @@ pub(super) fn parse_scoped_graph(source: &str) -> Result<WorkflowGraph, GraphErr
             .to_string(),
         )?;
         validate_scope(&body)?;
+        if let Some(node) = body.nodes().find(|node| {
+            node.agent_config
+                .as_ref()
+                .is_some_and(|config| config.failure_block_criteria.is_some())
+        }) {
+            return Err(GraphError::InvalidNode {
+                reason: format!(
+                    "node {} failureBlock is only supported outside containers",
+                    node.id
+                ),
+            });
+        }
         if body.nodes().any(|node| node.node_type == NodeType::Output) {
             return Err(invalid(
                 "Loop bodies export results through loopConfig.outputs",

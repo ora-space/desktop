@@ -3,6 +3,7 @@ import type {
   GraphWorkflowRound,
   GraphWorkflowRun,
   GraphWorkflowRunStatus,
+  WorkflowTaskVerdict,
 } from "./types";
 
 /** Backend run lifecycle states that the adapter projection maps onto. */
@@ -65,13 +66,18 @@ export function toListRunStatus(
  * taken simply have no node-run rows and project as `idle`.
  */
 export function projectNodeStatus(
-  nodeRun: { status: BackendNodeStatus } | null,
+  nodeRun: {
+    status: BackendNodeStatus;
+    taskVerdict?: WorkflowTaskVerdict["status"];
+  } | null,
 ): GraphWorkflowNodeStatus {
   if (nodeRun === null) {
     return "idle";
   }
   if (nodeRun.status === "pending") {
-    return "awaiting_input";
+    return nodeRun.taskVerdict === "failed" || nodeRun.taskVerdict === "missing"
+      ? "task_blocked"
+      : "awaiting_input";
   }
   if (nodeRun.status === "failedHandled") {
     return "failed_handled";
