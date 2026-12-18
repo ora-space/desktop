@@ -81,6 +81,7 @@ export const tauriCommands = {
   getTaskWorkspace: "get_task_workspace",
   getVersion: "get_workflow_version",
   getWorkflow: "get_workflow",
+  getWorkflowAssetImpact: "get_workflow_asset_impact",
   getWorkflowDebugAttempt: "get_workflow_debug_attempt",
   getWorkflowDebugContext: "get_workflow_debug_context",
   getWorkflowDebugHistory: "get_workflow_debug_history",

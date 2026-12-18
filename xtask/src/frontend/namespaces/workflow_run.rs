@@ -6,6 +6,14 @@ const NAMESPACE: &str = "workflowRun";
 
 pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
     FrontendEndpoint {
+        operation_name: "getWorkflowAssetImpact",
+        namespace: NAMESPACE,
+        member_name: "assetImpact",
+        request_type: "GetWorkflowAssetImpactRequest",
+        response_type: "GetWorkflowAssetImpactResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "getWorkflowDebugContext",
         namespace: NAMESPACE,
         member_name: "debugContext",

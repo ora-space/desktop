@@ -181,6 +181,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       updateDraft: (request, options) => executeOperation("updateDraft", request, transport, options),
     },
     workflowRun: {
+      assetImpact: (request, options) => executeOperation("getWorkflowAssetImpact", request, transport, options),
       cancel: (request, options) => executeOperation("cancelWorkflowRun", request, transport, options),
       cancelScriptDryRun: (request, options) => executeOperation("cancelWorkflowScriptDryRun", request, transport, options),
       completeNode: (request, options) => executeOperation("completeWorkflowNode", request, transport, options),

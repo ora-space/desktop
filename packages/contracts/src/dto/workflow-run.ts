@@ -167,6 +167,22 @@ export type DryRunWorkflowScriptResponse = {
   schemaValidation: ScriptDryRunSchemaValidation;
 };
 
+/**
+ * Asset identities removed by a pending uninstall or local Skill deletion.
+ */
+export type GetWorkflowAssetImpactRequest = {
+  pluginIds: Array<string>;
+  skillIds: Array<string>;
+};
+
+/**
+ * Confirmed active-run impact and the number of runs that could not be checked.
+ */
+export type GetWorkflowAssetImpactResponse = {
+  runs: Array<WorkflowAssetRunImpact>;
+  unreadable: number;
+};
+
 export type GetWorkflowDebugAttemptRequest = {
   runId: string;
   nodeRunId: string;
@@ -512,6 +528,15 @@ export type UpdateWorkflowRunInputRequest = {
  * Returns the run with its updated input.
  */
 export type UpdateWorkflowRunInputResponse = { run: WorkflowRun };
+
+/**
+ * One nonterminal run whose frozen graph or Skill receipt references an asset.
+ */
+export type WorkflowAssetRunImpact = {
+  runId: string;
+  name: string;
+  nodeTitles: Array<string>;
+};
 
 export type WorkflowDebugHistoryEntry = {
   /**
