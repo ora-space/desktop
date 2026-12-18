@@ -2510,6 +2510,103 @@ async fn plugin_mutations_reject_contention_before_planning() {
         .await
         .unwrap();
     assert_eq!(response.plugin_id, format!("local/{VISIBLE_MEMBER}"));
+    client
+        .uninstall(UninstallPluginRequest {
+            plugin_id: response.plugin_id,
+            data_disposition: PluginDataDisposition::Retain,
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .unwrap();
+}
+
+/// Pack removal must reserve the entire journal, even members it will preserve or release
+/// without deleting. A different Pack cannot install a shared member before that claim ends.
+#[tokio::test]
+async fn pack_mutation_claim_covers_every_journal_member_and_shared_install() {
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let (plugins, host) = pack_test_plugins(dir.path(), &test_pool(dir.path()));
+    install_member_version(dir.path(), VISIBLE_MEMBER, "1.0.0").await;
+    install_and_record_pack(
+        dir.path(),
+        &host,
+        &format!(
+            "{}{}{}",
+            member_table(HIDDEN_MEMBER),
+            member_table(VISIBLE_MEMBER),
+            member_table(TRAILING_MEMBER)
+        ),
+    )
+    .await
+    .unwrap();
+
+    let missing = format!("official/{TRAILING_MEMBER}");
+    let preserved = format!("official/{VISIBLE_MEMBER}");
+    let removable = format!("official/{HIDDEN_MEMBER}");
+    plugins
+        .uninstall(UninstallPluginRequest {
+            plugin_id: missing.clone(),
+            data_disposition: PluginDataDisposition::Retain,
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .unwrap();
+
+    let plan = host.pack_uninstall_plan(PACK_ID).unwrap().unwrap();
+    assert_eq!(plan.remove, vec![removable.clone()]);
+    assert_eq!(plan.already_missing, vec![missing.clone()]);
+    assert_eq!(
+        plan.preserve
+            .iter()
+            .map(|entry| &entry.member_id)
+            .collect::<Vec<_>>(),
+        vec![&preserved]
+    );
+
+    const SECOND_PACK: &str = "ora-space.second-pack";
+    stage_listing(
+        &dir.path()
+            .join("plugins")
+            .join("sources")
+            .join("github.com")
+            .join("ora-space")
+            .join("marketplace"),
+        SECOND_PACK,
+        &pack_listing(SECOND_PACK, &member_table(VISIBLE_MEMBER)),
+    );
+    let second_id = format!("official/{SECOND_PACK}");
+    let second = InstallPluginRequest {
+        plugin_id: second_id.clone(),
+        hook_execution_acknowledged: false,
+    };
+    // The second Pack would reuse the preserved member. It must still claim that member.
+    host.use_local_marketplace_release(
+        &preserved,
+        dir.path()
+            .join("artifacts")
+            .join("claude-python-tools.orax"),
+    );
+    let guard = plugins.begin_uninstall(PACK_ID).unwrap();
+    assert!(guard.covers(&[PACK_ID.to_owned(), removable, preserved, missing]));
+    let prior = host.pack_installation(PACK_ID).unwrap();
+    let competing = plugins.clone();
+    assert_eq!(
+        competing
+            .install(second.clone())
+            .await
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "plugin_operation_busy"
+    );
+    assert_eq!(host.pack_installation(PACK_ID).unwrap(), prior);
+    assert!(host.pack_installation(&second_id).unwrap().is_none());
+    drop(guard);
+
+    let result = competing.install(second).await.unwrap();
+    assert_eq!(result.plugin_id, second_id);
+    assert!(host.pack_installation(&second_id).unwrap().is_some());
 }
 
 /// Competing key sets claim all members or none and may run simultaneously when disjoint.
