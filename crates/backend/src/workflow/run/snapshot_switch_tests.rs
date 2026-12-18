@@ -10,8 +10,8 @@ use super::test_fixture::{
 };
 use crate::error::BackendError;
 use ora_application::{
-    NodeFailure, NodeFailureKind, ResumeWorkflowRunResult, WorkflowGraph, WorkflowRunEngine,
-    WorkflowRunPayload, WorkflowRunRepository, WorkflowVariablePool,
+    NodeFailure, NodeFailureKind, WorkflowGraph, WorkflowRunEngine, WorkflowRunPayload,
+    WorkflowRunRepository, WorkflowVariablePool,
 };
 use ora_application::{PublishSnapshotResult, UpdateDraftResult, WorkflowRepository};
 use ora_contracts::{
@@ -148,7 +148,7 @@ fn seed_payload(temp: &TempDir, run_id: &WorkflowRunId, graph: &str) {
         .unwrap();
 }
 
-fn publish_version(
+pub(super) fn publish_version(
     pool: &ora_db::RepositoryPool,
     snapshot_id: &str,
     version: &str,
@@ -262,14 +262,11 @@ fn resume_switches_to_published_v2_and_redoes_only_the_failed_node() {
         assert_eq!(switched.snapshot_id, WorkflowSnapshotId::new("snapshot-2"));
         let payload = parse_payload(&switched);
         assert_eq!(payload.start_node_id.as_deref(), Some("start"));
-        assert_eq!(payload.variable_pool.revision, revision_before + 1);
+        assert_eq!(payload.variable_pool.revision, revision_before + 2);
         assert!(payload.variable_pool.values.contains_key("a.output"));
         assert!(payload.variable_pool.values.contains_key("b.output"));
 
-        assert_eq!(
-            fixture.engine.resume_from_failure(&fixture.run_id).unwrap(),
-            ResumeWorkflowRunResult::Resumed
-        );
+        fixture.engine.resume(&fixture.run_id).unwrap();
         let counts = dispatch_counts(&fixture.executor);
         println!("dispatch counts: {counts:?}");
         assert_eq!(counts.get("a"), Some(&1));
@@ -335,10 +332,7 @@ fn resume_with_the_current_snapshot_id_keeps_the_run_on_v1() {
             find_run(&fixture.pool, &fixture.run_id).snapshot_id,
             WorkflowSnapshotId::new("snapshot-1")
         );
-        assert_eq!(
-            fixture.engine.resume_from_failure(&fixture.run_id).unwrap(),
-            ResumeWorkflowRunResult::Resumed
-        );
+        fixture.engine.resume(&fixture.run_id).unwrap();
         let counts = dispatch_counts(&fixture.executor);
         assert_eq!(counts.get("a"), Some(&1));
         assert_eq!(counts.get("b"), Some(&1));
@@ -376,6 +370,167 @@ fn preview_reports_published_snapshot_switchability() {
     });
 }
 
+/// A stale precheck or an injected baseline write failure must leave the old run intact.
+#[test]
+fn snapshot_resume_rejects_stale_basis_and_rolls_back_failed_baseline() {
+    with_trace_logging(|| {
+        let fixture = fail_c();
+        publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
+        let context = load_context(&fixture.pool, &fixture.run_id).unwrap();
+        let target = context.published.as_ref().unwrap();
+        let repo = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone());
+        let basis = check_switch(&fixture.pool, &context, target).unwrap();
+        let db =
+            rusqlite::Connection::open(fixture.temp.path().join("repository.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflow_node_runs SET updated_at=updated_at+1 WHERE id=?1",
+            [fixture.c_old.as_ref()],
+        )
+        .unwrap();
+        let before = live_nodes(&fixture.pool, &fixture.run_id);
+        assert_eq!(
+            repo.snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                90
+            )
+            .unwrap()
+            .unwrap_err()
+            .reason,
+            "snapshot_resume_changed",
+        );
+        assert_eq!(find_run(&fixture.pool, &fixture.run_id), context.run);
+        assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), before);
+        let basis = check_switch(&fixture.pool, &context, target).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_baseline BEFORE INSERT ON workflow_debug_baselines
+            BEGIN SELECT RAISE(ABORT,'injected baseline failure'); END;",
+        )
+        .unwrap();
+        assert!(
+            repo.snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                90
+            )
+            .is_err()
+        );
+        assert_eq!(find_run(&fixture.pool, &fixture.run_id), context.run);
+        assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), before);
+    });
+}
+
+/// Neither a newly pinned snapshot nor a later configuration or variable write may be overwritten
+/// by the payload observed before worktree rollback.
+#[test]
+fn snapshot_resume_rejects_changed_run_snapshot_revision_and_payload() {
+    with_trace_logging(|| {
+        for change in [
+            "UPDATE workflow_runs SET run_status=4 WHERE id=?1",
+            "UPDATE workflow_runs SET snapshot_id='snapshot-2' WHERE id=?1",
+            "UPDATE workflow_snapshots SET graph=json_set(graph,'$.name','changed')
+                WHERE id=(SELECT snapshot_id FROM workflow_runs WHERE id=?1)",
+            "UPDATE workflow_snapshots SET graph=json_set(graph,'$.name','changed')
+                WHERE id='snapshot-2' AND EXISTS(SELECT 1 FROM workflow_runs WHERE id=?1)",
+            "UPDATE workflow_runs SET payload=json_set(payload,'$.variablePool.revision',
+                json_extract(payload,'$.variablePool.revision')+1) WHERE id=?1",
+            "INSERT INTO workflow_debug_baselines(run_id,revision,snapshot_id)
+                SELECT id,1,snapshot_id FROM workflow_runs WHERE id=?1",
+        ] {
+            let fixture = fail_c();
+            publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
+            let context = load_context(&fixture.pool, &fixture.run_id).unwrap();
+            let target = context.published.as_ref().unwrap();
+            let basis = check_switch(&fixture.pool, &context, target).unwrap();
+            let db =
+                rusqlite::Connection::open(fixture.temp.path().join("repository.sqlite3")).unwrap();
+            assert_eq!(db.execute(change, [fixture.run_id.as_ref()]).unwrap(), 1);
+            let before = find_run(&fixture.pool, &fixture.run_id);
+            let rows = live_nodes(&fixture.pool, &fixture.run_id);
+            let error = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone())
+                .snapshot_resume(
+                    &context.run,
+                    &context.current,
+                    target,
+                    Some((&basis, &Default::default())),
+                    90,
+                )
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.reason, "snapshot_resume_changed", "{change}");
+            assert_eq!(find_run(&fixture.pool, &fixture.run_id), before);
+            assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), rows);
+        }
+    });
+}
+
+/// A dependency precheck may exclude a completed predecessor. If recovery inputs change so
+/// that predecessor would be cleared, neither resume path can schedule using the old scope.
+#[test]
+fn snapshot_resume_rejects_expanded_dependency_scope_for_both_pins() {
+    use ora_application::WorkflowRunEngineRepository;
+    use std::collections::BTreeSet;
+
+    with_trace_logging(|| {
+        for switch in [false, true] {
+            let fixture = fail_c();
+            if switch {
+                publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
+            }
+            let context = load_context(&fixture.pool, &fixture.run_id).unwrap();
+            let target = if switch {
+                context.published.as_ref().unwrap()
+            } else {
+                &context.current
+            };
+            let repository = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone());
+            let basis = check_switch(&fixture.pool, &context, target).unwrap();
+            assert_eq!(
+                basis.possible_dispatch_nodes(),
+                &BTreeSet::from(["c".to_string(), "output".to_string()])
+            );
+            let before_rows = live_nodes(&fixture.pool, &fixture.run_id);
+            repository
+                .transition_node_run_status(
+                    &live(&before_rows, "a").id,
+                    WorkflowNodeStatus::Succeeded,
+                    WorkflowNodeStatus::Failed,
+                    60,
+                )
+                .unwrap();
+
+            let latest = check_switch(&fixture.pool, &context, target).unwrap();
+            assert_eq!(
+                latest.possible_dispatch_nodes(),
+                &BTreeSet::from([
+                    "a".to_string(),
+                    "b".to_string(),
+                    "c".to_string(),
+                    "output".to_string()
+                ])
+            );
+            let before = find_run(&fixture.pool, &fixture.run_id);
+            let rows = live_nodes(&fixture.pool, &fixture.run_id);
+            let error = repository
+                .snapshot_resume(
+                    &context.run,
+                    &context.current,
+                    target,
+                    Some((&basis, &Default::default())),
+                    90,
+                )
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.reason, "snapshot_resume_changed");
+            assert_eq!(find_run(&fixture.pool, &fixture.run_id), before);
+            assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), rows);
+        }
+    });
+}
 /// (5) The executor checkpoint path writes the run snapshot id onto the node payload.
 #[test]
 fn record_pre_node_checkpoint_writes_payload_snapshot_id() {
@@ -493,6 +648,113 @@ fn incompatible_snapshot_switch_does_not_touch_rows_files_or_pre_rollback_ref() 
     });
 }
 
+/// After an accepted worktree rollback, even a stale payload revision that leaves the dispatch
+/// set unchanged must refuse scheduling. The pre-rollback checkpoint can recover both files.
+#[test]
+fn snapshot_resume_rejects_stale_payload_after_rollback_and_keeps_recovery_checkpoint() {
+    use super::snapshot_switch::prepare_resume;
+    use gitlancer::git::worktree::FindWorktreeRequest;
+    use gitlancer::{CliGitRunner, Git, RepoRoot, RestoreAllRequest};
+
+    with_trace_logging(|| {
+        for switch_pin in [false, true] {
+            let fixture = fail_c();
+            let workspace = init_git_workspace(&fixture.temp);
+            std::fs::write(workspace.join("kept.txt"), "before").unwrap();
+            let repository = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone());
+            record_pre_node_checkpoint(
+                &repository,
+                &workspace,
+                &fixture.run_id,
+                "c",
+                &fixture.c_old,
+                "snapshot-1",
+                95,
+            )
+            .unwrap();
+            std::fs::write(workspace.join("kept.txt"), "after").unwrap();
+            std::fs::write(workspace.join("extra.txt"), "new").unwrap();
+            if switch_pin {
+                publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 96);
+            }
+            let prepared = prepare_resume(
+                &fixture.pool,
+                &fixture.run_id,
+                switch_pin.then_some("snapshot-2"),
+                |_, _| Ok(Default::default()),
+            )
+            .unwrap();
+            let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+            let recover = apply_rollback(
+                &workspace,
+                &plan,
+                ResumeRollbackMode::Checkpoint,
+                &fixture.run_id,
+                99,
+            )
+            .unwrap()
+            .expect("pre-rollback checkpoint");
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("kept.txt")).unwrap(),
+                "before"
+            );
+            assert!(!workspace.join("extra.txt").exists());
+            let db =
+                rusqlite::Connection::open(fixture.temp.path().join("repository.sqlite3")).unwrap();
+            assert_eq!(
+                db.execute(
+                    "UPDATE workflow_runs SET payload=json_set(payload,'$.variablePool.revision',
+                 json_extract(payload,'$.variablePool.revision')+1) WHERE id=?1",
+                    [fixture.run_id.as_ref()],
+                )
+                .unwrap(),
+                1
+            );
+            let before = find_run(&fixture.pool, &fixture.run_id);
+            let rows = live_nodes(&fixture.pool, &fixture.run_id);
+            let dispatches = dispatch_counts(&fixture.executor);
+            let error = prepared.apply(&fixture.pool, 100).unwrap_err();
+            assert_eq!(
+                error.public_error(),
+                &PublicError::WorkflowSnapshotIncompatibleWithResume(
+                    WorkflowSnapshotIncompatibleWithResumeParams {
+                        reason: "snapshot_resume_changed".into()
+                    }
+                )
+            );
+            assert_eq!(find_run(&fixture.pool, &fixture.run_id), before);
+            assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), rows);
+            assert_eq!(dispatch_counts(&fixture.executor), dispatches);
+            assert!(
+                git_pre_rollback_refs(&workspace)
+                    .iter()
+                    .any(|reference| reference.starts_with(&recover))
+            );
+
+            let git = Git::new(CliGitRunner);
+            let repo = git.discover_repository(RepoRoot::new(&workspace)).unwrap();
+            let worktree = git
+                .find_worktree(FindWorktreeRequest {
+                    repository: &repo,
+                    candidate_path: &workspace,
+                })
+                .unwrap();
+            git.restore_all(RestoreAllRequest {
+                worktree: &worktree,
+                commit_oid: &recover,
+            })
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("kept.txt")).unwrap(),
+                "after"
+            );
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("extra.txt")).unwrap(),
+                "new"
+            );
+        }
+    });
+}
 /// B9: a compatible published snapshot plus checkpoint rollback both apply, and only rerun rows
 /// pick up the new snapshot id.
 #[test]
@@ -527,10 +789,7 @@ fn compatible_snapshot_switch_with_checkpoint_records_new_id_only_on_rerun_rows(
         .unwrap();
         assert!(!workspace.join("from-c.txt").exists());
         switch(&fixture, "snapshot-2").unwrap();
-        assert_eq!(
-            fixture.engine.resume_from_failure(&fixture.run_id).unwrap(),
-            ResumeWorkflowRunResult::Resumed
-        );
+        fixture.engine.resume(&fixture.run_id).unwrap();
         let after = live_nodes(&fixture.pool, &fixture.run_id);
         let a = live(&after, "a");
         let b = live(&after, "b");

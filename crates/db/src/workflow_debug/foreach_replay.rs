@@ -78,11 +78,13 @@ pub(super) fn include_parked_schedule(
 
 /// Activate surviving owners before the scheduler sees the run as running. Owners cleared by a
 /// wider recovery have already been retired and their replacement starts from its own entrance.
+/// Returns the restored input selectors so a snapshot switch carries those values even when
+/// their writers have not completed.
 pub(crate) fn resume_foreach_replays(
     tx: &Transaction<'_>,
     run: &str,
     retiring: &[String],
-) -> Result<(), DatabaseError> {
+) -> Result<BTreeSet<String>, DatabaseError> {
     let mut stmt = tx.prepare("SELECT id,json_extract(payload,'$.debugForeachReplay') FROM workflow_node_runs
         WHERE run_id=?1 AND node_type='iteration' AND is_deleted=0 AND json_type(payload,'$.debugForeachReplay')='object'
           AND id NOT IN (SELECT value FROM json_each(?2))")?;
@@ -92,7 +94,7 @@ pub(crate) fn resume_foreach_replays(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     if owners.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let raw: String = tx.query_row(
         "SELECT payload FROM workflow_runs WHERE id=?1",
@@ -100,13 +102,15 @@ pub(crate) fn resume_foreach_replays(
         |r| r.get(0),
     )?;
     let mut payload = serde_json::from_str(&raw)?;
+    let mut restored = BTreeSet::new();
     for (id, raw) in owners {
         let replay: ForeachReplay = serde_json::from_str(&raw)?;
+        restored.extend(replay.inputs.keys().cloned());
         replay.apply(tx, &mut payload, Some(&id))?;
     }
     tx.execute(
         "UPDATE workflow_runs SET payload=?2 WHERE id=?1",
         params![run, serde_json::to_string(&payload)?],
     )?;
-    Ok(())
+    Ok(restored)
 }

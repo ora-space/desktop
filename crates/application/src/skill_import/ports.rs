@@ -1,4 +1,5 @@
-use ora_domain::SkillId;
+use crate::{RepositoryError, SkillRepository};
+use ora_domain::{Skill, SkillId};
 use ora_skill_package::{Limits, SkillBoundary};
 use ora_utils::path::StrictRelativePath;
 use std::path::PathBuf;
@@ -33,6 +34,25 @@ impl Default for SkillImportConfig {
             preparation_timeout: Duration::from_secs(120),
         }
     }
+}
+
+/// Whether an unambiguous import creates a catalog row or restores an existing local row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SkillImportWrite {
+    Create,
+    Restore,
+}
+
+/// Catalog persistence for imports that must not introduce a new cross-source ambiguity.
+pub trait SkillImportRepository: SkillRepository {
+    /// Commits a local import only if no visible plugin Skill claims the target name.
+    /// The plugin-name check and local write must share one database write boundary.
+    /// A rejected claim returns [`crate::SkillNameClaimedError`] so the caller rolls back files.
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError>;
 }
 
 /// Supplies unpredictable identifiers for import sessions and candidates.
@@ -83,14 +103,17 @@ impl SkillImportProgressPublisher for NoopSkillImportProgressPublisher {
 pub enum CandidateStatus {
     Ready,
     Conflict,
+    PluginConflict,
     Invalid,
 }
 
 /// The frozen user decision applied to one conflict candidate at commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CandidateDecision {
     Skip,
     Overwrite,
+    ImportLocal,
+    Rename { new_name: String },
 }
 
 /// The per-candidate outcome produced by the background commit task.
@@ -118,6 +141,8 @@ pub struct ImportCandidate {
     pub error_code: Option<String>,
     /// Present only for `Conflict` candidates.
     pub existing_skill: Option<ConflictSkillInfo>,
+    pub plugin_matches: Vec<super::plugin_matches::PluginMatch>,
+    pub source_digest: Option<ora_utils::directory::DirectoryFingerprint>,
 }
 
 /// The visible skill a conflict candidate would overwrite, for commit-time revalidation.

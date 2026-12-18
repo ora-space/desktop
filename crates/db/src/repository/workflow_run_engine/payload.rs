@@ -6,9 +6,12 @@
 //! module-size discipline.
 
 use super::iteration::write_pool_variable;
-use ora_application::{RunInputRejectionReason, WorkflowRunPayload, WorkflowVariablePool};
-use ora_domain::WorkflowRunId;
-use rusqlite::{Transaction, params};
+use super::{SqliteWorkflowRunEngineRepository, engine_repository_error_from_database};
+use ora_application::{
+    RepositoryError, RunInputRejectionReason, WorkflowRunPayload, WorkflowVariablePool,
+};
+use ora_domain::{WorkflowRunId, WorkflowRunStatus};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
 /// Failures raised while folding user-supplied Start values into a run payload.
@@ -230,5 +233,36 @@ pub(super) fn remove_legacy_instruction_aliases(
         let request_selector = format!("{start_writer}.request");
         payload.variable_pool.catalog.remove(&request_selector);
         payload.variable_pool.values.remove(&request_selector);
+    }
+}
+
+impl SqliteWorkflowRunEngineRepository {
+    /// Freezes newly needed Skill bindings without changing snapshot or its debug baseline.
+    /// The expected payload and run status fence a stale precheck from overwriting state.
+    pub fn refresh_prechecked_payload(
+        &self,
+        run_id: &WorkflowRunId,
+        expected_status: WorkflowRunStatus,
+        expected_payload: Option<&str>,
+        payload: &str,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection_mut(|connection| {
+                let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+                crate::workflow_debug::fence::ensure_inactive(&transaction, run_id.as_ref())?;
+                let updated = transaction.execute(
+                    "UPDATE workflow_runs SET payload = ?4
+                 WHERE id = ?1 AND is_deleted = 0 AND run_status = ?2 AND payload IS ?3",
+                    params![
+                        run_id.as_ref(),
+                        expected_status.database_value(),
+                        expected_payload,
+                        payload
+                    ],
+                )?;
+                transaction.commit()?;
+                Ok(updated > 0)
+            })
+            .map_err(engine_repository_error_from_database)
     }
 }

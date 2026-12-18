@@ -26,6 +26,71 @@ export function createWorkflowMemory(): WorkflowMemoryState {
   return { workflows: [] };
 }
 
+/**
+ * Drops the top-level canvas position, the one difference a rewrite ignores, and orders object keys
+ * so that documents stored with another field order still compare equal, as in the backend.
+ */
+function withoutViewport(graph: string): string {
+  const document = JSON.parse(graph) as Record<string, unknown>;
+  delete document.viewport;
+  return JSON.stringify(document, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+    const fields = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(fields)
+        .sort()
+        .map((key) => [key, fields[key]]),
+    );
+  });
+}
+
+/** Rewrites exact Skill references like the backend. */
+function rewriteSkillReferences(
+  graph: string,
+  replacements: ReadonlyMap<string, string>,
+): string | null {
+  type Binding = { skillId?: unknown; enabled?: boolean };
+  const document = JSON.parse(graph) as {
+    schemaVersion?: number;
+    graph?: { nodes?: { data?: { agentConfig?: { skills?: Binding[] } } }[] };
+    nodes?: { data?: { agentConfig?: { skills?: Binding[] } } }[];
+  };
+  const nodes =
+    (document.schemaVersion === 3 ? document.graph?.nodes : document.nodes) ??
+    [];
+  let changed = false;
+  for (const node of nodes) {
+    const skills = node.data?.agentConfig?.skills;
+    if (skills === undefined) continue;
+    // Like the backend, only bindings this rewrite made equal are merged; others stay as they are.
+    const rewrittenIds = new Set<string>();
+    const rewritten = skills.map((binding) => {
+      const target =
+        typeof binding.skillId === "string"
+          ? replacements.get(binding.skillId)
+          : undefined;
+      if (target === undefined || target === binding.skillId) return binding;
+      rewrittenIds.add(target);
+      return { ...binding, skillId: target };
+    });
+    if (rewrittenIds.size === 0) continue;
+    changed = true;
+    const merged: Binding[] = [];
+    for (const binding of rewritten) {
+      const duplicate =
+        typeof binding.skillId === "string" && rewrittenIds.has(binding.skillId)
+          ? merged.find((item) => item.skillId === binding.skillId)
+          : undefined;
+      if (duplicate === undefined) merged.push(binding);
+      else if (binding.enabled === true) duplicate.enabled = true;
+    }
+    node.data!.agentConfig!.skills = merged;
+  }
+  return changed ? JSON.stringify(document) : null;
+}
+
 /** Returns one workflow record or fails like the real not-found endpoint. */
 function requireWorkflowRecord(
   state: WorkflowMemoryState,
@@ -147,6 +212,63 @@ export function workflowHandlers(state: WorkflowMemoryState) {
         updatedAt: now,
       };
       return { snapshot };
+    },
+    rewriteWorkflowSkillReferences: async (req) => {
+      const record = requireWorkflowRecord(state, req.workflowId);
+      const published = record.published.find(
+        (item) => item.id === record.workflow.publishedSnapshotId,
+      );
+      if (
+        published === undefined ||
+        published.id !== req.expectedPublishedSnapshotId ||
+        withoutViewport(record.draft.graph) !== withoutViewport(published.graph)
+      ) {
+        return {
+          status: "baseline_conflict",
+          snapshot: null,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      const graph = rewriteSkillReferences(
+        record.draft.graph,
+        new Map(
+          req.replacements.map((item) => [
+            item.oldReference,
+            item.newReference,
+          ]),
+        ),
+      );
+      if (graph === null) {
+        return {
+          status: "no_matches",
+          snapshot: null,
+          errorCode: null,
+          errorMessage: null,
+        };
+      }
+      const now = nextTimestamp();
+      record.draft = { ...record.draft, graph, updatedAt: now };
+      const snapshot: WorkflowSnapshot = {
+        id: nextId("snap", record.published.length),
+        workflowId: record.workflow.id,
+        version: `v${now}`,
+        graph,
+        createdAt: now,
+        updatedAt: null,
+      };
+      record.published.push(snapshot);
+      record.workflow = {
+        ...record.workflow,
+        publishedSnapshotId: snapshot.id,
+        updatedAt: now,
+      };
+      return {
+        status: "published",
+        snapshot,
+        errorCode: null,
+        errorMessage: null,
+      };
     },
     rollbackWorkflow: async (req) => {
       const record = requireWorkflowRecord(state, req.workflowId);

@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Button, Input } from "@ora/ui";
 import type { CloudConnection, CloudSession } from "@ora/contracts";
 import { localizeContractError } from "../../i18n/contract-error";
+import { useContractsClient } from "../../contracts-client-context";
+import { useGitIdentityUser } from "../../state/hooks/use-git-identity";
 import {
   type CloudConnectionController,
   useCloudConnection,
@@ -49,7 +51,25 @@ export function CloudConnectionSettings() {
           <SessionRow connection={connection} controller={controller} />
         </>
       )}
+      <GitIdentityRow />
     </div>
+  );
+}
+
+/** The Git identity commits are authored with, so it is not mistaken for the Ora account. */
+function GitIdentityRow() {
+  const { t } = useTranslation();
+  const git = useGitIdentityUser(useContractsClient(), true);
+  return (
+    <section className="space-y-1">
+      <h3 className="text-sm font-medium">{t("settings.cloud.gitIdentity")}</h3>
+      <p className="text-sm">
+        {git.email === "" ? git.name : `${git.name} <${git.email}>`}
+      </p>
+      <p className="text-xs leading-5 text-muted-foreground">
+        {t("settings.cloud.gitIdentityHint")}
+      </p>
+    </section>
   );
 }
 

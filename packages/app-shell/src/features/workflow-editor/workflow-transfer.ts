@@ -12,6 +12,11 @@ import {
 } from "./workflow-skill-reference";
 import { localSkillReplacementCandidates } from "./workflow-skill-replacement";
 import {
+  withSkillDigests,
+  workflowSkillDigests,
+  type LocalSkillDigests,
+} from "./workflow-skill-digest";
+import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
   workflowAgentCompletionIssues,
@@ -45,7 +50,7 @@ export type WorkflowImportFailure =
 
 /** Outcome of reading one exported workflow file before anything is persisted. */
 export type WorkflowImportParseResult =
-  | { ok: true; workflow: DemoWorkflow }
+  | { ok: true; workflow: DemoWorkflow; skillDigests: LocalSkillDigests }
   | { ok: false; failure: WorkflowImportFailure };
 
 /** Plugin families a workflow graph references by identity. */
@@ -229,6 +234,7 @@ export function parseWorkflowImportFile(
   }
   return {
     ok: true,
+    skillDigests: workflowSkillDigests(value),
     workflow: {
       ...(graph as unknown as DemoWorkflow),
       name: value.name,
@@ -243,8 +249,17 @@ export function parseWorkflowImportFile(
   };
 }
 
-/** Uses the storage codec to choose the graph shape while keeping exchange identity at root. */
-export function serializeWorkflowExport(workflow: DemoWorkflow): string {
+/**
+ * Writes an export document as the text of its file.
+ *
+ * The storage codec chooses the graph shape; exchange identity and digests stay at the root of
+ * either shape. Import checks the size before it parses anything, so digests that would push the
+ * file over the limit are left out: a reminder must not make the workflow impossible to import.
+ */
+export function serializeWorkflowExport(
+  workflow: DemoWorkflow,
+  skillDigests: Readonly<Record<string, string>>,
+): string {
   const graphDocument: unknown = JSON.parse(serializeWorkflowGraph(workflow));
   const document =
     isRecord(graphDocument) && graphDocument.schemaVersion === 3
@@ -256,7 +271,11 @@ export function serializeWorkflowExport(workflow: DemoWorkflow): string {
           updatedAt: workflow.updatedAt,
         }
       : workflow;
-  return `${JSON.stringify(document, null, 2)}\n`;
+  const write = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
+  const complete = write(withSkillDigests(document, skillDigests));
+  return new TextEncoder().encode(complete).length > MAX_WORKFLOW_IMPORT_BYTES
+    ? write(document)
+    : complete;
 }
 
 /** Summarizes executable content; editor annotations are not counted as nodes. */
@@ -366,6 +385,9 @@ export function collectWorkflowDependencies(
       });
     }
     for (const binding of config.skills ?? []) {
+      // The backend accepts a disabled binding without a `skillId`. It names nothing to install or
+      // replace, so it is no dependency, and it stays in the graph untouched.
+      if (typeof binding.skillId !== "string") continue;
       add("skill", binding.skillId, node.data.title, binding.enabled, () => {
         const resolved = resolveWorkflowSkill(
           binding.skillId,

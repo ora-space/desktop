@@ -115,9 +115,15 @@ pub enum PluginConfigurationDeclarationValidity {
 pub struct ManifestValidationError {
     field_path: String,
     message: String,
+    access_error: Option<std::io::ErrorKind>,
 }
 
 impl ManifestValidationError {
+    /// Returns the filesystem failure behind an inconclusive validation.
+    pub(crate) fn access_error(&self) -> Option<std::io::ErrorKind> {
+        self.access_error
+    }
+
     /// Returns the stable manifest field associated with the failed constraint.
     pub fn field_path(&self) -> &str {
         &self.field_path
@@ -160,9 +166,10 @@ pub(crate) fn validate(
             Ok(file) => Ok(file),
             Err(ConfigurationError::InvalidDeclaration(error)) => Err(error),
             Err(error) => {
-                return Err(invalid(
+                return Err(access_error(
                     CONFIGURATION_FILE,
                     format!("configuration declaration could not be read: {error}"),
+                    &error,
                 ));
             }
         };
@@ -320,29 +327,39 @@ fn validate_main_path(
         )
     })?;
     let root = CanonicalPathRoot::new(package_root).map_err(|error| {
-        invalid(
+        access_error(
             "main",
             format!("plugin package root is unavailable: {error}"),
+            &error,
         )
     })?;
     let resolved = root.resolve_existing(&relative).map_err(|error| {
-        invalid(
+        access_error(
             "main",
             format!("entrypoint `{value}` must exist inside the plugin package: {error}"),
+            &error,
         )
     })?;
     // The canonical check covers the current symlink target only; is_file remains path-based and
     // cannot prevent a caller-controlled replacement between validation and later loading.
-    if !resolved.is_file() {
+    let metadata = resolved.metadata().map_err(|error| {
+        access_error(
+            "main",
+            format!("cannot inspect {}: {error}", resolved.display()),
+            &error,
+        )
+    })?;
+    if !metadata.is_file() {
         return Err(invalid(
             "main",
             format!("entrypoint `{value}` must be a regular package file"),
         ));
     }
     let main = root.relative_path(&resolved).map_err(|error| {
-        invalid(
+        access_error(
             "main",
             format!("entrypoint must resolve inside the plugin package: {error}"),
+            &error,
         )
     })?;
 
@@ -357,5 +374,29 @@ pub(crate) fn invalid(
     ManifestValidationError {
         field_path: field_path.into(),
         message: message.into(),
+        access_error: None,
     }
+}
+
+/// Preserves filesystem evidence when a required package location cannot be read.
+pub(crate) fn access_error(
+    field_path: &str,
+    message: String,
+    mut error: &(dyn std::error::Error + 'static),
+) -> ManifestValidationError {
+    let mut result = invalid(field_path, message);
+    loop {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) {
+                result.access_error = Some(error.kind());
+            }
+            break;
+        }
+        let Some(source) = error.source() else { break };
+        error = source;
+    }
+    result
 }

@@ -1,4 +1,7 @@
-use ora_application::{RepositoryError, SkillNameClaimedError, SkillRepository};
+use ora_application::{
+    RepositoryError, SkillImportRepository, SkillImportWrite, SkillNameClaimedError,
+    SkillRepository,
+};
 use ora_domain::{AuditFields, Namespace, PluginId, Skill, SkillId, SkillOrigin};
 use rusqlite::{Row, TransactionBehavior, params};
 use std::path::PathBuf;
@@ -152,25 +155,10 @@ impl SqliteSkillRepository {
 
 impl SkillRepository for SqliteSkillRepository {
     fn create_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
-        let package_root = origin_package_root(&skill.origin);
         let claimed_name = (skill.namespace.as_ref().to_string(), skill.name.clone());
         self.pool
             .with_connection(|connection| {
-                connection.execute(
-                    "INSERT INTO skills (
-                         id, namespace, name, description, package_root, created_at, updated_at, is_deleted
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        skill.id.to_string(),
-                        skill.namespace.as_ref(),
-                        &skill.name,
-                        &skill.description,
-                        package_root,
-                        skill.audit_fields.created_at,
-                        skill.audit_fields.updated_at,
-                        bool_to_sqlite(skill.audit_fields.is_deleted),
-                    ],
-                )?;
+                insert_skill_row(connection, &skill, /*reject_plugin_claim*/ false)?;
                 Ok(skill)
             })
             .map_err(|error| skill_create_error_from_database(error, claimed_name))
@@ -229,26 +217,10 @@ impl SkillRepository for SqliteSkillRepository {
     }
 
     fn update_skill(&self, skill: Skill) -> Result<Skill, RepositoryError> {
-        let package_root = origin_package_root(&skill.origin);
         let updated = self
             .pool
             .with_connection(|connection| {
-                connection
-                    .execute(
-                        "UPDATE skills
-                         SET namespace = ?2, name = ?3, description = ?4, package_root = ?5, updated_at = ?6
-                         WHERE id = ?1 AND is_deleted = 0",
-                        params![
-                            skill.id.to_string(),
-                            skill.namespace.as_ref(),
-                            &skill.name,
-                            &skill.description,
-                            package_root,
-                            skill.audit_fields.updated_at,
-                        ],
-                    )
-                    .map(|rows| rows > 0)
-                    .map_err(Into::into)
+                Ok(update_skill_row(connection, &skill, /*reject_plugin_claim*/ false)? > 0)
             })
             .map_err(skill_repository_error_from_database)?;
         if updated {
@@ -277,6 +249,66 @@ impl SkillRepository for SqliteSkillRepository {
             })
             .map_err(skill_repository_error_from_database)
     }
+}
+
+impl SkillImportRepository for SqliteSkillRepository {
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError> {
+        let claimed_name = (skill.namespace.as_ref().to_string(), skill.name.clone());
+        // The predicate runs in the same SQLite write statement as the local row mutation.
+        // Plugin projection writes are serialized with it, even across repository connections.
+        let written = self
+            .pool
+            .with_connection(|connection| {
+                match write {
+                    SkillImportWrite::Create => {
+                        insert_skill_row(connection, &skill, /*reject_plugin_claim*/ true)
+                    }
+                    SkillImportWrite::Restore => {
+                        update_skill_row(connection, &skill, /*reject_plugin_claim*/ true)
+                    }
+                }
+                .map_err(Into::into)
+            })
+            .map_err(|error| skill_create_error_from_database(error, claimed_name.clone()))?;
+        if written == 0 {
+            return Err(RepositoryError::new(SkillNameClaimedError {
+                namespace: claimed_name.0,
+                name: claimed_name.1,
+            }));
+        }
+        Ok(skill)
+    }
+}
+
+/// Inserts the catalog row with an optional atomic cross-source name check.
+fn insert_skill_row(
+    connection: &rusqlite::Connection,
+    skill: &Skill,
+    reject_plugin_claim: bool,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "INSERT INTO skills (id, namespace, name, description, package_root, created_at, updated_at, is_deleted)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         WHERE NOT ?9 OR NOT EXISTS (SELECT 1 FROM skills WHERE name = ?3 COLLATE NOCASE AND is_deleted = 0 AND package_root IS NOT NULL)",
+        params![skill.id.to_string(), skill.namespace.as_ref(), &skill.name, &skill.description, origin_package_root(&skill.origin), skill.audit_fields.created_at, skill.audit_fields.updated_at, bool_to_sqlite(skill.audit_fields.is_deleted), reject_plugin_claim],
+    )
+}
+
+/// Restores or updates a visible row under the same optional cross-source name check.
+fn update_skill_row(
+    connection: &rusqlite::Connection,
+    skill: &Skill,
+    reject_plugin_claim: bool,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "UPDATE skills SET namespace = ?2, name = ?3, description = ?4, package_root = ?5, updated_at = ?6
+         WHERE id = ?1 AND is_deleted = 0 AND (NOT ?7 OR NOT EXISTS (SELECT 1 FROM skills WHERE name = ?3 COLLATE NOCASE AND is_deleted = 0 AND package_root IS NOT NULL))",
+        params![skill.id.to_string(), skill.namespace.as_ref(), &skill.name, &skill.description, origin_package_root(&skill.origin), skill.audit_fields.updated_at, reject_plugin_claim],
+    )
 }
 
 fn origin_package_root(origin: &SkillOrigin) -> Option<String> {

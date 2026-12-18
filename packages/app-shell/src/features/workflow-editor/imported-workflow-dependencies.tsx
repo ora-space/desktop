@@ -9,6 +9,8 @@ import type {
   WorkflowDependency,
   WorkflowDependencyFix,
 } from "./workflow-transfer";
+import { useDifferingLocalSkills } from "./use-local-skill-digests";
+import type { LocalSkillDigests } from "./workflow-skill-digest";
 import { WorkflowTransferDependencies } from "./workflow-transfer-dependencies";
 import {
   useReplaceImportedSkills,
@@ -25,12 +27,14 @@ export function ImportedWorkflowDependencies({
   workflowId,
   name,
   dependencies,
+  skillDigests,
   onOpenEditor,
   onResolve,
 }: {
   workflowId: string;
   name: string;
   dependencies: readonly WorkflowDependency[];
+  skillDigests: LocalSkillDigests;
   onOpenEditor: () => void;
   onResolve?: (
     dependency: WorkflowDependency,
@@ -40,6 +44,7 @@ export function ImportedWorkflowDependencies({
   const { t } = useTranslation();
   const [choices, setChoices] = useState<LocalSkillChoices>({});
   const { replace, busy, result } = useReplaceImportedSkills(workflowId);
+  const differingSkills = useDifferingLocalSkills(dependencies, skillDigests);
   const replacements = plannedLocalSkillReplacements(dependencies, choices);
 
   return (
@@ -50,6 +55,7 @@ export function ImportedWorkflowDependencies({
         variant="import"
         onChooseSkillSource={onOpenEditor}
         onResolve={onResolve}
+        differingSkills={differingSkills}
         replacement={{ choices, disabled: busy, onChange: setChoices }}
       />
       {(replacements.length > 0 || result !== null) && (
@@ -96,7 +102,7 @@ function ReplacementResult({
         version: published ? result.version : "",
         reason: "reason" in result ? result.reason : "",
       })}
-      {(result.state === "diverged" || result.state === "publishFailed") && (
+      {result.state === "diverged" && (
         <button
           type="button"
           className="ml-2 text-blue-600 hover:underline dark:text-blue-400"

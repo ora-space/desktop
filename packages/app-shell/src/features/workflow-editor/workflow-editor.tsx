@@ -184,6 +184,8 @@ import {
   workflowExportDocument,
   serializeWorkflowExport,
 } from "./workflow-transfer";
+import { useLocalSkillDigests } from "./use-local-skill-digests";
+import { localSkillNames } from "./workflow-skill-digest";
 import { useWorkflowDraftAutosave } from "./use-workflow-draft-autosave";
 import { useWorkflowHistory } from "./use-workflow-history";
 import {
@@ -291,6 +293,11 @@ function workflowFromCanvasSnapshot(
   workflow: DemoWorkflow,
   graph: ReactFlowJsonObject<WorkflowCanvasNode, Edge>,
 ): DemoWorkflow {
+  // React Flow carries a temporary collapse override to render focused iteration members.
+  // The authored graph still owns the collapse flag, including whether it was absent.
+  const authoredNodeData = new Map(
+    workflow.nodes.map((node) => [node.id, node.data]),
+  );
   const annotationDataById = new Map(
     (workflow.annotations ?? []).map((annotation) => [
       annotation.id,
@@ -304,7 +311,9 @@ function workflowFromCanvasSnapshot(
         (node): node is Node<WorkflowNodeData, "workflow"> =>
           !isWorkflowAnnotationNode(node),
       )
-      .map(stripDerivedWorkflowNodeFields),
+      .map((node) =>
+        stripDerivedWorkflowNodeFields(node, authoredNodeData.get(node.id)),
+      ),
     annotations: graph.nodes
       .filter(isWorkflowAnnotationNode)
       .map((annotation) => ({
@@ -325,6 +334,7 @@ function workflowFromCanvasSnapshot(
  */
 function stripDerivedWorkflowNodeFields(
   node: Node<WorkflowNodeData, "workflow">,
+  authoredData: WorkflowNodeData | undefined,
 ): Node<WorkflowNodeData, "workflow"> {
   const persisted = { ...node };
   delete persisted.extent;
@@ -336,6 +346,13 @@ function stripDerivedWorkflowNodeFields(
   delete persisted.resizing;
   const data = { ...node.data };
   delete data.regionMemberCount;
+  if (data.kind === "iteration" && authoredData?.kind === "iteration") {
+    if (authoredData.collapsed === undefined) {
+      delete data.collapsed;
+    } else {
+      data.collapsed = authoredData.collapsed;
+    }
+  }
   return { ...persisted, data };
 }
 
@@ -562,6 +579,15 @@ function WorkflowEditorContent({
   const activateWorkflowMutation = useActivateWorkflow();
   const deleteSnapshotMutation = useDeleteWorkflowSnapshot();
 
+  const nodeFocusRequest = useWorkflowEditorStore(
+    (state) => state.nodeFocusRequest,
+  );
+  const [appliedFocusRequest, setAppliedFocusRequest] =
+    useState<typeof nodeFocusRequest>(null);
+  const [focusExpansion, setFocusExpansion] = useState<{
+    workflowId: string;
+    iterationIds: ReadonlySet<string>;
+  } | null>(null);
   const [workflow, setWorkflow] = useState<DemoWorkflow | null>(null);
   /** Selected workflow id whose draft is currently mounted in the editor. */
   const [hydratedWorkflowId, setHydratedWorkflowId] = useState<string | null>(
@@ -923,10 +949,17 @@ function WorkflowEditorContent({
       skillsQuery.retiredSkillIds,
     ],
   );
+  const exportSkillNames = useMemo(
+    () => localSkillNames(exportDependencies),
+    [exportDependencies],
+  );
+  const exportSkillDigests = useLocalSkillDigests(exportSkillNames);
   const exportPreviewJson = useMemo(
     () =>
-      exportDocument === null ? null : JSON.stringify(exportDocument, null, 2),
-    [exportDocument],
+      exportDocument === null
+        ? null
+        : serializeWorkflowExport(exportDocument, exportSkillDigests),
+    [exportDocument, exportSkillDigests],
   );
   /** Plugin references of the previewed import file. */
   const importDependencies = useMemo(
@@ -961,6 +994,62 @@ function WorkflowEditorContent({
       second: "2-digit",
     }).format(new Date(Number(updatedAt)));
   }, [draftQuery.data?.draft.updatedAt, i18n.resolvedLanguage]);
+
+  if (
+    focusExpansion &&
+    (focusExpansion.workflowId !== resolvedWorkflowId || draftRewriting)
+  ) {
+    setFocusExpansion(null);
+  }
+
+  // Focus only after the requested draft is hydrated. Historical node IDs that have
+  // since been removed are ignored, and selection itself does not write the draft.
+  if (
+    nodeFocusRequest &&
+    nodeFocusRequest !== appliedFocusRequest &&
+    workflow?.id === nodeFocusRequest.workflowId &&
+    hydratedWorkflowId === workflow.id &&
+    !draftRewriting
+  ) {
+    const ids = new Set(nodeFocusRequest.nodeIds);
+    const ancestors = collapsedIterationAncestorIds(
+      nodeFocusRequest.nodeIds,
+      workflow.nodes,
+    );
+    if (ancestors.length > 0) {
+      setFocusExpansion({
+        workflowId: workflow.id,
+        iterationIds: new Set([
+          ...(focusExpansion?.workflowId === workflow.id
+            ? focusExpansion.iterationIds
+            : []),
+          ...ancestors,
+        ]),
+      });
+    }
+    if (workflow.nodes.some((node) => ids.has(node.id))) {
+      setWorkflow({
+        ...workflow,
+        nodes: workflow.nodes.map((node) => ({
+          ...node,
+          selected: ids.has(node.id),
+        })),
+        annotations: workflow.annotations?.map((annotation) => ({
+          ...annotation,
+          selected: false,
+        })),
+        edges: workflow.edges.map((edge) => ({ ...edge, selected: false })),
+      });
+    }
+    setPreviewedVersion(null);
+    setAppliedFocusRequest(nodeFocusRequest);
+  }
+  const requestedFocus =
+    nodeFocusRequest === appliedFocusRequest &&
+    nodeFocusRequest?.workflowId === workflow?.id &&
+    previewedVersion === null
+      ? nodeFocusRequest
+      : null;
 
   const displayedWorkflow = useMemo(
     () =>
@@ -1794,6 +1883,7 @@ function WorkflowEditorContent({
             stage: "preview",
             file: info,
             workflow: parsed.workflow,
+            skillDigests: parsed.skillDigests,
             suggestedVersion: importPublishVersion(
               file.name,
               parsed.workflow.name.trim(),
@@ -2017,9 +2107,18 @@ function WorkflowEditorContent({
         names.data?.localSkillNamesForExport ??
           skillsQuery.localSkillNamesForExport,
       );
+      // Read again at write time: a package may have changed while the dialog was open. Digests
+      // only back a reminder, so the file is still written without them.
+      const { digests } = await client.skill
+        .digestLocal({
+          names: localSkillNames(
+            collectWorkflowDependencies(exported.nodes, [], []),
+          ),
+        })
+        .catch(() => ({ digests: {} }));
       const written = await platform.saveTextFile({
         defaultFileName: fileName,
-        content: serializeWorkflowExport(exported),
+        content: serializeWorkflowExport(exported, digests),
       });
       if (written) {
         toast.success(
@@ -2415,6 +2514,18 @@ function WorkflowEditorContent({
     const current = workflowRef.current ?? workflow;
     const iteration = current?.nodes.find((node) => node.id === iterationId);
     if (iteration === undefined || iteration.data.kind !== "iteration") {
+      return;
+    }
+    // A manually collapsed temporary reveal restores the authored presentation without editing it.
+    if (
+      iteration.data.collapsed === true &&
+      focusExpansion !== null &&
+      focusExpansion.workflowId === current?.id &&
+      focusExpansion.iterationIds.has(iterationId)
+    ) {
+      const iterationIds = new Set(focusExpansion.iterationIds);
+      iterationIds.delete(iterationId);
+      setFocusExpansion({ ...focusExpansion, iterationIds });
       return;
     }
     updateWorkflow(
@@ -3324,6 +3435,15 @@ function WorkflowEditorContent({
                   </div>
                   <div className="pointer-events-auto absolute left-1/2 top-1 z-10 -translate-x-1/2">
                     <WorkflowScrollSelectedNode
+                      focusRequest={requestedFocus}
+                      focusNodeIds={requestedFocus?.nodeIds.filter((id) =>
+                        workflow?.nodes.some((node) => node.id === id),
+                      )}
+                      onFocusComplete={(request) =>
+                        useWorkflowEditorStore
+                          .getState()
+                          .clearNodeFocus(request)
+                      }
                       onRevealHiddenSelection={(ids) => {
                         const current = workflowRef.current ?? workflow;
                         if (current === null) {
@@ -3346,6 +3466,12 @@ function WorkflowEditorContent({
                   annotations={displayedWorkflow.annotations ?? []}
                   edges={displayedWorkflow.edges}
                   initialViewport={displayedWorkflow.viewport}
+                  temporarilyExpandedIterationIds={
+                    previewedVersion === null &&
+                    focusExpansion?.workflowId === displayedWorkflow.id
+                      ? focusExpansion.iterationIds
+                      : undefined
+                  }
                   onNodesChange={changeNodes}
                   onEdgesChange={changeEdges}
                   onAddNode={addNode}

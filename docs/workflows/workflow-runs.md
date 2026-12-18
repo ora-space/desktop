@@ -60,8 +60,8 @@ is upgraded mid-run, subsequent nodes read the new version's `SKILL.md`; if unin
 dispatched node fails with `workflow_skill_not_found` instead of falling back to another
 same-named Skill or stale path.
 
-Before start, restart, or resume dispatches a node, Desktop checks the entire graph it will run
-against the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
+Before start or restart dispatches a node, Desktop checks the entire graph it will run. On resume, Desktop checks only the nodes in the target graph that may dispatch after recovery, including nodes in a composite that may execute again.
+Both checks use the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
 Skill whose formal storage `SKILL.md` is present and readable), installed MCP packages, and host
 interpreters for any script nodes. Creation checks roles and Skills; an enabled MCP binding first
 needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script
@@ -73,12 +73,15 @@ start of a running run returns that run; restart of a running run returns
 runtime resolves the frozen Agent identity when it opens the node's session and fails with
 `agent_not_installed` if it is missing.
 
-A resume onto a new snapshot checks the target graph before restoring a checkpoint or changing
-the worktree. It freezes `{ node_id, skill_id, invocation_name }` for the target snapshot's Skills
-when it switches snapshots. Keeping the current snapshot preserves its existing frozen Skill
-receipts. After dispatch, session setup handles an MCP removed or misconfigured before a node
-session opens, as well as missing Agent capabilities; it does not deliver a partial selection.
-
+Both keeping and switching snapshots precheck the actual recovery scope before restoring a
+checkpoint or changing the worktree. The recovery transaction recomputes and verifies the
+prechecked scope before scheduling. If the plan changed, the stale precheck cannot authorize a
+larger dispatch set. Keeping a snapshot preserves its existing frozen Skill identities; switching
+freezes exact catalog IDs for nodes that may dispatch, retains matching bindings of historical
+nodes, and can defer newly declared Skills used only by retained history. A later restart, resume
+or debug confirmation resolves and freezes those identities before dispatch. After dispatch,
+session setup handles an MCP removed or misconfigured before a node session opens, as well as
+missing Agent capabilities; it does not deliver a partial selection.
 Any Agent can run Skill-bound workflow nodes without declaring Skill delivery capabilities; only
 two distinct Skills resolving to the same invocation name within one run are still rejected at
 start. For MCP dependencies, an in-flight run's frozen receipt is checked at the next scheduling
@@ -329,8 +332,17 @@ restarts from round 1; partial in-container resume is not supported. A run may r
 published snapshot when the graphs are compatible; removed nodes, changed node types and Start
 contract changes are reported (`node_missing:<id>`, `node_type_changed:<id>`, `start_node_changed`,
 `start_variables_changed`, `variable_type_changed:<selector>`, `variable_missing:<selector>`), and a
-completed Iteration outside the resume unit cannot change its configuration or members. The snapshot a
-node last ran is recorded as `payload.snapshot_id`.
+completed Loop or Iteration outside the resume unit must retain its configuration and members. The
+snapshot a node last ran is recorded as `payload.snapshot_id`.
+
+On a snapshot switch, a retained `FailedHandled` row still needs its failure route and compatible
+assigned error variables. Only rows and error values withdrawn by this recovery can bypass those
+checks. A run with any historical `FailedHandled` row (including soft-deleted rows) requires a
+target frozen v3 document. Preview and commit check the same recovery plan, and commit rejects
+changes to its precheck state. The snapshot, configuration revision, retired attempts, scopes,
+variable pool, replay state and running status commit in one database transaction before scheduling.
+The worktree rollback still precedes this transaction, so a rejected commit can leave the worktree
+rolled back. Its pre-rollback checkpoint remains available.
 
 ### Rollback
 

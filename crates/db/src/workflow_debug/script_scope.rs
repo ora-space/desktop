@@ -9,7 +9,7 @@ use ora_domain::WorkflowNodeStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One effective script node configuration bound to an optional breakpoint scope label.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveScriptEntry {
     pub node: WorkflowGraphNode,
     pub applicable_scope: Option<String>,
@@ -377,7 +377,7 @@ fn enumerate_preview_scope(
 
 /// Enumerates still-dispatchable effective script configurations for the active run wave or
 /// ordinary failure recovery (skipping preserved top-level positions that already settled).
-fn enumerate_live_run_scripts(
+pub(crate) fn enumerate_live_run_scripts(
     db: &Connection,
     run_id: &str,
     target_snapshot_id: Option<&str>,

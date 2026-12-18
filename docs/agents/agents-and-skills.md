@@ -81,10 +81,18 @@ Skill import is a two-phase session over one folder tree or one archive (`.zip`,
    so up to 200 MiB never crosses IPC), materializes a validated snapshot in OS temp storage,
    discovers non-overlapping `SKILL.md` boundaries and parses each manifest. It never touches formal
    storage.
-2. `getSkillImport` previews every candidate as `ready`, `conflict` (an existing Skill with a usable
-   package, offering `skip` or `overwrite`) or `invalid`.
-3. `commitSkillImport` requires a decision for every conflict, freezes the decisions and imports in
-   the background in stable path order. Each Skill is promoted atomically with its row, and one
+2. `getSkillImport` previews every candidate as `ready`, `conflict` (same name as a usable local
+   Skill, offering `skip` or `overwrite`), `plugin_conflict` (same name only in installed plugins,
+   offering `skip`, `import_local`, or `rename`), or `invalid`. The preview reports the content
+   digest comparison for each same-name plugin and recommends skipping plugin-only conflicts.
+   Candidates matching both sources belong to the local conflict section.
+3. `commitSkillImport` requires a decision for every conflict in its own section, freezes the
+   decisions and imports in the background in stable path order. Plugin-set or digest drift for
+   plugin-only conflicts, newly installed same-name plugins for ready candidates, and occupied
+   rename targets produce a per-candidate `staleconflict`. Ready and renamed imports also check
+   plugin name ownership atomically with the local catalog write, rolling back promoted files if a
+   plugin claimed the name after the earlier check. A renamed import updates the Skill name
+   in its stored `SKILL.md`. Each Skill is promoted atomically with its row, and one
    failure never rolls back its siblings. An accepted commit cannot be cancelled; retrying with the
    same decisions replays the stored results.
 4. `cancelSkillImport` ends a session that has not committed.

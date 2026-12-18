@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
+import type { WorkflowNodeFocusRequest } from "../workflow-editor-store";
 import { useTranslation } from "react-i18next";
 import {
   useReactFlow,
@@ -37,7 +38,13 @@ interface WorkflowCanvasInspectorRestoreProps {
  */
 export function WorkflowScrollSelectedNode({
   onRevealHiddenSelection,
+  focusRequest,
+  focusNodeIds,
+  onFocusComplete,
 }: {
+  focusRequest?: WorkflowNodeFocusRequest | null;
+  focusNodeIds?: readonly string[];
+  onFocusComplete?: (request: WorkflowNodeFocusRequest) => void;
   /** Expands collapsed frames that are hiding the cards about to be centered. */
   onRevealHiddenSelection?: (ids: readonly string[]) => void;
 }) {
@@ -48,8 +55,58 @@ export function WorkflowScrollSelectedNode({
       .map((node) => node.id)
       .join("\0"),
   );
-  const { getViewport, setViewport } = useReactFlow();
+  const { getViewport, setViewport, fitView, getInternalNode } = useReactFlow();
   const store = useStoreApi();
+  const focusNodes = useEffectEvent((request: WorkflowNodeFocusRequest) => {
+    const targetIds = focusNodeIds ?? [];
+    if (targetIds.length === 0) {
+      onFocusComplete?.(request);
+      return;
+    }
+    // The editor has already revealed any hidden target ancestors in session-only presentation.
+    let frame = 0;
+    let cancelled = false;
+    const frameNodes = async (attempt: number): Promise<void> => {
+      if (cancelled) return;
+      // fitView can report success for a subset of measured nodes. Wait for the
+      // newly revealed region members as well, instead of stopping at a partial fit.
+      const measuredIds = targetIds.filter((id) => {
+        const measured = getInternalNode(id)?.measured;
+        return (measured?.width ?? 0) > 0 && (measured?.height ?? 0) > 0;
+      });
+      if (measuredIds.length !== targetIds.length && attempt < 60) {
+        frame = requestAnimationFrame(() => void frameNodes(attempt + 1));
+        return;
+      }
+      if (measuredIds.length === 0) {
+        onFocusComplete?.(request);
+        return;
+      }
+      const fitted = await fitView({
+        nodes: measuredIds.map((id) => ({ id })),
+        duration: 220,
+        maxZoom: 1,
+        minZoom: MIN_WORKFLOW_ZOOM,
+        padding: 0.16,
+      });
+      if (cancelled) return;
+      if (fitted === false && attempt < 60) {
+        frame = requestAnimationFrame(() => void frameNodes(attempt + 1));
+      } else {
+        onFocusComplete?.(request);
+      }
+    };
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => void frameNodes(0));
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  });
+  useEffect(() => {
+    if (focusRequest) return focusNodes(focusRequest);
+  }, [focusRequest]);
   // Closing the right-hand inspector clears the selection. Keep the last card
   // so the button can still bring it back. Updating state during render is the
   // supported way to remember a previous value without reading a ref.

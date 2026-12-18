@@ -2,6 +2,123 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+/// A failed-handled row in the settled prefix of a parked foreach remains a compatibility gate.
+#[test]
+fn snapshot_resume_preserves_the_parked_foreach_prefix() {
+    run_test(async {
+        let barrier = Arc::new(super::super::super::lifecycle::StopBarrier::default());
+        let mut graph = batch_definition(true);
+        let mut fallback = graph["nodes"][2].clone();
+        fallback["id"] = json!("fallback");
+        graph["nodes"][2]["data"]["failureStrategy"] = json!("failBranch");
+        graph["nodes"].as_array_mut().unwrap().push(fallback);
+        graph["edges"].as_array_mut().unwrap().push(json!({
+            "source":"member","target":"fallback","sourceHandle":"fail"
+        }));
+        let original = json!({"schemaVersion":3,"graph":graph}).to_string();
+        let f = Fixture::with_inputs(
+            barrier.clone(),
+            &original,
+            [("items".into(), json!(["a", "b"]))].into(),
+        );
+        let owner = active(&f, "iter").id;
+        let prefix = active(&f, "member").id;
+        f.engine
+            .fail_node(
+                &f.run_id,
+                &prefix,
+                NodeFailure::new(NodeFailureKind::Session, "handled"),
+            )
+            .unwrap();
+        complete(&f, "fallback", "fallback");
+        let selected = active(&f, "member");
+        evidence(&f, &selected, &payload(&f).variable_pool);
+        complete(&f, "member", "second");
+        bind(&f, &active(&f, "consumer"));
+        let preview = f.preview(selected.id.as_ref(), 0);
+        let (operation, ()) = tokio::join!(
+            f.coordinator.commit(f.commit_request(&preview, "park")),
+            async {
+                barrier.entered.notified().await;
+                f.engine
+                    .fail_node(
+                        &f.run_id,
+                        &active(&f, "sibling").id,
+                        NodeFailure::new(NodeFailureKind::Session, "independent"),
+                    )
+                    .unwrap();
+                barrier.release.notify_one();
+            }
+        );
+        assert_eq!(
+            operation.unwrap().phase,
+            WorkflowDebugPhase::Applied { revision: 1 }
+        );
+        assert!(
+            node_runs(&f.pool, &f.run_id)
+                .iter()
+                .any(|row| row.id == prefix && row.status == WorkflowNodeStatus::FailedHandled)
+        );
+        graph["nodes"][2]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("failureStrategy");
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("sourceHandle");
+        use crate::workflow::run::{snapshot_switch, snapshot_switch_tests::publish_version};
+        publish_version(
+            &f.pool,
+            "snapshot-2",
+            "v2",
+            &json!({"schemaVersion":3,"graph":graph}).to_string(),
+            50,
+        );
+        let context = snapshot_switch::load_context(&f.pool, &f.run_id).unwrap();
+        let error =
+            snapshot_switch::check_switch(&f.pool, &context, context.published.as_ref().unwrap())
+                .unwrap_err();
+        assert!(matches!(error.public_error(),
+            ora_contracts::PublicError::WorkflowSnapshotIncompatibleWithResume(params)
+                if params.reason == "failure_route_removed:member"));
+        publish_version(&f.pool, "snapshot-3", "v3", &original, 51);
+        let context = snapshot_switch::load_context(&f.pool, &f.run_id).unwrap();
+        let target = context.published.as_ref().unwrap();
+        let basis = snapshot_switch::check_switch(&f.pool, &context, target).unwrap();
+        // The owner remains live, but its pending member replay and downstream consumer
+        // must still pass dependency preflight.
+        for node in ["iter", "member", "consumer", "sibling"] {
+            assert!(
+                basis.possible_dispatch_nodes().contains(node),
+                "missing {node}"
+            );
+        }
+        SqliteWorkflowRunEngineRepository::new(f.pool.clone())
+            .snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                52,
+            )
+            .unwrap()
+            .unwrap();
+        f.engine.resume(&f.run_id).unwrap();
+        assert_eq!(active(&f, "iter").id, owner);
+        assert_eq!(active(&f, "member").iteration, Some(1));
+        assert!(
+            node_runs(&f.pool, &f.run_id)
+                .iter()
+                .any(|row| row.id == prefix && row.status == WorkflowNodeStatus::FailedHandled)
+        );
+    });
+}
+
 /// Only the foreach with a parked replay retains its owner and settled prefix on recovery.
 #[test]
 fn ordinary_resume_distinguishes_two_foreach_owners_in_one_run() {

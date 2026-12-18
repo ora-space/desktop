@@ -1,8 +1,8 @@
 //! Tells which discoveries were made before the Skills last changed.
 
 use ora_application::{
-    CreateHandle, DeleteHandle, RepositoryError, SkillRepository, SkillStorage, SkillStorageError,
-    SwapHandle, TransactionJournal,
+    CreateHandle, DeleteHandle, RepositoryError, SkillImportRepository, SkillImportWrite,
+    SkillRepository, SkillStorage, SkillStorageError, SwapHandle, TransactionJournal,
 };
 use ora_db::{DatabaseError, PluginSkillProjection, SqliteSkillRepository};
 use ora_domain::{Namespace, PluginId, Skill, SkillId};
@@ -194,6 +194,18 @@ impl SkillRepository for CountedSkillRepository {
         let deleted = self.repository.soft_delete_skill(skill_id, deleted_at)?;
         self.count(deleted);
         Ok(deleted)
+    }
+}
+
+impl SkillImportRepository for CountedSkillRepository {
+    fn persist_unambiguous_skill(
+        &self,
+        skill: Skill,
+        write: SkillImportWrite,
+    ) -> Result<Skill, RepositoryError> {
+        let persisted = self.repository.persist_unambiguous_skill(skill, write)?;
+        self.count(true);
+        Ok(persisted)
     }
 }
 

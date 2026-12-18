@@ -1,5 +1,7 @@
 use crate::{Backend, test_backend::backend_paths};
-use ora_contracts::{CreateSkillRequest, UpdateSkillRequest};
+use ora_contracts::{
+    CreateSkillRequest, DeleteSkillRequest, DigestLocalSkillsRequest, UpdateSkillRequest,
+};
 use pretty_assertions::assert_eq;
 use std::fs;
 use tempfile::TempDir;
@@ -83,5 +85,57 @@ fn list_keeps_deleted_local_names_for_workflow_export() {
             response.local_skill_names_for_export,
             Some(std::collections::BTreeMap::from([(skill.id, skill.name)]))
         );
+    });
+}
+
+/// Digests answer for usable local packages only, and follow changes to any package file.
+#[test]
+fn digests_only_usable_local_packages() {
+    ora_logging::with_trace_logging(|| {
+        let temp = TempDir::new().unwrap();
+        let app_data_directory = temp.path().join("app");
+        let backend = Backend::open(backend_paths(
+            &app_data_directory,
+            &temp.path().join("home"),
+        ))
+        .unwrap();
+        let skills_root = app_data_directory.join("atoms").join("skills");
+        let create = |name: &str| {
+            backend
+                .skills()
+                .create(CreateSkillRequest {
+                    name: name.to_string(),
+                    description: "Reviews changes".to_string(),
+                    content: None,
+                })
+                .unwrap()
+                .skill
+        };
+        let digest = |names: &[&str]| {
+            backend
+                .skills()
+                .digest_local(DigestLocalSkillsRequest {
+                    names: names.iter().map(ToString::to_string).collect(),
+                })
+                .unwrap()
+                .digests
+        };
+        create("review");
+        create("broken");
+        let deleted = create("deleted");
+        fs::remove_file(skills_root.join("broken").join("SKILL.md")).unwrap();
+        backend
+            .skills()
+            .delete(DeleteSkillRequest {
+                skill_id: deleted.id,
+            })
+            .unwrap();
+
+        let before = digest(&["Review", "broken", "deleted", "absent"]);
+        assert_eq!(before.keys().collect::<Vec<_>>(), ["Review"]);
+
+        fs::write(skills_root.join("review").join("helper.sh"), "echo hi").unwrap();
+        let after = digest(&["review"]);
+        assert_ne!(before["Review"], after["review"]);
     });
 }

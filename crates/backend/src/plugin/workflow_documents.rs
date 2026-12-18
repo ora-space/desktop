@@ -10,6 +10,20 @@ use ora_application::{WorkflowDocument, WorkflowDocumentContents};
 use ora_plugin_manager::{InstalledPlugin, PluginContribution, PluginManager};
 use std::path::Path;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static DOCUMENT_READER: fn(&Path) -> std::io::Result<String>;
+}
+
+/// Reads a document after discovery confirms its filesystem shape.
+fn read_document(path: &Path) -> std::io::Result<String> {
+    #[cfg(test)]
+    if let Ok(result) = DOCUMENT_READER.try_with(|read| read(path)) {
+        return result;
+    }
+    std::fs::read_to_string(path)
+}
+
 /// Reads every workflow document the freshly installed package contributes.
 ///
 /// A package of any other kind contributes no documents, which reports as an empty list rather
@@ -69,7 +83,7 @@ fn read_package_documents(plugin: &InstalledPlugin) -> Result<Vec<WorkflowDocume
     let mut documents = Vec::with_capacity(descriptor.files.len());
     for file in &descriptor.files {
         let path = plugin.package_root.join(file.to_path_buf());
-        let contents = match std::fs::read_to_string(&path) {
+        let contents = match read_document(&path) {
             Ok(contents) => WorkflowDocumentContents::Text(contents),
             // Not being UTF-8 is a problem with this document's content, not with the data
             // directory: the package around it is intact, so the failure belongs to this

@@ -141,6 +141,12 @@ mod tests {
         );
         assert_eq!(classify_args(["ora-desktop", "-V"]), CliAction::Version);
         assert_eq!(classify_args(["ora-desktop"]), CliAction::Run);
+        // A browser opening an `ora://` link starts Ora with the link as its argument; it is a
+        // normal launch (or, when Ora is running, a raise), never something else.
+        assert_eq!(
+            classify_args(["ora-desktop", "ora://open?x=--help"]),
+            CliAction::Run
+        );
         assert_eq!(
             classify_args(["ora-desktop", "--not-a-known-flag"]),
             CliAction::Run

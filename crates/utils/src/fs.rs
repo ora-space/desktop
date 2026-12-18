@@ -39,6 +39,6 @@ pub use no_follow::refuse_final_link;
 #[cfg(target_os = "linux")]
 pub use owned_tree::{MAX_OWN_TREE_DEPTH, OwnTreeError, own_tree_no_follow};
 pub use path_write_locks::{PathWriteGuard, PathWriteLockError, PathWriteLocks};
-pub use rename::rename_with_retry;
+pub use rename::{is_windows_rename_contention, rename_with_retry};
 pub use trailing_newline::{LineTail, classify_line_tail};
 pub use unique_path::next_available_file_name;

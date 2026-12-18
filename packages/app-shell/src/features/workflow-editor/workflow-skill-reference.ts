@@ -38,7 +38,14 @@ export function localSkillReference(name: string): string {
 
 /** Reads the Skill name out of a `local:<name>` reference; `null` for every other reference. */
 export function localSkillReferenceName(reference: string): string | null {
-  if (!reference.startsWith(LOCAL_REFERENCE_PREFIX)) return null;
+  // Imported graphs are stored as they are, and the backend accepts a disabled binding without a
+  // `skillId`; one of those must not stop the other bindings from being replaced.
+  if (
+    typeof reference !== "string" ||
+    !reference.startsWith(LOCAL_REFERENCE_PREFIX)
+  ) {
+    return null;
+  }
   const name = reference.slice(LOCAL_REFERENCE_PREFIX.length);
   // Mirrors validate_skill_name: a name no Skill can have stays a raw, missing reference.
   return /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(name) ? name : null;

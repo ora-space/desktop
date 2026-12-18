@@ -350,6 +350,67 @@ pub struct AnalyzeWorkflowResponse {
     pub unrecognized_nodes: Vec<UnrecognizedWorkflowNode>,
 }
 
+/// One exact string replacement applied to matching `agentConfig.skills[].skillId` bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow.ts")]
+pub struct SkillReferenceReplacement {
+    pub old_reference: String,
+    pub new_reference: String,
+}
+
+/// Controls how strictly the rewritten workflow graph's skill bindings are validated before publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "workflow.ts")]
+pub enum WorkflowSkillRewriteValidation {
+    /// Verifies each replacement target resolves to an available skill plus standard publish checks.
+    NewReferencesOnly,
+    /// Runs the same full skill preflight required for starting a run (ambiguity, missing/unavailable,
+    /// and invocation-name conflicts) in addition to verifying every replacement target.
+    FullSkillPreflight,
+}
+
+/// Atomically rewrites matching skill references in the draft and publishes a new snapshot when
+/// the draft matches the expected currently published snapshot (ignoring top-level `viewport`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow.ts")]
+pub struct RewriteWorkflowSkillReferencesRequest {
+    pub workflow_id: String,
+    pub expected_published_snapshot_id: String,
+    pub replacements: Vec<SkillReferenceReplacement>,
+    pub validation: WorkflowSkillRewriteValidation,
+}
+
+/// Outcome of the atomic draft-rewrite and publish operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "workflow.ts")]
+pub enum RewriteWorkflowSkillReferencesStatus {
+    /// Draft updated and a new published snapshot was created and activated in one transaction.
+    Published,
+    /// None of the supplied old references matched any binding; nothing was written or published.
+    NoMatches,
+    /// Expected published snapshot changed or draft has unpublished edits beyond top-level `viewport`.
+    BaselineConflict,
+    /// At least one chosen replacement target is no longer available; nothing was written.
+    CandidateUnavailable,
+    /// The rewritten graph failed publish or full skill preflight validation; nothing was written.
+    PreflightFailed,
+}
+
+/// Response from the atomic skill-reference rewrite and publish operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow.ts")]
+pub struct RewriteWorkflowSkillReferencesResponse {
+    pub status: RewriteWorkflowSkillReferencesStatus,
+    pub snapshot: Option<WorkflowSnapshot>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
 /// Exports every TypeScript binding declared in this module into the target directory.
 pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     AnalyzeWorkflowRequest::export(config)?;
@@ -387,5 +448,10 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     DeleteSnapshotResponse::export(config)?;
     GetWorkflowSnapshotRequest::export(config)?;
     GetWorkflowSnapshotResponse::export(config)?;
+    SkillReferenceReplacement::export(config)?;
+    WorkflowSkillRewriteValidation::export(config)?;
+    RewriteWorkflowSkillReferencesRequest::export(config)?;
+    RewriteWorkflowSkillReferencesStatus::export(config)?;
+    RewriteWorkflowSkillReferencesResponse::export(config)?;
     Ok(())
 }

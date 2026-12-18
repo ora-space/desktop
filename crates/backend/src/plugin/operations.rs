@@ -64,6 +64,7 @@ fn internal_log_level(level: RuntimeLogLevel) -> ora_logging::LogLevel {
 #[derive(Clone)]
 pub struct Plugins {
     host: Arc<PluginApi>,
+    mutation: Arc<tokio::sync::Mutex<()>>,
     agent_runtime: Arc<AgentRuntimeManager>,
     workflow_import: Arc<WorkflowImport>,
     marketplace_workflow_import: Arc<MarketplaceWorkflowImport>,
@@ -78,10 +79,22 @@ impl Plugins {
     ) -> Self {
         Self {
             host,
+            mutation: Arc::default(),
             agent_runtime,
             workflow_import,
             marketplace_workflow_import,
         }
+    }
+
+    /// Rejects competing plugin mutations before a caller plans work or changes runtime state.
+    fn begin_mutation(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, BackendError> {
+        self.mutation.try_lock().map_err(|_| {
+            BackendError::new(
+                ErrorClassification::Conflict,
+                PublicError::PluginOperationBusy(EmptyErrorParams {}),
+                "another plugin mutation is in progress",
+            )
+        })
     }
 
     /// Returns the plugin data-plane gateway the desktop surface layer drives.
@@ -275,6 +288,7 @@ impl Plugins {
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         if let Some(plan) = self.host.pack_uninstall_plan(&request.plugin_id)? {
             let member_ids = plan
                 .remove
@@ -363,6 +377,7 @@ impl Plugins {
         &self,
         request: InstallPluginRequest,
     ) -> Result<InstallPluginResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         let acknowledged = request.hook_execution_acknowledged;
         let plugin_id = PluginId::parse(&request.plugin_id).ok();
         let installed = self.host.install(request).await?;
@@ -379,6 +394,7 @@ impl Plugins {
         request: InstallPluginRequest,
         progress: ProgressCallback,
     ) -> Result<InstallPluginResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         let acknowledged = request.hook_execution_acknowledged;
         let plugin_id = PluginId::parse(&request.plugin_id).ok();
         let installed = self.host.install_with_progress(request, progress).await?;
@@ -400,6 +416,7 @@ impl Plugins {
         &self,
         request: UpdatePluginRequest,
     ) -> Result<UpdatePluginResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
         self.agent_runtime.suspend_plugin_agent(&plugin_id);
@@ -427,6 +444,7 @@ impl Plugins {
         request: UpdatePluginRequest,
         progress: ProgressCallback,
     ) -> Result<UpdatePluginResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
         self.agent_runtime.suspend_plugin_agent(&plugin_id);
@@ -454,6 +472,7 @@ impl Plugins {
         &self,
         request: ImportPluginRequest,
     ) -> Result<ImportPluginResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         let acknowledged = request.hook_execution_acknowledged;
         let ImportedPlugin {
             plugin_id,
@@ -594,6 +613,7 @@ impl Plugins {
         &self,
         request: InitializeHookRequest,
     ) -> Result<InitializeHookResponse, BackendError> {
+        let _mutation = self.begin_mutation()?;
         self.host.initialize_hook(request).await
     }
 

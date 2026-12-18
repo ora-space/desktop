@@ -38,8 +38,6 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(windows)]
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 use zip::ZipWriter;
@@ -311,6 +309,7 @@ fn with_local_releases(
 }
 const HIDDEN_MEMBER: &str = "ora-space.python-core";
 const VISIBLE_MEMBER: &str = "ora-space.claude-python-tools";
+const TRAILING_MEMBER: &str = "ora-space.python-uninstall-tail";
 
 /// Builds one member release archive at an explicit version and returns its path.
 fn build_member_artifact(data_dir: &Path, identifier: &str, version: &str) -> PathBuf {
@@ -452,7 +451,7 @@ async fn install_and_record_pack(
 }
 
 /// Stages the pack fixture: the pack listing, one hidden member, and one visible member, each
-/// backed by a real release artifact, and returns the pack manifest plus the member artifacts.
+/// backed by a real release artifact. A pack requesting the trailing fixture member gets its own artifact too.
 struct PackFixture {
     pack_manifest: ora_plugin_manifest::PluginManifest,
     member_artifacts: std::collections::BTreeMap<&'static str, std::path::PathBuf>,
@@ -484,6 +483,20 @@ fn stage_pack_fixture(root: &Path, pack_members: &str) -> PackFixture {
         VISIBLE_MEMBER,
         &skill_listing(VISIBLE_MEMBER, &visible_sha, true),
     );
+    let mut member_artifacts = std::collections::BTreeMap::from([
+        (HIDDEN_MEMBER, artifacts.join("python-core.orax")),
+        (VISIBLE_MEMBER, artifacts.join("claude-python-tools.orax")),
+    ]);
+    if pack_members.contains(TRAILING_MEMBER) {
+        let artifact = artifacts.join("python-uninstall-tail.orax");
+        let digest = write_skill_orax(&artifact, TRAILING_MEMBER);
+        stage_listing(
+            &checkout,
+            TRAILING_MEMBER,
+            &skill_listing(TRAILING_MEMBER, &digest, /*marketplace_visible*/ false),
+        );
+        member_artifacts.insert(TRAILING_MEMBER, artifact);
+    }
     stage_listing(
         &checkout,
         PACK_IDENTIFIER,
@@ -501,10 +514,7 @@ fn stage_pack_fixture(root: &Path, pack_members: &str) -> PackFixture {
     .expect("parse pack listing");
     PackFixture {
         pack_manifest,
-        member_artifacts: std::collections::BTreeMap::from([
-            (HIDDEN_MEMBER, artifacts.join("python-core.orax")),
-            (VISIBLE_MEMBER, artifacts.join("claude-python-tools.orax")),
-        ]),
+        member_artifacts,
     }
 }
 
@@ -728,6 +738,36 @@ async fn pack_install_records_created_members_as_managed_and_skips_as_pre_existi
             },
         ]
     );
+}
+
+/// Reinstall restores a member hidden by a bad newer version without changing its ownership.
+#[tokio::test]
+async fn pack_reinstall_preserves_ownership_of_a_reused_member() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let host = pack_test_host(data_dir.path(), &pool);
+    let members = member_table(HIDDEN_MEMBER);
+    install_and_record_pack(data_dir.path(), &host, &members)
+        .await
+        .expect("install and record pack");
+    let previous = host.pack_installation(PACK_ID).expect("load pack journal");
+    let higher = ora_plugin_manager::installed_root(data_dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("2.0.0");
+    std::fs::create_dir_all(&higher).expect("create broken higher version");
+    std::fs::write(higher.join("orax.toml"), "invalid TOML").expect("write broken manifest");
+
+    install_and_record_pack(data_dir.path(), &host, &members)
+        .await
+        .expect("reinstall pack");
+    assert_eq!(
+        host.pack_installation(PACK_ID).expect("load pack journal"),
+        previous
+    );
+    assert!(member_installed(data_dir.path(), HIDDEN_MEMBER, "1.0.0"));
+    assert!(!higher.exists());
 }
 
 /// The D4 presentation queries project the journal and reconciliation for the frontend: the
@@ -1150,62 +1190,54 @@ async fn pack_install_applies_an_agent_gated_member_whose_agent_is_installed() {
     }
 }
 
-/// Holds one data directory open from a background process so directory replacement fails on
-/// Windows, and terminates the whole process tree on drop or explicit release.
-///
-/// This fault injection depends on Windows directory locking and is intentionally Windows-only:
-/// a child process whose working directory sits inside the directory makes the directory's
-/// rename/replacement fail deterministically. POSIX has no equivalent lock — another process can
-/// still unlink a directory that is somebody's cwd — so gating this on `cfg(windows)` is the only
-/// honest way to keep the qualification deterministic; Linux CI cannot produce the same fault.
-#[cfg(windows)]
-struct DirectoryHolder {
-    /// The holder process, owned until it is terminated.
-    ///
-    /// `release` takes it so `Drop` cannot issue a second `taskkill` for a PID the OS may already
-    /// have reused for an unrelated process — including the holder of the test running beside this
-    /// one, whose directory has to stay pinned for its own rollback assertion.
-    child: Option<std::process::Child>,
-}
+struct ProgressLocalDownloader;
 
-#[cfg(windows)]
-impl DirectoryHolder {
-    /// Spawns a background process whose working directory pins `directory`.
-    fn spawn_holding(directory: &Path) -> Self {
-        let child = Command::new("cmd")
-            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
-            .current_dir(directory)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn the directory holder");
-        Self { child: Some(child) }
-    }
-
-    /// Terminates the holding process tree so the pinned directory becomes replaceable.
-    fn release(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            terminate_holder(&mut child);
+impl ora_utils::http::HttpDownload for ProgressLocalDownloader {
+    async fn download(
+        &self,
+        request: ora_utils::http::DownloadRequest,
+    ) -> Result<ora_utils::http::DownloadOutcome, ora_utils::http::DownloadError> {
+        if let Some(progress) = &request.progress {
+            progress(ora_utils::http::Progress {
+                bytes: 0,
+                total: Some(1),
+            });
         }
+        ora_utils::http::LocalFileDownloader.download(request).await
     }
 }
 
-/// Terminates one holder process tree and reaps it before its PID can be reused.
-#[cfg(windows)]
-fn terminate_holder(child: &mut std::process::Child) {
-    let _ = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &child.id().to_string()])
-        .output();
-    let _ = child.wait();
-}
-
-#[cfg(windows)]
-impl Drop for DirectoryHolder {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            terminate_holder(&mut child);
+/// Injects an unreleased generation log writer after the indicated version has landed.
+fn hold_new_member_writer(
+    root: &Path,
+) -> (
+    ora_utils::http::ProgressCallback,
+    Arc<std::sync::Mutex<Option<ora_utils::fs::ExclusiveFileLock>>>,
+) {
+    let id = ora_domain::PluginId::parse(&format!("official/{HIDDEN_MEMBER}")).unwrap();
+    let version = ora_plugin_manager::installed_root(root)
+        .join(id.namespace())
+        .join(id.name())
+        .join("1.0.0");
+    let logs = ora_plugin_lifecycle::PluginLogDirectories::new(root).path_for(&id);
+    let held = Arc::new(std::sync::Mutex::new(None));
+    let progress = Arc::new({
+        let held = Arc::clone(&held);
+        move |_| {
+            if version.is_dir() {
+                let mut handle = held.lock().unwrap();
+                if handle.is_none() {
+                    std::fs::create_dir_all(&logs).expect("create new log directory");
+                    let path = logs.join(ora_plugin_runtime::WRITER_LOCK_FILE_NAME);
+                    *handle = Some(
+                        ora_utils::fs::ExclusiveFileLock::try_acquire(&path)
+                            .expect("hold active log writer"),
+                    );
+                }
+            }
         }
-    }
+    });
+    (progress, held)
 }
 
 /// A member that fails mid-run stops the pack and triggers the transactional rollback (D3-D):
@@ -1741,6 +1773,110 @@ async fn pack_uninstall_removes_every_managed_member_and_clears_the_journal() {
     );
 }
 
+/// A blocked middle member retains its own and subsequent relationships until retry.
+#[cfg(windows)]
+#[tokio::test]
+async fn pack_uninstall_continues_after_directory_contention() {
+    let _trace = trace_guard();
+    let data_dir = TempDir::new().expect("data dir");
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    install_and_record_pack(
+        data_dir.path(),
+        &host,
+        &format!(
+            "{}{}{}",
+            member_table(HIDDEN_MEMBER),
+            member_table(VISIBLE_MEMBER),
+            member_table(TRAILING_MEMBER)
+        ),
+    )
+    .await
+    .expect("install and record the pack");
+    let plan = host.pack_uninstall_plan_internal(PACK_ID).unwrap().unwrap();
+    let [first_member, blocked_member, trailing_member] = plan.remove.as_slice() else {
+        panic!("expected three removable members");
+    };
+    let first_id = ora_domain::PluginId::parse(first_member).unwrap();
+    let trailing_id = ora_domain::PluginId::parse(trailing_member).unwrap();
+    let mut expected_remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
+    expected_remaining
+        .members
+        .retain(|member| member.member_id != *first_member);
+    let blocked_id = ora_domain::PluginId::parse(blocked_member).unwrap();
+    let log_directory =
+        ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path()).path_for(&blocked_id);
+    fs::create_dir_all(&log_directory).unwrap();
+    let log_path = log_directory.join("plugin.log");
+    fs::write(&log_path, "{}").unwrap();
+    let held_open = File::open(&log_path).unwrap();
+    let trailing_log_directory =
+        ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path()).path_for(&trailing_id);
+    fs::create_dir_all(&trailing_log_directory).unwrap();
+    let trailing_log = trailing_log_directory.join("plugin.log");
+    fs::write(&trailing_log, "trailing member log").unwrap();
+
+    let request = UninstallPluginRequest {
+        hook_execution_acknowledged: false,
+        plugin_id: PACK_ID.to_string(),
+        data_disposition: PluginDataDisposition::Delete,
+    };
+    let error = plugins.uninstall(request.clone()).await.unwrap_err();
+    assert_eq!(
+        error.public_error(),
+        &PublicError::PluginUninstallDirectoryOccupied(ora_contracts::EmptyErrorParams {}),
+    );
+    let diagnostic = error.to_string();
+    assert!(
+        diagnostic.contains(blocked_member.as_str()),
+        "outer diagnostic should contain {blocked_member}: {diagnostic}"
+    );
+    let source = std::error::Error::source(&error).unwrap();
+    let lifecycle = source
+        .source()
+        .unwrap()
+        .downcast_ref::<ora_plugin_lifecycle::PluginLifecycleError>()
+        .unwrap();
+    assert!(
+        matches!(lifecycle, ora_plugin_lifecycle::PluginLifecycleError::UninstallDirectoryOccupied { path, source } if path == &log_directory && ora_utils::fs::is_windows_rename_contention(source))
+    );
+    let remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
+    assert_eq!(remaining, expected_remaining);
+    assert!(!member_installed(data_dir.path(), first_id.name(), "1.0.0"));
+    assert!(member_installed(
+        data_dir.path(),
+        blocked_id.name(),
+        "1.0.0"
+    ));
+
+    assert!(member_installed(
+        data_dir.path(),
+        trailing_id.name(),
+        "1.0.0"
+    ));
+    assert_eq!(
+        fs::read_to_string(&trailing_log).unwrap(),
+        "trailing member log"
+    );
+
+    drop(held_open);
+    plugins.uninstall(request).await.expect("retry uninstall");
+    assert!(!member_installed(data_dir.path(), first_id.name(), "1.0.0"));
+    assert!(!member_installed(
+        data_dir.path(),
+        blocked_id.name(),
+        "1.0.0"
+    ));
+    assert!(!log_directory.exists());
+    assert!(!member_installed(
+        data_dir.path(),
+        trailing_id.name(),
+        "1.0.0"
+    ));
+    assert!(!trailing_log_directory.exists());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+}
+
 /// A pre-existing member survives the pack uninstall: the pack never created it, so it never
 /// touches it, and the relationship is simply released.
 #[tokio::test]
@@ -1849,6 +1985,14 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
     )
     .await
     .expect("install and record the pack");
+    use ora_application::SkillRepository;
+    let skills = ora_db::SqliteSkillRepository::new(pool.clone());
+    assert!(
+        !skills
+            .list_skills()
+            .expect("query Skills before uninstall")
+            .is_empty()
+    );
     std::fs::remove_dir_all(
         data_dir
             .path()
@@ -1859,14 +2003,53 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
     )
     .expect("delete the member externally");
 
+    let db = rusqlite::Connection::open(data_dir.path().join("test.sqlite")).expect("open SQLite");
+    db.execute_batch(
+        "CREATE TRIGGER reject_missing_member_skill_cleanup
+         BEFORE UPDATE OF is_deleted ON skills
+         WHEN OLD.namespace = 'official/ora-space.python-core' AND NEW.is_deleted = 1
+         BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END;",
+    )
+    .expect("inject projection failure");
+    let request = UninstallPluginRequest {
+        hook_execution_acknowledged: false,
+        plugin_id: PACK_ID.to_string(),
+        data_disposition: PluginDataDisposition::Delete,
+    };
     plugins
-        .uninstall(UninstallPluginRequest {
-            hook_execution_acknowledged: false,
-            plugin_id: PACK_ID.to_string(),
-            data_disposition: PluginDataDisposition::Delete,
-        })
+        .uninstall(request.clone())
+        .await
+        .expect_err("fail on missing member's Skill cleanup");
+    let surviving = host
+        .pack_installation(PACK_ID)
+        .expect("read pack journal")
+        .expect("failed member keeps journal");
+    assert_eq!(surviving.members.len(), 1);
+    assert_eq!(
+        surviving.members[0].member_id,
+        format!("official/{HIDDEN_MEMBER}")
+    );
+    assert_eq!(
+        skills
+            .list_skills()
+            .expect("read surviving projection")
+            .len(),
+        1
+    );
+    db.execute_batch("DROP TRIGGER reject_missing_member_skill_cleanup;")
+        .expect("remove failure");
+
+    plugins
+        .uninstall(request)
         .await
         .expect("the missing member does not fail the uninstall");
+    assert!(
+        skills
+            .list_skills()
+            .expect("query Skills after uninstall")
+            .is_empty()
+    );
+    assert!(host.lifecycle.list_installed_plugins().plugins.is_empty());
     assert!(
         !member_installed(data_dir.path(), VISIBLE_MEMBER, "1.0.0"),
         "the remaining member is still removed"
@@ -1876,6 +2059,377 @@ async fn pack_uninstall_completes_when_a_managed_member_is_already_missing() {
             .expect("load the journal")
             .is_none(),
         "the journal is cleared"
+    );
+}
+
+/// Uninstall planning distinguishes unsupported members from positively invalid packages.
+#[tokio::test]
+async fn pack_uninstall_distinguishes_unsupported_from_confirmed_invalid() {
+    use ora_application::SkillRepository;
+    let _trace = trace_guard();
+    let dir = TempDir::new().expect("profile");
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    install_and_record_pack(dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .expect("install pack");
+    let package = ora_plugin_manager::installed_root(dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("1.0.0");
+    let manifest = package.join("orax.toml");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        original.replace("resolver = 1", "resolver = 999"),
+    )
+    .unwrap();
+    let shown = plugins
+        .list_pack_installations(ListPackInstallationsRequest {})
+        .unwrap();
+    assert_eq!(
+        shown.packs[0].members[0].state,
+        ora_contracts::PackMemberReconciliationState::ResolverUnsupported
+    );
+    let plan = plugins.pack_uninstall_plan(PackUninstallPlanRequest {
+        plugin_id: PACK_ID.to_owned(),
+    });
+    assert_eq!(
+        plan.unwrap_err().public_error().code(),
+        "pack_member_resolver_unsupported"
+    );
+    let skills = ora_db::SqliteSkillRepository::new(pool);
+    assert_eq!(skills.list_skills().unwrap().len(), 1);
+
+    std::fs::write(&manifest, "invalid TOML").unwrap();
+    plugins
+        .uninstall(UninstallPluginRequest {
+            plugin_id: PACK_ID.to_owned(),
+            hook_execution_acknowledged: false,
+            data_disposition: PluginDataDisposition::Delete,
+        })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "invalid TOML");
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+}
+
+/// A sharing violation blocks managed-member uninstall and preserves the journal until retry.
+#[cfg(windows)]
+#[tokio::test]
+async fn pack_uninstall_retries_after_a_member_manifest_becomes_readable() {
+    use ora_application::SkillRepository;
+    use std::os::windows::fs::OpenOptionsExt;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    install_and_record_pack(dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .unwrap();
+    let root = ora_plugin_manager::installed_root(dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("1.0.0");
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("orax.toml"))
+        .unwrap();
+    let shown = plugins
+        .list_pack_installations(ListPackInstallationsRequest {})
+        .unwrap();
+    assert_eq!(
+        shown.packs[0].members[0].state,
+        ora_contracts::PackMemberReconciliationState::Unreadable
+    );
+    let request = || UninstallPluginRequest {
+        plugin_id: PACK_ID.to_owned(),
+        hook_execution_acknowledged: false,
+        data_disposition: PluginDataDisposition::Delete,
+    };
+    assert_eq!(
+        plugins
+            .pack_uninstall_plan(PackUninstallPlanRequest {
+                plugin_id: PACK_ID.to_owned()
+            })
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "pack_member_unreadable"
+    );
+    assert_eq!(
+        plugins
+            .uninstall(request())
+            .await
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "pack_member_unreadable"
+    );
+    let skills = ora_db::SqliteSkillRepository::new(pool);
+    assert_eq!(skills.list_skills().unwrap().len(), 1);
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+    assert!(root.is_dir());
+    drop(guard);
+    plugins.uninstall(request()).await.unwrap();
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+}
+
+/// A failed local install retracts only the new version and restores the prior Skill projection.
+#[tokio::test]
+async fn local_install_projection_failure_retracts_only_the_new_version() {
+    use ora_application::SkillRepository;
+    let _trace = trace_guard();
+    let dir = TempDir::new().expect("profile");
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    let (old, _) = build_skill_artifact_v(dir.path(), HIDDEN_MEMBER, "1.0.0");
+    let (new, _) = build_skill_artifact_v(dir.path(), HIDDEN_MEMBER, "2.0.0");
+    let request = |path: PathBuf| ora_contracts::ImportPluginRequest {
+        path: path.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    plugins.import(request(old)).await.expect("import baseline");
+    let plugin = ora_domain::PluginId::parse(&format!("local/{HIDDEN_MEMBER}")).unwrap();
+    let historical = host
+        .lifecycle
+        .plugin_data_directories()
+        .ensure(&plugin)
+        .unwrap()
+        .join("history");
+    std::fs::write(&historical, "keep").unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_new_skill BEFORE INSERT ON skills
+         WHEN INSTR(NEW.package_root, '2.0.0') > 0
+         BEGIN SELECT RAISE(ABORT, 'injected v2 projection failure'); END;",
+    )
+    .unwrap();
+    plugins
+        .import(request(new))
+        .await
+        .expect_err("projection must fail");
+    let installed = host
+        .lifecycle
+        .installed_plugin(&plugin)
+        .expect("previous package discoverable");
+    assert_eq!(installed.version.to_string(), "1.0.0");
+    assert!(!installed.package_root.with_file_name("2.0.0").exists());
+    assert_eq!(std::fs::read_to_string(historical).unwrap(), "keep");
+    let skills = ora_db::SqliteSkillRepository::new(pool)
+        .list_skills()
+        .unwrap();
+    assert_eq!(skills.len(), 1);
+    assert!(
+        matches!(&skills[0].origin, ora_domain::SkillOrigin::Plugin { package_root, .. } if package_root.to_string_lossy().contains("1.0.0"))
+    );
+}
+
+/// Fails only the post-commit document read, after the package has passed discovery.
+fn fail_committed_document_read(path: &Path) -> std::io::Result<String> {
+    assert!(
+        path.is_file(),
+        "workflow document has already been committed"
+    );
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "injected workflow document read failure",
+    ))
+}
+
+/// Both public installation entry points retract the committed version when document I/O fails.
+#[tokio::test]
+async fn workflow_document_read_failure_retracts_marketplace_and_local_installations() {
+    use crate::plugin::workflow_documents::DOCUMENT_READER;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    const NAME: &str = "workflow-read-failure";
+    const OFFICIAL: &str = "official/workflow-read-failure";
+    let (artifact, sha) = build_workflow_artifact(
+        dir.path(),
+        NAME,
+        "1.0.0",
+        &[("workflow.json", WORKFLOW_DOCUMENT)],
+    );
+    stage_marketplace_checkout(dir.path(), &[(NAME, workflow_listing(NAME, "1.0.0", &sha))]);
+    host.use_local_marketplace_release(OFFICIAL, artifact.clone());
+    let marketplace = || InstallPluginRequest {
+        plugin_id: OFFICIAL.to_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let local = || ImportPluginRequest {
+        path: artifact.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let installed = ora_plugin_manager::installed_root(dir.path());
+    let error = DOCUMENT_READER
+        .scope(fail_committed_document_read, plugins.install(marketplace()))
+        .await
+        .expect_err("marketplace read must fail");
+    assert_eq!(error.classification(), ErrorClassification::Internal);
+    assert_eq!(
+        error.to_string(),
+        "failed to read an installed workflow document"
+    );
+    assert!(!installed.join("official").join(NAME).join("1.0.0").exists());
+    assert!(
+        host.lifecycle
+            .installed_plugin(&ora_domain::PluginId::parse(OFFICIAL).unwrap())
+            .is_none()
+    );
+    plugins
+        .install(marketplace())
+        .await
+        .expect("marketplace retry installs normally");
+
+    plugins
+        .import(local())
+        .await
+        .expect("install previous local version");
+    let (new, _) = build_workflow_artifact(
+        dir.path(),
+        NAME,
+        "2.0.0",
+        &[("workflow.json", WORKFLOW_DOCUMENT)],
+    );
+    let new_local = || ImportPluginRequest {
+        path: new.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    let error = DOCUMENT_READER
+        .scope(fail_committed_document_read, plugins.import(new_local()))
+        .await
+        .expect_err("local document read must fail");
+    assert_eq!(error.classification(), ErrorClassification::Internal);
+    assert_eq!(
+        error.to_string(),
+        "failed to read an installed workflow document"
+    );
+    assert!(!installed.join("local").join(NAME).join("2.0.0").exists());
+    assert!(installed.join("local").join(NAME).join("1.0.0").is_dir());
+    let local_id = ora_domain::PluginId::parse("local/workflow-read-failure").unwrap();
+    assert_eq!(
+        host.lifecycle
+            .installed_plugin(&local_id)
+            .unwrap()
+            .version
+            .to_string(),
+        "1.0.0"
+    );
+    plugins
+        .import(new_local())
+        .await
+        .expect("local retry installs normally");
+    assert_eq!(
+        host.lifecycle
+            .installed_plugin(&local_id)
+            .unwrap()
+            .version
+            .to_string(),
+        "2.0.0"
+    );
+}
+
+/// A surviving version with unreadable evidence keeps its Skill catalog during rollback.
+#[cfg(windows)]
+#[tokio::test]
+async fn rollback_preserves_skills_when_the_surviving_manifest_is_unreadable() {
+    use ora_application::SkillRepository;
+    use std::os::windows::fs::OpenOptionsExt;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    let (old, _) = build_skill_artifact_v(dir.path(), HIDDEN_MEMBER, "1.0.0");
+    let (new, _) = build_skill_artifact_v(dir.path(), HIDDEN_MEMBER, "2.0.0");
+    let request = |path: PathBuf| ImportPluginRequest {
+        path: path.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    plugins.import(request(old)).await.unwrap();
+    let id = ora_domain::PluginId::parse(&format!("local/{HIDDEN_MEMBER}")).unwrap();
+    let root = host.lifecycle.installed_plugin(&id).unwrap().package_root;
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("orax.toml"))
+        .unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_new_skill BEFORE INSERT ON skills WHEN INSTR(NEW.package_root, '2.0.0') > 0 BEGIN SELECT RAISE(ABORT, 'injected v2 projection failure'); END;").unwrap();
+    plugins
+        .import(request(new))
+        .await
+        .expect_err("new projection fails");
+    let skills = ora_db::SqliteSkillRepository::new(pool)
+        .list_skills()
+        .unwrap();
+    assert_eq!(skills.len(), 1);
+    assert!(!root.with_file_name("2.0.0").exists());
+    drop(guard);
+    assert!(root.join("orax.toml").is_file());
+}
+
+/// All mutation entry points share the same admission guard across cloned operation handles.
+#[tokio::test]
+async fn plugin_mutations_reject_contention_before_planning() {
+    let dir = TempDir::new().unwrap();
+    let (plugins, _) = pack_test_plugins(dir.path(), &test_pool(dir.path()));
+    let client = plugins.clone();
+    let _held = plugins.begin_mutation().unwrap();
+    let id = PACK_ID.to_string();
+    let progress: ora_utils::http::ProgressCallback =
+        Arc::new(|_| panic!("busy operation cannot download"));
+    let install = ora_contracts::InstallPluginRequest {
+        plugin_id: id.clone(),
+        hook_execution_acknowledged: false,
+    };
+    let update = ora_contracts::UpdatePluginRequest {
+        plugin_id: id.clone(),
+        hook_execution_acknowledged: false,
+    };
+    let errors = [
+        client.install(install.clone()).await.unwrap_err(),
+        client
+            .install_with_progress(install, progress.clone())
+            .await
+            .unwrap_err(),
+        client.update(update.clone()).await.unwrap_err(),
+        client
+            .update_with_progress(update, progress)
+            .await
+            .unwrap_err(),
+        client
+            .import(ora_contracts::ImportPluginRequest {
+                path: "a-package-that-does-not-exist".to_owned(),
+                hook_execution_acknowledged: false,
+            })
+            .await
+            .unwrap_err(),
+        client
+            .uninstall(UninstallPluginRequest {
+                plugin_id: id.clone(),
+                data_disposition: PluginDataDisposition::Retain,
+                hook_execution_acknowledged: false,
+            })
+            .await
+            .unwrap_err(),
+        client
+            .initialize_hook(ora_contracts::InitializeHookRequest {
+                plugin_id: id,
+                hook_execution_acknowledged: true,
+            })
+            .await
+            .unwrap_err(),
+    ];
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.public_error().code() == "plugin_operation_busy")
     );
 }
 
@@ -2241,11 +2795,10 @@ async fn rollback_runs_in_reverse_order_and_clears_every_created_member() {
 /// and surfaces the rollback failure next to the original install failure.
 ///
 /// The filesystem fault is produced by holding the member's data directory open from a child
-/// process (`DirectoryHolder`), which only Windows directory locking turns into a deterministic
+/// writer, which keeps the new generation's log directory from being staged safely.
 /// rollback failure; POSIX cannot reproduce it, so the test is intentionally Windows-only and the
 /// cross-platform rollback, journal, and reconciliation behavior stays covered by the D3-D and
 /// `reconcile_*` tests above.
-#[cfg(windows)]
 #[tokio::test]
 async fn a_failed_rollback_keeps_residual_members_and_journals_them() {
     let _trace = trace_guard();
@@ -2281,18 +2834,7 @@ async fn a_failed_rollback_keeps_residual_members_and_journals_them() {
         b"corrupted bytes",
     )
     .expect("corrupt the third artifact");
-    // The hidden member's data directory is held open by a child process whose working
-    // directory is that directory: on Windows a directory in use cannot be renamed, which
-    // deterministically fails the hidden member's rollback while the earlier member's
-    // rollback succeeds.
-    let hidden_data_dir = data_dir
-        .path()
-        .join("plugins")
-        .join("data")
-        .join("official")
-        .join(HIDDEN_MEMBER);
-    std::fs::create_dir_all(&hidden_data_dir).expect("create held data dir");
-    let mut holder = DirectoryHolder::spawn_holding(&hidden_data_dir);
+    let (progress, holder) = hold_new_member_writer(data_dir.path());
     let namespace = ora_domain::PluginNamespace::official();
     let source = ora_plugin_registry::RegistrySource::new(
         "https://github.com/ora-space/marketplace",
@@ -2309,10 +2851,10 @@ async fn a_failed_rollback_keeps_residual_members_and_journals_them() {
     let preflight = host
         .preflight_pack(&fixture.pack_manifest, &namespace, &source)
         .expect("pack preflight succeeds");
-    let installer = Installer::new(ora_utils::http::LocalFileDownloader);
+    let installer = Installer::new(ProgressLocalDownloader);
     let preflight = with_local_releases(&fixture, preflight);
     let (outcome, ledger) = host
-        .install_members(&namespace, preflight, &installer, /*progress*/ None)
+        .install_members(&namespace, preflight, &installer, Some(progress))
         .await
         .expect("the failure is reported inside the pack outcome");
 
@@ -2376,7 +2918,13 @@ async fn a_failed_rollback_keeps_residual_members_and_journals_them() {
     );
     let _ = ledger;
     let _ = plugins;
-    holder.release();
+    drop(
+        holder
+            .lock()
+            .unwrap()
+            .take()
+            .expect("hold active log writer"),
+    );
 }
 
 /// After a complete rollback a retry installs the pack normally, with no phantom ownership.
@@ -2475,10 +3023,9 @@ async fn retry_after_a_complete_rollback_installs_normally() {
 /// member can still be removed by a pack uninstall.
 ///
 /// Like `a_failed_rollback_keeps_residual_members_and_journals_them`, the filesystem fault comes
-/// from Windows directory locking (`DirectoryHolder`) and cannot be reproduced on POSIX, so the
+/// from a retained log writer acquired after the package commits.
 /// test is intentionally Windows-only; generic restart reconciliation is covered cross-platform
 /// by the `reconcile_*` and `pack_ownership_survives_a_restart` tests.
-#[cfg(windows)]
 #[tokio::test]
 async fn partial_rollback_residual_is_reconciled_after_a_restart() {
     let _trace = trace_guard();
@@ -2514,14 +3061,7 @@ async fn partial_rollback_residual_is_reconciled_after_a_restart() {
         b"corrupted bytes",
     )
     .expect("corrupt the third artifact");
-    let hidden_data_dir = data_dir
-        .path()
-        .join("plugins")
-        .join("data")
-        .join("official")
-        .join(HIDDEN_MEMBER);
-    std::fs::create_dir_all(&hidden_data_dir).expect("create held data dir");
-    let mut holder = DirectoryHolder::spawn_holding(&hidden_data_dir);
+    let (progress, holder) = hold_new_member_writer(data_dir.path());
     let namespace = ora_domain::PluginNamespace::official();
     let source = ora_plugin_registry::RegistrySource::new(
         "https://github.com/ora-space/marketplace",
@@ -2538,10 +3078,10 @@ async fn partial_rollback_residual_is_reconciled_after_a_restart() {
     let preflight = host
         .preflight_pack(&fixture.pack_manifest, &namespace, &source)
         .expect("pack preflight succeeds");
-    let installer = Installer::new(ora_utils::http::LocalFileDownloader);
+    let installer = Installer::new(ProgressLocalDownloader);
     let preflight = with_local_releases(&fixture, preflight);
     let (_outcome, ledger) = host
-        .install_members(&namespace, preflight, &installer, /*progress*/ None)
+        .install_members(&namespace, preflight, &installer, Some(progress))
         .await
         .expect("the failure is reported inside the pack outcome");
     // The rollback failure journaled the residual member as the durable evidence.
@@ -2577,7 +3117,13 @@ async fn partial_rollback_residual_is_reconciled_after_a_restart() {
     // rollback is terminated first — on Windows its working-directory handle would block the
     // member's package removal — and the uninstall is retried briefly, exercising the exact
     // resume-after-transient-blockage behavior the journal was designed for.
-    holder.release();
+    drop(
+        holder
+            .lock()
+            .unwrap()
+            .take()
+            .expect("hold active log writer"),
+    );
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let mut uninstalled = None;
     for attempt in 0..5 {
@@ -2720,6 +3266,7 @@ fn member_member_id(member: &PackMemberReconciliation) -> &str {
     match member {
         PackMemberReconciliation::ExpectedAndPresent { member_id, .. }
         | PackMemberReconciliation::VersionChanged { member_id, .. }
+        | PackMemberReconciliation::Undetermined { member_id, .. }
         | PackMemberReconciliation::Missing { member_id, .. } => member_id,
     }
 }
@@ -3198,6 +3745,106 @@ async fn marketplace_member_version_bump_updates_through_production_flow() {
             .expect("load the pack ledger"),
         None,
         "a standalone update creates no pack ownership"
+    );
+}
+
+/// A failed Skill projection still exposes the committed new version.
+#[tokio::test]
+async fn update_converges_after_projection_failure() {
+    verify_update_after_finalization_failure(/*retirement_failure*/ false).await;
+}
+
+/// A sharing violation prevents retirement while the new version remains usable.
+#[cfg(windows)]
+#[tokio::test]
+async fn update_converges_after_old_version_cleanup_failure() {
+    verify_update_after_finalization_failure(/*retirement_failure*/ true).await;
+}
+
+/// Runs the normal marketplace update with a failure after its new package is committed.
+async fn verify_update_after_finalization_failure(retirement_failure: bool) {
+    use ora_application::SkillRepository;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    const NAME: &str = "update-convergence";
+    const ID: &str = "official/update-convergence";
+    let listing = |version: &str, sha: &str| {
+        format!(
+            "resolver = 1\nidentifier = \"{NAME}\"\nkind = \"skill\"\nversion = \"{version}\"\ndescription = \"Skill\"\nurl = \"https://example.com/{NAME}-{version}.orax\"\nsha256 = \"{sha}\"\n"
+        )
+    };
+    let (old, old_sha) = build_skill_artifact_v(dir.path(), NAME, "1.0.0");
+    stage_marketplace_checkout(dir.path(), &[(NAME, listing("1.0.0", &old_sha))]);
+    host.use_local_marketplace_release(ID, old);
+    plugins
+        .install(InstallPluginRequest {
+            plugin_id: ID.to_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await
+        .unwrap();
+    let id = ora_domain::PluginId::parse(ID).unwrap();
+    let old_root = host.lifecycle.installed_plugin(&id).unwrap().package_root;
+    let (new, new_sha) = build_skill_artifact_v(dir.path(), NAME, "2.0.0");
+    publish_listing(
+        dir.path(),
+        NAME,
+        &listing("2.0.0", &new_sha),
+        "publish version 2",
+    );
+    plugins
+        .sync_available(ora_contracts::SyncAvailablePluginsRequest {})
+        .unwrap();
+    host.use_local_marketplace_release(ID, new);
+    let db = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+    #[cfg(windows)]
+    let _retirement_guard = retirement_failure.then(|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(old_root.join("orax.toml"))
+            .unwrap()
+    });
+    if !retirement_failure {
+        db.execute_batch("CREATE TRIGGER reject_update_skill BEFORE INSERT ON skills WHEN INSTR(NEW.package_root, '2.0.0') > 0 BEGIN SELECT RAISE(ABORT, 'injected update projection failure'); END;").unwrap();
+    }
+    let result = plugins
+        .update(UpdatePluginRequest {
+            plugin_id: ID.to_owned(),
+            hook_execution_acknowledged: false,
+        })
+        .await;
+    assert_eq!(result.is_ok(), retirement_failure);
+    if !retirement_failure {
+        assert_eq!(
+            result.unwrap_err().classification(),
+            ErrorClassification::Internal
+        );
+    }
+    let current = host
+        .lifecycle
+        .installed_plugin(&id)
+        .expect("updated package remains in snapshot");
+    assert_eq!(current.version.to_string(), "2.0.0");
+    assert!(current.package_root.join("orax.toml").is_file());
+    assert_eq!(old_root.exists(), retirement_failure);
+    let skills = ora_db::SqliteSkillRepository::new(pool)
+        .list_skills()
+        .unwrap();
+    assert_eq!(skills.len(), 1);
+    let expected_root = if retirement_failure {
+        &current.package_root
+    } else {
+        &old_root
+    };
+    let expected_skill_root = expected_root.join("assets").join("python-core");
+    assert!(
+        matches!(&skills[0].origin, ora_domain::SkillOrigin::Plugin { package_root, .. } if package_root == &expected_skill_root),
+        "unexpected Skill projection: {:?}",
+        skills[0].origin
     );
 }
 

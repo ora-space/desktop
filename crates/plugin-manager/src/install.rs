@@ -2,9 +2,14 @@
 
 mod cache;
 pub(crate) mod declaration;
+mod error;
 pub(crate) mod package;
+mod recovery;
 
 pub use declaration::{ExpectedAgentDeclaration, read_agent_declaration, verify_agent_declaration};
+
+pub use error::InstallError;
+use error::configured_path;
 
 use crate::discovery::installed_root;
 use crate::limits::package_extract_limits;
@@ -21,91 +26,73 @@ use semver::Version;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// Reports why a plugin release could not be installed.
-#[derive(Debug, Error)]
-pub enum InstallError {
-    /// The release package could not be fetched or verified.
-    #[error("failed to download release package: {0}")]
-    Download(#[source] Box<ora_utils::http::DownloadError>),
-    /// The manifest does not declare a downloadable release package.
-    #[error("plugin manifest declares no release package to download")]
-    MissingRelease,
-    /// The release package failed the safe-extraction step.
-    #[error("failed to extract release package into {path}: {source}")]
-    Extract {
-        path: PathBuf,
-        #[source]
-        source: ora_utils::archive::ArchiveError,
-    },
-    /// The package does not contain an `orax.toml` manifest at its root.
-    #[error("plugin package does not contain orax.toml at its root")]
-    MissingManifest,
-    /// The in-package `orax.toml` could not be parsed or validated.
-    #[error("plugin package manifest is invalid: {0}")]
-    InvalidManifest(#[from] ora_plugin_manifest::ManifestError),
-    /// The extracted package is invalid at one manifest field: a host-side requirement for its
-    /// kind, its identity relative to the marketplace listing, or its manifest source.
-    #[error("plugin package is invalid at `{field_path}`: {message}")]
-    InvalidPackage { field_path: String, message: String },
-    /// The imported archive digest does not match the digest the in-archive manifest declares.
-    #[error("imported archive digest {actual} does not match the declared sha256 {expected}")]
-    ChecksumMismatch { expected: String, actual: String },
-    /// A targeted archive self-declares a different target than the one the release selected.
-    #[error(
-        "installed artifact target {artifact} does not match the selected release target {release}"
-    )]
-    TargetMismatch { release: String, artifact: String },
-    /// A targeted archive is missing the in-package `[artifact]` self-declaration required to
-    /// prove host compatibility independently of marketplace metadata.
-    #[error("targeted archive does not declare an [artifact] target")]
-    MissingArtifactTarget,
-    /// The release does not provide an artifact for the requested host target.
-    #[error("release has no artifact for target {target}")]
-    NoArtifactForTarget { target: String },
-    /// The compiled host is not a supported plugin target, so a targeted release cannot be
-    /// selected and a Hook archive cannot be matched against the machine it would run on.
-    #[error("current host is not a supported plugin target")]
-    UnsupportedHost,
-    /// A plugin with the same namespace, name, and version is already installed.
-    #[error(
-        "a plugin with namespace `{namespace}` name `{name}` version `{version}` is already installed at {path}"
-    )]
-    AlreadyInstalled {
-        path: PathBuf,
-        namespace: String,
-        name: String,
-        version: String,
-    },
-    /// A prerequisite directory could not be prepared.
-    #[error("failed to prepare {path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+/// Records whether installation committed a new version or unblocked a version already on disk.
+pub enum PackageInstallOutcome {
+    Installed(CommittedPluginVersion),
+    Reused(PathBuf),
 }
 
-impl From<ora_utils::http::DownloadError> for InstallError {
-    fn from(source: ora_utils::http::DownloadError) -> Self {
-        Self::Download(Box::new(source))
-    }
-}
-
-impl InstallError {
-    pub(crate) fn invalid_package(source: crate::validation::ManifestValidationError) -> Self {
-        Self::invalid_field(source.field_path(), source.to_string())
-    }
-
-    /// Builds a package-content failure the installer detects without the validation crate.
-    ///
-    /// A manifest source that cannot be read and an identity that contradicts the listing are the
-    /// same kind of user-facing problem as a failed host-side check — "this package is wrong at
-    /// field X" — so they carry that shape instead of growing one variant per detection site.
-    pub(crate) fn invalid_field(field_path: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::InvalidPackage {
-            field_path: field_path.into(),
-            message: message.into(),
+impl PackageInstallOutcome {
+    /// Returns the installed package directory regardless of who originally created it.
+    pub fn into_path(self) -> PathBuf {
+        match self {
+            Self::Installed(commit) => commit.package_dir,
+            Self::Reused(path) => path,
         }
+    }
+}
+
+/// Identifies the exact version a successful installation may roll back.
+pub struct CommittedPluginVersion {
+    package_dir: PathBuf,
+    plugin_id: PluginId,
+    version: Version,
+    started_without_data: bool,
+}
+
+impl CommittedPluginVersion {
+    /// Captures ownership before installation can create package, data, or log directories.
+    fn capture(
+        data_dir: &Path,
+        package_dir: PathBuf,
+        plugin_id: PluginId,
+        version: Version,
+    ) -> Self {
+        let started_without_data = ["installed", "data", "logs"].into_iter().all(|kind| {
+            let path = data_dir
+                .join("plugins")
+                .join(kind)
+                .join(plugin_id.namespace())
+                .join(plugin_id.name());
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        });
+        Self {
+            package_dir,
+            plugin_id,
+            version,
+            started_without_data,
+        }
+    }
+
+    /// Returns the canonical identity owning this installation.
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
+    /// Returns the exact committed version.
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// Indicates that rollback may remove newly created data if no versions survive.
+    pub fn started_without_data(&self) -> bool {
+        self.started_without_data
+    }
+
+    /// Returns the version directory committed by this installation.
+    pub fn package_dir(&self) -> &Path {
+        &self.package_dir
     }
 }
 
@@ -322,6 +309,7 @@ where
             manifest, namespace, source, data_dir, /*progress*/ None,
         )
         .await
+        .map(PackageInstallOutcome::into_path)
     }
 
     /// Installs a release while forwarding byte-level network download progress to the caller.
@@ -335,41 +323,67 @@ where
     ) -> Result<PathBuf, InstallError> {
         self.install_package(manifest, namespace, source, data_dir, Some(progress))
             .await
+            .map(PackageInstallOutcome::into_path)
     }
 
     /// Shares the atomic install path between callers that do and do not observe the transfer.
     ///
     /// The downloaded archive is a transfer artifact rather than state: it is deleted whether the
     /// install commits or fails, and any archive an earlier run left behind is swept before this
-    /// one downloads its own. A failed install therefore leaves the installed tree exactly as it
-    /// found it — no version directory, no empty package parent, and no cached `.orax` — while a
-    /// successful one leaves only the installed package beside the derived marketplace index.
-    async fn install_package(
+    /// one downloads its own. Corrupt blocking versions are only moved once the replacement
+    /// has passed validation, and they remain quarantined if the subsequent commit fails.
+    pub async fn install_package(
         &self,
         manifest: &PluginManifest,
         namespace: &PluginNamespace,
         source: ResolvedReleaseSource,
         data_dir: &Path,
         progress: Option<ProgressCallback>,
-    ) -> Result<PathBuf, InstallError> {
-        cache::sweep_leftovers(data_dir)?;
+    ) -> Result<PackageInstallOutcome, InstallError> {
+        let trusted_root = prepare_data_root(data_dir)?;
+        self.install_package_at(
+            manifest,
+            namespace,
+            source,
+            data_dir,
+            &trusted_root,
+            progress,
+        )
+        .await
+        .map_err(|error| error.with_configured_path(&trusted_root, data_dir))
+    }
+
+    /// Installs below the trusted root while constructing receipts from the configured root.
+    async fn install_package_at(
+        &self,
+        manifest: &PluginManifest,
+        namespace: &PluginNamespace,
+        source: ResolvedReleaseSource,
+        data_dir: &Path,
+        trusted_root: &Path,
+        progress: Option<ProgressCallback>,
+    ) -> Result<PackageInstallOutcome, InstallError> {
         let name = manifest.name();
         let version = manifest.version().to_string();
-        let package_parent = installed_root(data_dir)
-            .join(namespace.as_str())
-            .join(name.as_str());
+        let relative_parent = PathBuf::from(namespace.as_str()).join(name.as_str());
+        // Keep the caller's profile spelling in reported paths while using the resolved root
+        // for filesystem containment. A short Windows path or symlink may refer to that root.
+        let reported_dir = installed_root(data_dir)
+            .join(&relative_parent)
+            .join(&version);
+        let data_dir = trusted_root;
+        cache::sweep_leftovers(data_dir)?;
+        let package_parent = installed_root(data_dir).join(relative_parent);
         let package_dir = package_parent.join(&version);
-        // The already-installed check runs before the transfer so re-installing a version never
-        // downloads a package it will refuse to unpack. `update_package` has already compared
-        // versions, so a directory here belongs to an unrelated install that committed first.
-        if package_dir.exists() {
-            return Err(InstallError::AlreadyInstalled {
-                path: package_dir,
-                namespace: namespace.as_str().to_owned(),
-                name: name.as_str().to_owned(),
-                version,
-            });
+        if recovery::reuse_target(&package_dir, data_dir, namespace, manifest)? {
+            return Ok(PackageInstallOutcome::Reused(reported_dir));
         }
+        let receipt = CommittedPluginVersion::capture(
+            data_dir,
+            reported_dir,
+            installed_id(namespace, name.as_str()),
+            manifest.version().clone(),
+        );
         let archive_path =
             cache::release_archive_path(data_dir, namespace, name.as_str(), &version);
         if let Err(error) = self
@@ -385,7 +399,7 @@ where
         let outcome = package::materialize_package(
             &archive_path,
             &package_dir,
-            &package_parent,
+            data_dir,
             namespace,
             manifest,
             source.target(),
@@ -393,10 +407,21 @@ where
         );
         cache::discard_downloaded_archive(&archive_path);
         match outcome {
-            Ok(()) => Ok(package_dir),
+            Ok(()) => Ok(PackageInstallOutcome::Installed(receipt)),
             Err(error) => {
                 cache::remove_empty_directory(&package_parent);
                 Err(error)
+            }
+        }
+    }
+
+    /// Sweeps corrupt package versions isolated during earlier installs.
+    pub fn sweep_corrupt_staging(data_dir: &Path) {
+        match std::fs::canonicalize(data_dir) {
+            Ok(root) => recovery::sweep(&ora_utils::path::strip_verbatim_prefix(&root)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                ora_logging::ora_warn!(path = %data_dir.display(), %error, "could not inspect plugin data root")
             }
         }
     }
@@ -445,9 +470,10 @@ where
         data_dir: &Path,
         progress: Option<ProgressCallback>,
     ) -> Result<InstalledPackage, UpdateError> {
+        let trusted_root = prepare_data_root(data_dir)?;
         let name = manifest.name();
         let id = installed_id(namespace, name.as_str());
-        let plugin_root = installed_root(data_dir)
+        let plugin_root = installed_root(&trusted_root)
             .join(namespace.as_str())
             .join(name.as_str());
         let latest_installed = match latest_installed_version(&plugin_root) {
@@ -458,7 +484,7 @@ where
             Err(source) => {
                 return Err(UpdateError::Retire {
                     id: id.canonical(),
-                    path: plugin_root.clone(),
+                    path: configured_path(&plugin_root, &trusted_root, data_dir),
                     source,
                 });
             }
@@ -481,8 +507,12 @@ where
         }
         let package_dir = self
             .install_package(manifest, namespace, source, data_dir, progress)
-            .await?;
-        retire_stale_versions(&id.canonical(), &plugin_root, &package_dir)?;
+            .await?
+            .into_path();
+        if let Err(error) = retire_stale_versions(&id.canonical(), &plugin_root, manifest.version())
+        {
+            ora_logging::ora_warn!(plugin_id = %id, %error, "updated plugin; old release cleanup failed");
+        }
         Ok(InstalledPackage { package_dir, id })
     }
 
@@ -505,7 +535,31 @@ where
         data_dir: &Path,
         host_target: HostTarget<'_>,
     ) -> Result<InstalledPackage, InstallError> {
-        let plugins_dir = data_dir.join("plugins");
+        self.install_local_with_outcome(archive_path, data_dir, host_target)
+            .map(|(package, _)| package)
+    }
+
+    /// Imports a local package and records a rollback receipt only for a newly committed version.
+    pub fn install_local_with_outcome(
+        &self,
+        archive_path: &Path,
+        data_dir: &Path,
+        host_target: HostTarget<'_>,
+    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
+        let trusted_root = prepare_data_root(data_dir)?;
+        self.install_local_at(archive_path, data_dir, &trusted_root, host_target)
+            .map_err(|error| error.with_configured_path(&trusted_root, data_dir))
+    }
+
+    /// Imports below the trusted root while reporting paths relative to the configured root.
+    fn install_local_at(
+        &self,
+        archive_path: &Path,
+        data_dir: &Path,
+        trusted_root: &Path,
+        host_target: HostTarget<'_>,
+    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
+        let plugins_dir = trusted_root.join("plugins");
         // Importing may target a profile that never synced the marketplace, so the plugins
         // root is created here; a missing `plugins/` directory would otherwise fail the
         // staging temp-dir reservation below with a confusing NotFound.
@@ -556,18 +610,12 @@ where
         let namespace = PluginNamespace::local();
         let name = manifest.name();
         let version = manifest.version().to_string();
-        let destination = installed_root(data_dir)
-            .join(namespace.as_str())
+        let relative_dir = PathBuf::from(namespace.as_str())
             .join(name.as_str())
             .join(&version);
-        if destination.exists() {
-            return Err(InstallError::AlreadyInstalled {
-                path: destination,
-                namespace: namespace.as_str().to_owned(),
-                name: name.as_str().to_owned(),
-                version,
-            });
-        }
+        let reported_dir = installed_root(data_dir).join(&relative_dir);
+        let data_dir = trusted_root;
+        let destination = installed_root(data_dir).join(relative_dir);
         crate::validation::validate(staging.path(), &manifest, &namespace, /*logo*/ None)
             .map_err(InstallError::invalid_package)?;
         // Any package that self-declares a target must match the host it is imported onto, and an
@@ -587,23 +635,42 @@ where
         } else if matches!(manifest.kind(), PluginKind::Hook) {
             return Err(InstallError::MissingArtifactTarget);
         }
+        let id = installed_id(&namespace, name.as_str());
+        let receipt = CommittedPluginVersion::capture(
+            data_dir,
+            reported_dir.clone(),
+            id.clone(),
+            manifest.version().clone(),
+        );
         if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| InstallError::Io {
-                path: parent.to_path_buf(),
-                source,
+            ora_utils::path::create_directories_without_symlinks(parent).map_err(|source| {
+                InstallError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                }
             })?;
         }
         // The staged tree is fully materialized and validated, so one rename commits the package
         // atomically; the disposable staging root is cleaned up when it drops afterwards.
-        std::fs::rename(staging.path(), &destination).map_err(|source| InstallError::Io {
-            path: destination.clone(),
-            source,
-        })?;
-
-        Ok(InstalledPackage {
-            package_dir: destination,
-            id: installed_id(&namespace, name.as_str()),
-        })
+        let receipt = if recovery::reuse_target(&destination, data_dir, &namespace, &manifest)? {
+            None
+        } else {
+            recovery::commit(
+                staging.path(),
+                &destination,
+                data_dir,
+                &namespace,
+                &manifest,
+            )?;
+            Some(receipt)
+        };
+        Ok((
+            InstalledPackage {
+                package_dir: reported_dir,
+                id,
+            },
+            receipt,
+        ))
     }
 
     /// Fetches and verifies one release archive into `archive_path`.
@@ -667,13 +734,25 @@ fn latest_installed_version(plugin_root: &Path) -> std::io::Result<Option<Versio
     Ok(latest)
 }
 
-/// Removes every version directory below `plugin_root` except the one that was just installed.
-///
-/// The plugin name root is derived from manifest-validated segments and the retained directory is
-/// the exact path the installer just committed, so only sibling version directories can be
-/// touched. A removal failure is reported after the new version is already committed; the caller
-/// keeps the installed plugin usable and can retry cleanup independently.
-fn retire_stale_versions(id: &str, plugin_root: &Path, retain: &Path) -> Result<(), UpdateError> {
+/// Resolves the caller-owned data root before checking paths below it.
+fn prepare_data_root(path: &Path) -> Result<PathBuf, InstallError> {
+    // The caller owns the data root, whose ancestors may intentionally be symlinks.
+    // All subsequent containment checks still reject links below that trusted root.
+    std::fs::create_dir_all(path)
+        .and_then(|()| std::fs::canonicalize(path))
+        .map(|root| ora_utils::path::strip_verbatim_prefix(&root))
+        .map_err(|source| InstallError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+/// Removes older version directories after the new version is committed.
+fn retire_stale_versions(
+    id: &str,
+    plugin_root: &Path,
+    target: &Version,
+) -> Result<(), UpdateError> {
     for entry in std::fs::read_dir(plugin_root).map_err(|source| UpdateError::Retire {
         id: id.to_owned(),
         path: plugin_root.to_path_buf(),
@@ -684,7 +763,20 @@ fn retire_stale_versions(id: &str, plugin_root: &Path, retain: &Path) -> Result<
             path: plugin_root.to_path_buf(),
             source,
         })?;
-        if entry.path() == retain {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Version::parse(name).ok())
+            .is_none_or(|version| &version >= target)
+            || !entry
+                .file_type()
+                .map_err(|source| UpdateError::Retire {
+                    id: id.to_owned(),
+                    path: entry.path(),
+                    source,
+                })?
+                .is_dir()
+        {
             continue;
         }
         std::fs::remove_dir_all(entry.path()).map_err(|source| UpdateError::Retire {
@@ -856,6 +948,314 @@ mod tests {
             ResolvedReleaseSource::universal(DownloadSource::Local(release_path), digest),
             data_dir,
         ))
+    }
+
+    /// A malformed replacement preserves the old package; a valid one can replace a broken Skill
+    /// and remove a higher corrupt version that would otherwise hide it from discovery.
+    #[test]
+    fn reinstall_replaces_only_proven_corrupt_blocking_versions() {
+        let temp_dir = TempDir::new().unwrap();
+        let manifest = "resolver = 1\nidentifier = \"weather\"\ntitle = \"Weather\"\nkind = \"skill\"\nversion = \"1.0.0\"\ndescription = \"Test Skill\"\n";
+        let name_root = crate::installed_root(temp_dir.path())
+            .join("official")
+            .join("weather");
+        let current = name_root.join("1.0.0");
+        let higher = name_root.join("2.0.0");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(current.join("orax.toml"), manifest).unwrap();
+        std::fs::create_dir_all(&higher).unwrap();
+        std::fs::write(higher.join("orax.toml"), "invalid TOML").unwrap();
+        std::fs::write(name_root.join("notes.txt"), "keep").unwrap();
+
+        assert!(
+            install_weather_release(
+                temp_dir.path(),
+                "skill",
+                &[("orax.toml", manifest.as_bytes())]
+            )
+            .is_err()
+        );
+        assert!(current.is_dir());
+        assert!(higher.is_dir());
+
+        let entries = [
+            ("orax.toml", manifest.as_bytes()),
+            (
+                "assets/review/SKILL.md",
+                b"---\nname: review\ndescription: Test Skill\n---\n".as_slice(),
+            ),
+        ];
+        let installed = install_weather_release(temp_dir.path(), "skill", &entries).unwrap();
+        assert_eq!(installed, current);
+        assert!(!higher.exists());
+        assert!(name_root.join("notes.txt").is_file());
+        let discovery = crate::PluginManager::discover(temp_dir.path());
+        assert_eq!(discovery.installed_plugins().len(), 1);
+        assert!(matches!(
+            install_weather_release(temp_dir.path(), "skill", &entries),
+            Err(InstallError::AlreadyInstalled { .. })
+        ));
+    }
+
+    /// An existing linked data root permits all installation entry points.
+    #[test]
+    fn installs_imports_and_updates_through_a_linked_data_root() {
+        let temp_dir = TempDir::new().unwrap();
+        let real = temp_dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let linked = temp_dir.path().join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&linked)
+                .arg(&real)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "could not create test junction");
+        }
+        let package = install_weather_release(
+            &linked,
+            "agent",
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "1.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            package,
+            crate::installed_root(&linked)
+                .join("official")
+                .join("weather")
+                .join("1.0.0")
+        );
+        assert!(package.join("orax.toml").is_file());
+        let duplicate = install_weather_release(
+            &linked,
+            "agent",
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "1.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(duplicate, InstallError::AlreadyInstalled { path, .. } if path == package)
+        );
+        let installer = Installer::new(LocalFileDownloader);
+        let local = installer
+            .install_local(&linked.join("pkg.orax"), &linked, HostTarget::Unsupported)
+            .unwrap();
+        assert_eq!(
+            local.package_dir,
+            crate::installed_root(&linked)
+                .join("local")
+                .join("weather")
+                .join("1.0.0")
+        );
+        assert!(local.package_dir.join("main.js").is_file());
+        let path = linked.join("update.orax");
+        write_orax_zip(
+            &path,
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "2.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        );
+        let digest = sha256_file(&path);
+        let manifest =
+            PluginManifest::parse(&manifest_with_digest("weather", "2.0.0", digest)).unwrap();
+        let updated = block_on(installer.update(
+            &manifest,
+            &PluginNamespace::official(),
+            ResolvedReleaseSource::universal(DownloadSource::Local(path), digest),
+            &linked,
+        ))
+        .unwrap();
+        assert_eq!(
+            updated.package_dir,
+            crate::installed_root(&linked)
+                .join("official")
+                .join("weather")
+                .join("2.0.0")
+        );
+        assert!(updated.package_dir.join("main.js").is_file());
+        assert!(!package.exists());
+    }
+
+    /// A valid version hidden by a proven bad higher release is recovered without downloading.
+    #[test]
+    fn reinstall_reuses_a_valid_target_hidden_by_a_corrupt_release() {
+        let temp_dir = TempDir::new().unwrap();
+        let target = install_weather_release(
+            temp_dir.path(),
+            "agent",
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "1.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        )
+        .unwrap();
+        stage_installed_weather_version(temp_dir.path(), "1.1.0");
+        let intermediate = target.with_file_name("1.1.0");
+        let higher = target.with_file_name("2.0.0");
+        std::fs::create_dir_all(&higher).unwrap();
+        std::fs::write(higher.join("orax.toml"), "invalid TOML").unwrap();
+        let listing =
+            PluginManifest::parse(&manifest_with_digest("weather", "1.0.0", [0; 32])).unwrap();
+        let outcome = block_on(Installer::new(LocalFileDownloader).install_package(
+            &listing,
+            &PluginNamespace::official(),
+            ResolvedReleaseSource::universal(
+                DownloadSource::Local(temp_dir.path().join("absent.orax")),
+                [0; 32],
+            ),
+            temp_dir.path(),
+            /*progress*/ None,
+        ))
+        .unwrap();
+        assert!(matches!(outcome, super::PackageInstallOutcome::Reused(path) if path == target));
+        assert!(!higher.exists());
+        assert!(intermediate.is_dir());
+        assert_eq!(
+            crate::PluginManager::discover(temp_dir.path()).installed_plugins()[0]
+                .version
+                .to_string(),
+            "1.1.0"
+        );
+        assert_eq!(
+            std::fs::read(target.join("main.js")).unwrap(),
+            b"export {};"
+        );
+    }
+
+    /// A transient file-sharing failure blocks recovery and can be retried without moving data.
+    #[cfg(windows)]
+    #[test]
+    fn reinstall_preserves_temporarily_unreadable_packages() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = TempDir::new().unwrap();
+        stage_installed_weather_version(root.path(), "2.0.0");
+        let higher = crate::installed_root(root.path())
+            .join("official")
+            .join("weather")
+            .join("2.0.0");
+        let manifest = higher.join("orax.toml");
+        let guard = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&manifest)
+            .unwrap();
+        let inputs = [
+            ("orax.toml", installed_agent_manifest("weather", "1.0.0")),
+            ("main.js", "export {};".to_owned()),
+        ];
+        let entries = inputs
+            .each_ref()
+            .map(|(name, bytes)| (*name, bytes.as_bytes()));
+        assert!(matches!(
+            install_weather_release(root.path(), "agent", &entries),
+            Err(InstallError::InstalledPackageUnreadable { .. })
+        ));
+        assert!(higher.is_dir());
+        drop(guard);
+        assert!(install_weather_release(root.path(), "agent", &entries).is_ok());
+        assert!(higher.is_dir());
+    }
+
+    /// A commit failure does not restore isolated corrupt versions; sweeping only cleans quarantine.
+    #[test]
+    fn failed_recovery_keeps_quarantine_until_sweep_and_allows_retry() {
+        let root = TempDir::new().unwrap();
+        let destination = crate::installed_root(root.path())
+            .join("official")
+            .join("weather")
+            .join("1.0.0");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("orax.toml"), "invalid TOML").unwrap();
+        let manifest =
+            PluginManifest::parse_installed(&installed_agent_manifest("weather", "1.0.0")).unwrap();
+        let missing_stage = root.path().join("missing-stage");
+        assert!(
+            super::recovery::commit(
+                &missing_stage,
+                &destination,
+                root.path(),
+                &PluginNamespace::official(),
+                &manifest
+            )
+            .is_err()
+        );
+        assert!(!destination.exists());
+        let quarantine = root.path().join("plugins").join(".corrupt-staging");
+        assert_eq!(std::fs::read_dir(&quarantine).unwrap().count(), 1);
+        let new = install_weather_release(
+            root.path(),
+            "agent",
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "1.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        )
+        .unwrap();
+        Installer::<LocalFileDownloader>::sweep_corrupt_staging(root.path());
+        assert_eq!(std::fs::read_dir(&quarantine).unwrap().count(), 0);
+        assert!(new.join("main.js").is_file());
+    }
+
+    /// A higher package using a newer resolver blocks recovery and keeps its directory.
+    #[test]
+    fn reinstall_does_not_move_a_higher_unsupported_version() {
+        let temp_dir = TempDir::new().unwrap();
+        let higher = crate::installed_root(temp_dir.path())
+            .join("official")
+            .join("weather")
+            .join("2.0.0");
+        std::fs::create_dir_all(&higher).unwrap();
+        let unsupported =
+            installed_agent_manifest("weather", "2.0.0").replace("resolver = 1", "resolver = 999");
+        std::fs::write(higher.join("orax.toml"), &unsupported).unwrap();
+        let error = install_weather_release(
+            temp_dir.path(),
+            "agent",
+            &[
+                (
+                    "orax.toml",
+                    installed_agent_manifest("weather", "1.0.0").as_bytes(),
+                ),
+                ("main.js", b"export {};"),
+            ],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            InstallError::InvalidManifest(
+                ora_plugin_manifest::ManifestError::UnsupportedResolver { .. }
+            )
+        ));
+        assert_eq!(
+            std::fs::read_to_string(higher.join("orax.toml")).unwrap(),
+            unsupported
+        );
+        assert!(!higher.with_file_name("1.0.0").exists());
     }
 
     /// Verifies a full local install: cache download, checksum, extraction, and cache cleanup.

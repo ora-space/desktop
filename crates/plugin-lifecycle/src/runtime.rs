@@ -11,7 +11,7 @@ use ora_plugin_runtime::{
     HostRequestError, HostRequestHandler, PluginLogSetup, PluginProcessExit, PluginRegistration,
     PluginRuntime as ProcessPluginRuntime, PluginRuntimeConfig, PluginRuntimeError,
 };
-use ora_process::{ProcessSpawner, TokioManagedProcess, TokioProcessSpawner};
+use ora_process::{ProcessSpawner, TokioProcessSpawner};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -127,9 +127,10 @@ pub struct DenoPluginRuntime {
     /// Captured once at launch: the process runtime fixes it before reporting readiness, and
     /// keeping a copy lets contract validation stay synchronous.
     registration: PluginRegistration,
-    stop: tokio::sync::watch::Sender<bool>,
-    cleanup: tokio::sync::watch::Receiver<Option<Result<(), PluginRuntimeFailure>>>,
+    stop: tokio::sync::mpsc::UnboundedSender<StopReply>,
 }
+
+type StopReply = tokio::sync::oneshot::Sender<Result<(), PluginRuntimeFailure>>;
 
 impl DenoPluginRuntime {
     /// Returns the JSON-RPC handle callers invoke plugin methods and notifications through.
@@ -144,7 +145,8 @@ impl DenoPluginRuntime {
 impl<E, S> PluginRuntimeLauncher for DenoPluginRuntimeLauncher<E, S>
 where
     E: ChildProcessEnvironmentProvider,
-    S: ProcessSpawner<Process = TokioManagedProcess> + Clone + Send + Sync + 'static,
+    S: ProcessSpawner + Clone + Send + Sync + 'static,
+    S::Process: Send + Sync + 'static,
 {
     type Runtime = DenoPluginRuntime;
 
@@ -257,38 +259,50 @@ where
             // Whatever ends this plugin generation — an intentional stop, uninstall, restart, or
             // failure — must also end every process it asked the host to spawn on its behalf; see
             // `PluginProcessHost::kill_all`.
-            let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
-            let (cleanup_tx, cleanup) = tokio::sync::watch::channel(None);
+            let (stop, mut requests) = tokio::sync::mpsc::unbounded_channel::<StopReply>();
             tokio::spawn({
                 let processes = processes.clone();
                 let runtime = runtime.clone();
                 async move {
-                    tokio::select! {
-                        _ = runtime.wait_for_exit() => {},
-                        _ = stop_rx.wait_for(|stop| *stop) => {},
+                    let mut reply = tokio::select! {
+                        _ = runtime.wait_for_exit() => None,
+                        reply = requests.recv() => reply,
+                    };
+                    loop {
+                        let result = tokio::time::timeout(
+                            timeouts.shutdown.saturating_add(Duration::from_secs(10)),
+                            async {
+                                let children = async {
+                                    match &processes {
+                                        Some(processes) => processes.kill_all().await,
+                                        None => Ok(()),
+                                    }
+                                };
+                                let (process, children) =
+                                    tokio::join!(runtime.confirm_stop(), children);
+                                process.map_err(PluginRuntimeFailure::new)?;
+                                children
+                                    .map_err(|error| PluginRuntimeFailure::new(error.to_string()))
+                            },
+                        )
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(PluginRuntimeFailure::new("plugin cleanup deadline elapsed"))
+                        });
+                        if let Some(reply) = reply.take() {
+                            let _ = reply.send(result.clone());
+                        }
+                        if result.is_ok() {
+                            while let Some(reply) = requests.recv().await {
+                                let _ = reply.send(Ok(()));
+                            }
+                            break;
+                        }
+                        let Some(next) = requests.recv().await else {
+                            break;
+                        };
+                        reply = Some(next);
                     }
-                    // The process supervisor consumes the graceful interval before forced kill;
-                    // leave a separate bounded interval for reaping and finishing its log.
-                    let result = tokio::time::timeout(
-                        timeouts.shutdown.saturating_add(Duration::from_secs(5)),
-                        async {
-                            let children = async {
-                                match processes {
-                                    Some(processes) => processes.kill_all().await,
-                                    None => Ok(()),
-                                }
-                            };
-                            let (_, result) = tokio::join!(runtime.shutdown_and_wait(), children);
-                            result.map_err(|_| {
-                                PluginRuntimeFailure::new("host child cleanup unconfirmed")
-                            })
-                        },
-                    )
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(PluginRuntimeFailure::new("plugin cleanup deadline elapsed"))
-                    });
-                    cleanup_tx.send_replace(Some(result));
                 }
             });
             let registration = runtime.registration().await;
@@ -297,7 +311,6 @@ where
                     runtime,
                     registration,
                     stop,
-                    cleanup,
                 },
                 notifications,
             })
@@ -323,19 +336,19 @@ fn map_call_error(error: PluginRuntimeError) -> PluginCallError {
 impl PluginRuntime for DenoPluginRuntime {
     /// Requests shutdown and waits for direct plugin and host-child cleanup acknowledgements.
     fn stop(&self) -> impl Future<Output = Result<(), PluginRuntimeFailure>> + Send {
-        self.stop.send_replace(true);
-        let mut cleanup = self.cleanup.clone();
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let sent = self.stop.send(reply);
         async move {
-            loop {
-                if let Some(result) = cleanup.borrow().clone() {
-                    return result;
-                }
-                if cleanup.changed().await.is_err() {
-                    return Err(PluginRuntimeFailure::new(
-                        "plugin cleanup owner unavailable",
-                    ));
-                }
+            if sent.is_err() {
+                return Err(PluginRuntimeFailure::new(
+                    "plugin cleanup owner unavailable",
+                ));
             }
+            result.await.unwrap_or_else(|_| {
+                Err(PluginRuntimeFailure::new(
+                    "plugin cleanup owner unavailable",
+                ))
+            })
         }
     }
 

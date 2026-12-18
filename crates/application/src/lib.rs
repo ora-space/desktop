@@ -54,7 +54,7 @@ pub use skill::{
 pub use skill_import::{
     DuplicateSkillName, NoopSkillImportProgressPublisher, SkillImportConfig, SkillImportError,
     SkillImportIdGenerator, SkillImportProgressEvent, SkillImportProgressPublisher,
-    SkillImportService, UuidSkillImportIdGenerator,
+    SkillImportRepository, SkillImportService, SkillImportWrite, UuidSkillImportIdGenerator,
 };
 pub use task::{
     CleanupJobDisposition, CleanupStage, CreateScheduledWorktreeTaskHandler,
@@ -84,7 +84,8 @@ pub use workflow::{
     RollbackWorkflowHandler, SourcePrecondition, UpdateDraftHandler, UpdateDraftResult,
     UpdateWorkflowHandler, UpdateWorkflowResult, UuidWorkflowIdGenerator, WorkflowDocument,
     WorkflowDocumentContents, WorkflowDocumentSource, WorkflowDocumentSourceRecord,
-    WorkflowDocumentSourceRepository, WorkflowIdGenerator, WorkflowRepository,
+    WorkflowDocumentSourceRepository, WorkflowIdGenerator, WorkflowRepository, bare_name_group_key,
+    collect_group_old_references, graphs_equal_ignoring_viewport, rewrite_graph_skill_references,
 };
 pub use workflow_run::{
     AUTO_RETRY_KEY, AdvanceWorkflowRunResult, AgentCompletion, AgentCompletionSignal, AgentConfig,
@@ -117,10 +118,11 @@ pub use workflow_run::{
     WorkflowRunEngineRepository, WorkflowRunIdGenerator, WorkflowRunInvalidationPublisher,
     WorkflowRunPayload, WorkflowRunPayloadError, WorkflowRunRepository,
     WorkflowRunWorkspaceInitializer, WorkflowSkillReceipt, WorkflowValidationError,
-    WorkflowVariablePool, WorkflowVariablePoolError, WorkspaceRepository, extract_json_object,
-    infer_script_output_type, inspect_script_output_schema, parse_script_config_for_dry_run,
-    plan_snapshot_switch, render_variable_template, resume_clear_node_ids, resume_unit_member_ids,
-    resume_unit_owner_id, retry_chain_from_payload, running_row_blocks_resume,
+    WorkflowVariablePool, WorkflowVariablePoolError, WorkspaceRepository,
+    dependency_node_ids_for_retained_rows, extract_json_object, infer_script_output_type,
+    inspect_script_output_schema, parse_script_config_for_dry_run, plan_snapshot_resume_switch,
+    render_variable_template, resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
+    resume_with_parked_foreach, retry_chain_from_payload, running_row_blocks_resume,
     script_origin_blocked_message, validate_against_schema, validate_script_environment,
     validate_script_output_name, validate_workflow_script_config, validate_workspace_relative_path,
 };

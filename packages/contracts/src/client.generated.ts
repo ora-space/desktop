@@ -144,6 +144,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
     skill: {
       create: (request, options) => executeOperation("createSkill", request, transport, options),
       delete: (request, options) => executeOperation("deleteSkill", request, transport, options),
+      digestLocal: (request, options) => executeOperation("digestLocalSkills", request, transport, options),
       get: (request, options) => executeOperation("getSkill", request, transport, options),
       list: (request, options) => executeOperation("listSkills", request, transport, options),
       update: (request, options) => executeOperation("updateSkill", request, transport, options),
@@ -175,6 +176,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       list: (request, options) => executeOperation("listWorkflows", request, transport, options),
       listVersions: (request, options) => executeOperation("listVersions", request, transport, options),
       publish: (request, options) => executeOperation("publishWorkflow", request, transport, options),
+      rewriteSkillReferences: (request, options) => executeOperation("rewriteWorkflowSkillReferences", request, transport, options),
       rollback: (request, options) => executeOperation("rollbackWorkflow", request, transport, options),
       update: (request, options) => executeOperation("updateWorkflow", request, transport, options),
       updateDraft: (request, options) => executeOperation("updateDraft", request, transport, options),
@@ -194,6 +196,7 @@ export function createContractsClient(transport: ContractTransport): ContractsCl
       diagnoseNodeFailure: (request, options) => executeOperation("diagnoseWorkflowNodeFailure", request, transport, options),
       dryRunScript: (request, options) => executeOperation("dryRunWorkflowScript", request, transport, options),
       get: (request, options) => executeOperation("getWorkflowRun", request, transport, options),
+      inspectSkillAmbiguities: (request, options) => executeOperation("inspectWorkflowSkillAmbiguities", request, transport, options),
       list: (request, options) => executeOperation("listWorkflowRuns", request, transport, options),
       listByWorkflow: (request, options) => executeOperation("listWorkflowRunsByWorkflow", request, transport, options),
       listNodeRuns: (request, options) => executeOperation("listWorkflowNodeRuns", request, transport, options),

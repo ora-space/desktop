@@ -37,9 +37,9 @@
 
 对每个使用 Skill 的节点，创建运行只冻结按节点的回执 `{ node_id, skill_id, invocation_name }`——不冻结内容、版本或路径。节点派发时按 `skill_id` 重新解析当前正式存储中的 `SKILL.md` 绝对路径（本地 Skill 在 `<数据根目录>/atoms/skills/<name>/SKILL.md`，插件 Skill 在行记录校验后的 `package_root` 内），并忽略升级前旧运行里冻结的工作树相对 `packagePaths`。运行中途升级 Skill 后，后续节点读到新版本路径；若中途卸载，被派发的节点直接以 `workflow_skill_not_found` 失败，不回退到其他同名 Skill 或旧路径。
 
-启动、重启或续跑在派发节点前，用当前角色与 Skill 目录（要求各 `skill_id` 能解析为正式存储 `SKILL.md` 存在且可解析的 Available Skill）、已安装的 MCP 包以及脚本节点所需的本机解释器检查即将执行的整张图。创建运行时校验角色和 Skill；启用的 MCP 绑定在开始调度时需要有效的 MCP 包。Skill、MCP 或脚本解释器不可用时，`workflow_skill_not_found`、`workflow_mcp_not_found` 或 `workflow_script_interpreter_not_found` 指出节点及其缺失的依赖或解释器，恢复依赖后同一运行可继续。对运行中的工作流再次启动会返回当前运行，重启则返回 `workflow_run_not_restartable`。Agent 是否安装不属于这项预检：runtime 在节点打开会话时解析冻结的 Agent 身份，缺失时以 `agent_not_installed` 失败。
+启动、重启在派发节点前检查整张图。续跑则检查目标图中恢复后仍可能派发的节点，包括可能再次执行的复合节点及其成员。两者均用当前角色与 Skill 目录（要求各 `skill_id` 能解析为正式存储 `SKILL.md` 存在且可解析的 Available Skill）、已安装的 MCP 包以及脚本节点所需的本机解释器检查依赖。创建运行时校验角色和 Skill；启用的 MCP 绑定在开始调度时需要有效的 MCP 包。Skill、MCP 或脚本解释器不可用时，`workflow_skill_not_found`、`workflow_mcp_not_found` 或 `workflow_script_interpreter_not_found` 指出节点及其缺失的依赖或解释器，恢复依赖后同一运行可继续。对运行中的工作流再次启动会返回当前运行，重启则返回 `workflow_run_not_restartable`。Agent 是否安装不属于这项预检：runtime 在节点打开会话时解析冻结的 Agent 身份，缺失时以 `agent_not_installed` 失败。
 
-续跑切换快照时，会在恢复检查点或改动工作树之前检查目标图，切换时只为目标快照冻结 `{ node_id, skill_id, invocation_name }`。保留快照时继续使用已有的冻结回执。派发后，节点会话建立时处理此时已移除或配置不完整的 MCP 以及 Agent 能力不足等情况，拒绝交付不完整的选择。任何 Agent 都可执行带 Skill 的节点而无需声明 Skill 交付能力；只有同一运行中两个不同 Skill 解析出相同调用名时仍在启动时拒绝。
+保留或切换快照的续跑均在恢复检查点、改动工作树前检查实际恢复范围。恢复事务重新计算并核对已预检范围，计划发生变化时，旧预检结果不授权扩大派发范围。保留快照时沿用已有冻结的 Skill 身份；切换快照时为仍可能派发的节点冻结精确目录 ID，保留历史节点仍引用的既有绑定，仅供保留历史使用的新 Skill 引用可延迟解析。之后重启、续跑或局部调试确认再次需要这些节点时，在派发前检查并冻结。派发后，节点会话建立时处理已移除或配置不完整的 MCP 以及 Agent 能力不足等情况，拒绝交付不完整的选择。任何 Agent 都可执行带 Skill 的节点而无需声明 Skill 交付能力；只有同一运行中两个不同 Skill 解析出相同调用名时仍在启动时拒绝。
 
 ### 事件
 
@@ -132,7 +132,9 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 
 ### 恢复失败的运行
 
-恢复会软删除失败或已取消的节点运行及其所有后代，然后从剩下的状态重新调度。尝试按 `(run, node, iteration)` 编号，Loop 体内的行按 Loop 轮次编号。容器内任何东西的恢复单位都是所属的 Loop 或 Iteration，它从第 1 轮重新开始；不支持在容器内部分恢复。当两张图兼容时，运行可以在更新的发布快照上恢复；删除的节点、改变的节点类型和 Start 契约变化会被报告（`node_missing:<id>`、`node_type_changed:<id>`、`start_node_changed`、`start_variables_changed`、`variable_type_changed:<selector>`、`variable_missing:<selector>`），恢复单位之外已完成的 Iteration 不能改变配置或成员。节点最后运行的快照记录为 `payload.snapshot_id`。
+恢复会软删除失败或已取消的节点运行及其所有后代，然后从剩下的状态重新调度。尝试按 `(run, node, iteration)` 编号，Loop 体内的行按 Loop 轮次编号。容器内任何东西的恢复单位都是所属的 Loop 或 Iteration，它从第 1 轮重新开始；不支持在容器内部分恢复。当两张图兼容时，运行可以在更新的发布快照上恢复；删除的节点、改变的节点类型和 Start 契约变化会被报告（`node_missing:<id>`、`node_type_changed:<id>`、`start_node_changed`、`start_variables_changed`、`variable_type_changed:<selector>`、`variable_missing:<selector>`），恢复单位之外已完成的 Loop 或 Iteration 必须保留原有配置和成员。节点最后运行的快照记录为 `payload.snapshot_id`。
+
+切换快照时，仍保留的 `FailedHandled` 行需要保留失败路由及兼容的已赋值错误变量。只有本次恢复实际清除的行和撤销的错误值可豁免对应检查。运行中存在任何历史 `FailedHandled` 行（包括软删除的行）时，目标冻结文档必须为 v3。预览和提交使用相同的恢复计划，预检后的状态变化会导致提交被拒绝。快照、配置修订、旧尝试清除、作用域、变量池、重放状态和运行状态在同一数据库事务中提交，随后启动调度。工作区回滚仍先于数据库事务，提交失败时工作区可能已回滚，可通过回滚前的 checkpoint 找回文件。
 
 ### 回滚
 

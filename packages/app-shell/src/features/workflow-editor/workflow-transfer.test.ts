@@ -9,6 +9,8 @@ import {
   serializeWorkflowGraph,
 } from "@ora/workflow-runtime";
 import {
+  MAX_WORKFLOW_IMPORT_BYTES,
+  serializeWorkflowExport,
   collectWorkflowDependencies,
   importPublishVersion,
   parseWorkflowImportFile,
@@ -129,6 +131,7 @@ describe("parseWorkflowImportFile", () => {
       ),
     ).toEqual({
       ok: true,
+      skillDigests: {},
       workflow: {
         name: "Flow",
         nodes: [],
@@ -180,7 +183,11 @@ describe("workflow inactivity setting transfer", () => {
       const exported = workflowExportDocument(workflow, snapshot);
       const imported = parseWorkflowImportFile(JSON.stringify(exported));
 
-      expect(imported).toEqual({ ok: true, workflow: exported });
+      expect(imported).toEqual({
+        ok: true,
+        skillDigests: {},
+        workflow: exported,
+      });
       expect(exported.nodes).toEqual(snapshot.nodes);
       if (promptInactivity === undefined) {
         expect(
@@ -271,7 +278,11 @@ describe("completion declaration transfer", () => {
     const exported = workflowExportDocument(workflow, snapshot);
     const imported = parseWorkflowImportFile(JSON.stringify(exported));
 
-    expect(imported).toEqual({ ok: true, workflow: exported });
+    expect(imported).toEqual({
+      ok: true,
+      skillDigests: {},
+      workflow: exported,
+    });
     const importedAgent = (
       imported.ok ? imported.workflow : undefined
     )?.nodes.find((node) => node.id === agent.id);
@@ -601,4 +612,51 @@ it("reports a missing local Skill once, with plugin Skills only as replacements"
       nodeTitles: [agents[0]!.data.title],
     },
   ]);
+});
+
+describe("serializeWorkflowExport", () => {
+  const digests = { review: `sha256:${"a".repeat(64)}` };
+  const workflow = createMockWorkflow("en-US");
+
+  it("leaves digests out when they would make the file too large to import", () => {
+    const empty = new TextEncoder().encode(
+      serializeWorkflowExport({ ...workflow, description: "" }, {}),
+    ).length;
+    // Multi-byte text, because the limit counts bytes and not characters.
+    const description = "é".repeat(
+      Math.floor((MAX_WORKFLOW_IMPORT_BYTES - empty) / 2) - 10,
+    );
+    const text = serializeWorkflowExport({ ...workflow, description }, digests);
+    expect(JSON.parse(text)).toMatchObject({ description });
+    expect(JSON.parse(text)).not.toHaveProperty("skillDigests");
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(
+      MAX_WORKFLOW_IMPORT_BYTES,
+    );
+  });
+
+  it.each([undefined, "failBranch"] as const)(
+    "writes digests at the root where import reads them (failure strategy %s)",
+    (failureStrategy) => {
+      const text = serializeWorkflowExport(
+        {
+          ...workflow,
+          nodes: workflow.nodes.map((node) =>
+            node.data.kind === "agent"
+              ? { ...node, data: { ...node.data, failureStrategy } }
+              : node,
+          ),
+        },
+        digests,
+      );
+      const document = JSON.parse(text);
+      expect(document.schemaVersion).toBe(
+        failureStrategy === undefined ? undefined : 3,
+      );
+      expect(document.skillDigests).toEqual({ "local:review": digests.review });
+      expect(parseWorkflowImportFile(text)).toMatchObject({
+        ok: true,
+        skillDigests: { "local:review": digests.review },
+      });
+    },
+  );
 });

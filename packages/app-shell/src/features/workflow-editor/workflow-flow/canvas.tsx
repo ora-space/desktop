@@ -231,6 +231,7 @@ function WorkflowCanvasInner({
   annotations,
   edges,
   initialViewport,
+  temporarilyExpandedIterationIds,
   onNodesChange,
   onEdgesChange,
   onAddNode,
@@ -309,12 +310,16 @@ function WorkflowCanvasInner({
   const collapsedIterations = useMemo(() => {
     const collapsed = new Set<string>();
     for (const node of nodes) {
-      if (node.data.kind === "iteration" && node.data.collapsed === true) {
+      if (
+        node.data.kind === "iteration" &&
+        node.data.collapsed === true &&
+        !temporarilyExpandedIterationIds?.has(node.id)
+      ) {
         collapsed.add(node.id);
       }
     }
     return collapsed;
-  }, [nodes]);
+  }, [nodes, temporarilyExpandedIterationIds]);
   // Region member counts feed the iteration frames' collapsed summary badge.
   const memberCountByIteration = useMemo(() => {
     const counts = new Map<string, number>();
@@ -339,15 +344,19 @@ function WorkflowCanvasInner({
       let data = node.data;
       if (node.data.kind === "iteration") {
         const count = memberCountByIteration.get(node.id) ?? 0;
+        const collapsed = temporarilyExpandedIterationIds?.has(node.id)
+          ? false
+          : node.data.collapsed;
         const cachedData = presentationCache.get(node.id);
         if (
           cachedData !== undefined &&
           cachedData.source === node.data &&
-          cachedData.count === count
+          cachedData.count === count &&
+          cachedData.data.collapsed === collapsed
         ) {
           data = cachedData.data;
         } else {
-          data = { ...node.data, regionMemberCount: count };
+          data = { ...node.data, collapsed, regionMemberCount: count };
           presentationCache.set(node.id, {
             source: node.data,
             count,
@@ -450,7 +459,13 @@ function WorkflowCanvasInner({
       ...executableNodes.filter((node) => node.parentId === undefined),
       ...executableNodes.filter((node) => node.parentId !== undefined),
     ];
-  }, [annotations, nodes, collapsedIterations, memberCountByIteration]);
+  }, [
+    annotations,
+    nodes,
+    collapsedIterations,
+    memberCountByIteration,
+    temporarilyExpandedIterationIds,
+  ]);
   const canvasEdges = useMemo(
     () => projectIterationEdges({ nodes, edges }, collapsedIterations),
     [collapsedIterations, edges, nodes],
@@ -932,14 +947,12 @@ function WorkflowCanvasInner({
         return false;
       }
       const size = iterationExpandedSize(node);
-      const width =
-        node.data.collapsed === true
-          ? WORKFLOW_ITERATION_COLLAPSED_WIDTH
-          : size.width;
-      const height =
-        node.data.collapsed === true
-          ? WORKFLOW_ITERATION_COLLAPSED_HEIGHT
-          : size.height;
+      const width = collapsedIterations.has(node.id)
+        ? WORKFLOW_ITERATION_COLLAPSED_WIDTH
+        : size.width;
+      const height = collapsedIterations.has(node.id)
+        ? WORKFLOW_ITERATION_COLLAPSED_HEIGHT
+        : size.height;
       return (
         flowPoint.x >= node.position.x &&
         flowPoint.x <= node.position.x + width &&

@@ -138,13 +138,13 @@ export const workflowEditorTranslations = {
       "已替换，并发布版本 {{version}}。",
     "settings.workflow.replacement.diverged":
       "这个工作流有未发布的改动，没有自动替换。请在编辑器里替换后发布。",
-    "settings.workflow.replacement.publishFailed":
-      "草稿已替换，但发布失败：{{reason}}。请在编辑器里重新发布。",
     "settings.workflow.replacement.failed": "替换失败：{{reason}}",
     "settings.workflow.replacement.openEditor": "去编辑器处理",
     "settings.workflow.transfer.goConfigure": "去配置",
     "settings.workflow.transfer.goReview": "去查看",
     "settings.workflow.transfer.bindingEnabled": "已启用",
+    "settings.workflow.transfer.localSkillDiffers":
+      "本地的内容和作者的不同，运行结果可能不一样",
     "settings.workflow.transfer.bindingDisabled": "已停用",
     "settings.workflow.transfer.publishAfterImport": "导入后立即发布为生效版本",
     "settings.workflow.transfer.publishAfterImportHint":
@@ -858,13 +858,13 @@ export const workflowEditorTranslations = {
       "Replaced and published as version {{version}}.",
     "settings.workflow.replacement.diverged":
       "This workflow has unpublished changes, so nothing was replaced. Replace the Skill in the editor, then publish.",
-    "settings.workflow.replacement.publishFailed":
-      "The draft was updated, but publishing failed: {{reason}}. Publish it again from the editor.",
     "settings.workflow.replacement.failed": "Replacement failed: {{reason}}",
     "settings.workflow.replacement.openEditor": "Open in editor",
     "settings.workflow.transfer.goConfigure": "Configure",
     "settings.workflow.transfer.goReview": "Review",
     "settings.workflow.transfer.bindingEnabled": "Enabled",
+    "settings.workflow.transfer.localSkillDiffers":
+      "Your local copy differs from the author's, so runs may turn out differently",
     "settings.workflow.transfer.bindingDisabled": "Disabled",
     "settings.workflow.transfer.publishAfterImport":
       "Publish as the active version after import",

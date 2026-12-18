@@ -204,6 +204,7 @@ impl WorkflowRuns {
             setup.transitions.clone(),
             setup.clock,
         )
+        .with_skills_root(setup.skills_root.clone())
         .with_script_attempts(setup.script_attempts.clone())
         .with_cancel_fences(cancel_fences.clone());
         Self {
@@ -822,6 +823,14 @@ impl WorkflowRuns {
         request: CreateWorkflowRunRequest,
     ) -> Result<CreateWorkflowRunResponse, BackendError> {
         self.records.create(request).map_err(BackendError::from)
+    }
+
+    /// Inspects whole-graph bare-name skill ambiguities for a target workflow snapshot.
+    pub fn inspect_skill_ambiguities(
+        &self,
+        request: ora_contracts::InspectWorkflowSkillAmbiguitiesRequest,
+    ) -> Result<ora_contracts::InspectWorkflowSkillAmbiguitiesResponse, BackendError> {
+        self.records.inspect_skill_ambiguities(request)
     }
     /// Gets one workflow run through the shared application composition.
     pub fn get(

@@ -393,18 +393,14 @@ pub(crate) fn ensure_run_scripts_confirmed(
     pool: &RepositoryPool,
     agent_runtime: &AgentRuntimeManager,
     run_id: &str,
-    snapshot_id: Option<&str>,
+    entries: &[EffectiveScriptEntry],
 ) -> Result<(), BackendError> {
     let context = load_run_context(pool, run_id)?;
-    let store = WorkflowDebugStore::new(pool.clone());
-    let entries = store
-        .effective_scripts_for_recovery(run_id, snapshot_id)
-        .map_err(BackendError::from_debug_store)?;
     ensure_effective_scripts_confirmed(
         pool,
         &context.run.workflow_id,
         context.workflow_origin,
-        &entries,
+        entries,
         agent_runtime
             .workspace_cwd(&context.workspace.id)
             .ok()
@@ -428,6 +424,22 @@ fn resolve_request_script_entries(
         return store
             .effective_scripts_for_preview(context.run.id.as_ref(), preview_id)
             .map_err(BackendError::from_debug_store);
+    }
+    if matches!(
+        context.run.status,
+        WorkflowRunStatus::Failed | WorkflowRunStatus::Cancelled
+    ) && !matches!(
+        intent,
+        Some(
+            WorkflowRunScriptConfirmationIntent::Restart
+                | WorkflowRunScriptConfirmationIntent::Start
+        )
+    ) {
+        return crate::workflow::run::snapshot_switch::preview_resume_scripts(
+            pool,
+            &context.run.id,
+            snapshot_id,
+        );
     }
     if let Some(snapshot_id) = snapshot_id {
         // Validate the snapshot belongs to this workflow before loading it.

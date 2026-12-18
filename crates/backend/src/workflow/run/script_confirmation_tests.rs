@@ -913,7 +913,7 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
             let run_id = runs
                 .create(CreateWorkflowRunRequest {
                     workspace_id: seeded.workspace_id,
-                    workflow_id: seeded.workflow_id,
+                    workflow_id: seeded.workflow_id.clone(),
                     locale: WorkflowRunLocale::EnUs,
                     snapshot_id: None,
                     kickoff_input: None,
@@ -1028,6 +1028,32 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                         .collect::<Vec<_>>(),
                     vec!["s2"],
                 );
+                // A new snapshot must use the same atomic recovery dispatch subset:
+                // the already-settled prefix is retained even though its file bytes changed.
+                let published = backend
+                    .workflows()
+                    .publish(PublishWorkflowRequest {
+                        workflow_id: seeded.workflow_id.clone(),
+                        version: None,
+                    })
+                    .unwrap();
+                let switched_preview = runs
+                    .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                        run_id: run_id.clone(),
+                        intent: Some(Resume),
+                        snapshot_id: Some(published.snapshot.id.clone()),
+                        preview_id: None,
+                    })
+                    .unwrap();
+                assert_eq!(
+                    switched_preview
+                        .scripts
+                        .iter()
+                        .map(|item| item.node_id.as_str())
+                        .collect::<Vec<_>>(),
+                    vec!["s2"],
+                );
+                assert!(!switched_preview.scripts[0].confirmed);
                 let resume_preview = preview(Resume);
                 assert_eq!(
                     resume_preview
