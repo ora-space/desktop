@@ -642,8 +642,8 @@ impl PluginApi {
         })?;
         let plugin_id = package.id.canonical();
         let outcome = InstallOutcome::Installed;
-        // Read after the snapshot refresh, because the documents are located through the
-        // discovered contribution rather than guessed from the package layout.
+        // Read the documents before publishing the committed snapshot, so failure can retract
+        // the version without exposing an installation that did not finish.
         let result = async {
             let documents =
                 workflow_documents::read_workflow_documents(&self.home_directory, &plugin_id)?;
@@ -651,7 +651,9 @@ impl PluginApi {
             Ok(documents)
         }
         .await;
-        let workflow_documents = self.finalize_or_retract(receipt.as_ref(), result).await?;
+        let workflow_documents = self
+            .finalize_or_retract(&plugin_id, receipt.as_ref(), result)
+            .await?;
         ora_info!(
             plugin_id = %plugin_id,
             outcome = ?outcome,
@@ -672,10 +674,12 @@ impl PluginApi {
     ) -> Result<(), BackendError> {
         let projection = self
             .lifecycle
-            .rollback_version(receipt, |survivor| {
-                if let Some(plugin) = survivor {
+            .rollback_version(receipt, |survivor| match survivor {
+                ora_plugin_lifecycle::RollbackSurvivor::Installed(plugin) => {
                     self.persist_discovered_plugin_skills(plugin)
-                } else {
+                }
+                ora_plugin_lifecycle::RollbackSurvivor::Undetermined => Ok(()),
+                ora_plugin_lifecycle::RollbackSurvivor::Missing => {
                     self.remove_skill_projection(receipt.plugin_id())
                 }
             })
@@ -687,6 +691,7 @@ impl PluginApi {
     /// Preserves the original installation failure and records a failed rollback alongside it.
     async fn finalize_or_retract<T>(
         &self,
+        plugin_id: &str,
         receipt: Option<&ora_plugin_manager::CommittedPluginVersion>,
         result: Result<T, BackendError>,
     ) -> Result<T, BackendError> {
@@ -700,6 +705,10 @@ impl PluginApi {
                     std::io::Error::other(format!("{error}; rollback: {rollback}")),
                 )),
             },
+            (Err(error), None) => {
+                self.refresh_plugin_snapshot(plugin_id).await;
+                Err(error)
+            }
             (result, _) => result,
         }
     }

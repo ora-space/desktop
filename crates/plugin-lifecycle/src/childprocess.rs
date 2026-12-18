@@ -652,22 +652,22 @@ async fn watch_exit<S, E>(
     E: ChildProcessEnvironmentProvider,
 {
     let status = process.wait().await;
-    if let Err(error) = &status {
-        ora_warn!(plugin_id = %host.0.plugin_id, %error, "failed to wait for a host-managed child process");
-        return;
-    }
     // If termination is already underway, the cleanup owner retains this handle until its
     // tree-wide termination request and wait have both succeeded.
     let admission = host.0.admission.lock().await;
     if !*admission {
         return;
     }
-    let tracked = host
-        .0
-        .tracked
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&process_id);
+    let tracked = if status.is_ok() {
+        host.0
+            .tracked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&process_id)
+    } else {
+        // Report the failure to the plugin but retain the child for later cleanup.
+        None
+    };
     drop(admission);
     // Drain whatever stdout/stderr the pumps already read before announcing exit, so the plugin
     // never sees the exit notification arrive ahead of the process's last output.

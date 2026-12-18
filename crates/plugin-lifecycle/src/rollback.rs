@@ -10,6 +10,13 @@ use ora_logging::ora_warn;
 use ora_plugin_manager::{CommittedPluginVersion, InstalledPlugin, PluginManager};
 use std::sync::PoisonError;
 
+/// Describes the evidence available for reconciliation after retracting a version.
+pub enum RollbackSurvivor<'a> {
+    Installed(&'a InstalledPlugin),
+    Undetermined,
+    Missing,
+}
+
 impl<L, P, N> PluginLifecycle<L, P, N>
 where
     L: PluginRuntimeLauncher,
@@ -21,7 +28,7 @@ where
     pub async fn rollback_version<T>(
         &self,
         commit: &CommittedPluginVersion,
-        reconcile: impl FnOnce(Option<&InstalledPlugin>) -> T,
+        reconcile: impl FnOnce(RollbackSurvivor<'_>) -> T,
     ) -> Result<T, PluginLifecycleError> {
         let id = commit.plugin_id();
         let _operation = self.acquire_operation(id).await;
@@ -68,13 +75,22 @@ where
                 source,
             });
         }
-        let survivor = PluginManager::discover(home)
+        let manager = PluginManager::discover(home);
+        let survivor = manager
             .installed_plugins()
             .iter()
             .find(|package| &package.id == id)
             .cloned();
-        let projection =
-            self.finish_removal(id, survivor.clone(), |_| reconcile(survivor.as_ref()));
+        let projection = self.finish_removal(id, survivor.clone(), |_| {
+            let evidence = if let Some(plugin) = survivor.as_ref() {
+                RollbackSurvivor::Installed(plugin)
+            } else if manager.package_blocker(home, id).is_some() {
+                RollbackSurvivor::Undetermined
+            } else {
+                RollbackSurvivor::Missing
+            };
+            reconcile(evidence)
+        });
         if let Err(error) = staged.cleanup() {
             ora_warn!(plugin_id = %id, %error, "plugin version rollback staging cleanup will be retried");
             self.inner

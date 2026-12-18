@@ -1176,6 +1176,58 @@ async fn records_runtime_failure() {
     );
 }
 
+/// Observing the main process exit cannot authorize deleting an unconfirmed process tree.
+#[tokio::test]
+async fn repeated_uninstall_refuses_to_remove_a_runtime_with_live_host_children() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().unwrap();
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (runtime, exit) = ControllableFailureRuntime::new();
+    let blocked = runtime.stop_blocked.clone();
+    blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (publisher, mut events) = RecordingStatusPublisher::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+        },
+        FailureRuntimeLauncher { runtime },
+        publisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .unwrap();
+    let id = "official/ora.example".to_owned();
+    lifecycle
+        .activate_plugin(ActivatePluginRequest {
+            plugin_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    events.recv().await.unwrap();
+    events.recv().await.unwrap();
+    let request = || UninstallPluginRequest {
+        plugin_id: id.clone(),
+        data_disposition: PluginDataDisposition::Delete,
+        hook_execution_acknowledged: false,
+    };
+    assert!(matches!(
+        lifecycle.uninstall_plugin(request()).await,
+        Err(PluginLifecycleError::RuntimeStop { .. })
+    ));
+    exit.send(PluginRuntimeExit::Stopped).unwrap();
+    events.recv().await.unwrap();
+    assert!(matches!(
+        lifecycle.uninstall_plugin(request()).await,
+        Err(PluginLifecycleError::RuntimeStop { .. })
+    ));
+    assert!(example_package_root(temp_dir.path()).is_dir());
+    blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+    lifecycle.uninstall_plugin(request()).await.unwrap();
+    assert!(!example_package_root(temp_dir.path()).exists());
+}
+
 /// Builds the complete expected wire contract for the shared package fixture.
 fn expected_plugin() -> InstalledPlugin {
     expected_plugin_with_runtime(PluginRuntimeStatus::Stopped)
@@ -1368,6 +1420,7 @@ impl PluginRuntimeLauncher for FailureRuntimeLauncher {
 #[derive(Clone)]
 struct ControllableFailureRuntime {
     exit: Arc<Mutex<Option<oneshot::Receiver<PluginRuntimeExit>>>>,
+    stop_blocked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ControllableFailureRuntime {
@@ -1377,6 +1430,7 @@ impl ControllableFailureRuntime {
         (
             Self {
                 exit: Arc::new(Mutex::new(Some(exit_rx))),
+                stop_blocked: Arc::default(),
             },
             exit_tx,
         )
@@ -1384,9 +1438,16 @@ impl ControllableFailureRuntime {
 }
 
 impl PluginRuntime for ControllableFailureRuntime {
-    /// Stops immediately because the failure test never requests explicit shutdown.
+    /// Models an exited main process whose host children may remain alive.
     fn stop(&self) -> impl Future<Output = Result<(), PluginRuntimeFailure>> + Send {
-        async { Ok(()) }
+        let blocked = self.stop_blocked.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if blocked {
+                Err(PluginRuntimeFailure::new("host children still running"))
+            } else {
+                Ok(())
+            }
+        }
     }
 
     /// Waits for the exact exit classification selected by the test.

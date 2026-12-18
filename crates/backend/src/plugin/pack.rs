@@ -522,7 +522,11 @@ impl PluginApi {
                     }
                     ora_plugin_manager::PackageInstallOutcome::Reused(_) => true,
                 };
-                self.finalize_new_install(&member_id).await?;
+                let finalized = self.finalize_new_install(&member_id).await;
+                if reused && finalized.is_err() {
+                    self.refresh_plugin_snapshot(&member_id).await;
+                }
+                finalized?;
                 Ok::<bool, BackendError>(reused)
             }
             .await;

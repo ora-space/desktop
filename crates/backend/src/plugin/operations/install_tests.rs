@@ -1999,6 +1999,69 @@ async fn pack_uninstall_distinguishes_unsupported_from_confirmed_invalid() {
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }
 
+/// A sharing violation blocks managed-member uninstall and preserves the journal until retry.
+#[cfg(windows)]
+#[tokio::test]
+async fn pack_uninstall_retries_after_a_member_manifest_becomes_readable() {
+    use ora_application::SkillRepository;
+    use std::os::windows::fs::OpenOptionsExt;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    install_and_record_pack(dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .unwrap();
+    let root = ora_plugin_manager::installed_root(dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("1.0.0");
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("orax.toml"))
+        .unwrap();
+    let shown = plugins
+        .list_pack_installations(ListPackInstallationsRequest {})
+        .unwrap();
+    assert_eq!(
+        shown.packs[0].members[0].state,
+        ora_contracts::PackMemberReconciliationState::Unreadable
+    );
+    let request = || UninstallPluginRequest {
+        plugin_id: PACK_ID.to_owned(),
+        hook_execution_acknowledged: false,
+        data_disposition: PluginDataDisposition::Delete,
+    };
+    assert_eq!(
+        plugins
+            .pack_uninstall_plan(PackUninstallPlanRequest {
+                plugin_id: PACK_ID.to_owned()
+            })
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "pack_member_unreadable"
+    );
+    assert_eq!(
+        plugins
+            .uninstall(request())
+            .await
+            .unwrap_err()
+            .public_error()
+            .code(),
+        "pack_member_unreadable"
+    );
+    let skills = ora_db::SqliteSkillRepository::new(pool);
+    assert_eq!(skills.list_skills().unwrap().len(), 1);
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+    assert!(root.is_dir());
+    drop(guard);
+    plugins.uninstall(request()).await.unwrap();
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+}
+
 /// A failed local install retracts only the new version and restores the prior Skill projection.
 #[tokio::test]
 async fn local_install_projection_failure_retracts_only_the_new_version() {
@@ -2047,6 +2110,45 @@ async fn local_install_projection_failure_retracts_only_the_new_version() {
     assert!(
         matches!(&skills[0].origin, ora_domain::SkillOrigin::Plugin { package_root, .. } if package_root.to_string_lossy().contains("1.0.0"))
     );
+}
+
+/// A surviving version with unreadable evidence keeps its Skill catalog during rollback.
+#[cfg(windows)]
+#[tokio::test]
+async fn rollback_preserves_skills_when_the_surviving_manifest_is_unreadable() {
+    use ora_application::SkillRepository;
+    use std::os::windows::fs::OpenOptionsExt;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    let (old, _) = build_skill_artifact_v(dir.path(), HIDDEN_MEMBER, "1.0.0");
+    let (new, _) = build_skill_artifact_v(dir.path(), HIDDEN_MEMBER, "2.0.0");
+    let request = |path: PathBuf| ImportPluginRequest {
+        path: path.to_string_lossy().into_owned(),
+        hook_execution_acknowledged: false,
+    };
+    plugins.import(request(old)).await.unwrap();
+    let id = ora_domain::PluginId::parse(&format!("local/{HIDDEN_MEMBER}")).unwrap();
+    let root = host.lifecycle.installed_plugin(&id).unwrap().package_root;
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("orax.toml"))
+        .unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_new_skill BEFORE INSERT ON skills WHEN INSTR(NEW.package_root, '2.0.0') > 0 BEGIN SELECT RAISE(ABORT, 'injected v2 projection failure'); END;").unwrap();
+    plugins
+        .import(request(new))
+        .await
+        .expect_err("new projection fails");
+    let skills = ora_db::SqliteSkillRepository::new(pool)
+        .list_skills()
+        .unwrap();
+    assert_eq!(skills.len(), 1);
+    assert!(!root.with_file_name("2.0.0").exists());
+    drop(guard);
+    assert!(root.join("orax.toml").is_file());
 }
 
 /// All mutation entry points share the same admission guard across cloned operation handles.

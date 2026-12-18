@@ -165,6 +165,9 @@ pub(crate) async fn complete_launch<RuntimeLauncher, StatusPublisher, Notificati
         // An uninstall or rollback publishes after staging and contribution reconciliation.
         // The background observer must not publish the same generation's exit first.
         let _operation = lifecycle.acquire_operation(&plugin_id).await;
+        lifecycle
+            .retain_unconfirmed_runtime(&plugin_id, attempt)
+            .await;
         match exit {
             PluginRuntimeExit::Stopped => {
                 transition_to_stopped(lifecycle.inner, plugin_id, attempt)
@@ -204,6 +207,9 @@ async fn pump_notifications<RuntimeLauncher, StatusPublisher, NotificationSink>(
     {
         let lifecycle = PluginLifecycle { inner };
         let _operation = lifecycle.acquire_operation(&plugin_id).await;
+        lifecycle
+            .retain_unconfirmed_runtime(&plugin_id, attempt)
+            .await;
         transition_to_failed(
             lifecycle.inner,
             plugin_id,

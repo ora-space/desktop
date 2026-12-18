@@ -43,6 +43,7 @@ pub use ports::{
 };
 pub use redactions::RedactionRegistry;
 pub use registration::validate_registration;
+pub use rollback::RollbackSurvivor;
 #[cfg(test)]
 pub(crate) use runtime::PLUGIN_DATA_DIR_ENV;
 pub use runtime::{DenoPluginRuntime, DenoPluginRuntimeLauncher, PluginRuntimeTimeouts};
@@ -676,6 +677,22 @@ where
             | Some(ManagedPluginState::Starting { .. })
             | Some(ManagedPluginState::Failed { .. })
             | None => None,
+        }
+    }
+
+    /// Confirms cleanup before an exit observer drops the active runtime state.
+    /// Called under the identity's operation lock; stale observers leave newer instances alone.
+    async fn retain_unconfirmed_runtime(&self, id: &PluginId, attempt: u64) {
+        if let Some((current, runtime)) = self.running_runtime(id)
+            && current == attempt
+            && let Err(error) = runtime.stop().await
+        {
+            ora_warn!(plugin_id = %id, %error, "runtime exit left cleanup pending");
+            self.inner
+                .pending_runtime_stops
+                .lock()
+                .await
+                .push((id.clone(), runtime));
         }
     }
 

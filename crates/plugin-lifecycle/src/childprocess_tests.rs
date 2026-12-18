@@ -69,6 +69,7 @@ struct FakeChildTestHandle {
     stderr_peer: DuplexStream,
     exit_tx: watch::Sender<Option<ExitStatus>>,
     killed: Arc<AtomicBool>,
+    fail_kill_once: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -136,6 +137,7 @@ impl ProcessSpawner for FakeChildSpawner {
         let (stderr_peer, stderr_host) = tokio::io::duplex(8192);
         let (exit_tx, _) = watch::channel(None);
         let killed = Arc::new(AtomicBool::new(false));
+        let fail_kill_once = Arc::new(AtomicBool::new(false));
         self.0
             .handles
             .lock()
@@ -146,6 +148,7 @@ impl ProcessSpawner for FakeChildSpawner {
                 stderr_peer,
                 exit_tx: exit_tx.clone(),
                 killed: Arc::clone(&killed),
+                fail_kill_once: Arc::clone(&fail_kill_once),
             });
         Ok(FakeChildProcess {
             id: Some(id),
@@ -154,6 +157,7 @@ impl ProcessSpawner for FakeChildSpawner {
             stderr: Some(stderr_host),
             exit_tx,
             killed,
+            fail_kill_once,
         })
     }
 }
@@ -165,6 +169,7 @@ struct FakeChildProcess {
     stderr: Option<DuplexStream>,
     exit_tx: watch::Sender<Option<ExitStatus>>,
     killed: Arc<AtomicBool>,
+    fail_kill_once: Arc<AtomicBool>,
 }
 
 impl ManagedProcess for FakeChildProcess {
@@ -206,6 +211,9 @@ impl ManagedProcess for FakeChildProcess {
     }
 
     async fn kill(&self) -> io::Result<()> {
+        if self.fail_kill_once.swap(false, Ordering::AcqRel) {
+            return Err(io::Error::other("injected tree cleanup failure"));
+        }
         self.killed.store(true, Ordering::Release);
         self.exit_tx.send_replace(Some(exit_status(0)));
         Ok(())
@@ -685,6 +693,22 @@ async fn kill_terminates_the_process_which_then_stops_being_tracked() {
     })
     .await
     .expect("process becomes untracked once it has exited");
+}
+
+/// Unconfirmed child cleanup retains the process handle for a subsequent stop.
+#[tokio::test]
+async fn kill_all_retries_an_unconfirmed_child() {
+    let spawner = FakeChildSpawner::new();
+    let host = PluginProcessHost::new("plugin-a", PathBuf::from("package-root"), spawner.clone());
+    host.handle(CHILDPROCESS_SPAWN_METHOD, json!({ "command": "one" }))
+        .await
+        .unwrap();
+    let child = spawner.last_handle();
+    child.fail_kill_once.store(true, Ordering::Release);
+    assert!(host.kill_all().await.is_err());
+    assert!(!child.killed.load(Ordering::Acquire));
+    host.kill_all().await.unwrap();
+    assert!(child.killed.load(Ordering::Acquire));
 }
 
 #[tokio::test]

@@ -176,7 +176,9 @@ impl PluginApi {
             Ok(documents)
         }
         .await;
-        let workflow_documents = self.finalize_or_retract(receipt, result).await?;
+        let workflow_documents = self
+            .finalize_or_retract(&request.plugin_id, receipt, result)
+            .await?;
         ora_info!(plugin_id = %request.plugin_id, "installed marketplace plugin");
         Ok(InstalledPackage {
             plugin_id: request.plugin_id,
