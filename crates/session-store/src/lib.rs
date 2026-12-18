@@ -251,6 +251,10 @@ pub struct NativeTranscriptEntry {
     pub parts: Vec<NativePart>,
     /// Set when a subagent wrote this entry; the id groups entries per subagent.
     pub subagent_of: Option<String>,
+    /// Display label for the subagent block: its `.meta.json` description when readable,
+    /// otherwise the stable file stem. Grouping always uses `subagent_of`, never this label,
+    /// because two subagents may share the same description.
+    pub subagent_label: Option<String>,
 }
 
 /// A transcript page: entries in order plus the usage accumulated over the whole session.

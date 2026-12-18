@@ -231,6 +231,7 @@ fn map_message(
                 model: None,
                 parts,
                 subagent_of: None,
+                subagent_label: None,
             })
         }
         "assistant" => {
@@ -247,6 +248,7 @@ fn map_message(
                     .map(str::to_owned),
                 parts,
                 subagent_of: None,
+                subagent_label: None,
             })
         }
         "toolResult" => {
@@ -271,6 +273,7 @@ fn map_message(
                 model: None,
                 parts,
                 subagent_of: None,
+                subagent_label: None,
             })
         }
         _ => None,

@@ -383,6 +383,8 @@ fn parse_transcript(
             .unwrap_or_default();
         for entry in entries.iter_mut().skip(before) {
             entry.subagent_of = Some(agent_id.clone());
+            // Claude Code has no richer sidecar label, so the stable stem is also the label.
+            entry.subagent_label = Some(agent_id.clone());
         }
     }
     // Subagent entries carry their own timestamps; a stable sort interleaves them with the
@@ -503,6 +505,7 @@ fn read_file(
                             .map(str::to_owned),
                         parts,
                         subagent_of: None,
+                        subagent_label: None,
                     });
                 }
             }
@@ -520,6 +523,7 @@ fn read_file(
                         model: None,
                         parts,
                         subagent_of: None,
+                        subagent_label: None,
                     });
                 }
             }

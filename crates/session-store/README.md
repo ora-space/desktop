@@ -30,7 +30,8 @@ harness-wide until the official plugin's ACP-id-to-store-id mapping is verified
   `cwd` taken from records, mixed local-offset/UTC timestamps normalized to UTC, streamed
   assistant chunks merged by `message.id` with usage taken from the LAST chunk because the
   first carries zeros, `isUserPrompt`/`toolUseResult` role discrimination, subagent transcripts
-  merged by timestamp, and `file-history-snapshot`/`stop_hook_summary` bookkeeping skipped).
+  merged by timestamp with the `.meta.json` `description` as display label and the file stem
+  as stable grouping id, and `file-history-snapshot`/`stop_hook_summary` bookkeeping skipped).
 - Keep JSONL reading byte-oriented: a tail window may start inside a multi-byte character and a
   corrupted line is skipped like a malformed one, so neither fails the whole harness list.
 - Enforce the declared hard limits: at most `MAX_LIST_SESSIONS` (2000) newest rows per harness,

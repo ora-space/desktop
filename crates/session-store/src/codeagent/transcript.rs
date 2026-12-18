@@ -2,11 +2,13 @@
 //! usage accounting, subagent interleaving by timestamp, and content-block projection.
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::{find_session_file, is_tool_result_record, subagent_files};
+use crate::fs_util::is_real_file;
 use crate::json::{JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::{
@@ -97,6 +99,31 @@ fn read_transcript_inner(
     })
 }
 
+/// Upper bound on a `.meta.json` sidecar the reader will load. The sidecar is agent-owned and
+/// only contributes a short display label, so an oversized file falls back to the file stem
+/// instead of being read without bound.
+const MAX_SUBAGENT_META_BYTES: u64 = 64 * 1024;
+
+/// Reads the display description from a subagent's `.meta.json` sidecar, or `None` when the
+/// sidecar is missing, symlinked, oversized, malformed, or carries no non-blank description.
+fn subagent_description(subagent: &Path) -> Option<String> {
+    let meta_path = subagent.with_extension("meta.json");
+    if !is_real_file(&meta_path) {
+        return None;
+    }
+    let metadata = fs::symlink_metadata(&meta_path).ok()?;
+    if metadata.len() > MAX_SUBAGENT_META_BYTES {
+        return None;
+    }
+    let text = fs::read_to_string(&meta_path).ok()?;
+    let meta: Value = serde_json::from_str(&text).ok()?;
+    meta.get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+        .map(str::to_owned)
+}
+
 /// Parses the main session file and every subagent file, each under its own transcript byte cap.
 /// Usage is scoped per file: parallel dispatch can give a parent turn and a subagent turn the
 /// same `msg_<epoch-ms>` id, and each file's messages must count independently.
@@ -119,14 +146,16 @@ fn parse_transcript(
             &mut cost_usd,
             &mut skipped,
         )?;
-        // The file stem (`agent-<agentId>`) is the stable grouping id the frontend renders;
-        // the `.meta.json` description is a display-label enhancement for a later change.
+        // The file stem (`agent-<agentId>`) stays the stable grouping id; the `.meta.json`
+        // description is only the display label and may repeat across subagents.
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let label = subagent_description(subagent).unwrap_or_else(|| agent_id.clone());
         for entry in entries.iter_mut().skip(before) {
             entry.subagent_of = Some(agent_id.clone());
+            entry.subagent_label = Some(label.clone());
         }
     }
     // Subagent entries carry their own timestamps; a stable sort interleaves them with the
@@ -281,6 +310,7 @@ fn read_file(
                             model: best_model,
                             parts,
                             subagent_of: None,
+                            subagent_label: None,
                         });
                     }
                 } else {
@@ -290,6 +320,7 @@ fn read_file(
                         model: best_model,
                         parts,
                         subagent_of: None,
+                        subagent_label: None,
                     });
                 }
             }
@@ -317,6 +348,7 @@ fn read_file(
                     model: None,
                     parts,
                     subagent_of: None,
+                    subagent_label: None,
                 });
             }
             // Init, file-history-snapshot (embeds file backups), stop_hook_summary, ai-title,

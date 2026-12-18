@@ -385,8 +385,8 @@ const CODEAGENT_SUBAGENT_JSONL: &[&str] = &[
     r#"{"parentUuid":"s-t1","isSidechain":true,"agentId":"f0e1d2c3b4a596877","message":{"id":"msg_1797000000006","type":"message","role":"assistant","content":[{"type":"text","text":"42 files counted."}],"model":"test-model-short","stop_reason":"end_turn","usage":{"input_tokens":20,"cache_creation_input_tokens":2,"cache_read_input_tokens":30,"output_tokens":10,"service_tier":"standard"}},"requestId":"sr2","type":"assistant","uuid":"s-a3","timestamp":"2026-12-14T07:24:01.158Z","_cac_providerId":"test-provider","_cac_modelId":"test-model-full-alias","_cac_parent_session_id":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","_cac_agentId":"f0e1d2c3b4a596877","_cac_agentType":"general-purpose","userType":"external","entrypoint":"cli","cwd":"C:\\Users\\dev","sessionId":"7d1e2f30-8a4b-4c5d-9e6f-0a1b2c3d4e5f","version":"1.2615.02.05","gitBranch":"HEAD"}"#,
 ];
 
-/// The `.meta.json` sidecar beside each subagent transcript (not read by the adapter; its
-/// presence must not confuse the session or subagent file filters).
+/// The `.meta.json` sidecar beside each subagent transcript; its `description` is the subagent's
+/// display label while the transcript file stem remains the grouping id.
 const CODEAGENT_SUBAGENT_META: &str = r#"{"agentType":"general-purpose","nestedAgentDepth":0,"description":"Recount files","status":"completed","startTime":1797233002615,"endTime":1797233041192}"#;
 
 fn write_codeagent_store(root: &Path) {
@@ -515,12 +515,14 @@ fn codeagentcli_golden_records_list_and_render() {
             is_error: false,
         }]
     );
-    // Subagent entries are interleaved by timestamp and grouped by the file stem.
+    // Subagent entries are interleaved by timestamp, grouped by the file stem, and labelled by
+    // the `.meta.json` description.
     for entry in &read.transcript.entries[8..12] {
         assert_eq!(
             entry.subagent_of.as_deref(),
             Some("agent-f0e1d2c3b4a596877")
         );
+        assert_eq!(entry.subagent_label.as_deref(), Some("Recount files"));
     }
     assert!(
         read.transcript.entries[..8]

@@ -431,6 +431,7 @@ fn v2_message_entry(
         model,
         parts,
         subagent_of: None,
+        subagent_label: None,
     })
 }
 
@@ -534,6 +535,7 @@ fn read_v1(
                 model: None,
                 parts: Vec::new(),
                 subagent_of: None,
+                subagent_label: None,
             });
             current_message_id = Some(message_id);
         }
