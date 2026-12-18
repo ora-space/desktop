@@ -849,3 +849,85 @@ fn script_node_debug_preview_probes_edited_runtime_interpreter() {
         );
     });
 }
+
+/// The commit must probe the candidate runtime even when the frozen runtime remains available.
+#[test]
+fn script_node_debug_commit_probes_edited_runtime_interpreter() {
+    run_test(async {
+        let fixture = start_confirmed_inline_script_run().await;
+        fixture
+            .runs
+            .set_interpreter_probe_for_test(always_available_interpreter);
+        let script_node = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .expect("get run detail")
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "s1")
+            .expect("script attempt exists");
+        let preview = fixture
+            .runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(script_node.id),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/runtime".into(),
+                    value: json!("python"),
+                }],
+            })
+            .expect("preview edited runtime");
+        let confirmation = fixture
+            .runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(preview.preview_id.clone()),
+            })
+            .expect("preview candidate script confirmation");
+        fixture
+            .runs
+            .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(preview.preview_id.clone()),
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".into(),
+                    fingerprint: confirmation.scripts[0]
+                        .fingerprint
+                        .clone()
+                        .expect("candidate fingerprint"),
+                }],
+            })
+            .expect("confirm candidate script");
+
+        fixture.runs.set_interpreter_probe_for_test(|runtime| {
+            if runtime == ScriptRuntime::Python {
+                missing_interpreter(runtime)
+            } else {
+                always_available_interpreter(runtime)
+            }
+        });
+        let error = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&preview, "candidate-runtime"))
+            .await
+            .expect_err("missing candidate interpreter must block confirmation");
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::WorkflowScriptInterpreterNotFound(Box::new(
+                ora_contracts::WorkflowScriptInterpreterNotFoundParams {
+                    node_id: "s1".to_string(),
+                    node_title: "Inline Script".to_string(),
+                    runtime: "python".to_string(),
+                }
+            ))
+        );
+        assert_eq!(fixture.history_len(), 0);
+    });
+}
