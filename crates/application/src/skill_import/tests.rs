@@ -1,6 +1,7 @@
 use super::{
     NoopSkillImportProgressPublisher, SkillImportConfig, SkillImportError, SkillImportIdGenerator,
-    SkillImportRepository, SkillImportService, SkillImportWrite,
+    SkillImportProgressEvent, SkillImportProgressPublisher, SkillImportRepository,
+    SkillImportService, SkillImportWrite,
 };
 use crate::skill::{
     BACKUP_DIR_NAME, DeleteSkillHandler, FilesystemSkillStorage, JOURNAL_DIR_NAME,
@@ -113,6 +114,26 @@ type TestService<Repository = Arc<FakeSkillRepository>> = SkillImportService<
     NoopSkillImportProgressPublisher,
 >;
 
+/// Records every progress event emitted by a background commit for assertions.
+#[derive(Clone, Default)]
+struct RecordingProgressPublisher {
+    events: Arc<Mutex<Vec<SkillImportProgressEvent>>>,
+}
+
+impl RecordingProgressPublisher {
+    /// Returns the published events in the order the commit emitted them.
+    fn events(&self) -> Vec<SkillImportProgressEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl SkillImportProgressPublisher for RecordingProgressPublisher {
+    /// Appends one progress snapshot to the recorded sequence.
+    fn publish(&self, event: SkillImportProgressEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
 /// Builds one import service over a fake repository and real filesystem storage.
 fn test_service<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
     repository: Repository,
@@ -139,6 +160,36 @@ fn test_service<Repository: SkillImportRepository + Clone + Send + Sync + 'stati
     (service, clock)
 }
 
+/// Builds one import service whose commit progress events are recorded by `publisher`.
+fn test_service_with_progress<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
+    repository: Repository,
+    temp_dir: &TempDir,
+    publisher: RecordingProgressPublisher,
+) -> SkillImportService<
+    Repository,
+    FilesystemSkillStorage,
+    SequentialIdGenerator,
+    TestClock,
+    RecordingProgressPublisher,
+> {
+    let clock = Arc::new(TestClock::new(1_000_000));
+    SkillImportService::new(
+        repository,
+        FilesystemSkillStorage::new(temp_dir.path().join("atoms").join("skills")),
+        SequentialIdGenerator::default(),
+        (*clock).clone(),
+        publisher,
+        SkillImportConfig {
+            temp_root: temp_dir.path().join("os-temp"),
+            limits: ora_skill_package::Limits::default(),
+            idle_timeout: Duration::from_secs(30),
+            max_lifetime: Duration::from_secs(60),
+            result_retention: Duration::from_secs(60),
+            preparation_timeout: Duration::from_secs(30),
+        },
+    )
+}
+
 /// Creates the on-disk formal directory that backs one pre-seeded skill.
 fn seed_formal_skill(temp_dir: &TempDir, name: &str, description: &str) {
     let dir = temp_dir.path().join("atoms").join("skills").join(name);
@@ -151,10 +202,20 @@ fn seed_formal_skill(temp_dir: &TempDir, name: &str, description: &str) {
 }
 
 /// Prepares a folder source and returns the prepared session.
-fn prepare_folder<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
-    service: &TestService<Repository>,
+fn prepare_folder<Repository, Progress>(
+    service: &SkillImportService<
+        Repository,
+        FilesystemSkillStorage,
+        SequentialIdGenerator,
+        TestClock,
+        Progress,
+    >,
     source: &Path,
-) -> SkillImportSession {
+) -> SkillImportSession
+where
+    Repository: SkillImportRepository + Clone + Send + Sync + 'static,
+    Progress: SkillImportProgressPublisher + Clone + Send + Sync + 'static,
+{
     service
         .prepare(PrepareSkillImportRequest {
             source: SkillImportSource::Folder {
@@ -166,10 +227,20 @@ fn prepare_folder<Repository: SkillImportRepository + Clone + Send + Sync + 'sta
 }
 
 /// Polls a session until the commit finishes or the timeout elapses.
-fn wait_for_completion<Repository: SkillImportRepository + Clone + Send + Sync + 'static>(
-    service: &TestService<Repository>,
+fn wait_for_completion<Repository, Progress>(
+    service: &SkillImportService<
+        Repository,
+        FilesystemSkillStorage,
+        SequentialIdGenerator,
+        TestClock,
+        Progress,
+    >,
     session_id: &str,
-) -> SkillImportSession {
+) -> SkillImportSession
+where
+    Repository: SkillImportRepository + Clone + Send + Sync + 'static,
+    Progress: SkillImportProgressPublisher + Clone + Send + Sync + 'static,
+{
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let session = service
@@ -233,6 +304,121 @@ fn prepares_folder_with_ready_invalid_and_missing_manifest_cases() {
         ora_contracts::SkillImportCandidateStatus::Invalid
     );
     assert_eq!(broken.error_code.as_deref(), Some("name_missing"));
+}
+
+#[test]
+fn commit_progress_skips_invalid_candidates_without_hiding_their_result() {
+    use ora_contracts::{SkillImportCandidateStatus, SkillImportResultStatus};
+
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    let source = temp.path().join("source");
+    write_manifest(&source, "a/SKILL.md", "alpha", "Alpha");
+    fs::create_dir_all(source.join("b")).unwrap();
+    fs::write(source.join("b").join("SKILL.md"), "not valid front matter").unwrap();
+    write_manifest(&source, "c/SKILL.md", "beta", "Beta");
+    write_manifest(&source, "d/SKILL.md", "gamma", "Gamma");
+    let publisher = RecordingProgressPublisher::default();
+    let service = test_service_with_progress(repository, &temp, publisher.clone());
+
+    let prepared = prepare_folder(&service, &source);
+    assert_eq!(prepared.candidates.len(), 4);
+    assert_eq!(
+        prepared
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.status == SkillImportCandidateStatus::Invalid)
+            .count(),
+        1
+    );
+    assert_eq!(prepared.progress.total, 3);
+    assert_eq!(prepared.progress.processed, 0);
+
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: prepared.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &prepared.session_id);
+
+    assert_eq!(completed.progress.total, 3);
+    assert_eq!(completed.progress.processed, 3);
+    let events = publisher.events();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (event.processed, event.total))
+            .collect::<Vec<_>>(),
+        vec![(1, 3), (2, 3), (3, 3)]
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.processed <= event.total && event.total == 3)
+    );
+
+    assert_eq!(completed.progress.results.len(), 4);
+    let invalid = completed
+        .progress
+        .results
+        .iter()
+        .find(|result| result.name.is_empty())
+        .unwrap();
+    assert_eq!(invalid.status, SkillImportResultStatus::Failed);
+    assert_eq!(invalid.error_code.as_deref(), Some("invalid_candidate"));
+    assert_eq!(
+        completed
+            .progress
+            .results
+            .iter()
+            .filter(|result| result.status == SkillImportResultStatus::Imported)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn invalid_only_session_reports_no_progress_steps() {
+    use ora_contracts::SkillImportResultStatus;
+
+    let temp = TempDir::new().unwrap();
+    let repository = FakeSkillRepository::new();
+    let source = temp.path().join("source");
+    fs::create_dir_all(source.join("broken")).unwrap();
+    fs::write(
+        source.join("broken").join("SKILL.md"),
+        "not valid front matter",
+    )
+    .unwrap();
+    let publisher = RecordingProgressPublisher::default();
+    let service = test_service_with_progress(repository, &temp, publisher.clone());
+
+    let prepared = prepare_folder(&service, &source);
+    assert_eq!(prepared.candidates.len(), 1);
+    assert_eq!(prepared.progress.total, 0);
+    assert_eq!(prepared.progress.processed, 0);
+
+    service
+        .commit(CommitSkillImportRequest {
+            session_id: prepared.session_id.clone(),
+            decisions: vec![],
+        })
+        .unwrap();
+    let completed = wait_for_completion(&service, &prepared.session_id);
+
+    assert_eq!(completed.progress.total, 0);
+    assert_eq!(completed.progress.processed, 0);
+    assert!(publisher.events().is_empty());
+    assert_eq!(completed.progress.results.len(), 1);
+    assert_eq!(
+        completed.progress.results[0].status,
+        SkillImportResultStatus::Failed
+    );
+    assert_eq!(
+        completed.progress.results[0].error_code.as_deref(),
+        Some("invalid_candidate")
+    );
 }
 
 #[test]

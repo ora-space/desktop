@@ -1265,6 +1265,33 @@ describe("atom settings content", () => {
     expect(screen.queryByText("committing")).not.toBeInTheDocument();
   });
 
+  it("shows the no-importable-candidates copy instead of 0 / 0 while an invalid-only batch commits", async () => {
+    renderSkillImportDialog({
+      sessionId: "import-1",
+      status: "committing",
+      createdAt: 1n,
+      candidates: [
+        {
+          candidateId: "candidate-1",
+          name: "",
+          description: "",
+          sourcePath: "broken/SKILL.md",
+          fileCount: 1,
+          totalSize: 12n,
+          status: "invalid",
+          errorCode: "name_missing",
+          pluginMatches: [],
+          existingSkill: null,
+        },
+      ],
+      progress: { total: 0, processed: 0, results: [] },
+    });
+
+    expect(await screen.findByText("导入中")).toBeInTheDocument();
+    expect(screen.getByText("没有可导入的候选。")).toBeInTheDocument();
+    expect(screen.queryByText("0 / 0")).not.toBeInTheDocument();
+  });
+
   it("shows English import failure copy when the UI language is English", async () => {
     await act(async () => {
       await appI18n.changeLanguage("en-US");

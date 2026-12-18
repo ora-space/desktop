@@ -1489,10 +1489,12 @@ export function SkillImportDialog({
             )}
             {isCommitting && (
               <p className="text-sm font-medium">
-                {t("settings.skills.importProgress", {
-                  processed: session.progress.processed,
-                  total: session.progress.total,
-                })}
+                {session.progress.total === 0
+                  ? t("settings.skills.importNoImportableCandidates")
+                  : t("settings.skills.importProgress", {
+                      processed: session.progress.processed,
+                      total: session.progress.total,
+                    })}
               </p>
             )}
             {restoreMissing && (
