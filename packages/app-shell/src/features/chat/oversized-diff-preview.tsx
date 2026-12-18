@@ -98,13 +98,17 @@ function PreviewSection({
   const labelId = useId();
   // The feedback remembers which text it belongs to: a `tool_call_update` can replace this
   // block's content, and a stale "Copied" would then vouch for text that is no longer on the
-  // clipboard. Only the latest click may resolve the pending state, so a slow earlier copy
-  // cannot overwrite a newer result.
+  // clipboard. Drop the feedback as soon as the content differs so returning to an earlier
+  // text cannot resurrect it; that also invalidates any pending click. Only the latest click
+  // may resolve the pending state, so a slow earlier copy cannot overwrite a newer result.
   const [copyResult, setCopyResult] = useState<{
     text: string;
     status: "idle" | "copied" | "failed";
   } | null>(null);
-  const copyState = copyResult?.text === text ? copyResult.status : "idle";
+  if (copyResult !== null && copyResult.text !== text) {
+    setCopyResult(null);
+  }
+  const copyState = copyResult?.status ?? "idle";
   const preview = useMemo(() => boundPreviewText(text), [text]);
   const label = t(
     side === "before" ? "chat.diffPreviewBefore" : "chat.diffPreviewAfter",

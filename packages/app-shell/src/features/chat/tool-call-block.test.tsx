@@ -228,6 +228,38 @@ describe("tool call block oversized diff preview", () => {
     ).toBeInTheDocument();
   });
 
+  it("does not resurrect copy feedback when content returns to the copied text", async () => {
+    const user = userEvent.setup();
+    stubClipboard();
+    const firstNew = Array.from({ length: 2000 }, (_, i) => `first-${i}`).join(
+      "\n",
+    );
+    const secondNew = Array.from(
+      { length: 2000 },
+      (_, i) => `second-${i}`,
+    ).join("\n");
+    const view = renderTool(editTool("", firstNew));
+
+    await user.click(
+      await screen.findByRole("button", { name: "Copy content after" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Copied" }),
+    ).toBeInTheDocument();
+
+    // The content changes away and back; the confirmation must stay cleared because the
+    // clipboard may hold other text even though the preview matches the copied text again.
+    view.rerender(toolBlock(editTool("", secondNew)));
+    view.rerender(toolBlock(editTool("", firstNew)));
+
+    expect(
+      screen.getByRole("button", { name: "Copy content after" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Copied" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("ignores a stale copy result that settles after a newer click", async () => {
     const user = userEvent.setup();
     let rejectFirst: ((error: Error) => void) | undefined;
