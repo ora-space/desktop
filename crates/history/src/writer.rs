@@ -74,6 +74,24 @@ impl<C: HistoryClock> HistoryWriter<C> {
         })
     }
 
+    /// Resolves where an unreadable session's history lives without opening it again.
+    ///
+    /// Used to restore a stopped recorder after reading the file already failed, so
+    /// the original failure is not replaced by a second read error. The writer
+    /// reports zero durable bytes and must not append until reopened through
+    /// [`Self::open`].
+    pub fn for_unreadable_history(
+        root: &Path,
+        session_id: &str,
+        clock: C,
+    ) -> Result<Self, HistoryError> {
+        Ok(Self {
+            path: history_path(root, session_id)?,
+            clock,
+            durable_bytes: AtomicU64::new(0),
+        })
+    }
+
     /// Returns the byte length of the durable history after every append so far, which always falls
     /// on a record boundary because appends repair any torn tail and write whole
     /// newline-terminated records.
