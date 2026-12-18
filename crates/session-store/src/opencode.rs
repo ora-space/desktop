@@ -379,31 +379,34 @@ fn read_v2(
 /// session's revision column, never from message JSON bodies.
 ///
 /// The earlier aggregate also computed `SUM(LENGTH(data))` before each page's `LIMIT`, so every
-/// page scanned all matching message JSON bodies and the first page of a long read-only session
-/// cost as much as its whole history. The remaining aggregate filters conversation rows through
-/// OpenCode's `session_message(session_id, type, seq)` index and reads only the narrow
-/// `time_updated` column; it never evaluates `data` or `LENGTH(data)`. Token work is therefore
-/// linear in the session's conversation row count, independent of message body size and page
-/// width. The token still notices appends (`max_seq`), edits to any conversation row
-/// (`max_updated`, not just the newest one), deletions (`row_count`) and session revision
-/// updates.
+/// page evaluated an expression over all matching message JSON bodies and the first page of a
+/// long read-only session cost as much as its whole history. The remaining aggregate filters
+/// conversation rows through OpenCode's `session_message(session_id, type, seq)` index and
+/// reads only the narrow `seq` and `time_updated` columns (plus the session row's revision);
+/// it never references `data`. Token work is therefore linear in the session's conversation
+/// row count and independent of page width. The token still notices appends (`max_seq`), edits
+/// to any conversation row (`max_updated`, not just the newest one), deletions (`row_count`) and
+/// session revision updates.
 fn v2_generation(connection: &Connection, native_session_id: &str) -> rusqlite::Result<String> {
     let (session_updated, row_count, max_seq, max_updated): (i64, i64, i64, i64) = connection
-        .query_row(
-            "SELECT COALESCE((SELECT time_updated FROM session_v2 WHERE id = ?1), 0),
-                    COUNT(*),
-                    COALESCE(MAX(seq), -1),
-                    COALESCE(MAX(time_updated), 0)
-             FROM session_message
-             WHERE session_id = ?1
-               AND type NOT IN ('system', 'idle', 'model-switched', 'synthetic')",
-            [native_session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+        .query_row(V2_GENERATION_SQL, [native_session_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
     Ok(format!(
         "opencode:v2:{session_updated}:{row_count}:{max_seq}:{max_updated}"
     ))
 }
+
+/// The single statement behind the 2.x generation token, kept as a constant so tests can run
+/// `EXPLAIN` on exactly the SQL the reader executes and assert which columns it reads.
+const V2_GENERATION_SQL: &str =
+    "SELECT COALESCE((SELECT time_updated FROM session_v2 WHERE id = ?1), 0),
+            COUNT(*),
+            COALESCE(MAX(seq), -1),
+            COALESCE(MAX(time_updated), 0)
+     FROM session_message
+     WHERE session_id = ?1
+       AND type NOT IN ('system', 'idle', 'model-switched', 'synthetic')";
 
 /// Converts one 2.x message into a transcript entry. The role is the row's `type`; user rows
 /// hold plain text, assistant rows hold a content array whose parts carry their own timestamps.
@@ -1069,33 +1072,90 @@ mod tests {
             .unwrap()
     }
 
-    /// A long no-WAL session opened read-only keeps page-query work tied to the page width,
-    /// while the token aggregate stays linear in conversation row count and independent of
-    /// message body size: 64 and 512 large messages pay token work proportional to row counts
-    /// (big and tiny bodies cost the same at 512 rows), but the first-page query beyond the
-    /// token costs the same for both session lengths, and a wider page costs more.
+    /// `EXPLAIN` on the production token statement must never read `session_message.data`.
+    /// Re-adding `SUM(LENGTH(data))` (or any other expression over the JSON body) adds a
+    /// `Column` opcode on the `data` ordinal, so this test fails where the VM-instruction
+    /// budget alone stayed flat. Column names are not carried in `EXPLAIN` output unless SQLite
+    /// is built with column metadata, so the `session_message` table cursor is resolved by its
+    /// root page and read columns are checked as ordinals from `PRAGMA table_info`.
     #[test]
-    fn long_v2_token_cost_ignores_body_size_and_first_page_scales_with_page_width() {
+    fn v2_generation_statement_never_reads_message_data() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v2_database(&path);
+        let connection = Connection::open(&path).unwrap();
+        let column_index = |name: &str| -> i64 {
+            connection
+                .query_row(
+                    "SELECT cid FROM pragma_table_info('session_message') WHERE name = ?1",
+                    [name],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let data_column = column_index("data");
+        let updated_column = column_index("time_updated");
+        let message_root: i64 = connection
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'session_message'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN {}", super::V2_GENERATION_SQL))
+            .unwrap();
+        let mut rows = statement.query(["ses_1"]).unwrap();
+        let mut message_cursors = Vec::new();
+        let mut reads = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            let opcode: String = row.get(1).unwrap();
+            let p1: i64 = row.get(2).unwrap();
+            let p2: i64 = row.get(3).unwrap();
+            match opcode.as_str() {
+                "OpenRead" | "Reopen" if p2 == message_root => message_cursors.push(p1),
+                "Column" if message_cursors.contains(&p1) => reads.push(p2),
+                _ => {}
+            }
+        }
+        assert!(
+            !message_cursors.is_empty(),
+            "token statement must open the session_message table cursor"
+        );
+        assert!(
+            reads.contains(&updated_column),
+            "token statement must read the narrow time_updated column: ordinals={reads:?}"
+        );
+        assert!(
+            !reads.contains(&data_column),
+            "token statement must not read session_message.data: ordinals={reads:?}, data is {data_column}"
+        );
+    }
+
+    /// A long no-WAL session opened read-only keeps the token's VM work linear in
+    /// conversation row count and leaves the page query tied to the page width. The token
+    /// statement never reads message bodies (locked by the `EXPLAIN` test above), so its work
+    /// cannot be driven by body content; subtracting it leaves the first-page query itself,
+    /// which must not grow with the session length and must grow with the page width.
+    #[test]
+    fn long_v2_token_cost_scales_with_rows_and_first_page_scales_with_page_width() {
         let root = tempfile::tempdir().unwrap();
         let short_path = root.path().join("short.db");
         let long_path = root.path().join("long.db");
-        let long_small_path = root.path().join("long-small.db");
         v2_long_database(&short_path, 64, 4096);
         v2_long_database(&long_path, 512, 4096);
-        // Same row count as the long fixture, tiny bodies: token cost must not depend on them.
-        v2_long_database(&long_small_path, 512, 64);
-        for path in [&short_path, &long_path, &long_small_path] {
+        for path in [&short_path, &long_path] {
             assert!(
                 !path.with_extension("db-wal").exists(),
                 "fixture must stay without a WAL sidecar"
             );
         }
 
-        // The token selects only narrow columns: it grows with row count (8x rows here), not
-        // with message body size, and never computes over the `data` JSON bodies.
+        // The token aggregate still visits every conversation row, so it grows with row count
+        // (8x rows here) within a linear budget.
         let short_token = generation_instructions(&short_path, "ses_long");
         let long_token = generation_instructions(&long_path, "ses_long");
-        let long_small_token = generation_instructions(&long_small_path, "ses_long");
         assert!(
             long_token > short_token,
             "token aggregate must still visit the wider row set: short={short_token}, long={long_token}"
@@ -1103,10 +1163,6 @@ mod tests {
         assert!(
             long_token <= short_token * 10,
             "token aggregate must stay linear in row count: short={short_token}, long={long_token}"
-        );
-        assert!(
-            long_token.abs_diff(long_small_token) <= 64,
-            "token aggregate must not depend on message body size: large={long_token}, small={long_small_token}"
         );
 
         // Subtracting the token leaves the page query itself, which must not grow with the
