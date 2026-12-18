@@ -18,22 +18,31 @@ interface BoundedPreview {
 }
 
 /**
- * Slices a bounded head of `text` by line and character budget. The scan stops at the first
- * budget breach instead of splitting the whole string: an oversized write can be megabytes,
- * and materializing every line just to render the first screenful is what this view avoids.
+ * Slices a bounded head of `text` by character and line budget, scanning only until the
+ * first budget breach instead of splitting the whole string: an oversized write can be
+ * megabytes, and materializing every line just to render the first screenful is what this
+ * view avoids. A line that crosses the character budget renders partially rather than
+ * disappearing, so leading blank lines cannot starve a long minified line out of the preview.
  */
 function boundPreviewText(text: string): BoundedPreview {
+  const charLimit = Math.min(text.length, MAX_PREVIEW_CHARS);
   let end = 0;
   let lines = 0;
-  while (lines < MAX_PREVIEW_LINES && end < text.length) {
-    const lineBreak = text.indexOf("\n", end);
-    const nextEnd = lineBreak === -1 ? text.length : lineBreak + 1;
-    if (nextEnd > MAX_PREVIEW_CHARS) break;
-    end = nextEnd;
-    lines += 1;
+  while (end < charLimit && lines < MAX_PREVIEW_LINES) {
+    if (text.charCodeAt(end) === 10) lines += 1;
+    end += 1;
   }
-  // A single line longer than the character budget still needs a bounded slice to render at all.
-  if (end === 0) end = Math.min(text.length, MAX_PREVIEW_CHARS);
+  // Never cut between a high and a low surrogate, which would render a replacement glyph.
+  const lastCodeUnit = text.charCodeAt(end - 1);
+  const nextCodeUnit = text.charCodeAt(end);
+  if (
+    lastCodeUnit >= 0xd800 &&
+    lastCodeUnit <= 0xdbff &&
+    nextCodeUnit >= 0xdc00 &&
+    nextCodeUnit <= 0xdfff
+  ) {
+    end -= 1;
+  }
   return { text: text.slice(0, end), truncated: end < text.length };
 }
 
@@ -87,9 +96,19 @@ function PreviewSection({
 }) {
   const { t } = useTranslation();
   const labelId = useId();
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
-    "idle",
-  );
+  // The feedback remembers which text it belongs to: a `tool_call_update` can replace this
+  // block's content, and a stale "Copied" would then vouch for text that is no longer on the
+  // clipboard. Drop the feedback as soon as the content differs so returning to an earlier
+  // text cannot resurrect it; that also invalidates any pending click. Only the latest click
+  // may resolve the pending state, so a slow earlier copy cannot overwrite a newer result.
+  const [copyResult, setCopyResult] = useState<{
+    text: string;
+    status: "idle" | "copied" | "failed";
+  } | null>(null);
+  if (copyResult !== null && copyResult.text !== text) {
+    setCopyResult(null);
+  }
+  const copyState = copyResult?.status ?? "idle";
   const preview = useMemo(() => boundPreviewText(text), [text]);
   const label = t(
     side === "before" ? "chat.diffPreviewBefore" : "chat.diffPreviewAfter",
@@ -110,12 +129,18 @@ function PreviewSection({
           size="sm"
           className="h-6 px-2 text-[11px]"
           onClick={async () => {
+            const pending = { text, status: "idle" } as const;
+            setCopyResult(pending);
+            let status: "copied" | "failed";
             try {
               await navigator.clipboard.writeText(text);
-              setCopyState("copied");
+              status = "copied";
             } catch {
-              setCopyState("failed");
+              status = "failed";
             }
+            setCopyResult((current) =>
+              current === pending ? { text, status } : current,
+            );
           }}
         >
           {copyState === "copied"
