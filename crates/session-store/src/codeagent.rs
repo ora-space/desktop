@@ -787,6 +787,80 @@ mod tests {
                 (Some("agent-e".to_owned()), Some("agent-e".to_owned())),
             ]
         );
+        // Labels are attached to whichever page an entry lands on, not only the first page.
+        let first_page = read_transcript(root.path(), "s1", 0, 2).unwrap();
+        assert_eq!(
+            first_page.transcript.entries[1].subagent_label.as_deref(),
+            Some("Recount files")
+        );
+        let later_page = read_transcript(root.path(), "s1", 2, 50).unwrap();
+        assert!(
+            later_page
+                .transcript
+                .entries
+                .iter()
+                .all(|entry| entry.subagent_label.is_some())
+        );
+    }
+
+    /// Sidecars that exceed the 64 KiB read limit or are symbolic links fall back to the file
+    /// stem; the bounded no-follow read never consumes the oversized file or the link target.
+    #[test]
+    fn oversized_and_symlinked_meta_sidecars_fall_back_to_the_stem() {
+        fn make_file_symlink(target: &Path, link: &Path) -> bool {
+            #[cfg(windows)]
+            let result = std::os::windows::fs::symlink_file(target, link);
+            #[cfg(not(windows))]
+            let result = std::os::unix::fs::symlink(target, link);
+            result.is_ok()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let subagents = project.join("s1").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        write(
+            &project.join("s1.jsonl"),
+            &[
+                r#"{"type":"user","uuid":"u1","cwd":"C:\\Users\\dev","timestamp":"2026-12-14T07:00:00Z","isUserPrompt":true,"message":{"role":"user","content":"delegate"}}"#,
+            ],
+        );
+        let sub_line = |agent: &str, second: u32| {
+            format!(
+                r#"{{"type":"assistant","uuid":"a-{agent}","isSidechain":true,"agentId":"{agent}","timestamp":"2026-12-14T07:00:{second:02}Z","message":{{"id":"m-{agent}","role":"assistant","content":[{{"type":"text","text":"work {agent}"}}]}}}}"#
+            )
+        };
+        for (agent, second) in [("big", 1), ("link", 2)] {
+            let line = sub_line(agent, second);
+            write(&subagents.join(format!("agent-{agent}.jsonl")), &[&line]);
+        }
+        let oversized = format!(
+            r#"{{"description":"Too large","padding":"{}"}}"#,
+            "x".repeat(64 * 1024)
+        );
+        std::fs::write(subagents.join("agent-big.meta.json"), oversized).unwrap();
+        let target = outside.path().join("target.meta.json");
+        std::fs::write(&target, r#"{"description":"Outside link"}"#).unwrap();
+        let linked = make_file_symlink(&target, &subagents.join("agent-link.meta.json"));
+        if !linked {
+            eprintln!("symlink creation not permitted on this host; link target stays unread");
+        }
+
+        let read = read_transcript(root.path(), "s1", 0, 50).unwrap();
+        let labels = read
+            .transcript
+            .entries
+            .iter()
+            .filter(|entry| entry.subagent_of.is_some())
+            .map(|entry| (entry.subagent_of.clone(), entry.subagent_label.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            vec![
+                (Some("agent-big".to_owned()), Some("agent-big".to_owned())),
+                (Some("agent-link".to_owned()), Some("agent-link".to_owned())),
+            ]
+        );
     }
 
     /// Local-offset (`+08:00`) and UTC (`Z`) timestamps order by instant, not wall-clock digits.

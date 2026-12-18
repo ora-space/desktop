@@ -4382,6 +4382,7 @@ dependencies = [
 name = "ora-session-store"
 version = "0.0.0"
 dependencies = [
+ "ora-utils",
  "pretty_assertions",
  "rusqlite",
  "serde",

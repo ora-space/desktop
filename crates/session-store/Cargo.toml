@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 # Match ora-db's feature set so SQLite is compiled in instead of linking a system library.
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
+ora-utils = { path = "../utils", default-features = false }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
