@@ -39,6 +39,7 @@ import {
 import { createSkillMemory, skillHandlers } from "../../test/memory/skills";
 import { PluginOperationEventBridge } from "./plugin-operation-event-bridge";
 import { PluginsSettings } from "./plugins-settings";
+import { PackUninstallConfirm } from "./pack-uninstall-confirm";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
 import { useInstalledPlugins } from "../../state/hooks/use-installed-plugins";
@@ -1098,7 +1099,20 @@ it.each([false, true])(
         state: { state: "expected_and_present" },
       },
     ]);
+    let holdPlan = false;
+    let resolvePlan!: () => void;
+    const pendingPlan = new Promise<void>((resolve) => {
+      resolvePlan = resolve;
+    });
+    const readPlan = handlers.packUninstallPlan!;
+    vi.spyOn(handlers, "packUninstallPlan").mockImplementation(
+      async (request) => {
+        if (holdPlan && !offline) await pendingPlan;
+        return readPlan(request);
+      },
+    );
     vi.spyOn(handlers, "uninstallPlugin").mockImplementationOnce(async () => {
+      holdPlan = true;
       seedInstalledPack(state, state.packInstallations[0].members.slice(1));
       if (offline) act(() => onlineManager.setOnline(false));
       throw new RemoteContractError(
@@ -1162,6 +1176,20 @@ it.each([false, true])(
           ),
         ).toBeInTheDocument();
         await act(async () => onlineManager.setOnline(true));
+      } else {
+        await waitFor(() =>
+          expect(
+            queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+              ?.fetchStatus,
+          ).toBe("fetching"),
+        );
+        expect(
+          within(dialog).getByText(/ora-space.python-core/),
+        ).toBeInTheDocument();
+        expect(
+          within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+        ).toBeDisabled();
+        await act(async () => resolvePlan());
       }
       await waitFor(() =>
         expect(
@@ -1181,10 +1209,99 @@ it.each([false, true])(
       );
       await waitFor(() => expect(state.packInstallations).toHaveLength(0));
     } finally {
+      resolvePlan();
       if (offline) await act(async () => onlineManager.setOnline(true));
     }
   },
 );
+
+/** Refetching a cached plan blocks confirmation even without an in-flight uninstall mutation. */
+it("blocks a cached Pack uninstall plan during online refresh with no active uninstall", async () => {
+  const user = userEvent.setup();
+  const { state, handlers, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "expected_and_present" },
+    },
+    {
+      memberId: LINT_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "expected_and_present" },
+    },
+  ]);
+  const onConfirm = vi.fn();
+  const { queryClient } = renderSettings(
+    client,
+    createStubPlatform(),
+    <PackUninstallConfirm
+      packId={PACK_ID}
+      open
+      busy={false}
+      onConfirm={onConfirm}
+      onOpenChange={vi.fn()}
+    />,
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  expect(
+    await within(dialog).findByText(/ora-space.python-core/),
+  ).toBeInTheDocument();
+  const confirm = within(dialog).getByRole("button", {
+    name: /确认卸载|Uninstall/,
+  });
+  await waitFor(() => expect(confirm).toBeEnabled());
+
+  let resolvePlan!: () => void;
+  const pendingPlan = new Promise<void>((resolve) => {
+    resolvePlan = resolve;
+  });
+  const readPlan = handlers.packUninstallPlan!;
+  vi.spyOn(handlers, "packUninstallPlan").mockImplementationOnce(
+    async (request) => {
+      await pendingPlan;
+      return readPlan(request);
+    },
+  );
+  seedInstalledPack(state, state.packInstallations[0].members.slice(1));
+  let refresh!: Promise<void>;
+  act(() => {
+    refresh = queryClient.invalidateQueries({
+      queryKey: pluginKeys.packUninstallPlan(PACK_ID),
+    });
+  });
+  try {
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(pluginKeys.packUninstallPlan(PACK_ID))
+          ?.fetchStatus,
+      ).toBe("fetching"),
+    );
+    expect(queryClient.isMutating()).toBe(0);
+    expect(
+      within(dialog).getByText(/ora-space.python-core/),
+    ).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(onConfirm).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => {
+      resolvePlan();
+      await refresh;
+    });
+  }
+  await waitFor(() =>
+    expect(
+      within(dialog).queryByText(/ora-space.python-core/),
+    ).not.toBeInTheDocument(),
+  );
+  expect(within(dialog).getByText(/ora-space.python-lint/)).toBeInTheDocument();
+  await waitFor(() => expect(confirm).toBeEnabled());
+  await user.click(confirm);
+  expect(onConfirm).toHaveBeenCalledOnce();
+});
 
 /** Pack uninstall removes managed members but preserves packages that predate the relationship. */
 it("preserves a pre-existing member when uninstalling a Pack", async () => {

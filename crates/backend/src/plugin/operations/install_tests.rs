@@ -309,6 +309,7 @@ fn with_local_releases(
 }
 const HIDDEN_MEMBER: &str = "ora-space.python-core";
 const VISIBLE_MEMBER: &str = "ora-space.claude-python-tools";
+const TRAILING_MEMBER: &str = "ora-space.python-uninstall-tail";
 
 /// Builds one member release archive at an explicit version and returns its path.
 fn build_member_artifact(data_dir: &Path, identifier: &str, version: &str) -> PathBuf {
@@ -450,7 +451,7 @@ async fn install_and_record_pack(
 }
 
 /// Stages the pack fixture: the pack listing, one hidden member, and one visible member, each
-/// backed by a real release artifact, and returns the pack manifest plus the member artifacts.
+/// backed by a real release artifact. A pack requesting the trailing fixture member gets its own artifact too.
 struct PackFixture {
     pack_manifest: ora_plugin_manifest::PluginManifest,
     member_artifacts: std::collections::BTreeMap<&'static str, std::path::PathBuf>,
@@ -482,6 +483,20 @@ fn stage_pack_fixture(root: &Path, pack_members: &str) -> PackFixture {
         VISIBLE_MEMBER,
         &skill_listing(VISIBLE_MEMBER, &visible_sha, true),
     );
+    let mut member_artifacts = std::collections::BTreeMap::from([
+        (HIDDEN_MEMBER, artifacts.join("python-core.orax")),
+        (VISIBLE_MEMBER, artifacts.join("claude-python-tools.orax")),
+    ]);
+    if pack_members.contains(TRAILING_MEMBER) {
+        let artifact = artifacts.join("python-uninstall-tail.orax");
+        let digest = write_skill_orax(&artifact, TRAILING_MEMBER);
+        stage_listing(
+            &checkout,
+            TRAILING_MEMBER,
+            &skill_listing(TRAILING_MEMBER, &digest, /*marketplace_visible*/ false),
+        );
+        member_artifacts.insert(TRAILING_MEMBER, artifact);
+    }
     stage_listing(
         &checkout,
         PACK_IDENTIFIER,
@@ -499,10 +514,7 @@ fn stage_pack_fixture(root: &Path, pack_members: &str) -> PackFixture {
     .expect("parse pack listing");
     PackFixture {
         pack_manifest,
-        member_artifacts: std::collections::BTreeMap::from([
-            (HIDDEN_MEMBER, artifacts.join("python-core.orax")),
-            (VISIBLE_MEMBER, artifacts.join("claude-python-tools.orax")),
-        ]),
+        member_artifacts,
     }
 }
 
@@ -1761,7 +1773,7 @@ async fn pack_uninstall_removes_every_managed_member_and_clears_the_journal() {
     );
 }
 
-/// A Windows-occupied second member retains only its own journal row and can be retried.
+/// A blocked middle member retains its own and subsequent relationships until retry.
 #[cfg(windows)]
 #[tokio::test]
 async fn pack_uninstall_continues_after_directory_contention() {
@@ -1773,17 +1785,24 @@ async fn pack_uninstall_continues_after_directory_contention() {
         data_dir.path(),
         &host,
         &format!(
-            "{}{}",
+            "{}{}{}",
             member_table(HIDDEN_MEMBER),
-            member_table(VISIBLE_MEMBER)
+            member_table(VISIBLE_MEMBER),
+            member_table(TRAILING_MEMBER)
         ),
     )
     .await
     .expect("install and record the pack");
     let plan = host.pack_uninstall_plan_internal(PACK_ID).unwrap().unwrap();
-    let [first_member, blocked_member] = plan.remove.as_slice() else {
-        panic!("expected two removable members");
+    let [first_member, blocked_member, trailing_member] = plan.remove.as_slice() else {
+        panic!("expected three removable members");
     };
+    let first_id = ora_domain::PluginId::parse(first_member).unwrap();
+    let trailing_id = ora_domain::PluginId::parse(trailing_member).unwrap();
+    let mut expected_remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
+    expected_remaining
+        .members
+        .retain(|member| member.member_id != *first_member);
     let blocked_id = ora_domain::PluginId::parse(blocked_member).unwrap();
     let log_directory =
         ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path()).path_for(&blocked_id);
@@ -1791,6 +1810,11 @@ async fn pack_uninstall_continues_after_directory_contention() {
     let log_path = log_directory.join("plugin.log");
     fs::write(&log_path, "{}").unwrap();
     let held_open = File::open(&log_path).unwrap();
+    let trailing_log_directory =
+        ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path()).path_for(&trailing_id);
+    fs::create_dir_all(&trailing_log_directory).unwrap();
+    let trailing_log = trailing_log_directory.join("plugin.log");
+    fs::write(&trailing_log, "trailing member log").unwrap();
 
     let request = UninstallPluginRequest {
         hook_execution_acknowledged: false,
@@ -1802,6 +1826,11 @@ async fn pack_uninstall_continues_after_directory_contention() {
         error.public_error(),
         &PublicError::PluginUninstallDirectoryOccupied(ora_contracts::EmptyErrorParams {}),
     );
+    let diagnostic = error.to_string();
+    assert!(
+        diagnostic.contains(blocked_member.as_str()),
+        "outer diagnostic should contain {blocked_member}: {diagnostic}"
+    );
     let source = std::error::Error::source(&error).unwrap();
     let lifecycle = source
         .source()
@@ -1812,33 +1841,39 @@ async fn pack_uninstall_continues_after_directory_contention() {
         matches!(lifecycle, ora_plugin_lifecycle::PluginLifecycleError::UninstallDirectoryOccupied { path, source } if path == &log_directory && ora_utils::fs::is_windows_rename_contention(source))
     );
     let remaining = host.pack_installation(PACK_ID).unwrap().unwrap();
-    assert_eq!(
-        remaining
-            .members
-            .iter()
-            .map(|member| member.member_id.as_str())
-            .collect::<Vec<_>>(),
-        vec![blocked_member.as_str()],
-    );
-    assert!(!member_installed(
-        data_dir.path(),
-        first_member.split_once('/').unwrap().1,
-        "1.0.0"
-    ));
+    assert_eq!(remaining, expected_remaining);
+    assert!(!member_installed(data_dir.path(), first_id.name(), "1.0.0"));
     assert!(member_installed(
         data_dir.path(),
         blocked_id.name(),
         "1.0.0"
     ));
 
+    assert!(member_installed(
+        data_dir.path(),
+        trailing_id.name(),
+        "1.0.0"
+    ));
+    assert_eq!(
+        fs::read_to_string(&trailing_log).unwrap(),
+        "trailing member log"
+    );
+
     drop(held_open);
     plugins.uninstall(request).await.expect("retry uninstall");
+    assert!(!member_installed(data_dir.path(), first_id.name(), "1.0.0"));
     assert!(!member_installed(
         data_dir.path(),
         blocked_id.name(),
         "1.0.0"
     ));
     assert!(!log_directory.exists());
+    assert!(!member_installed(
+        data_dir.path(),
+        trailing_id.name(),
+        "1.0.0"
+    ));
+    assert!(!trailing_log_directory.exists());
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }
 
