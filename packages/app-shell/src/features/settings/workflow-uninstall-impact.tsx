@@ -19,6 +19,11 @@ export function WorkflowUninstallImpact({
   if (state.status === "idle") return null;
   const activeWarning = (
     <>
+      {state.checking && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("settings.plugins.uninstallDependencyChecking")}
+        </p>
+      )}
       {state.activeRunsUnknown || (state.activeRuns?.unreadable ?? 0) > 0 ? (
         <p className="text-xs text-destructive">
           {t("settings.plugins.activeRunImpactUnknown")}
@@ -86,6 +91,7 @@ export function WorkflowUninstallImpact({
     impact.dependents.length > 0 || impact.unreadable > 0;
   const hasImportedWorkflows = importedWorkflows.length > 0;
   if (
+    !state.checking &&
     !hasDependencyWarning &&
     !hasImportedWorkflows &&
     !state.activeRunsUnknown &&

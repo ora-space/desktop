@@ -40,7 +40,7 @@ export type WorkflowUninstallImpactState = (
     }
   | {
       status: "failed";
-      checking: false;
+      checking: boolean;
       impact: null;
       importedWorkflows: null;
       /**
@@ -57,7 +57,7 @@ export type WorkflowUninstallImpactState = (
     }
   | {
       status: "ready";
-      checking: false;
+      checking: boolean;
       impact: WorkflowDependencyImpact;
       importedWorkflows: WorkflowImportedByPlugin[];
     }
@@ -147,7 +147,9 @@ export function useWorkflowUninstallImpact(
     hasWorkflowSourceCandidate(stablePluginIds, plugins.data ?? []);
 
   const activeRunQueryEnabled =
-    active && !catalogsRefreshing && !catalogsFailed && targets.length > 0;
+    active &&
+    !catalogsRefreshing &&
+    (localSkillId !== undefined || (!catalogsFailed && targets.length > 0));
   const activeRunQuery = useWorkflowAssetImpact(
     {
       pluginIds: [
@@ -157,15 +159,20 @@ export function useWorkflowUninstallImpact(
             .map((target) => target.id),
         ),
       ],
-      skillIds: targets
-        .filter((target) => target.kind === "skill")
-        .map((target) => target.id),
+      skillIds: [
+        ...new Set([
+          ...targets
+            .filter((target) => target.kind === "skill")
+            .map((target) => target.id),
+          ...(localSkillId === undefined ? [] : [localSkillId]),
+        ]),
+      ],
     },
     activeRunQueryEnabled,
   );
-  const activeRunChecking =
-    activeRunQueryEnabled &&
-    (activeRunQuery.isPending || activeRunQuery.isFetching);
+  const activeRunChecking = activeRunQueryEnabled && activeRunQuery.isPending;
+  const activeRunRefreshing =
+    activeRunQueryEnabled && activeRunQuery.isFetching;
 
   const catalogsSettledEmpty =
     active &&
@@ -298,20 +305,21 @@ export function useWorkflowUninstallImpact(
   if (failed || impact === null) {
     return {
       status: "failed",
-      checking: false,
+      checking: activeRunRefreshing,
       impact: null,
       importedWorkflows: null,
       dependencyImpactUnknown:
         catalogsFailed || (libraryFailed && targets.length > 0),
       retentionUnknown: libraryFailed && workflowSourceCandidate,
-      activeRuns: activeRunQuery.data,
+      activeRuns: activeRunQueryEnabled ? activeRunQuery.data : undefined,
       activeRunsUnknown:
-        catalogsFailed || (activeRunQueryEnabled && activeRunQuery.isError),
+        (catalogsFailed && stablePluginIds.length > 0) ||
+        (activeRunQueryEnabled && activeRunQuery.isError),
     };
   }
   return {
     status: "ready",
-    checking: false,
+    checking: activeRunRefreshing,
     impact,
     importedWorkflows,
     ...(activeRunQueryEnabled && {
