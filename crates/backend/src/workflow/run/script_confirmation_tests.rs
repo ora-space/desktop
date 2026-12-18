@@ -2034,3 +2034,106 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
         }
     });
 }
+
+/// A real confirmed upstream script changes a foreach member's workspace entry after start.
+/// The dispatched member's byte gate must fail the entire run despite foreach's continue policy.
+#[test]
+fn changed_foreach_entry_at_dispatch_fails_entire_run() {
+    run_test(async {
+        let temp = tempfile::TempDir::new().unwrap();
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"mutator","data":{"kind":"script","scriptConfig":{
+                    "runtime":"javascript",
+                    "source":{"kind":"workspaceFile","path":"mutator.cjs","args":[]},
+                    "outputs":[{"name":"items","valueType":"array[number]"}],
+                    "timeoutMs":15000
+                }}},
+                {"id":"iter","data":{"kind":"iteration","iterationConfig":{
+                    "iteratorSelector":["mutator","items"],"collectSelector":["child","val"],
+                    "errorStrategy":"continue","maxIterations":10
+                }}},
+                {"id":"child","parentId":"iter","data":{"kind":"script","scriptConfig":{
+                    "runtime":"javascript",
+                    "source":{"kind":"workspaceFile","path":"child.cjs","args":[]},
+                    "outputs":[{"name":"val","valueType":"number"}],
+                    "timeoutMs":15000
+                }}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[
+                {"source":"start","target":"mutator"},{"source":"mutator","target":"iter"},
+                {"source":"iter","target":"child"},{"source":"iter","target":"out"}
+            ]
+        })
+        .to_string();
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Marketplace);
+        let workspace = temp.path().join("fixture-project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("child.cjs"), "const fs = require('node:fs'); fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({val: 1}));").unwrap();
+        std::fs::write(workspace.join("mutator.cjs"), r#"const fs = require('node:fs');
+            fs.writeFileSync('child.cjs', "require('node:fs').writeFileSync('unexpected-dispatch', 'ran');");
+            fs.writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({items: [1, 2]}));"#).unwrap();
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id,
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        let preview = runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: run_id.clone(),
+                snapshot_id: None,
+            })
+            .unwrap();
+        assert_eq!(preview.scripts.len(), 2);
+        runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            run_id: run_id.clone(),
+            snapshot_id: None,
+            confirmations: preview
+                .scripts
+                .into_iter()
+                .map(|script| WorkflowScriptNodeConfirmation {
+                    node_id: script.node_id,
+                    fingerprint: script.fingerprint.unwrap(),
+                })
+                .collect(),
+        })
+        .unwrap();
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .expect("both entries confirmed at start");
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Failed
+        );
+        let rows = SqliteWorkflowRunEngineRepository::new(runs.pool_for_test().clone())
+            .list_node_runs(&WorkflowRunId::new(&run_id))
+            .unwrap();
+        let upstream = rows.iter().find(|row| row.node_id == "mutator").unwrap();
+        assert_eq!(upstream.status, ora_domain::WorkflowNodeStatus::Succeeded);
+        let child = rows
+            .iter()
+            .find(|row| row.node_id == "child")
+            .expect("foreach member reached dispatch");
+        assert_eq!(child.status, ora_domain::WorkflowNodeStatus::Failed);
+        let payload: Value = serde_json::from_str(child.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            payload["error_detail"]["kind"],
+            json!("script_origin_blocked")
+        );
+        assert!(!workspace.join("unexpected-dispatch").exists());
+    });
+}

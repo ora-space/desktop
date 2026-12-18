@@ -463,6 +463,48 @@ async fn run_script_process(
             cwd
         }
     };
+    let mut timeout = Duration::from_millis(config.timeout_ms);
+    // Reading an external package is part of the attempt, but must not block its executor
+    // thread or delay cancellation while an untrusted filesystem responds.
+    let package_manifest = if let Some(source) = snapshot.as_ref()
+        && config.runtime == ora_application::ScriptRuntime::JavaScript
+        && source
+            .original_path
+            .extension()
+            .and_then(|value| value.to_str())
+            == Some("js")
+    {
+        let original = source.original_path.clone();
+        let started = tokio::time::Instant::now();
+        let read =
+            tokio::task::spawn_blocking(move || adapter::javascript_package_manifest(&original));
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(map_backend_error(ScriptBackendError::Cancelled)),
+            result = tokio::time::timeout(timeout, read) => result,
+        };
+        let manifest = result
+            .map_err(|_| {
+                map_backend_error(ScriptBackendError::TimedOut {
+                    timeout_ms: config.timeout_ms,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            })?
+            .map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?
+            .map_err(|error| map_adapter_error(AdapterError::TempIo(error)))?;
+        timeout = timeout.saturating_sub(started.elapsed());
+        if timeout.is_zero() {
+            return Err(map_backend_error(ScriptBackendError::TimedOut {
+                timeout_ms: config.timeout_ms,
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
+        }
+        Some(manifest)
+    } else {
+        None
+    };
     let prepared_path = snapshot
         .as_ref()
         .map(|snapshot| {
@@ -474,6 +516,9 @@ async fn run_script_process(
             })?;
             let path = directory.join(name);
             adapter::write_private_file(&path, snapshot.content.as_bytes())?;
+            if let Some(manifest) = package_manifest.as_deref() {
+                adapter::write_private_file(&directory.join("package.json"), manifest)?;
+            }
             Ok::<_, std::io::Error>(path)
         })
         .transpose()
@@ -501,7 +546,7 @@ async fn run_script_process(
         invocation,
         cwd,
         explicit_env: config.env.clone(),
-        timeout: Duration::from_millis(config.timeout_ms),
+        timeout,
     };
     let raw = backend
         .execute(request, cancel)
