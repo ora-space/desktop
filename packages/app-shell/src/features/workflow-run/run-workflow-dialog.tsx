@@ -23,7 +23,11 @@ import { localizeContractError } from "../../i18n/contract-error";
 import { useCreateWorkflowRun } from "../../state/data/workflow-runs";
 import { useUiStore } from "../../state/stores/ui-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
-import { useWorkflowEditorStore } from "../workflow-editor/workflow-editor-store";
+import {
+  ambiguityBlockingReasons,
+  ambiguityNodeIds,
+  openEditorForAmbiguity,
+} from "./skill-ambiguity-navigation";
 import { WorkflowSkillDisambiguationDialog } from "./workflow-skill-disambiguation-dialog";
 
 interface RunWorkflowDialogProps {
@@ -53,6 +57,7 @@ export function RunWorkflowDialog({
   const activeAttempt = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editorRequired, setEditorRequired] = useState(false);
+  const [blockedNodeIds, setBlockedNodeIds] = useState<string[]>([]);
   const [ambiguityInspection, setAmbiguityInspection] =
     useState<InspectWorkflowSkillAmbiguitiesResponse | null>(null);
   const resolvedRunName = name.trim() || (workflow?.name.trim() ?? "");
@@ -79,6 +84,7 @@ export function RunWorkflowDialog({
     setSubmitting(false);
     setError(null);
     setEditorRequired(false);
+    setBlockedNodeIds([]);
     setAmbiguityInspection(null);
   }
   if (!open && seedKey !== null) {
@@ -117,24 +123,12 @@ export function RunWorkflowDialog({
       snapshotId,
     });
     if (signal?.aborted) return;
-    const unavailableGroups = inspection.groups.filter(
-      (group) =>
-        !group.candidates.some(
-          (candidate) => candidate.availability === "available",
-        ),
-    );
-    if (inspection.blockingNodes.length > 0 || unavailableGroups.length > 0) {
-      const nodes = [
-        ...inspection.blockingNodes,
-        ...unavailableGroups.flatMap((group) => group.affectedNodes),
-      ];
+    const reasons = ambiguityBlockingReasons(inspection, t);
+    if (reasons.length > 0) {
+      setBlockedNodeIds(ambiguityNodeIds(inspection));
       setAmbiguityInspection(null);
       setEditorRequired(true);
-      setError(
-        t("workflowRun.disambiguation.unresolvable", {
-          nodes: [...new Set(nodes.map((node) => node.nodeTitle))].join("、"),
-        }),
-      );
+      setError(reasons.join("\n"));
     } else if (inspection.groups.length === 0) {
       setAmbiguityInspection(null);
       await createRunForSnapshot(inspection.snapshotId, signal);
@@ -143,28 +137,14 @@ export function RunWorkflowDialog({
     }
   }
 
-  function openWorkflowInEditor(): void {
+  async function openWorkflowInEditor(): Promise<void> {
     if (workflow === null) return;
-    const editor = useWorkflowEditorStore.getState();
-    const ui = useUiStore.getState();
-    const closeDialogs = () => {
-      setAmbiguityInspection(null);
+    const nodeIds = ambiguityInspection
+      ? ambiguityNodeIds(ambiguityInspection)
+      : blockedNodeIds;
+    if (await openEditorForAmbiguity(workflow.id, nodeIds)) {
       onOpenChange(false);
       resetLocalState();
-    };
-    if (editor.actions) {
-      void editor.actions.select(workflow.id).then(() => {
-        if (
-          useWorkflowEditorStore.getState().selectedWorkflowId !== workflow.id
-        )
-          return;
-        ui.setWorkflowEditorOpen(true);
-        closeDialogs();
-      });
-    } else {
-      editor.setSelectedWorkflowId(workflow.id);
-      ui.setWorkflowEditorOpen(true);
-      closeDialogs();
     }
   }
 
@@ -176,6 +156,7 @@ export function RunWorkflowDialog({
     }
     setError(null);
     setEditorRequired(false);
+    setBlockedNodeIds([]);
     const controller = new AbortController();
     activeAttempt.current = controller;
     setSubmitting(true);
@@ -219,6 +200,7 @@ export function RunWorkflowDialog({
     setAttemptedSubmit(false);
     setError(null);
     setEditorRequired(false);
+    setBlockedNodeIds([]);
     setAmbiguityInspection(null);
   }
 
@@ -287,7 +269,10 @@ export function RunWorkflowDialog({
           </label>
 
           {error && (
-            <p className="mt-2 text-xs text-destructive" role="alert">
+            <p
+              className="mt-2 whitespace-pre-line text-xs text-destructive"
+              role="alert"
+            >
               {error}
             </p>
           )}

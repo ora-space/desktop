@@ -35,6 +35,8 @@ export interface WorkflowCanvasProps {
   annotations: WorkflowAnnotationNode[];
   edges: Edge[];
   initialViewport: Viewport;
+  /** Presentation-only expansions requested when locating nodes; never authored graph data. */
+  temporarilyExpandedIterationIds?: ReadonlySet<string>;
   onNodesChange: OnNodesChange<WorkflowCanvasNode>;
   onEdgesChange: OnEdgesChange<Edge>;
   onAddNode: (kind: WorkflowNodeKind, position: XYPosition) => void;
