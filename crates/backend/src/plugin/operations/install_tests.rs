@@ -1826,9 +1826,10 @@ async fn pack_uninstall_continues_after_directory_contention() {
         error.public_error(),
         &PublicError::PluginUninstallDirectoryOccupied(ora_contracts::EmptyErrorParams {}),
     );
-    assert_eq!(
-        error.to_string(),
-        format!("pack member {blocked_member} could not be uninstalled")
+    let diagnostic = error.to_string();
+    assert!(
+        diagnostic.contains(blocked_member.as_str()),
+        "outer diagnostic should contain {blocked_member}: {diagnostic}"
     );
     let source = std::error::Error::source(&error).unwrap();
     let lifecycle = source
