@@ -30,8 +30,8 @@ pub(super) fn reuse_target(
     )? {
         return Ok(false);
     }
-    let (corrupt, target_exists, valid_higher) = inspect_versions(path, namespace, manifest)?;
-    if corrupt.is_empty() || !target_exists || valid_higher {
+    let (corrupt, target_exists) = inspect_versions(path, namespace, manifest)?;
+    if corrupt.is_empty() || !target_exists {
         return Err(already_installed(path.to_path_buf(), namespace, manifest));
     }
     for slot in quarantine(data_dir, corrupt)? {
@@ -62,7 +62,7 @@ pub(super) fn commit(
     namespace: &PluginNamespace,
     manifest: &PluginManifest,
 ) -> Result<(), InstallError> {
-    let (corrupt, target_exists, _) = inspect_versions(destination, namespace, manifest)?;
+    let (corrupt, target_exists) = inspect_versions(destination, namespace, manifest)?;
     if target_exists {
         return Err(already_installed(
             destination.to_path_buf(),
@@ -83,7 +83,7 @@ fn inspect_versions(
     destination: &Path,
     namespace: &PluginNamespace,
     manifest: &PluginManifest,
-) -> Result<(Vec<PathBuf>, bool, bool), InstallError> {
+) -> Result<(Vec<PathBuf>, bool), InstallError> {
     let parent = destination.parent().ok_or_else(|| InstallError::Io {
         path: destination.to_path_buf(),
         source: std::io::Error::new(
@@ -94,7 +94,6 @@ fn inspect_versions(
     check_directory_without_symlinks(parent).map_err(|source| read_error(parent, source))?;
     let mut corrupt = Vec::new();
     let mut target_exists = false;
-    let mut valid_higher = false;
     for entry in fs::read_dir(parent).map_err(|source| read_error(parent, source))? {
         let entry = entry.map_err(|source| read_error(parent, source))?;
         let Some(version) = entry
@@ -129,12 +128,10 @@ fn inspect_versions(
             corrupt.push(path);
         } else if target {
             target_exists = true;
-        } else {
-            valid_higher = true;
         }
     }
 
-    Ok((corrupt, target_exists, valid_higher))
+    Ok((corrupt, target_exists))
 }
 
 /// Atomically isolates each confirmed bad version and retains slots if a later move fails.
