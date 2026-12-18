@@ -242,11 +242,28 @@ fn restore_all_matches_the_checkpoint_tree_without_touching_index() {
     assert!(!scaffold.repo_path().join("gone.txt").exists());
     assert_real_index_untouched(&scaffold);
 
+    let preview = git
+        .read_restored_file(&worktree, &commit_oid, "tracked.txt", 64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        git.read_restored_file(&worktree, &commit_oid, "added.txt", 64)
+            .unwrap(),
+        None
+    );
+    assert!(
+        git.read_restored_file(&worktree, &commit_oid, "tracked.txt", 1)
+            .is_err()
+    );
     git.restore_all(RestoreAllRequest {
         worktree: &worktree,
         commit_oid: &commit_oid,
     })
     .expect("restore all paths");
+    assert_eq!(
+        preview,
+        std::fs::read_to_string(scaffold.repo_path().join("tracked.txt")).unwrap()
+    );
 
     let remaining = git
         .changed_since(ChangedSinceRequest {
@@ -266,6 +283,25 @@ fn restore_all_matches_the_checkpoint_tree_without_touching_index() {
     );
     assert!(!scaffold.repo_path().join("added.txt").exists());
     assert_real_index_untouched(&scaffold);
+}
+
+/// Invalid UTF-8 in a checkpoint must remain unreviewable rather than silently normalized.
+#[test]
+fn restored_file_preview_refuses_invalid_utf8() {
+    let scaffold = TestScaffold::new("checkpoint-preview-invalid-utf8").unwrap();
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    std::fs::write(scaffold.repo_path().join("entry.txt"), [0xff, 0xfe]).unwrap();
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "preview-invalid-utf8",
+            message: "invalid UTF-8 fixture",
+        })
+        .unwrap();
+    assert!(
+        matches!(git.read_restored_file(&worktree, &checkpoint.commit_oid, "entry.txt", 64), Err(gitlancer::GitlancerError::Exec(gitlancer::GitExecError::OutputReadFailed { source, .. })) if source.kind() == std::io::ErrorKind::InvalidData)
+    );
 }
 
 /// Restore rejects traversal and absolute paths before touching the worktree.

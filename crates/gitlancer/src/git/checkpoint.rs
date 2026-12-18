@@ -91,6 +91,62 @@ pub struct RestoreAllResponse {
 }
 
 impl<R: GitRunner> Git<R> {
+    /// Reads the bounded UTF-8 content Git would write when restoring a regular file.
+    /// Rejects symlinks and non-file objects, which cannot be treated as script bytes.
+    pub fn read_restored_file(
+        &self,
+        worktree: &WorktreeHandle,
+        commit_oid: &str,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<String>, GitlancerError> {
+        validate_worktree_relative_path(path, worktree)?;
+        let cwd = worktree_cwd(worktree);
+        let entry = self
+            .runner()
+            .run(&GitCommand::new(
+                cwd.clone(),
+                vec![
+                    "ls-tree".into(),
+                    "-z".into(),
+                    commit_oid.into(),
+                    "--".into(),
+                    format!(":(literal){path}"),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ))?
+            .stdout;
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        if !(entry.starts_with("100644 blob ") || entry.starts_with("100755 blob ")) {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "checkpoint path is not a regular file",
+            )
+            .into());
+        }
+        let content = self
+            .runner()
+            .run_strict_utf8_bounded(
+                &GitCommand::new(
+                    cwd,
+                    vec![
+                        "cat-file".into(),
+                        "--filters".into(),
+                        format!("{commit_oid}:{path}"),
+                    ],
+                    GitEnv::default(),
+                    GitIntent::ReadOnly,
+                ),
+                max_bytes,
+                4096,
+            )?
+            .stdout;
+        Ok(Some(content))
+    }
+
     /// Snapshots the worktree into `refs/ora/checkpoints/<name>` without touching the real index.
     pub fn snapshot_worktree(
         &self,
