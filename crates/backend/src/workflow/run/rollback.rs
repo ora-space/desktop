@@ -427,13 +427,14 @@ pub(super) fn resume_from_failure(
         let workspace_root = agent_runtime.workspace_cwd(&workspace_id)?;
         apply_rollback(&workspace_root, &plan, mode, &run_id, now)?
     };
-    if let Some(switch) = switch {
+    let resumed = if let Some(switch) = switch {
         switch.apply(pool, now)?;
         transitions.publish_run_invalidated(&run_id);
-    }
-    let ResumeWorkflowRunResponse { run, .. } = engine
-        .resume_from_failure(request)
-        .map_err(BackendError::from_run_use_case)?;
+        engine.schedule_resumed_run(&run_id)
+    } else {
+        engine.resume_from_failure(request)
+    };
+    let ResumeWorkflowRunResponse { run, .. } = resumed.map_err(BackendError::from_run_use_case)?;
     Ok(ResumeWorkflowRunResponse {
         run,
         pre_rollback_checkpoint,

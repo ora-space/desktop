@@ -44,6 +44,8 @@ const SNAPSHOT_REASON_KEYS = {
   variable_type_changed:
     "workflowRun.resume.snapshotReason.variable_type_changed",
   variable_missing: "workflowRun.resume.snapshotReason.variable_missing",
+  failed_handled_requires_v3: "workflowRun.resume.snapshotReason.failed_handled_requires_v3",
+  snapshot_resume_changed: "workflowRun.resume.snapshotReason.snapshot_resume_changed",
 } as const;
 
 /** Confirms how to treat the worktree before resuming a failed or cancelled run. */
@@ -393,6 +395,12 @@ function snapshotReasonText(
   }
   if (prefix === "variable_missing") {
     return t(SNAPSHOT_REASON_KEYS.variable_missing, { id });
+  }
+  if (prefix === "failed_handled_requires_v3") {
+    return t(SNAPSHOT_REASON_KEYS.failed_handled_requires_v3);
+  }
+  if (prefix === "snapshot_resume_changed") {
+    return t(SNAPSHOT_REASON_KEYS.snapshot_resume_changed);
   }
   return reason;
 }

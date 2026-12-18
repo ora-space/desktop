@@ -262,14 +262,11 @@ fn resume_switches_to_published_v2_and_redoes_only_the_failed_node() {
         assert_eq!(switched.snapshot_id, WorkflowSnapshotId::new("snapshot-2"));
         let payload = parse_payload(&switched);
         assert_eq!(payload.start_node_id.as_deref(), Some("start"));
-        assert_eq!(payload.variable_pool.revision, revision_before + 1);
+        assert_eq!(payload.variable_pool.revision, revision_before + 2);
         assert!(payload.variable_pool.values.contains_key("a.output"));
         assert!(payload.variable_pool.values.contains_key("b.output"));
 
-        assert_eq!(
-            fixture.engine.resume_from_failure(&fixture.run_id).unwrap(),
-            ResumeWorkflowRunResult::Resumed
-        );
+        fixture.engine.resume(&fixture.run_id).unwrap();
         let counts = dispatch_counts(&fixture.executor);
         println!("dispatch counts: {counts:?}");
         assert_eq!(counts.get("a"), Some(&1));
@@ -373,6 +370,60 @@ fn preview_reports_published_snapshot_switchability() {
             v3.published_snapshot_incompatible_reason.as_deref(),
             Some("node_missing:b")
         );
+    });
+}
+
+/// A stale precheck or an injected baseline write failure must leave the old run intact.
+#[test]
+fn snapshot_resume_rejects_stale_basis_and_rolls_back_failed_baseline() {
+    with_trace_logging(|| {
+        let fixture = fail_c();
+        publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
+        let context = load_context(&fixture.pool, &fixture.run_id).unwrap();
+        let target = context.published.as_ref().unwrap();
+        let repo = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone());
+        let basis = check_switch(&fixture.pool, &context, target).unwrap();
+        let db =
+            rusqlite::Connection::open(fixture.temp.path().join("repository.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflow_node_runs SET updated_at=updated_at+1 WHERE id=?1",
+            [fixture.c_old.as_ref()],
+        )
+        .unwrap();
+        let before = live_nodes(&fixture.pool, &fixture.run_id);
+        assert_eq!(
+            repo.snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                90
+            )
+            .unwrap()
+            .unwrap_err()
+            .reason,
+            "snapshot_resume_changed",
+        );
+        assert_eq!(find_run(&fixture.pool, &fixture.run_id), context.run);
+        assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), before);
+        let basis = check_switch(&fixture.pool, &context, target).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_baseline BEFORE INSERT ON workflow_debug_baselines
+            BEGIN SELECT RAISE(ABORT,'injected baseline failure'); END;",
+        )
+        .unwrap();
+        assert!(
+            repo.snapshot_resume(
+                &context.run,
+                &context.current,
+                target,
+                Some((&basis, &Default::default())),
+                90
+            )
+            .is_err()
+        );
+        assert_eq!(find_run(&fixture.pool, &fixture.run_id), context.run);
+        assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), before);
     });
 }
 
@@ -527,10 +578,7 @@ fn compatible_snapshot_switch_with_checkpoint_records_new_id_only_on_rerun_rows(
         .unwrap();
         assert!(!workspace.join("from-c.txt").exists());
         switch(&fixture, "snapshot-2").unwrap();
-        assert_eq!(
-            fixture.engine.resume_from_failure(&fixture.run_id).unwrap(),
-            ResumeWorkflowRunResult::Resumed
-        );
+        fixture.engine.resume(&fixture.run_id).unwrap();
         let after = live_nodes(&fixture.pool, &fixture.run_id);
         let a = live(&after, "a");
         let b = live(&after, "b");

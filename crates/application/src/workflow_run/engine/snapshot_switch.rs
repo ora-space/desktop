@@ -25,6 +25,19 @@ pub fn plan_snapshot_switch(
     node_runs: &[WorkflowNodeRun],
     pool: &WorkflowVariablePool,
 ) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
+    plan_snapshot_resume_switch(old_graph, new_graph, node_runs, node_runs, pool, pool)
+}
+
+/// Checks the original row identities and the failure routes and values surviving recovery.
+pub fn plan_snapshot_resume_switch(
+    old_graph: &WorkflowGraph,
+    new_graph: &WorkflowGraph,
+    node_runs: &[WorkflowNodeRun],
+    retained_rows: &[WorkflowNodeRun],
+    pool: &WorkflowVariablePool,
+    resumed_pool: &WorkflowVariablePool,
+) -> Result<SnapshotSwitchPlan, SnapshotIncompatibility> {
+    let retained_ids: HashSet<_> = retained_rows.iter().map(|row| &row.id).collect();
     for node_run in node_runs {
         let Some(new_node) = new_graph.execution_node(&node_run.node_id) else {
             return Err(incompatible(format!("node_missing:{}", node_run.node_id)));
@@ -35,7 +48,10 @@ pub fn plan_snapshot_switch(
                 node_run.node_id
             )));
         }
-        if node_run.status == WorkflowNodeStatus::FailedHandled && !new_node.routes_failures {
+        if node_run.status == WorkflowNodeStatus::FailedHandled
+            && retained_ids.contains(&node_run.id)
+            && !new_node.routes_failures
+        {
             return Err(incompatible(format!(
                 "failure_route_removed:{}",
                 node_run.node_id
@@ -68,8 +84,23 @@ pub fn plan_snapshot_switch(
         .collect();
     let start_id = old_start.map(|node| node.id.as_str());
     let mut new_pool = WorkflowVariablePool::from_graph(new_graph);
-    for (selector, value) in &pool.values {
-        if !should_carry(selector, pool, &succeeded_writers, start_id) {
+    for selector in pool.values.keys() {
+        let restored = resumed_pool
+            .values
+            .get(selector)
+            .is_some_and(|value| pool.values.get(selector) != Some(value));
+        if !restored && !should_carry(selector, pool, &succeeded_writers, start_id) {
+            continue;
+        }
+        let withdrawn_error = pool.catalog.get(selector).is_some_and(|definition| {
+            node_runs.iter().any(|row| {
+                row.status == WorkflowNodeStatus::FailedHandled && row.node_id == definition.writer
+            }) && matches!(
+                selector.rsplit_once('.'),
+                Some((_, "errorType" | "errorMessage"))
+            ) && !resumed_pool.values.contains_key(selector)
+        });
+        if withdrawn_error {
             continue;
         }
         let Some(new_definition) = new_pool.catalog.get(selector) else {
@@ -80,9 +111,26 @@ pub fn plan_snapshot_switch(
         {
             return Err(incompatible(format!("variable_type_changed:{selector}")));
         }
-        new_pool.values.insert(selector.clone(), value.clone());
+        if let Some(value) = resumed_pool.values.get(selector) {
+            new_pool.values.insert(selector.clone(), value.clone());
+        }
     }
-    new_pool.revision = pool.revision.saturating_add(1);
+    // A replay may restore an input absent from the original projection.
+    for (selector, value) in &resumed_pool.values {
+        if pool.values.contains_key(selector) {
+            continue;
+        }
+        if let Some(definition) = resumed_pool.catalog.get(selector) {
+            let Some(target) = new_pool.catalog.get(selector) else {
+                return Err(incompatible(format!("variable_missing:{selector}")));
+            };
+            if definition.value_type != target.value_type {
+                return Err(incompatible(format!("variable_type_changed:{selector}")));
+            }
+            new_pool.values.insert(selector.clone(), value.clone());
+        }
+    }
+    new_pool.revision = resumed_pool.revision.saturating_add(1);
 
     // Resume clears failed and cancelled rows using the candidate graph after switching.
     let resume_unit_owners: HashSet<String> = node_runs

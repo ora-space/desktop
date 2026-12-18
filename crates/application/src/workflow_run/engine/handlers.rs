@@ -127,6 +127,22 @@ where
         })
     }
 
+    /// Schedules a resume whose recovery transition was already committed atomically with a
+    /// snapshot switch, then returns the current run state.
+    pub fn schedule_resumed_run(
+        &self,
+        run_id: &WorkflowRunId,
+    ) -> Result<ResumeWorkflowRunResponse, ApplicationError> {
+        self.engine
+            .resume(run_id)
+            .map_err(ApplicationError::from_workflow_engine_error)?;
+        let run = self.find_run(run_id)?;
+        Ok(ResumeWorkflowRunResponse {
+            run: map_run(run),
+            pre_rollback_checkpoint: None,
+        })
+    }
+
     /// Sets the kickoff input of a pending run.
     pub fn update_input(
         &self,

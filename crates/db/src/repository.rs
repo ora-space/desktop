@@ -54,7 +54,7 @@ pub use user_config::SqliteUserConfigRepository;
 pub use workflow::SqliteWorkflowRepository;
 pub use workflow_document_import::SqliteWorkflowDocumentSourceRepository;
 pub use workflow_run::SqliteWorkflowRunRepository;
-pub use workflow_run_engine::SqliteWorkflowRunEngineRepository;
+pub use workflow_run_engine::{SnapshotResumeBasis, SqliteWorkflowRunEngineRepository};
 pub use workflow_script_confirmation::SqliteWorkflowScriptConfirmationRepository;
 pub use workspace::SqliteWorkspaceRepository;
 pub use worktree::SqliteWorktreeRepository;
