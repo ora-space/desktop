@@ -59,6 +59,7 @@ import {
 import { marketplaceWorkflowReportInput } from "./workflow-import-report";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
+import { RemovalDialogBody } from "./removal-dialog-body";
 import {
   WorkflowImportReportDialog,
   type WorkflowImportReportInput,
@@ -655,8 +656,10 @@ function InstalledPluginRow({
           </AlertDialogHeader>
           {/* A Skill or MCP a workflow binds must name that workflow before it leaves, so the
               user sees the break instead of discovering it when the run fails. */}
-          <WorkflowUninstallImpact state={uninstallImpact} />
-          {isHook && <HookRemovalDisclosure />}
+          <RemovalDialogBody>
+            <WorkflowUninstallImpact state={uninstallImpact} />
+            {isHook && <HookRemovalDisclosure />}
+          </RemovalDialogBody>
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"

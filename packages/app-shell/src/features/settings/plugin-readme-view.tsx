@@ -61,6 +61,7 @@ import {
 import { marketplaceWorkflowReportInput } from "./workflow-import-report";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
+import { RemovalDialogBody } from "./removal-dialog-body";
 import type {
   WorkflowDependency,
   WorkflowDependencyFix,
@@ -449,8 +450,10 @@ function PluginDetailAction({
                 {t("settings.plugins.uninstallDescription")}
               </AlertDialogDescription>
             </AlertDialogHeader>
-            <WorkflowUninstallImpact state={uninstallImpact} />
-            {isHook && <HookRemovalDisclosure />}
+            <RemovalDialogBody>
+              <WorkflowUninstallImpact state={uninstallImpact} />
+              {isHook && <HookRemovalDisclosure />}
+            </RemovalDialogBody>
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"

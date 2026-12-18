@@ -40,7 +40,7 @@ export function WorkflowUninstallImpact({
           <p className="mt-1">
             {t("settings.plugins.activeRunImpactDescription")}
           </p>
-          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+          <ul className="mt-2 space-y-1">
             {state.activeRuns.runs.map((run) => (
               <li key={run.runId}>
                 {run.name} ·{" "}
