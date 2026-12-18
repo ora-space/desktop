@@ -143,6 +143,16 @@ impl SqliteWorkflowRunEngineRepository {
                     ],
                 )?;
                 if updated > 0 {
+                    // A late verdict must settle as failed if a sibling already ended the run.
+                    let failed_run: Option<String> = transaction.query_row(
+                        "SELECT r.id FROM workflow_runs r JOIN workflow_node_runs n ON n.run_id = r.id
+                         WHERE n.id = ?1 AND r.run_status = ?2",
+                        params![node_run_id.as_ref(), WorkflowRunStatus::Failed.database_value()],
+                        |row| row.get(0),
+                    ).optional()?;
+                    if let Some(run) = failed_run {
+                        blocked_retry::settle_blocked_agents(&transaction, &run, now)?;
+                    }
                     transaction.commit()?;
                     return Ok(AdvanceWorkflowRunResult::Advanced);
                 }

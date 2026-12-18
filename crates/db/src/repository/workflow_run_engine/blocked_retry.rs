@@ -38,24 +38,9 @@ impl SqliteWorkflowRunEngineRepository {
             )?;
             if !active { return Ok(None); }
             let raw = previous.payload.as_deref();
-            let (Some(verdict), Some(outcome)) = (
-                BlockedTaskVerdict::from_payload(raw), BlockedTaskOutcome::from_payload(raw),
-            ) else { return Ok(None) };
-
-            let payload: Value = serde_json::from_str(raw.unwrap_or_default())?;
-            let message = match verdict {
-                BlockedTaskVerdict::Missing => "The agent did not report a task verdict.".to_owned(),
-                BlockedTaskVerdict::Failed => {
-                    let detail = &payload["taskVerdict"];
-                    let reason = detail["reason"].as_str().unwrap_or("The task did not meet its success criteria.");
-                    let unmet = detail["unmetCriteria"].as_array().into_iter().flatten()
-                        .filter_map(Value::as_str).collect::<Vec<_>>();
-                    if unmet.is_empty() { reason.to_owned() }
-                    else { format!("{reason}\nUnmet criteria:\n- {}", unmet.join("\n- ")) }
-                }
+            let Some(failure) = blocked_failure(raw) else {
+                return Ok(None);
             };
-            let mut failure = NodeFailure::new(verdict.failure_kind(), message).with_output(outcome.output);
-            failure.file_changes = outcome.file_changes;
             persist_failed_node_run(&tx, previous_id.as_ref(), run.as_ref(), &previous.node_id, &failure, raw, now)?;
             tx.execute("UPDATE workflow_node_runs SET is_deleted=1 WHERE id=?1", [previous_id.as_ref()])?;
 
@@ -77,4 +62,65 @@ impl SqliteWorkflowRunEngineRepository {
             Ok(Some(replacement))
         })
     }
+}
+
+/// Converts a blocked candidate into a resumable failure with its original rollback evidence.
+fn blocked_failure(raw: Option<&str>) -> Option<NodeFailure> {
+    let verdict = BlockedTaskVerdict::from_payload(raw)?;
+    let outcome = BlockedTaskOutcome::from_payload(raw)?;
+    let payload: Value = serde_json::from_str(raw?).ok()?;
+    let message = match verdict {
+        BlockedTaskVerdict::Missing => "The agent did not report a task verdict.".to_owned(),
+        BlockedTaskVerdict::Failed => {
+            let detail = &payload["taskVerdict"];
+            let reason = detail["reason"]
+                .as_str()
+                .unwrap_or("The task did not meet its success criteria.");
+            let unmet = detail["unmetCriteria"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            if unmet.is_empty() {
+                reason.to_owned()
+            } else {
+                format!("{reason}\nUnmet criteria:\n- {}", unmet.join("\n- "))
+            }
+        }
+    };
+    let mut failure = NodeFailure::new(verdict.failure_kind(), message).with_output(outcome.output);
+    failure.file_changes = outcome.file_changes;
+    Some(failure)
+}
+
+/// Settles parked verdicts when an independent branch has failed the enclosing run.
+pub(super) fn settle_blocked_agents(
+    tx: &Transaction<'_>,
+    run: &str,
+    now: i64,
+) -> Result<(), DatabaseError> {
+    let rows = {
+        let mut statement = tx.prepare(
+            "SELECT id, node_id, payload FROM workflow_node_runs
+             WHERE run_id = ?1 AND status = ?2 AND node_type = 'agent' AND is_deleted = 0",
+        )?;
+        let rows = statement.query_map(
+            params![run, WorkflowNodeStatus::Pending.database_value()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (id, node, payload) in rows {
+        if let Some(failure) = blocked_failure(payload.as_deref()) {
+            persist_failed_node_run(tx, &id, run, &node, &failure, payload.as_deref(), now)?;
+        }
+    }
+    Ok(())
 }
