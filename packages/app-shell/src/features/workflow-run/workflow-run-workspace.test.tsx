@@ -35,6 +35,7 @@ import {
 } from "../../test/memory/workflow-runs";
 import { appI18n } from "../../i18n/i18n-instance";
 import { createStubPlatform } from "../../test/stub-platform";
+import { useRollbackRecoveryStore } from "../../state/stores/rollback-recovery-store";
 import { useLocationActionsStore } from "../../state/stores/location-actions-store";
 import { useRunNodeFocusStore } from "../../state/stores/run-node-focus-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
@@ -196,6 +197,7 @@ function seedRun(graph = GRAPH) {
 
 describe("WorkflowRunWorkspace", () => {
   beforeEach(() => {
+    useRollbackRecoveryStore.setState({ recoveries: {} });
     useWorkspaceSelectionStore.setState({
       selection: {
         projectId: "p1",
@@ -2352,9 +2354,87 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
-  it("retains a rejected rollback recovery entry after closing the prompt", async () => {
+  it("retains a recovery response arriving after the resume prompt is closed", async () => {
     const state = seedRun();
     state.workflowRuns[0].status = "failed";
+    const handlers = createFixtureHandlers(state);
+    let rejectResume: (cause: unknown) => void = () => {
+      throw new Error("resume not started");
+    };
+    handlers.resumeWorkflowRunFromFailure = vi.fn(
+      () =>
+        new Promise<never>((_, reject) => {
+          rejectResume = reject;
+        }),
+    );
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const user = userEvent.setup();
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+    const button = await screen.findByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    const resume = screen.getByRole("alertdialog");
+    const confirm = within(resume).getByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+    await waitFor(() =>
+      expect(handlers.resumeWorkflowRunFromFailure).toHaveBeenCalledTimes(1),
+    );
+    await user.click(
+      within(resume).getByRole("button", { name: /取消|Cancel/ }),
+    );
+    await act(async () => {
+      rejectResume(
+        new RemoteContractError(
+          {
+            code: "internal_error",
+            params: { preRollbackCheckpoint: "late-recovery-oid" },
+            requestId: "550e8400-e29b-41d4-a716-446655440001",
+          },
+          null,
+        ),
+      );
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: /恢复回滚前文件|Recover files/,
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(
+      useRollbackRecoveryStore.getState().recoveries["run-1"].checkpoint,
+    ).toBe("late-recovery-oid");
+    view.unmount();
+    runtime.dispose();
+  });
+
+  it("retains a rejected rollback recovery entry after closing and switching runs", async () => {
+    const state = seedRun();
+    state.workflowRuns[0].status = "failed";
+    state.workflowRuns.push({
+      ...state.workflowRuns[0],
+      id: "run-2",
+      name: "Other run",
+      status: "succeeded",
+    });
+    useRollbackRecoveryStore.setState({ recoveries: {} });
     const handlers = createFixtureHandlers(state);
     handlers.resumeWorkflowRunFromFailure = vi.fn(async () => {
       throw new RemoteContractError(
@@ -2387,13 +2467,15 @@ describe("WorkflowRunWorkspace", () => {
       runtime,
     );
     const user = userEvent.setup();
-    const view = render(
-      <PlatformProvider adapter={createStubPlatform()}>
+    const platform = createStubPlatform();
+    const surface = (runId: string) => (
+      <PlatformProvider adapter={platform}>
         <Wrapper>
-          <WorkflowRunWorkspace runId="run-1" />
+          <WorkflowRunWorkspace key={runId} runId={runId} />
         </Wrapper>
-      </PlatformProvider>,
+      </PlatformProvider>
     );
+    const view = render(surface("run-1"));
     const button = await screen.findByRole("button", {
       name: /从失败处继续|Resume from failure/,
     });
@@ -2416,6 +2498,12 @@ describe("WorkflowRunWorkspace", () => {
         name: /取消|Cancel/,
       }),
     );
+    view.rerender(surface("run-2"));
+    expect(await screen.findByText("Other run")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /恢复回滚前文件|Recover files/ }),
+    ).not.toBeInTheDocument();
+    view.rerender(surface("run-1"));
     await user.click(
       await screen.findByRole("button", {
         name: /恢复回滚前文件|Recover files/,
@@ -2433,6 +2521,7 @@ describe("WorkflowRunWorkspace", () => {
     );
     expect(restore).not.toHaveBeenCalled();
     view.unmount();
+    useRollbackRecoveryStore.setState({ recoveries: {} });
     runtime.dispose();
   });
 

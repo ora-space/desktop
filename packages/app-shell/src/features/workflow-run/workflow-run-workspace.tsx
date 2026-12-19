@@ -50,6 +50,7 @@ import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
+import { useRollbackRecoveryStore } from "../../state/stores/rollback-recovery-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
@@ -195,18 +196,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   const [stopOpen, setStopOpen] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
-  const [recoveries, setRecoveries] = useState<
-    Record<string, { checkpoint: string; error: string }>
-  >({});
   const [recoveryOpen, setRecoveryOpen] = useState(false);
-  const recovery = recoveries[runId];
-  function clearRecovery(id: string) {
-    setRecoveries((previous) =>
-      Object.fromEntries(
-        Object.entries(previous).filter(([key]) => key !== id),
-      ),
-    );
-  }
+  const recovery = useRollbackRecoveryStore((state) => state.recoveries[runId]);
+  const recordRecovery = useRollbackRecoveryStore((state) => state.record);
+  const clearRecovery = useRollbackRecoveryStore((state) => state.clear);
   const [scriptConfirmAction, setScriptConfirmAction] = useState<
     "start" | "restart" | null
   >(null);
@@ -1003,12 +996,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             clearRecovery(run.id);
             selectWorkflowRun(run.id, run.projectId);
           }}
-          onRecoveryAvailable={(checkpoint, error) => {
-            setRecoveries((previous) => ({
-              ...previous,
-              [run.id]: { checkpoint, error },
-            }));
-            setRecoveryOpen(true);
+          onRecoveryAvailable={(checkpoint, error, openPrompt) => {
+            recordRecovery(run.id, { checkpoint, error });
+            if (openPrompt) setRecoveryOpen(true);
           }}
         />
       )}
