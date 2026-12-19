@@ -321,3 +321,216 @@ fn terminal_condition_replay_keeps_only_prior_item_routes() {
         assert!(!routes.contains_key("gate#1"));
     });
 }
+
+/// A retained prefix script must be confirmed only if some later item can still dispatch it.
+/// Drive the reverse race with the recording engine, then exercise the real WorkflowRuns APIs.
+#[test]
+fn parked_foreach_script_confirmation_stops_at_the_last_item() {
+    use crate::test_backend::backend_paths;
+    use crate::workflow::run::script::{AdapterError, ResolvedInterpreter};
+    use ora_contracts::{
+        ConfirmWorkflowRunScriptsRequest, PreviewWorkflowRunScriptConfirmationRequest,
+        WorkflowDebugSelection, WorkflowScriptNodeConfirmation,
+    };
+    use std::path::PathBuf;
+
+    run_test(async {
+        for item_count in [1, 2] {
+            let barrier = Arc::new(super::super::lifecycle::StopBarrier::default());
+            let mut graph = batch_definition(true);
+            graph["nodes"].as_array_mut().unwrap().push(json!({
+                "id":"prefix","parentId":"iter","data":{"kind":"script","scriptConfig":{
+                    "runtime":"javascript","source":{"kind":"workspaceFile","path":"scripts/prefix.js"},
+                    "outputs":[{"name":"val","valueType":"string"}]
+                }}
+            }));
+            for edge in graph["edges"].as_array_mut().unwrap() {
+                if edge["source"] == "iter" && edge["target"] == "member" {
+                    edge["target"] = json!("prefix");
+                }
+            }
+            graph["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"source":"prefix","target":"member"}));
+            let temp = tempfile::tempdir().unwrap();
+            let backend = crate::Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+            let runs = backend.workflow_runs();
+            let pool = runs.pool_for_test().clone();
+            let items: Vec<_> = (0..item_count)
+                .map(|index| json!(index.to_string()))
+                .collect();
+            let f = Fixture::with_storage(
+                barrier.clone(),
+                &graph.to_string(),
+                [
+                    ("items".into(), json!(items)),
+                    ("objects".into(), json!([{"label":"new"}])),
+                ]
+                .into(),
+                temp,
+                pool,
+            );
+            let dir = f._temp.path().join("fixture-project").join("scripts");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("prefix.js"),
+                "function main() { return { val: 'original' }; }",
+            )
+            .unwrap();
+            let sibling = active(&f, "sibling");
+            evidence(&f, &sibling, &payload(&f).variable_pool);
+            let mut selected = None;
+            for _ in 0..item_count {
+                let prefix = active(&f, "prefix");
+                f.engine
+                    .complete_node(
+                        &f.run_id,
+                        &prefix.id,
+                        Some("prefix".into()),
+                        Some(json!({"val":"prefix"})),
+                        None,
+                        vec![],
+                    )
+                    .unwrap();
+                let rows = node_runs(&f.pool, &f.run_id);
+                let member = rows
+                    .iter()
+                    .find(|row| {
+                        row.node_id == "member" && row.status == WorkflowNodeStatus::Running
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "member did not dispatch: {:?}",
+                            rows.iter()
+                                .map(|row| (&row.node_id, row.status, &row.error))
+                                .collect::<Vec<_>>()
+                        )
+                    });
+                if selected.is_none() {
+                    evidence(&f, &member, &payload(&f).variable_pool);
+                    selected = Some(member.id.clone());
+                }
+                complete(&f, "member", "old");
+            }
+            bind(&f, &active(&f, "consumer"));
+            let selected = selected.unwrap();
+            let first = f.preview(selected.as_ref(), 0);
+            let (parked, ()) = tokio::join!(
+                f.coordinator.commit(f.commit_request(&first, "park")),
+                async {
+                    barrier.entered.notified().await;
+                    f.engine
+                        .fail_node(
+                            &f.run_id,
+                            &sibling.id,
+                            NodeFailure::new(NodeFailureKind::Session, "independent"),
+                        )
+                        .unwrap();
+                    barrier.release.notify_one();
+                }
+            );
+            assert_eq!(
+                parked.unwrap().phase,
+                WorkflowDebugPhase::Applied { revision: 1 }
+            );
+            assert_eq!(f.run_status(), WorkflowRunStatus::Failed);
+
+            // The recording engine builds history locally; exercise imported-workflow confirmation on the parked state.
+            let db = rusqlite::Connection::open(f._temp.path().join("ora.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE workflows SET origin='file_import' WHERE id='workflow-1'",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE workflow_snapshots SET origin='file_import' WHERE workflow_id='workflow-1'",
+                [],
+            )
+            .unwrap();
+
+            let original = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: f.run_id.to_string(),
+                    intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Restart),
+                    snapshot_id: None,
+                    preview_id: None,
+                })
+                .unwrap();
+            assert_eq!(original.scripts.len(), 1);
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: f.run_id.to_string(),
+                intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Restart),
+                snapshot_id: None,
+                preview_id: None,
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "prefix".into(),
+                    fingerprint: original.scripts[0].fingerprint.clone().unwrap(),
+                }],
+            })
+            .unwrap();
+            // The old approved file changed after the retained last item completed.
+            std::fs::write(
+                dir.join("prefix.js"),
+                "function main() { return { val: 'updated' }; }",
+            )
+            .unwrap();
+            let edit = ora_contracts::PreviewWorkflowDebugRequest {
+                run_id: f.run_id.to_string(),
+                selection: WorkflowDebugSelection::NodeRunId(sibling.id.to_string()),
+                base_revision: 1,
+                patch: vec![ora_contracts::WorkflowDebugPatch::Replace {
+                    path: "/agentConfig/prompt".into(),
+                    value: json!("fixed"),
+                }],
+            };
+            runs.set_interpreter_probe_for_test(|_| {
+                Err(AdapterError::InterpreterNotFound {
+                    runtime: "javascript",
+                })
+            });
+            if item_count == 2 {
+                let rejected = runs.debug_preview(edit.clone()).unwrap_err();
+                assert_eq!(
+                    rejected.public_error().code(),
+                    "workflow_script_interpreter_not_found"
+                );
+                runs.set_interpreter_probe_for_test(|runtime| {
+                    Ok(ResolvedInterpreter {
+                        program: PathBuf::from(runtime.as_str()),
+                        prefix_args: Vec::new(),
+                        display_name: runtime.as_str().into(),
+                    })
+                });
+            }
+            let preview = runs.debug_preview(edit).unwrap();
+            let material = runs
+                .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    run_id: f.run_id.to_string(),
+                    intent: None,
+                    snapshot_id: None,
+                    preview_id: Some(preview.preview_id.clone()),
+                })
+                .unwrap();
+            let request = f.commit_request(&preview, "recover");
+            if item_count == 1 {
+                assert!(material.scripts.is_empty());
+                assert_eq!(
+                    runs.debug_commit(request).await.unwrap().phase,
+                    WorkflowDebugPhase::Applied { revision: 2 }
+                );
+            } else {
+                assert_eq!(material.scripts.len(), 1);
+                assert_eq!(material.scripts[0].node_id, "prefix");
+                let rejected = runs.debug_commit(request.clone()).await.unwrap_err();
+                assert_eq!(
+                    rejected.public_error().code(),
+                    "workflow_script_origin_blocked"
+                );
+                assert!(f.store.existing_operation(&request).unwrap().is_none());
+            }
+            drop(backend);
+        }
+    });
+}

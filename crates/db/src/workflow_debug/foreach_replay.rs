@@ -48,6 +48,67 @@ impl ForeachReplay {
     }
 }
 
+/// Records iterator sizes only when the root source is a settled producer retained by
+/// the plan. An edited or otherwise potentially replayed producer may change the array.
+pub(super) fn proven_item_counts(
+    input: &mut DebugPlanningInput,
+    root_scope: &str,
+    dispatch_nodes: &BTreeSet<String>,
+    retiring: &[String],
+) -> BTreeMap<String, u32> {
+    let Some(payload) = input.current_payload.as_ref() else {
+        return BTreeMap::new();
+    };
+    let mut counts = BTreeMap::new();
+    for owner in input.candidate.nodes() {
+        let Some(config) = owner.iteration_config.as_ref() else {
+            continue;
+        };
+        if !dispatch_nodes.contains(&owner.id)
+            && !input.candidate.region(&owner.id).is_some_and(|region| {
+                region
+                    .member_ids
+                    .iter()
+                    .any(|id| dispatch_nodes.contains(id))
+            })
+        {
+            continue;
+        }
+        let selector = &config.iterator_selector;
+        let producer = &selector.node_id;
+        // Capture the source in the read set even when the owner was appended by
+        // a parked replay rather than reached from the selected position.
+        input.read_nodes.insert(producer.clone());
+        if dispatch_nodes.contains(producer)
+            || payload.debug_parked_withdrawals.contains(producer)
+            || !input.current_attempts.iter().any(|attempt| {
+                attempt.node_id == *producer
+                    && attempt.scope_id.as_ref() == root_scope
+                    && attempt.iteration.is_none()
+                    && attempt.status == WorkflowNodeStatus::Succeeded
+                    && !retiring.iter().any(|id| id == attempt.id.as_ref())
+            })
+            || !payload
+                .variable_pool
+                .catalog
+                .get(&selector.qualified())
+                .is_some_and(|definition| definition.writer == *producer)
+        {
+            continue;
+        }
+        if let Some(count) = payload
+            .variable_pool
+            .resolve(selector)
+            .ok()
+            .flatten()
+            .and_then(Value::as_array)
+            .and_then(|items| u32::try_from(items.len()).ok())
+        {
+            counts.insert(owner.id.clone(), count);
+        }
+    }
+    counts
+}
 /// A terminal edit also reactivates previously confirmed member replays. Show that work in
 /// its schedule and validate it at claim, without changing which attempts this edit stops.
 pub(super) fn include_parked_schedule(
