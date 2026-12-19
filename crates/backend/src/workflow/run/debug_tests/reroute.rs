@@ -225,3 +225,103 @@ fn unresolved_branch_missing_skill_rejects_before_claim() {
         assert!(f.store.existing_operation(&request).unwrap().is_none());
     });
 }
+
+/// A historical Condition input cannot authorize removing a path after an independent producer
+/// has been edited and produces a different value. The live scheduler reads the new value.
+#[test]
+fn changed_independent_producer_keeps_both_condition_routes_in_confirmation() {
+    run_test(async {
+        let agent = |id| {
+            json!({"id":id,"data":{"kind":"agent","agentConfig":{
+                "executor":{"agentCli":"c","modelId":"m"},"prompt":"work"
+            }}})
+        };
+        let mut graph = json!({
+            "nodes":[{"id":"start","data":{"kind":"start"}},
+                agent("producer"),agent("gate"),
+                {"id":"check","data":{"kind":"condition","cases":[{
+                    "id":"yes","logic":"and","conditions":[{
+                        "variableSelector":["producer","output"],"operator":"is","value":"old"
+                    }]
+                }]}},
+                agent("yes"),agent("no")],
+            "edges":[{"source":"start","target":"producer"},{"source":"start","target":"gate"},
+                {"source":"gate","target":"check"},
+                {"source":"check","sourceHandle":"yes","target":"yes"},
+                {"source":"check","sourceHandle":"else","target":"no"}]
+        });
+        graph["nodes"][4]["data"]["agentConfig"]["skills"] =
+            json!([{"skillId":"local:new-route","enabled":true}]);
+        let f = Fixture::with_graph(Arc::new(NoSessions), &graph.to_string());
+        let original = f
+            .executor
+            .records()
+            .into_iter()
+            .find(|record| record.node_id == "producer")
+            .unwrap();
+        f.store
+            .record_agent_dispatch(
+                f.run_id.as_ref(),
+                &original.node_run_id,
+                &json!({"variablePool": original.variable_pool}),
+            )
+            .unwrap();
+        let complete = |id: &str, value: &str| {
+            f.engine
+                .complete_node(
+                    &f.run_id,
+                    &f.row(id).id,
+                    Some(value.into()),
+                    None,
+                    None,
+                    vec![],
+                )
+                .unwrap();
+        };
+        complete("producer", "old");
+        complete("gate", "ready");
+        complete("yes", "old route");
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+
+        let prior = f.row("check").id;
+        let edit = f.preview(&f.row("producer").id.to_string(), 0);
+        f.coordinator
+            .commit(f.commit_request(&edit, "edit-producer"))
+            .await
+            .unwrap();
+        complete("producer", "new");
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        assert_eq!(f.row("check").id, prior);
+
+        // The historical value would take the ELSE branch after this edit,
+        // but the retained producer now holds "new" and dispatch takes YES.
+        let preview = f
+            .coordinator
+            .preview(
+                serde_json::from_value(json!({
+                    "runId": f.run_id, "nodeRunId": prior, "baseRevision": 1,
+                    "patch":[{"op":"replace","path":"/cases/0/conditions/0/value","value":"new"}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(preview.impact.predicted_branch, None);
+        let request = f.commit_request(&preview, "edit-condition");
+        let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
+        assert_eq!(
+            dependencies.node_ids,
+            std::collections::BTreeSet::from(["check".into(), "yes".into(), "no".into()])
+        );
+        let rejected = f.coordinator.commit(request.clone()).await.unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(f.store.existing_operation(&request).unwrap().is_none());
+
+        f.install_debug_skill("new-route");
+        let applied = f.coordinator.commit(request).await.unwrap();
+        assert_eq!(applied.phase, WorkflowDebugPhase::Applied { revision: 2 });
+        assert_eq!(dispatched(&f.executor, "yes"), 2);
+        assert_eq!(dispatched(&f.executor, "no"), 0);
+        complete("yes", "new route");
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+    });
+}
