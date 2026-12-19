@@ -204,3 +204,45 @@ pub struct UninstallPackResponse {
     pub hook_configuration_retained_member_ids: Vec<String>,
     pub failed: Option<PackUninstallFailure>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PluginDataDisposition;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    /// Pack authorization has an independent wire shape with explicit member ID sets.
+    #[test]
+    fn pack_uninstall_confirmation_and_ownership_round_trip() {
+        let request = UninstallPackRequest {
+            pack_id: "official/pack".into(),
+            data_disposition: PluginDataDisposition::Delete,
+            expected_remove_member_ids: vec!["official/auto".into()],
+            force_remove_member_ids: vec!["official/upgraded".into()],
+            force_remove_data_disposition: PluginDataDisposition::Retain,
+            acknowledged_hook_member_ids: vec!["official/upgraded".into()],
+        };
+        let wire = json!({
+            "packId": "official/pack",
+            "dataDisposition": "delete",
+            "expectedRemoveMemberIds": ["official/auto"],
+            "forceRemoveMemberIds": ["official/upgraded"],
+            "forceRemoveDataDisposition": "retain",
+            "acknowledgedHookMemberIds": ["official/upgraded"],
+        });
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<UninstallPackRequest>(wire).unwrap(),
+            request
+        );
+        assert_eq!(
+            serde_json::to_value(PackMemberOwnership::Adopted).unwrap(),
+            json!("adopted")
+        );
+        assert_eq!(
+            serde_json::to_value(PackUninstallPreservationReason::SharedByOtherPack).unwrap(),
+            json!("shared_by_other_pack")
+        );
+    }
+}
