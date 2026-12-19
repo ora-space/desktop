@@ -633,7 +633,7 @@ impl PluginApi {
 
     /// Assembles the canonical member id a bare pack member identifier resolves to inside the
     /// pack's own namespace.
-    fn pack_member_id(
+    pub(super) fn pack_member_id(
         &self,
         namespace: &PluginNamespace,
         identifier: &str,

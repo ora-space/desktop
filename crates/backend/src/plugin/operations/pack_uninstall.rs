@@ -26,7 +26,7 @@ impl Plugins {
         &self,
         request: UninstallPackRequest,
     ) -> Result<UninstallPackResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let _mutation = self.begin_uninstall(&request.pack_id)?;
         let plan = self
             .host
             .pack_uninstall_plan_internal(&request.pack_id)?

@@ -65,36 +65,33 @@ fn log_release_download(
 }
 
 impl PluginApi {
-    /// Installs a marketplace plugin by resolving its release manifest from the synced sources and
-    /// downloading, verifying, and extracting its package through the network-backed installer.
-    ///
-    /// The source registries are read only for the release `url`/`sha256` (the cached index
-    /// carries display fields only), so this returns NotFound when the identifier is not in any
-    /// checkout.
-    pub(crate) async fn install(
+    /// Computes the complete admission set from the exact manifest that will be installed.
+    pub(super) fn install_keys(
         &self,
-        request: InstallPluginRequest,
-    ) -> Result<InstalledPackage, BackendError> {
-        self.install_package(request, /*progress*/ None).await
+        plugin_id: &str,
+        release: &(PluginManifest, PluginNamespace, bool, Option<S3Config>),
+    ) -> Result<Vec<String>, BackendError> {
+        let (manifest, namespace, _, _) = release;
+        let mut ids = vec![plugin_id.to_owned()];
+        if let Some(pack) = manifest.pack() {
+            for member in pack.members() {
+                ids.push(
+                    self.pack_member_id(namespace, member.identifier().as_str())?
+                        .canonical(),
+                );
+            }
+        }
+        Ok(ids)
     }
 
-    /// Installs a marketplace plugin and forwards network transfer progress to the host shell.
-    pub(crate) async fn install_with_progress(
+    /// Installs the resolved release whose full mutation set the public operation owns.
+    pub(super) async fn install_package(
         &self,
         request: InstallPluginRequest,
-        progress: ProgressCallback,
-    ) -> Result<InstalledPackage, BackendError> {
-        self.install_package(request, Some(progress)).await
-    }
-
-    /// Keeps release resolution and finalization identical for observed and unobserved installs.
-    async fn install_package(
-        &self,
-        request: InstallPluginRequest,
+        release: (PluginManifest, PluginNamespace, bool, Option<S3Config>),
         progress: Option<ProgressCallback>,
     ) -> Result<InstalledPackage, BackendError> {
-        let (manifest, namespace, use_proxy, s3_config) =
-            self.resolve_marketplace_release(&request.plugin_id).await?;
+        let (manifest, namespace, use_proxy, s3_config) = release;
         // A pack is an orchestration entry: it resolves like any listing but expands into member
         // installs instead of a release download (extension-pack decision D5).
         if matches!(manifest.kind(), PluginKind::Pack) {
@@ -322,7 +319,7 @@ impl PluginApi {
     /// answer: the returned namespace and proxy policy always belong to the entry's own
     /// repository, and an install or update can never be redirected by reordering the source list
     /// or by another source publishing the same `identifier`.
-    async fn resolve_marketplace_release(
+    pub(super) async fn resolve_marketplace_release(
         &self,
         plugin_id: &str,
     ) -> Result<(PluginManifest, PluginNamespace, bool, Option<S3Config>), BackendError> {

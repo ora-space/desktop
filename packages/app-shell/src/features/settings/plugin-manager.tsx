@@ -1,3 +1,4 @@
+import { usePluginOperationConflict } from "../../state/stores/plugin-operation-store";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -288,7 +289,9 @@ function InstalledPluginRow({
   const lastInit = reports.data?.get(plugin.id);
   const report = lastInit?.phase === "init" ? lastInit : undefined;
   const uninstalling = mutations.uninstall.isPending;
+  const conflictingOperation = usePluginOperationConflict(plugin.id);
   const busy =
+    conflictingOperation ||
     uninstalling ||
     update.isPending ||
     initialize.isPending ||
@@ -618,7 +621,7 @@ function InstalledPluginRow({
               )}
             <DropdownMenuItem
               variant="destructive"
-              disabled={uninstalling}
+              disabled={busy}
               onClick={() => setUninstallOpen(true)}
             >
               {uninstalling ? (
@@ -673,7 +676,7 @@ function InstalledPluginRow({
             </AlertDialogCancel>
             <Button
               variant="destructive"
-              disabled={uninstalling || uninstallImpact.checking}
+              disabled={busy || uninstallImpact.checking}
               onClick={() =>
                 mutations.uninstall.mutate(
                   {
@@ -699,7 +702,7 @@ function InstalledPluginRow({
           open={confirmOpen}
           onOpenChange={setConfirmOpen}
           onConfirm={confirmUpdate}
-          busy={update.isPending}
+          busy={busy}
         />
       )}
       {importReport !== null && (

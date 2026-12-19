@@ -1,3 +1,9 @@
+import {
+  operationConflicts,
+  packOperationIds,
+  usePluginOperationConflict,
+  usePluginOperationStore,
+} from "../../state/stores/plugin-operation-store";
 import { workflowSkillInstallQuery } from "../workflow-editor/workflow-skill-reference";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -39,7 +45,6 @@ import { usePlatform } from "../../platform";
 import { useAvailablePlugins } from "../../state/hooks/use-available-plugins";
 import { PackUninstallConfirm } from "./pack-uninstall-confirm";
 import { useUninstallPack } from "./use-uninstall-pack";
-import { usePluginOperationStore } from "../../state/stores/plugin-operation-store";
 import { usePackInstallations } from "../../state/hooks/use-pack-installations";
 import { useInstallPlugin } from "../../state/hooks/use-install-plugin";
 import { useUpdatePlugin } from "../../state/hooks/use-update-plugin";
@@ -173,6 +178,14 @@ export function PluginsSettings({
   const openSettingsAt = useUiStore((state) => state.openSettingsAt);
   const [uninstallingPack, setUninstallingPack] = useState<string | null>(null);
   const packInstallations = usePackInstallations();
+  const uninstallMembers =
+    packInstallations.data
+      ?.find((pack) => pack.packId === uninstallingPack)
+      ?.members.map((member) => member.memberId) ?? [];
+  const uninstallConflict = usePluginOperationConflict(
+    uninstallingPack ?? "",
+    uninstallMembers,
+  );
   const uninstallPackMutation = useUninstallPack((packId) => {
     setUninstallingPack((current) => (current === packId ? null : current));
   });
@@ -675,12 +688,12 @@ export function PluginsSettings({
                 if (
                   usePluginOperationStore
                     .getState()
-                    .begin(request.packId, "uninstall")
+                    .begin(request.packId, "uninstall", uninstallMembers)
                 ) {
                   uninstallPackMutation.mutate(request);
                 }
               }}
-              busy={uninstallPackMutation.isPending}
+              busy={uninstallConflict || uninstallPackMutation.isPending}
             />
           )}
         </div>
@@ -727,6 +740,7 @@ function InstalledPacksSection({
 }) {
   const { t } = useTranslation();
   const pluginDisplayName = usePluginDisplayName(packs.length > 0);
+  const activities = usePluginOperationStore((state) => state.activities);
   if (packs.length === 0) return null;
 
   return (
@@ -777,6 +791,10 @@ function InstalledPacksSection({
                   variant="ghost"
                   size="sm"
                   className="shrink-0"
+                  disabled={operationConflicts(activities, [
+                    pack.packId,
+                    ...pack.members.map((member) => member.memberId),
+                  ])}
                   onClick={() => onUninstall(pack.packId)}
                 >
                   {t("settings.plugins.packUninstall")}
@@ -864,7 +882,9 @@ function AvailablePluginCard({
 }) {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
-  const install = useInstallPlugin(plugin.id);
+  const members = packOperationIds(plugin.id, plugin.packMembers ?? []);
+  const conflictingOperation = usePluginOperationConflict(plugin.id, members);
+  const install = useInstallPlugin(plugin.id, members);
   const update = useUpdatePlugin(plugin.id);
   const hasUpdate = plugin.version !== installed?.version;
   const incompatible = plugin.compatibility === "incompatible";
@@ -1051,7 +1071,7 @@ function AvailablePluginCard({
               variant="outline"
               size="icon"
               className="shrink-0"
-              disabled={incompatible}
+              disabled={incompatible || conflictingOperation}
               aria-label={t("settings.plugins.install")}
               onClick={(event) => {
                 event.stopPropagation();
@@ -1065,6 +1085,7 @@ function AvailablePluginCard({
               variant="ghost"
               size="icon"
               className="shrink-0"
+              disabled={conflictingOperation}
               aria-label={t("settings.plugins.update")}
               onClick={(event) => {
                 event.stopPropagation();
@@ -1101,7 +1122,7 @@ function AvailablePluginCard({
           open={confirmAction !== null}
           onOpenChange={(open) => setConfirmAction(open ? "install" : null)}
           onConfirm={() => confirm(confirmAction ?? "install")}
-          busy={install.isPending || update.isPending}
+          busy={conflictingOperation}
         />
       )}
     </>

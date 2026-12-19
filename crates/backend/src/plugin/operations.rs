@@ -17,8 +17,11 @@ use ora_utils::http::ProgressCallback;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod mutation_locks;
 mod pack_uninstall;
 mod workflow_import_log;
+
+use mutation_locks::{MutationGuard, MutationLocks};
 
 #[cfg(test)]
 mod health_tests;
@@ -65,7 +68,7 @@ fn internal_log_level(level: RuntimeLogLevel) -> ora_logging::LogLevel {
 #[derive(Clone)]
 pub struct Plugins {
     host: Arc<PluginApi>,
-    mutation: Arc<tokio::sync::Mutex<()>>,
+    mutation: Arc<MutationLocks>,
     agent_runtime: Arc<AgentRuntimeManager>,
     workflow_import: Arc<WorkflowImport>,
     marketplace_workflow_import: Arc<MarketplaceWorkflowImport>,
@@ -87,15 +90,32 @@ impl Plugins {
         }
     }
 
-    /// Rejects competing plugin mutations before a caller plans work or changes runtime state.
-    fn begin_mutation(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, BackendError> {
-        self.mutation.try_lock().map_err(|_| {
-            BackendError::new(
-                ErrorClassification::Conflict,
-                PublicError::PluginOperationBusy(EmptyErrorParams {}),
-                "another plugin mutation is in progress",
-            )
-        })
+    /// Claims all involved identifiers atomically before touching runtime or package state.
+    fn begin_mutation(&self, ids: Vec<String>) -> Result<MutationGuard, BackendError> {
+        self.mutation.claim(ids)
+    }
+
+    /// Claims a pack and its complete journal membership, rechecking after admission because
+    /// an installation could have committed a different set while the journal was read.
+    fn begin_uninstall(&self, plugin_id: &str) -> Result<MutationGuard, BackendError> {
+        let keys = || -> Result<Vec<String>, BackendError> {
+            let mut ids = vec![plugin_id.to_owned()];
+            if let Some(record) = self.host.pack_installation(plugin_id)? {
+                ids.extend(record.members.into_iter().map(|member| member.member_id));
+            }
+            Ok(ids)
+        };
+        for _ in 0..2 {
+            let guard = self.begin_mutation(keys()?)?;
+            if guard.covers(&keys()?) {
+                return Ok(guard);
+            }
+        }
+        Err(BackendError::new(
+            ErrorClassification::Conflict,
+            PublicError::PluginOperationBusy(EmptyErrorParams {}),
+            "pack membership changed during mutation admission",
+        ))
     }
 
     /// Returns the plugin data-plane gateway the desktop surface layer drives.
@@ -265,6 +285,7 @@ impl Plugins {
         &self,
         request: ActivatePluginRequest,
     ) -> Result<ActivatePluginResponse, BackendError> {
+        let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         self.host
             .activate(request)
             .await
@@ -276,6 +297,7 @@ impl Plugins {
         &self,
         request: StopPluginRequest,
     ) -> Result<StopPluginResponse, BackendError> {
+        let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         self.host.stop(request).await.map_err(BackendError::from)
     }
 
@@ -286,7 +308,7 @@ impl Plugins {
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let _mutation = self.begin_uninstall(&request.plugin_id)?;
         if self.host.pack_installation(&request.plugin_id)?.is_some() {
             return Err(BackendError::new(
                 ErrorClassification::InvalidRequest,
@@ -353,10 +375,15 @@ impl Plugins {
         &self,
         request: InstallPluginRequest,
     ) -> Result<InstallPluginResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let release = self
+            .host
+            .resolve_marketplace_release(&request.plugin_id)
+            .await?;
+        let _mutation =
+            self.begin_mutation(self.host.install_keys(&request.plugin_id, &release)?)?;
         let acknowledged = request.hook_execution_acknowledged;
         let plugin_id = PluginId::parse(&request.plugin_id).ok();
-        let installed = self.host.install(request).await?;
+        let installed = self.host.install_package(request, release, None).await?;
         self.probe_installed_mcp(plugin_id);
         self.agent_runtime.sync_plugin_agents();
         self.initialize_hook_landed(&installed.plugin_id, &installed.outcome, acknowledged)
@@ -370,10 +397,18 @@ impl Plugins {
         request: InstallPluginRequest,
         progress: ProgressCallback,
     ) -> Result<InstallPluginResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let release = self
+            .host
+            .resolve_marketplace_release(&request.plugin_id)
+            .await?;
+        let _mutation =
+            self.begin_mutation(self.host.install_keys(&request.plugin_id, &release)?)?;
         let acknowledged = request.hook_execution_acknowledged;
         let plugin_id = PluginId::parse(&request.plugin_id).ok();
-        let installed = self.host.install_with_progress(request, progress).await?;
+        let installed = self
+            .host
+            .install_package(request, release, Some(progress))
+            .await?;
         self.probe_installed_mcp(plugin_id);
         self.agent_runtime.sync_plugin_agents();
         self.initialize_hook_landed(&installed.plugin_id, &installed.outcome, acknowledged)
@@ -392,7 +427,7 @@ impl Plugins {
         &self,
         request: UpdatePluginRequest,
     ) -> Result<UpdatePluginResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
         self.agent_runtime.suspend_plugin_agent(&plugin_id);
@@ -420,7 +455,7 @@ impl Plugins {
         request: UpdatePluginRequest,
         progress: ProgressCallback,
     ) -> Result<UpdatePluginResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         let plugin_id = request.plugin_id.clone();
         let acknowledged = request.hook_execution_acknowledged;
         self.agent_runtime.suspend_plugin_agent(&plugin_id);
@@ -448,13 +483,25 @@ impl Plugins {
         &self,
         request: ImportPluginRequest,
     ) -> Result<ImportPluginResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let prepared = self.host.prepare_import(&request).await?;
+        let mutation = Arc::new(self.begin_mutation(vec![prepared.id().canonical()])?);
+        // Keep admission across the blocking commit even if the request is cancelled.
+        let commit_guard = Arc::clone(&mutation);
+        let committed = tokio::task::spawn_blocking(move || {
+            let _guard = commit_guard;
+            prepared.commit()
+        })
+        .await
+        .map_err(|error| BackendError::internal("failed to join plugin import task", error))?
+        .map_err(|error| {
+            super::marketplace::map_install_error("failed to import plugin archive", error)
+        })?;
         let acknowledged = request.hook_execution_acknowledged;
         let ImportedPlugin {
             plugin_id,
             outcome,
             workflow_documents,
-        } = self.host.import(request).await?;
+        } = self.host.finalize_import(committed).await?;
         self.probe_installed_mcp(PluginId::parse(&plugin_id).ok());
         self.agent_runtime.sync_plugin_agents();
         self.initialize_hook_landed(&plugin_id, &outcome, acknowledged)
@@ -589,7 +636,7 @@ impl Plugins {
         &self,
         request: InitializeHookRequest,
     ) -> Result<InitializeHookResponse, BackendError> {
-        let _mutation = self.begin_mutation()?;
+        let _mutation = self.begin_mutation(vec![request.plugin_id.clone()])?;
         self.host.initialize_hook(request).await
     }
 
