@@ -8517,7 +8517,7 @@ async fn pack_uninstall_retains_deinit_report_after_later_removal_failure() {
             ),
         ],
     );
-    let runner = Arc::new(ScriptedHookRunner::new([7]));
+    let runner = Arc::new(ScriptedHookRunner::new([0, 7]));
     host.install_hook_command_runner(Arc::clone(&runner));
     host.use_local_marketplace_release(HOOK_ID, hook_artifact);
     let blocked_id = format!("official/{BLOCKED}");
@@ -8529,6 +8529,46 @@ async fn pack_uninstall_retains_deinit_report_after_later_removal_failure() {
         })
         .await
         .unwrap();
+
+    // If the Hook command succeeds but its own log directory is occupied, retain its
+    // relationship and require a fresh confirmation before running the idempotent cleanup again.
+    let hook_log_dir = ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path())
+        .path_for(&ora_domain::PluginId::parse(HOOK_ID).unwrap());
+    fs::create_dir_all(&hook_log_dir).unwrap();
+    let hook_log = hook_log_dir.join("plugin.log");
+    fs::write(&hook_log, "{}").unwrap();
+    let hook_guard = File::open(&hook_log).unwrap();
+    let failed_hook = uninstall_test_pack(&plugins).await.unwrap();
+    assert!(failed_hook.removed_member_ids.is_empty());
+    assert_eq!(
+        failed_hook.failed,
+        Some(ora_contracts::PackUninstallFailure {
+            member_id: HOOK_ID.into(),
+            error_code: "plugin_uninstall_directory_occupied".into(),
+        })
+    );
+    assert_eq!(failed_hook.hook_deinit_reports.len(), 1);
+    assert!(matches!(
+        failed_hook.hook_deinit_reports[0].outcome,
+        HookLifecycleOutcome::Succeeded { .. }
+    ));
+    assert_eq!(runner.calls().len(), 1);
+    assert!(member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+    drop(hook_guard);
+
+    // A fresh plan still requires authorization for the retained Hook.
+    let retry_plan = current_pack_request(&plugins).unwrap();
+    assert_eq!(retry_plan.acknowledged_hooks.len(), 1);
+    let denied = plugins
+        .uninstall_pack(UninstallPackRequest {
+            acknowledged_hooks: vec![],
+            ..retry_plan
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(denied.public_error().code(), "pack_uninstall_plan_changed");
+    assert!(runner.calls().is_empty());
 
     let blocked_log_dir = ora_plugin_lifecycle::PluginLogDirectories::new(data_dir.path())
         .path_for(&ora_domain::PluginId::parse(&blocked_id).unwrap());
