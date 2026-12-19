@@ -171,6 +171,12 @@ export function RunDebugEdit({
         setScriptConfirmOpen(true);
       } else if (
         cause instanceof RemoteContractError &&
+        cause.code === "workflow_script_interpreter_not_found"
+      ) {
+        setConfirmationSent(false);
+        setError({ cause });
+      } else if (
+        cause instanceof RemoteContractError &&
         cause.code.startsWith("workflow_debug_")
       ) {
         setConfirmationSent(false);

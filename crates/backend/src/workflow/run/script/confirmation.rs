@@ -711,13 +711,14 @@ fn load_run_context(pool: &RepositoryPool, run_id: &str) -> Result<ExecutionCont
         })
 }
 
-/// Verifies every effective script configuration in the debug preview's recompute scope while
-/// the caller holds the run gate (D2–D3).
+/// Verifies confirmations and interpreter availability for the effective script configurations
+/// in the debug preview's recompute scope while the caller holds the run gate (D2–D3).
 pub(crate) fn ensure_debug_scripts_confirmed(
     pool: &RepositoryPool,
     agent_runtime: &AgentRuntimeManager,
     run_id: &str,
     preview_id: &str,
+    interpreter_probe: super::super::precheck::InterpreterProbe,
 ) -> Result<(), BackendError> {
     let context = load_run_context(pool, run_id)?;
     let store = WorkflowDebugStore::new(pool.clone());
@@ -733,6 +734,12 @@ pub(crate) fn ensure_debug_scripts_confirmed(
             .workspace_cwd(&context.workspace.id)
             .ok()
             .as_deref(),
+    )?;
+    // An interpreter can disappear after preview, so recheck before claiming the edit.
+    super::super::precheck::validate_effective_script_prerequisites(
+        &entries,
+        /*workspace_root*/ None,
+        interpreter_probe,
     )
 }
 

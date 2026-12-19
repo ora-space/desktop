@@ -25,6 +25,7 @@ impl WorkflowRuns {
                     &self.agent_runtime,
                     &run_id,
                     &preview_id,
+                    self.dependency_sources().interpreter_probe,
                 )
             })
             .await

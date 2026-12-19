@@ -480,6 +480,39 @@ it.each([
   },
 );
 
+it("displays a missing interpreter on debug confirmation in both languages", async () => {
+  const { user, previewEdit, commit } = setup(
+    physical,
+    "running",
+    new RemoteContractError(
+      {
+        code: "workflow_script_interpreter_not_found",
+        params: {
+          nodeId: "s1",
+          nodeTitle: "Workspace Script",
+          runtime: "python",
+        },
+        requestId: "550e8400-e29b-41d4-a716-446655440002",
+      },
+      null,
+    ),
+  );
+  await user.click(await previewEdit());
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "The Python script interpreter required by node 'Workspace Script' was not found in PATH. Install it and ensure it is on PATH, then retry.",
+  );
+  await act(() => appI18n.changeLanguage("zh-CN").then(() => undefined));
+  expect(alert).toHaveTextContent(
+    "节点「Workspace Script」需要的 Python 脚本解释器未安装或不在 PATH 中，请安装并配置后再重试。",
+  );
+  expect(commit).toHaveBeenCalledTimes(1);
+  await act(() => appI18n.changeLanguage("en-US").then(() => undefined));
+  await user.click(screen.getByRole("button", { name: "Confirm and resume" }));
+  expect(await screen.findByText(/revision 6/i)).toBeVisible();
+  expect(commit.mock.calls[0]?.[0]).toEqual(commit.mock.calls[1]?.[0]);
+});
+
 it("confirms external scripts before retrying the same debug commit", async () => {
   const { previewEdit, user, commit, confirmScripts } = setup(
     physical,
