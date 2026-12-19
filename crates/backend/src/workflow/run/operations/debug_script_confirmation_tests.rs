@@ -520,7 +520,7 @@ fn debug_commit_replays_accepted_operation_during_cancel_teardown_while_blocking
 
 /// Opens a real backend with a non-local inline JavaScript workflow (`start -> s1 -> out`),
 /// confirms v1, and runs it to completion so debug previews can target `s1` directly.
-async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
+async fn start_confirmed_inline_script_run(origin: WorkflowOrigin) -> ScriptDebugFixture {
     let temp = TempDir::new().expect("inline script debug tempdir");
     let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
     let runs = backend.workflow_runs();
@@ -565,7 +565,7 @@ async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
     .to_string();
 
     let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-    set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+    set_workflow_origin(&temp, &seeded.workflow_id, origin);
 
     let run_id = runs
         .create(CreateWorkflowRunRequest {
@@ -588,7 +588,9 @@ async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
         run_id,
         script_path: PathBuf::new(),
     };
-    fixture.confirm_current_script();
+    if !origin.is_local() {
+        fixture.confirm_current_script();
+    }
     fixture
         .runs
         .start(StartWorkflowRunRequest {
@@ -611,7 +613,7 @@ fn script_node_debug_edit_dispatches_and_retries_the_confirmed_revision() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         let detail = fixture
             .runs
             .get(GetWorkflowRunRequest {
@@ -764,7 +766,7 @@ fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         let detail = fixture
             .runs
             .get(GetWorkflowRunRequest {
@@ -795,7 +797,7 @@ fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
             "workflow_debug_patch_invalid"
         );
 
-        for frozen_path in ["/scriptConfig/outputs", "/scriptConfig/executionProfile"] {
+        for frozen_path in ["/scriptConfig/outputs", "/scriptConfig/executionProfile", "/failureStrategy"] {
             let err = fixture
                 .runs
                 .debug_preview(PreviewWorkflowDebugRequest {
@@ -808,7 +810,7 @@ fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
                     }],
                 })
                 .expect_err("frozen script field must be rejected");
-            assert_eq!(err.public_error().code(), "workflow_debug_patch_invalid");
+            assert!(matches!(err.public_error(), ora_contracts::PublicError::WorkflowDebugPatchInvalid(params) if params.path == frozen_path));
         }
     });
 }
@@ -821,7 +823,7 @@ fn script_node_debug_preview_probes_edited_runtime_interpreter() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         fixture
             .runs
             .set_interpreter_probe_for_test(|runtime| match runtime {
@@ -866,7 +868,7 @@ fn script_node_debug_preview_probes_edited_runtime_interpreter() {
 #[test]
 fn script_node_debug_commit_probes_edited_runtime_interpreter() {
     run_test(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         fixture
             .runs
             .set_interpreter_probe_for_test(always_available_interpreter);
@@ -946,3 +948,5 @@ fn script_node_debug_commit_probes_edited_runtime_interpreter() {
         assert_eq!(fixture.history_len(), 0);
     });
 }
+#[path = "debug_script_scope_tests.rs"]
+mod debug_script_scope_tests;
