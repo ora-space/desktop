@@ -210,7 +210,7 @@ export const workflowRunTranslations = {
     "workflowRun.resume.compositeRestart":
       "迭代节点「{{name}}」将从第一轮重新开始",
     "workflowRun.recovery.unbackedPath":
-      "恢复前无法备份 {{path}}。请先妥善保存该文件，或取消 Git 对它的忽略规则，再重新预览。",
+      "恢复前无法完整备份 {{path}}。请先妥善保存文件，并检查 Git 忽略规则、过滤器或换行转换设置，再重新预览。",
     "workflowRun.recovery.close": "关闭",
     "workflowRun.recovery.action": "恢复回滚前文件",
     "workflowRun.recovery.title": "恢复回滚前的工作区",
@@ -1016,7 +1016,7 @@ export const workflowRunTranslations = {
     "workflowRun.resume.compositeRestart":
       'Iteration node "{{name}}" will restart from its first round',
     "workflowRun.recovery.unbackedPath":
-      "The recovery snapshot could not back up {{path}}. Move the file somewhere safe or remove its Git ignore rule, then preview again.",
+      "The recovery snapshot could not back up {{path}} without losing content. Save the file somewhere safe and check its Git ignore, filter or line-ending settings, then preview again.",
     "workflowRun.recovery.close": "Close",
     "workflowRun.recovery.action": "Recover files",
     "workflowRun.recovery.title": "Recover the pre-rollback worktree",

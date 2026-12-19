@@ -82,6 +82,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 .unwrap();
             assert!(output.status.success(), "{:?}", output);
         };
+        git_config(&["config", "core.autocrlf", "false"]);
         let attrs = workspace.join(".gitattributes");
         let intermediate = workspace.join("AAA.txt");
         std::fs::write(&attrs, "README.md filter=rollback-write-failure\n").unwrap();
@@ -129,6 +130,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 checkpoint: partial_checkpoint.clone(),
             })
             .unwrap();
+        // Reject an unrecoverable snapshot before restoring even the earlier path.
         let failed_restore = runs
             .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
                 run_id: run_id.clone(),
@@ -137,13 +139,12 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             })
             .unwrap_err();
         assert!(
-            matches!(failed_restore.public_error(), PublicError::InternalError(params) if params.pre_restore_checkpoint.is_some())
+            matches!(failed_restore.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some("README.md") && params.pre_restore_checkpoint.is_none())
         );
+        assert!(!intermediate.exists());
         assert_eq!(
-            std::fs::read_to_string(&intermediate)
-                .unwrap()
-                .replace("\r\n", "\n"),
-            "new earlier file\n"
+            std::fs::read_to_string(&file).unwrap(),
+            "manual after rollback failure\n"
         );
         assert_eq!(
             runs.get(GetWorkflowRunRequest {
@@ -152,12 +153,79 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             .unwrap(),
             before_partial
         );
+        // If Git starts failing after backup verification, the partial write still returns
+        // the verified checkpoint so the user can recover the files that were already changed.
+        git_config(&["config", "filter.rollback-write-failure.smudge", "cat"]);
+        let verified = runs
+            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+            })
+            .unwrap();
+        let root = workspace.clone();
+        let write_failed = rollback::recovery::with_snapshot_hook(
+            move |_, after| {
+                if after {
+                    let output = std::process::Command::new("git")
+                        .current_dir(&root)
+                        .args(["config", "filter.rollback-write-failure.smudge", "false"])
+                        .output()
+                        .unwrap();
+                    assert!(output.status.success());
+                }
+            },
+            || {
+                runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                    run_id: run_id.clone(),
+                    checkpoint: partial_checkpoint.clone(),
+                    confirmation: verified.confirmation,
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(write_failed.public_error(), PublicError::InternalError(params) if params.pre_restore_checkpoint.is_some())
+        );
+        assert_eq!(std::fs::read(&intermediate).unwrap(), b"new earlier file\n");
         std::fs::remove_file(&intermediate).unwrap();
         git_config(&[
             "config",
             "--remove-section",
             "filter.rollback-write-failure",
         ]);
+        std::fs::remove_file(&attrs).unwrap();
+        std::fs::write(&attrs, "README.md filter=lossy\n").unwrap();
+        git_config(&["config", "filter.lossy.clean", "sed '/^local=/d'"]);
+        git_config(&["config", "filter.lossy.smudge", "cat"]);
+        git_config(&["config", "filter.lossy.required", "true"]);
+        let local_edit = b"ordinary setting\nlocal=private\n";
+        std::fs::write(&file, local_edit).unwrap();
+        let filtered_preview = runs
+            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+            })
+            .unwrap();
+        assert!(
+            filtered_preview
+                .changes
+                .iter()
+                .any(|change| change.path == "README.md")
+        );
+        let filtered_error = runs
+            .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+                confirmation: filtered_preview.confirmation,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(filtered_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some("README.md") && params.pre_restore_checkpoint.is_none()),
+            "{filtered_error:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), local_edit);
+        assert!(!intermediate.exists());
+        git_config(&["config", "--remove-section", "filter.lossy"]);
         std::fs::remove_file(&attrs).unwrap();
         let exclude = workspace.join(".git").join("info").join("exclude");
         std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();

@@ -231,6 +231,30 @@ impl<R: GitRunner> Git<R> {
         Err(std::io::Error::new(ErrorKind::InvalidData, "unsupported checkpoint object").into())
     }
 
+    /// Hashes the bytes Git would restore, including checkout filters and line endings.
+    /// Missing entries cannot protect an existing worktree file.
+    pub fn checkpoint_restored_sha256(
+        &self,
+        worktree: &WorktreeHandle,
+        oid: &str,
+        path: &str,
+    ) -> Result<Option<String>, GitlancerError> {
+        if !self.checkpoint_regular_file(worktree, oid, path)? {
+            return Ok(None);
+        }
+        let digest = self.runner().stdout_sha256(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec![
+                "cat-file".into(),
+                "--filters".into(),
+                format!("{oid}:{path}"),
+            ],
+            GitEnv::default(),
+            GitIntent::ReadOnly,
+        ))?;
+        Ok(Some(digest))
+    }
+
     /// Records an alias to a specific checkpoint ref. A deleted target cannot be resolved.
     pub fn set_checkpoint_alias(
         &self,

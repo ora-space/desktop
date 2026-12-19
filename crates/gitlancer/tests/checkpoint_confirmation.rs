@@ -149,3 +149,43 @@ fn refuses_external_save_after_an_earlier_path_was_restored() {
         "changed-a"
     );
 }
+
+/// The digest must reflect binary bytes and the checkout representation of text files.
+#[test]
+fn checkpoint_digest_matches_binary_and_checkout_bytes() {
+    let (scaffold, git, worktree, _) = fixture();
+    let root = scaffold.repo_path();
+    fs::write(
+        root.join(".gitattributes"),
+        b"*.txt text eol=crlf\n*.bin -text\n",
+    )
+    .unwrap();
+    let binary = [0xff, 0x00, 0x80, 0x0a];
+    fs::write(root.join("binary.bin"), binary).unwrap();
+    fs::write(root.join("a.txt"), b"one\r\ntwo\r\n").unwrap();
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "binary-backup",
+            message: "binary backup",
+        })
+        .unwrap()
+        .commit_oid;
+    for path in ["a.txt", "binary.bin"] {
+        let RestorePathState::File { sha256, .. } =
+            RestorePathState::capture(&worktree, path).unwrap()
+        else {
+            panic!("expected a file");
+        };
+        assert_eq!(
+            git.checkpoint_restored_sha256(&worktree, &checkpoint, path)
+                .unwrap(),
+            Some(sha256)
+        );
+    }
+    assert_eq!(
+        git.checkpoint_restored_sha256(&worktree, &checkpoint, "missing.bin")
+            .unwrap(),
+        None
+    );
+}
