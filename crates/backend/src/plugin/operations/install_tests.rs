@@ -2129,6 +2129,83 @@ async fn pack_uninstall_distinguishes_unsupported_from_confirmed_invalid() {
     assert!(host.pack_installation(PACK_ID).unwrap().is_none());
 }
 
+/// A shared managed member with inconclusive discovery blocks removal; a confirmed invalid
+/// package releases only the source relationship and does not transfer reclamation rights.
+#[tokio::test]
+async fn pack_uninstall_shared_invalid_member_releases_only_source() {
+    use ora_application::SkillRepository;
+    let _trace = trace_guard();
+    let dir = TempDir::new().unwrap();
+    let pool = test_pool(dir.path());
+    let (plugins, host) = pack_test_plugins(dir.path(), &pool);
+    install_and_record_pack(dir.path(), &host, &member_table(HIDDEN_MEMBER))
+        .await
+        .unwrap();
+    let member_id = format!("official/{HIDDEN_MEMBER}");
+    let survivor = "official/surviving-pack";
+    let journal = SqlitePackInstallationRepository::new(pool.clone());
+    journal.upsert_pack(survivor, SOURCE_URL, 10).unwrap();
+    let reference = ora_db::PackInstallationMemberRecord {
+        member_id: member_id.clone(),
+        version_at_install: "1.0.0".into(),
+        ownership: ora_db::PackMemberOwnership::PreExisting,
+    };
+    journal.upsert_member(survivor, &reference, 10).unwrap();
+
+    let manifest = ora_plugin_manager::installed_root(dir.path())
+        .join("official")
+        .join(HIDDEN_MEMBER)
+        .join("1.0.0")
+        .join("orax.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    let before = host.pack_installation(PACK_ID).unwrap();
+    let skills = ora_db::SqliteSkillRepository::new(pool);
+    fs::write(
+        &manifest,
+        original.replace("resolver = 1", "resolver = 999"),
+    )
+    .unwrap();
+    let error = current_pack_request(&plugins).unwrap_err();
+    assert_eq!(
+        error.public_error().code(),
+        "pack_member_resolver_unsupported"
+    );
+    assert_eq!(host.pack_installation(PACK_ID).unwrap(), before);
+    assert_eq!(
+        journal.load_member(survivor, &member_id).unwrap(),
+        Some(reference.clone())
+    );
+    assert_eq!(skills.list_skills().unwrap().len(), 1);
+
+    fs::write(&manifest, "invalid TOML").unwrap();
+    let outcome = uninstall_test_pack(&plugins).await.unwrap();
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.already_missing_member_ids, vec![member_id.clone()]);
+    assert!(outcome.removed_member_ids.is_empty());
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "invalid TOML");
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+    assert_eq!(
+        journal.load_member(survivor, &member_id).unwrap(),
+        Some(reference)
+    );
+    let last = plugins
+        .uninstall_pack(UninstallPackRequest {
+            pack_id: survivor.into(),
+            data_disposition: PluginDataDisposition::Delete,
+            expected_remove_member_ids: vec![],
+            force_remove_member_ids: vec![],
+            force_remove_data_disposition: PluginDataDisposition::Retain,
+            acknowledged_hooks: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(last.failed, None);
+    assert!(skills.list_skills().unwrap().is_empty());
+    assert!(host.pack_installation(survivor).unwrap().is_none());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "invalid TOML");
+}
+
 /// A sharing violation blocks managed-member uninstall and preserves the journal until retry.
 #[cfg(windows)]
 #[tokio::test]
