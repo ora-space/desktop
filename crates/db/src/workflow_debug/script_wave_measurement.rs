@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn wave_scope_ignores_foreach_member_history_and_observes_current_settlement() {
     let (_temp, _, store) = fixture();
-    seed_foreach(&store, 30);
+    seed_foreach(&store, /*count*/ 30);
     let ids = || {
         store
             .effective_scripts_for_run_wave("other")
@@ -55,7 +55,7 @@ fn foreach_wave_scope_read_growth() {
     }
 }
 
-/// Seeds a running foreach, completed member attempts, and a preserved root script.
+/// Seeds a running foreach, its persisted input and ledger, and a preserved root script.
 fn seed_foreach(store: &WorkflowDebugStore, count: u32) {
     let config = json!({"runtime":"javascript","source":{"kind":"inline","code":"// script"},"outputs":[{"name":"val","valueType":"string"}]});
     let graph = json!({
@@ -75,6 +75,11 @@ fn seed_foreach(store: &WorkflowDebugStore, count: u32) {
         .pool
         .with_connection(|db| {
             bind_graph(db, graph)?;
+            insert_attempt(db, "start", "start", "start", /*index*/ None)?;
+            db.execute(
+                "UPDATE workflow_node_runs SET status=2 WHERE id='start'",
+                [],
+            )?;
             insert_attempt(db, "prefix", "prefix", "script", /*index*/ None)?;
             db.execute(
                 "UPDATE workflow_node_runs SET status=2 WHERE id='prefix'",
@@ -82,6 +87,19 @@ fn seed_foreach(store: &WorkflowDebugStore, count: u32) {
             )?;
             insert_attempt(db, "container", "iter", "iteration", /*index*/ None)?;
             let output = "x".repeat(1024);
+            let mut payload = ora_application::WorkflowRunPayload::default();
+            payload
+                .variable_pool
+                .declare("start.items", "array[string]", "start");
+            // Keep one future item eligible at every measurement size.
+            payload
+                .variable_pool
+                .set(
+                    "start.items",
+                    "start",
+                    json!((0..=count).map(|i| i.to_string()).collect::<Vec<_>>()),
+                )
+                .unwrap();
             for i in 0..count {
                 let id = format!("member-{i}");
                 insert_attempt(db, &id, "script", "script", Some(i))?;
@@ -89,7 +107,21 @@ fn seed_foreach(store: &WorkflowDebugStore, count: u32) {
                     "UPDATE workflow_node_runs SET status=2,output=?2 WHERE id=?1",
                     params![id, output],
                 )?;
+                payload
+                    .record_round_outcome(
+                        "iter",
+                        i,
+                        ora_application::RoundOutcome::Succeeded {
+                            item: json!(i.to_string()),
+                            output: json!(output),
+                        },
+                    )
+                    .unwrap();
             }
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [serde_json::to_string(&payload)?],
+            )?;
             Ok(())
         })
         .unwrap();
