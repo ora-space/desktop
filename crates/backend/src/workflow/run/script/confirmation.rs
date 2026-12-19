@@ -18,7 +18,8 @@ use crate::error::BackendError;
 use ora_application::{
     ApplicationError, ExecutionContext, NodeFailure, NodeFailureKind, NodeType, ScriptConfig,
     ScriptExecutionGate, ScriptSource, WorkflowGraph, WorkflowGraphNode, WorkflowRepository,
-    WorkflowRunEngineRepository, script_origin_blocked_message, validate_script_environment,
+    WorkflowRunEngineRepository, WorkflowRunWavePayload, script_origin_blocked_message,
+    validate_script_environment,
 };
 use ora_contracts::{
     ConfirmWorkflowRunScriptsRequest, ConfirmWorkflowRunScriptsResponse,
@@ -107,6 +108,7 @@ impl ScriptExecutionGate for ConfirmedScriptExecutionGate {
         &self,
         context: &ExecutionContext,
         graph: &WorkflowGraph,
+        payload: &WorkflowRunWavePayload<'_>,
     ) -> Result<Option<()>, Box<NodeFailure>> {
         if context.workflow_origin.is_local() || collect_script_nodes(graph).is_empty() {
             return Ok(Some(()));
@@ -115,7 +117,7 @@ impl ScriptExecutionGate for ConfirmedScriptExecutionGate {
         // Recovery may retain settled positions even with no debug revisions, so every
         // wave must inspect the still-dispatchable scope of the current snapshot.
         let entries = store
-            .effective_scripts_for_run_wave(context.run.id.as_ref())
+            .effective_scripts_for_run_wave_with_payload(context.run.id.as_ref(), payload)
             .map_err(|error| {
                 Box::new(NodeFailure::new(
                     NodeFailureKind::ScriptOriginBlocked,

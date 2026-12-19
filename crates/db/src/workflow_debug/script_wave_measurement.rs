@@ -175,3 +175,106 @@ fn wave_scope_replays_live_loop_round_and_future_breakpoints() {
         vec![(Some("round 3"), 30_000), (Some("round 4+"), 40_000)]
     );
 }
+
+/// The current transaction determines eligibility even if the engine's payload was superseded.
+#[test]
+fn wave_scope_reuses_only_an_exact_current_payload() {
+    use ora_application::{WorkflowRunPayload, WorkflowRunWavePayload};
+    let (_temp, _, store) = fixture();
+    seed_foreach(&store, /*count*/ 30);
+    let raw: String = store
+        .pool
+        .with_connection(|db| {
+            Ok(db.query_row(
+                "SELECT payload FROM workflow_runs WHERE id='other'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    let hint = WorkflowRunWavePayload::new(Some(&raw));
+    let scope = |hint: &WorkflowRunWavePayload<'_>| {
+        store.effective_scripts_for_run_wave_with_payload("other", hint)
+    };
+    assert_eq!(
+        scope(&hint).unwrap(),
+        store.effective_scripts_for_run_wave("other").unwrap()
+    );
+    assert_eq!(
+        scope(&WorkflowRunWavePayload::new(Some("invalid"))).unwrap(),
+        scope(&hint).unwrap()
+    );
+    let mut changed: WorkflowRunPayload = serde_json::from_str(&raw).unwrap();
+    changed
+        .variable_pool
+        .set("start.items", "start", json!([]))
+        .unwrap();
+    store
+        .pool
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [serde_json::to_string(&changed)?],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(scope(&hint).unwrap(), Vec::<EffectiveScriptEntry>::new());
+    // A stale or invalid hint must not turn a malformed current payload into the default state.
+    let mut malformed: Value = serde_json::from_str(&raw).unwrap();
+    malformed["variablePool"] = json!(true);
+    store
+        .pool
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [malformed.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(scope(&hint).is_err());
+}
+
+/// Compares transaction-local payload parsing against reusing the engine's parsed wave input.
+#[test]
+#[ignore = "manual wave payload timing measurement"]
+fn foreach_wave_scope_payload_reuse_growth() {
+    use ora_application::WorkflowRunWavePayload;
+    for count in [0, 30, 100, 300, 1000] {
+        let (_temp, _, store) = fixture();
+        seed_foreach(&store, count);
+        let raw: String = store
+            .pool
+            .with_connection(|db| {
+                Ok(db.query_row(
+                    "SELECT payload FROM workflow_runs WHERE id='other'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        let hint = WorkflowRunWavePayload::new(Some(&raw));
+        let mut full = Vec::new();
+        let mut reused = Vec::new();
+        for _ in 0..200 {
+            let start = Instant::now();
+            let expected = store.effective_scripts_for_run_wave("other").unwrap();
+            full.push(start.elapsed());
+            let start = Instant::now();
+            let actual = store
+                .effective_scripts_for_run_wave_with_payload("other", &hint)
+                .unwrap();
+            reused.push(start.elapsed());
+            assert_eq!(expected, actual);
+            assert_eq!(actual.len(), 1);
+        }
+        full.sort_unstable();
+        reused.sort_unstable();
+        println!(
+            "{count:4} members: full median {:?}, reused median {:?}",
+            full[full.len() / 2],
+            reused[reused.len() / 2]
+        );
+    }
+}

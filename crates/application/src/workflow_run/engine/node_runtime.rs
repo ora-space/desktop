@@ -14,6 +14,7 @@ use crate::workflow_run::engine::iteration::RoundOutcome;
 use crate::workflow_run::engine::node_type::NodeType;
 use crate::workflow_run::engine::ports::{ExecutionContext, ScriptExecutionGate};
 use crate::workflow_run::engine::retry::AgentRetryPolicy;
+use crate::workflow_run::engine::skill_delivery::WorkflowRunWavePayload;
 use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
 use control::{AggregatorRuntime, ConditionRuntime, LoopExitRuntime, OutputRuntime, StartRuntime};
 use iteration::IterationRuntime;
@@ -107,6 +108,7 @@ pub trait AsyncNodeRuntime: NodeRuntime {
         &self,
         _graph: &WorkflowGraph,
         _context: &ExecutionContext,
+        _payload: &WorkflowRunWavePayload<'_>,
     ) -> Result<Option<()>, Box<NodeFailure>> {
         Ok(None)
     }
@@ -507,8 +509,9 @@ where
         &self,
         graph: &WorkflowGraph,
         context: &ExecutionContext,
+        payload: &WorkflowRunWavePayload<'_>,
     ) -> Result<Option<()>, Box<NodeFailure>> {
-        self.gate.check_run_wave(context, graph)
+        self.gate.check_run_wave(context, graph, payload)
     }
 
     fn dispatch(

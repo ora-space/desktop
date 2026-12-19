@@ -103,14 +103,21 @@ pub fn dependency_node_ids_for_retained_rows(
     payload: &WorkflowRunPayload,
     root_scope: &WorkflowScopeId,
 ) -> BTreeSet<String> {
-    use super::branch_projection::{BranchProjection, ProjectedNodeState};
-
     let retained = rows
         .iter()
         .filter(|row| &row.scope_id == root_scope && row.iteration.is_none())
         .map(|row| (row.node_id.as_str(), row.status));
-    let decisions = payload.resolved_condition_decisions();
-    let projection = BranchProjection::from_outer_statuses(graph, retained, &decisions);
+    dependency_node_ids_for_outer_statuses(graph, retained, &payload.resolved_condition_decisions())
+}
+
+/// Projects possible dispatches from current outer node states and resolved decisions.
+pub fn dependency_node_ids_for_outer_statuses<'n>(
+    graph: &WorkflowGraph,
+    retained: impl IntoIterator<Item = (&'n str, WorkflowNodeStatus)>,
+    decisions: &std::collections::BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    use super::branch_projection::{BranchProjection, ProjectedNodeState};
+    let projection = BranchProjection::from_outer_statuses(graph, retained, decisions);
     let mut possible = BTreeSet::new();
     for node in graph
         .nodes()
