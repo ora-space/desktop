@@ -49,7 +49,20 @@ fn directories(path: &Path, missing: MissingDirectory) -> io::Result<()> {
                 if error.kind() == io::ErrorKind::NotFound
                     && matches!(missing, MissingDirectory::Create) =>
             {
-                std::fs::create_dir(&current)?
+                match std::fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        // Recheck the component that another creator may have just made.
+                        let metadata = std::fs::symlink_metadata(&current)?;
+                        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "directory is a link or non-directory",
+                            ));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Err(error) => return Err(error),
         }

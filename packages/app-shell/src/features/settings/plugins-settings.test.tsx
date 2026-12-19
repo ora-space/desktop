@@ -1027,6 +1027,54 @@ it("shows identical Pack failure feedback from card and README installs", async 
   expect(errorToast.mock.calls[0]).toEqual(cardFeedback);
 });
 
+/** Pack actions share admission with member actions across both marketplace surfaces. */
+it("disables Pack install and uninstall while a member is busy and restores them afterward", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "pre_existing",
+      state: { state: "expected_and_present" },
+    },
+  ]);
+  renderSettings(client);
+  const install = await screen.findByRole("button", { name: /安装|Install/ });
+  const uninstall = await screen.findByRole("button", {
+    name: /卸载集合包|Uninstall pack/,
+  });
+  expect(install).toBeEnabled();
+  expect(uninstall).toBeEnabled();
+
+  act(() => {
+    expect(
+      usePluginOperationStore.getState().begin(CORE_MEMBER_ID, "update"),
+    ).toBe(true);
+  });
+  expect(install).toBeDisabled();
+  expect(uninstall).toBeDisabled();
+  act(() => usePluginOperationStore.getState().clear(CORE_MEMBER_ID));
+  expect(install).toBeEnabled();
+  expect(uninstall).toBeEnabled();
+});
+
+it("reserves all Pack members, including shared members, until the owner settles", () => {
+  const operations = usePluginOperationStore.getState();
+  expect(
+    operations.begin(PACK_ID, "uninstall", [CORE_MEMBER_ID, LINT_MEMBER_ID]),
+  ).toBe(true);
+  expect(operations.begin(CORE_MEMBER_ID, "install")).toBe(false);
+  expect(operations.begin(LINT_MEMBER_ID, "uninstall")).toBe(false);
+  expect(
+    operations.begin("official/other-pack", "install", [LINT_MEMBER_ID]),
+  ).toBe(false);
+  expect(operations.begin("official/unrelated", "install")).toBe(true);
+  operations.clear(PACK_ID);
+  expect(operations.begin(CORE_MEMBER_ID, "install")).toBe(true);
+  operations.clear(CORE_MEMBER_ID);
+  operations.clear("official/unrelated");
+});
+
 /** The ownership plan is a hard gate while its backend query is unresolved. */
 it("disables Pack uninstall confirmation while the plan is loading", async () => {
   const user = userEvent.setup();
@@ -1347,7 +1395,16 @@ it("blocks a cached Pack uninstall plan during online refresh with no active uni
 /** Pack uninstall removes managed members but preserves packages that predate the relationship. */
 it("preserves a pre-existing member when uninstalling a Pack", async () => {
   const user = userEvent.setup();
-  const { state, client } = clientWithPack();
+  const { state, client, handlers } = clientWithPack();
+  let releaseUninstall!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    releaseUninstall = resolve;
+  });
+  const originalUninstall = handlers.uninstallPlugin!;
+  vi.spyOn(handlers, "uninstallPlugin").mockImplementation(async (request) => {
+    await pending;
+    return originalUninstall(request);
+  });
   state.installedPlugins = [
     packMember(CORE_MEMBER_ID),
     packMember(LINT_MEMBER_ID),
@@ -1377,7 +1434,24 @@ it("preserves a pre-existing member when uninstalling a Pack", async () => {
     }),
   );
 
+  expect(usePluginOperationStore.getState().activities[PACK_ID]).toMatchObject({
+    state: "pending",
+    kind: "uninstall",
+    relatedIds: [CORE_MEMBER_ID, LINT_MEMBER_ID],
+  });
+  expect(
+    usePluginOperationStore.getState().begin(CORE_MEMBER_ID, "update"),
+  ).toBe(false);
+  expect(
+    usePluginOperationStore.getState().begin(LINT_MEMBER_ID, "uninstall"),
+  ).toBe(false);
+  await act(async () => releaseUninstall());
   await waitFor(() => expect(state.packInstallations).toHaveLength(0));
+  await waitFor(() =>
+    expect(
+      usePluginOperationStore.getState().activities[PACK_ID],
+    ).toBeUndefined(),
+  );
   expect(state.installedPlugins.map((plugin) => plugin.id)).toEqual([
     CORE_MEMBER_ID,
   ]);
