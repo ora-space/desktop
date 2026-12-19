@@ -178,6 +178,7 @@ impl WorkflowDebugStore {
     ) -> Result<WorkflowDebugPreview, DatabaseError> {
         self.pool.with_connection_mut(|connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            crate::repository::ensure_workflow_live(&tx, &request.run_id)?;
             fence::ensure_inactive(&tx, &request.run_id)?;
             let revision = run_version(&tx, &request.run_id)?;
             if revision != request.base_revision {

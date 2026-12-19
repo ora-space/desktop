@@ -90,6 +90,7 @@ impl WorkflowDebugStore {
     ) -> Result<DebugClaim, DatabaseError> {
         self.pool.with_connection_mut(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            crate::repository::ensure_workflow_live(&tx, &request.run_id)?;
             if let Some(entry) = replay_claim(&tx, request)? {
                 return Ok(DebugClaim::Existing(entry));
             }

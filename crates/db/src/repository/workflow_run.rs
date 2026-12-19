@@ -46,9 +46,13 @@ impl WorkflowRunRepository for SqliteWorkflowRunRepository {
                 if !workspace_visible {
                     return Ok(WorkflowRunCreateOutcome::WorkspaceNotVisible);
                 }
-                transaction.execute(
+                let inserted = transaction.execute(
                     "INSERT INTO workflow_runs (id, workspace_id, workflow_id, snapshot_id, name, run_status, state, input, output, error, payload, started_at, finished_at, created_at, updated_at, is_deleted)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
+                     WHERE EXISTS (
+                         SELECT 1 FROM workflows w JOIN workflow_snapshots s ON s.workflow_id = w.id
+                         WHERE w.id = ?3 AND s.id = ?4 AND w.is_deleted = 0 AND s.is_deleted = 0
+                     )",
                     params![
                         run.id.as_ref(),
                         run.workspace_id.as_ref(),
@@ -68,6 +72,9 @@ impl WorkflowRunRepository for SqliteWorkflowRunRepository {
                         i64::from(run.audit_fields.is_deleted),
                     ],
                 )?;
+                if inserted == 0 {
+                    return Ok(WorkflowRunCreateOutcome::WorkflowNotVisible);
+                }
                 transaction.commit()?;
                 Ok(WorkflowRunCreateOutcome::Created(Box::new(run)))
             })
@@ -101,6 +108,7 @@ impl WorkflowRunRepository for SqliteWorkflowRunRepository {
                     |row| row.get::<_, String>(0),
                 )?;
                 Ok(Some(WorkflowRunDetail {
+                    workflow_deleted: workflow_deleted(connection, run.id.as_ref())?,
                     root_scope_id: super::workflow_scope::current_root_scope(connection, run_id)?,
                     name: run.name.clone(),
                     workspace_id: run.workspace_id.clone(),
@@ -233,6 +241,7 @@ impl WorkflowRunRepository for SqliteWorkflowRunRepository {
                      WHERE run_id = ?1 AND is_deleted = 0",
                     params![run_id.as_ref(), deleted_at],
                 )?;
+                reclaim_archived_snapshots(&transaction, RunDeletion::One(run_id.as_ref()))?;
                 transaction.execute(
                     "UPDATE workflow_runs SET updated_at = ?2, is_deleted = 1
                      WHERE id = ?1 AND is_deleted = 0",
@@ -292,11 +301,12 @@ fn list_summary_rows(
     let sql = format!(
         "SELECT wr.id, wr.workspace_id, w.project_id, wr.name, wr.workflow_id, wr.run_status,
                 wr.started_at, wr.finished_at, wr.created_at,
-                ws.version AS snapshot_version,
+                ws.version AS snapshot_version, wf.is_deleted AS workflow_deleted,
                 EXISTS(SELECT 1 FROM workflow_node_runs n
                        WHERE n.run_id = wr.id AND n.status = 0 AND n.is_deleted = 0) AS has_awaiting_node
          FROM workflow_runs wr
          JOIN workspaces w ON w.id = wr.workspace_id AND w.is_deleted = 0
+         JOIN workflows wf ON wf.id = wr.workflow_id
          LEFT JOIN workflow_snapshots ws ON ws.id = wr.snapshot_id
          WHERE {predicate} AND wr.is_deleted = 0
          ORDER BY wr.created_at ASC, wr.id ASC"
@@ -317,6 +327,7 @@ fn list_summary_rows(
                 .get::<_, Option<String>>("snapshot_version")?
                 .unwrap_or_default(),
             status: WorkflowRunStatus::from_database_value(row.get("run_status")?)?,
+            workflow_deleted: row.get("workflow_deleted")?,
             has_awaiting_node: row.get("has_awaiting_node")?,
             started_at: row.get("started_at")?,
             finished_at: row.get("finished_at")?,
@@ -499,4 +510,62 @@ pub(super) fn list_node_runs_in_scope(
 /// Converts database failures into application-port errors.
 fn workflow_run_repository_error_from_database(error: crate::DatabaseError) -> RepositoryError {
     RepositoryError::new(error)
+}
+
+/// Reads archival state without filtering out the deleted definition.
+pub(crate) fn workflow_deleted(db: &rusqlite::Connection, run_id: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT w.is_deleted FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+         WHERE r.id = ?1 AND r.is_deleted = 0",
+        [run_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|deleted| deleted.unwrap_or(false))
+}
+
+/// Identifies the set of live run references about to be removed in this transaction.
+pub(super) enum RunDeletion<'a> {
+    One(&'a str),
+    Workspace(&'a str),
+}
+
+/// Reclaims affected snapshots when all remaining references belong to the deletion.
+pub(super) fn reclaim_archived_snapshots(
+    transaction: &Transaction<'_>,
+    deletion: RunDeletion<'_>,
+) -> rusqlite::Result<()> {
+    let (column, id) = match deletion {
+        RunDeletion::One(id) => ("id", id),
+        RunDeletion::Workspace(id) => ("workspace_id", id),
+    };
+    transaction.execute(&format!(
+        "UPDATE workflow_snapshots SET is_deleted = 1
+         WHERE is_deleted = 0
+           AND id IN (SELECT snapshot_id FROM workflow_runs WHERE {column} = ?1 AND is_deleted = 0)
+           AND EXISTS (SELECT 1 FROM workflows w WHERE w.id = workflow_snapshots.workflow_id AND w.is_deleted = 1)
+           AND NOT EXISTS (SELECT 1 FROM workflow_runs r
+                           WHERE r.snapshot_id = workflow_snapshots.id AND r.is_deleted = 0
+                             AND r.{column} <> ?1)"
+    ), [id])?;
+    Ok(())
+}
+
+/// Guards execution entry points in the same SQLite transaction that admits work.
+pub(crate) fn ensure_workflow_live(
+    db: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<(), crate::DatabaseError> {
+    if workflow_deleted(db, run_id)? {
+        return Err(crate::DatabaseError::WorkflowRunWorkflowDeleted);
+    }
+    Ok(())
+}
+
+impl SqliteWorkflowRunRepository {
+    /// Rejects archived runs before dependency checks or worktree effects.
+    pub fn ensure_workflow_live(&self, run_id: &str) -> Result<(), crate::DatabaseError> {
+        self.pool
+            .with_connection(|db| ensure_workflow_live(db, run_id))
+    }
 }

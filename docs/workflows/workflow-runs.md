@@ -429,3 +429,7 @@ work as interrupted. Interrupted outer rows fail as `interrupted_by_restart` and
 interrupted rows inside a running container fail while the container and run survive, and the round
 settles as failed. Valid interactive waits are preserved, and tools with unknown side effects are never
 replayed automatically.
+
+## Archived runs
+
+Deleting a workflow with stopped runs retains their frozen graph and history. The run summary and detail carry `workflowDeleted`; archived runs can be read, renamed and deleted. Execution and editing are refused with `workflow_run_workflow_deleted`. If deletion races with rollback, the error includes `preRollbackCheckpoint` when one was created. Removing the final reference to an archived snapshot reclaims it in the same transaction.

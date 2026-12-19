@@ -117,6 +117,7 @@ interface TreeRowProps {
    * span keeps its layout space while invisible, so the label never reflows.
    */
   meta?: string;
+  persistentMeta?: boolean;
   expanded?: boolean;
   onClick: () => void;
   /** Double-click shortcut; branch rows create a new task in place. */
@@ -144,6 +145,7 @@ export function TreeRow({
   icon,
   label,
   meta,
+  persistentMeta = false,
   expanded,
   onClick,
   onDoubleClick,
@@ -243,7 +245,7 @@ export function TreeRow({
                 {meta && (
                   <span
                     title={meta}
-                    className={`min-w-0 max-w-28 shrink truncate text-[11px] opacity-0 transition-opacity duration-100 group-hover/tree:opacity-100 group-focus-within/tree:opacity-100 ${active ? "text-sidebar-accent-foreground/80" : "text-muted-foreground"}`}
+                    className={`min-w-0 max-w-28 shrink truncate text-[11px] ${persistentMeta ? "" : "opacity-0 transition-opacity duration-100 group-hover/tree:opacity-100 group-focus-within/tree:opacity-100"} ${active ? "text-sidebar-accent-foreground/80" : "text-muted-foreground"}`}
                   >
                     {meta}
                   </span>
@@ -375,7 +377,12 @@ export const ProjectWorkflowRunRows = memo(function ProjectWorkflowRunRows({
               </span>
             }
             label={run.name}
-            meta={run.version}
+            meta={
+              run.workflowDeleted
+                ? t("workflowRun.workflowDeleted")
+                : run.version
+            }
+            persistentMeta={run.workflowDeleted}
             onClick={() => onSelectRun(run.id)}
             action={<ArchiveButton />}
             onRename={(name) =>

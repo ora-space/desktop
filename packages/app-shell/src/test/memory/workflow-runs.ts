@@ -10,6 +10,7 @@ export interface WorkflowRunMemoryState {
 
 /** One in-memory workflow run used by run-hook tests. */
 export interface MockWorkflowRunRecord {
+  workflowDeleted?: boolean;
   id: string;
   projectId: string;
   workflowId: string;
@@ -96,6 +97,7 @@ export function workflowRunHandlers(
       if (record === undefined)
         throw new Error(`workflow run ${req.runId} not found`);
       return {
+        workflowDeleted: record.workflowDeleted ?? false,
         run: {
           id: record.id,
           workspaceId: record.workspaceId,
@@ -201,6 +203,7 @@ export function workflowRunHandlers(
           projectId: record.projectId,
           workflowId: record.workflowId,
           version: record.version,
+          workflowDeleted: record.workflowDeleted ?? false,
           status: record.status,
           startedAt: null,
           finishedAt: null,
@@ -217,6 +220,7 @@ export function workflowRunHandlers(
           projectId: record.projectId,
           workflowId: record.workflowId,
           version: record.version,
+          workflowDeleted: record.workflowDeleted ?? false,
           status: record.status,
           startedAt: null,
           finishedAt: null,

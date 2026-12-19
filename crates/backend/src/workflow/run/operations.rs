@@ -26,7 +26,11 @@ use std::sync::Arc;
 
 mod asset_impact;
 mod blocked_retry;
+mod cancel_fences;
 mod script_confirmation;
+
+use cancel_fences::CancelFenceState;
+pub(crate) use cancel_fences::RunCancelFences;
 
 #[cfg(test)]
 mod debug_fence_tests;
@@ -40,72 +44,6 @@ mod setup;
 mod tests;
 
 pub(crate) use setup::WorkflowRunSetup;
-
-/// Per-run teardown fence held while `cancel` stops pinned script attempts outside the run lock.
-#[derive(Debug, Clone)]
-enum CancelFenceState {
-    Stopping,
-    StopFailed(String),
-}
-
-/// Shared cancel-teardown fence checked under the per-run gate by scheduling and debug-commit
-/// entry points so a concurrent cancel cannot race with claim, restart, or resume.
-#[derive(Debug, Clone, Default)]
-pub(super) struct RunCancelFences {
-    states: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFenceState>>>,
-}
-
-impl RunCancelFences {
-    /// Rejects scheduling or debug operations while a cancel teardown is pending or unconfirmed.
-    pub(super) fn ensure_open(&self, run_id: &str) -> Result<(), BackendError> {
-        let state = self
-            .states
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(run_id)
-            .cloned();
-        match state {
-            None => Ok(()),
-            Some(CancelFenceState::Stopping) => {
-                Err(ApplicationError::WorkflowRunCancelTeardownPending {
-                    run_id: run_id.to_string(),
-                }
-                .into())
-            }
-            Some(CancelFenceState::StopFailed(reason)) => {
-                Err(ApplicationError::WorkflowRunCancelTeardownUnconfirmed {
-                    run_id: run_id.to_string(),
-                    reason,
-                }
-                .into())
-            }
-        }
-    }
-
-    /// Marks `run_id` as actively stopping cancelled attempts.
-    pub(super) fn mark_stopping(&self, run_id: &str) {
-        self.states
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(run_id.to_string(), CancelFenceState::Stopping);
-    }
-
-    /// Releases the fence on clean teardown or latches `StopFailed` when teardown is unconfirmed.
-    fn finish(&self, run_id: &str, failure: Option<String>) {
-        let mut states = self
-            .states
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match failure {
-            None => {
-                states.remove(run_id);
-            }
-            Some(reason) => {
-                states.insert(run_id.to_string(), CancelFenceState::StopFailed(reason));
-            }
-        }
-    }
-}
 
 /// Executes complete workflow-run use cases against one shared scheduling/runtime instance.
 ///
@@ -178,6 +116,7 @@ impl WorkflowRuns {
         &self,
         request: PreviewWorkflowDebugRequest,
     ) -> Result<WorkflowDebugPreview, BackendError> {
+        self.ensure_workflow_live(&request.run_id)?;
         self.ensure_no_cancel_fence(&request.run_id)?;
         let run_id = request.run_id.clone();
         let preview = self.debug.preview(request)?;
@@ -193,6 +132,11 @@ impl WorkflowRuns {
             self.dependency_sources().interpreter_probe,
         )?;
         Ok(preview)
+    }
+
+    /// Shares ordinary cancellation coordination with workflow definition deletion.
+    pub(crate) fn cancel_fences(&self) -> RunCancelFences {
+        self.cancel_fences.clone()
     }
 
     /// Captures the instances composed at startup; no lock, worker, or supervisor is restarted.
@@ -304,15 +248,25 @@ impl WorkflowRuns {
         request: StartWorkflowRunRequest,
     ) -> Result<StartWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.precheck_dependencies(&request.run_id, StartOperation::Start)?;
-        self.engine.start(request).map_err(BackendError::from)
+        self.engine
+            .start(request)
+            .map_err(BackendError::from_run_use_case)
     }
 
     /// Rejects scheduling operations while a previous cancel is still stopping pinned script
     /// attempts or failed to confirm that a cancelled script process tree exited.
     fn ensure_no_cancel_fence(&self, run_id: &str) -> Result<(), BackendError> {
         self.cancel_fences.ensure_open(run_id)
+    }
+
+    /// Refuses archived runs before prechecking dependencies or preparing external effects.
+    pub(super) fn ensure_workflow_live(&self, run_id: &str) -> Result<(), BackendError> {
+        ora_db::SqliteWorkflowRunRepository::new(self.pool.clone())
+            .ensure_workflow_live(run_id)
+            .map_err(BackendError::from_debug_store)
     }
 
     /// Groups the live sources a dependency precheck resolves against.
@@ -382,16 +336,23 @@ impl WorkflowRuns {
                 .find_execution_context(&run_id_inner)
                 .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
                 .is_some_and(|ctx| ctx.run.status == ora_domain::WorkflowRunStatus::Running);
-            let response = engine.cancel(request).map_err(BackendError::from)?;
+            let mut states = cancel_fences
+                .states
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pinned_nodes = if was_running {
-                let nodes = repository
-                    .list_node_runs(&run_id_inner)
-                    .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
-                cancel_fences.mark_stopping(run_id_inner.as_ref());
-                Some(nodes)
+                Some(
+                    repository
+                        .list_node_runs(&run_id_inner)
+                        .map_err(|source| ApplicationError::WorkflowRunRepository { source })?,
+                )
             } else {
                 None
             };
+            let response = engine.cancel(request).map_err(BackendError::from)?;
+            if was_running {
+                states.insert(run_id_inner.to_string(), CancelFenceState::Stopping);
+            }
             Ok((response, pinned_nodes))
         })
         .await?;
@@ -716,6 +677,7 @@ impl WorkflowRuns {
         request: RestartWorkflowRunRequest,
     ) -> Result<RestartWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
         self.precheck_dependencies(&request.run_id, StartOperation::Restart)?;
@@ -730,6 +692,7 @@ impl WorkflowRuns {
         request: ResumeWorkflowRunRequest,
     ) -> Result<ResumeWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         // Rollback may restore files before the repository writes the new run state.
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
@@ -749,6 +712,7 @@ impl WorkflowRuns {
         request: PreviewWorkflowRunResumeRequest,
     ) -> Result<PreviewWorkflowRunResumeResponse, BackendError> {
         let _gate = self.run_locks.acquire_shared(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         super::rollback::preview_resume(&self.pool, &self.agent_runtime, request)
     }
 
@@ -762,18 +726,35 @@ impl WorkflowRuns {
         let pool = self.pool.clone();
         let sessions_root = self.sessions_root.clone();
         let run_locks = self.run_locks.clone();
-        let (input, executor, workspace_id, node_run_id) = spawn_repository_work({
-            let run_id = run_id.clone();
-            move || {
-                let _gate = run_locks.acquire_shared(run_id.clone());
-                super::diagnosis::load_input(&pool, &sessions_root, &run_id, &node_id)
-            }
-        })
-        .await?;
+        let cancel_fences = self.cancel_fences.clone();
+        let (input, executor, workspace_id, node_run_id, diagnosis_guard) =
+            spawn_repository_work({
+                let run_id = run_id.clone();
+                move || {
+                    let _gate = run_locks.acquire_shared(run_id.clone());
+                    let guard = cancel_fences.begin_diagnosis(&pool, &run_id)?;
+                    let (input, executor, workspace_id, node_run_id) =
+                        super::diagnosis::load_input(&pool, &sessions_root, &run_id, &node_id)?;
+                    Ok((input, executor, workspace_id, node_run_id, guard))
+                }
+            })
+            .await?;
         let prompt = super::diagnosis::build_diagnosis_prompt(&input);
-        let text =
-            super::diagnosis::run_diagnosis(&self.agent_runtime, workspace_id, &executor, prompt)
-                .await?;
+        let runtime = self.agent_runtime.clone();
+        let diagnosis_executor = executor.clone();
+        // The diagnosis owns its admission guard until session cleanup even if the request is dropped.
+        let (text, _diagnosis_guard) = tokio::spawn(async move {
+            let text = super::diagnosis::run_diagnosis(
+                &runtime,
+                workspace_id,
+                &diagnosis_executor,
+                prompt,
+            )
+            .await?;
+            Ok::<_, BackendError>((text, diagnosis_guard))
+        })
+        .await
+        .map_err(|error| BackendError::internal("diagnosis task failed", error))??;
         let generated_at = SystemClock.now_timestamp_millis();
         let diagnosis = WorkflowNodeAiDiagnosis {
             text,
@@ -795,7 +776,9 @@ impl WorkflowRuns {
             SqliteWorkflowRunEngineRepository::new(pool)
                 .record_node_ai_diagnosis(&node_run_id, &diagnosis_json, generated_at)
                 .map_err(|source| {
-                    BackendError::from(ApplicationError::WorkflowRunRepository { source })
+                    BackendError::from_run_use_case(ApplicationError::WorkflowRunRepository {
+                        source,
+                    })
                 })
         })
         .await?;
@@ -816,9 +799,10 @@ impl WorkflowRuns {
         request: UpdateWorkflowRunInputRequest,
     ) -> Result<UpdateWorkflowRunInputResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         self.engine
             .update_input(request)
-            .map_err(BackendError::from)
+            .map_err(BackendError::from_run_use_case)
     }
 
     /// Creates one workflow run through the shared application composition.
@@ -873,6 +857,8 @@ impl WorkflowRuns {
         &self,
         request: DeleteWorkflowRunRequest,
     ) -> Result<DeleteWorkflowRunResponse, BackendError> {
+        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_no_cancel_fence(&request.run_id)?;
         self.records.delete(request).map_err(BackendError::from)
     }
 

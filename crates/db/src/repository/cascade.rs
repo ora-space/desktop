@@ -169,6 +169,10 @@ fn soft_delete_workspace_descendants(
            AND is_deleted = 0",
         params![workspace_id, deleted_at],
     )?;
+    super::workflow_run::reclaim_archived_snapshots(
+        transaction,
+        super::workflow_run::RunDeletion::Workspace(workspace_id),
+    )?;
     transaction.execute(
         "UPDATE workflow_runs SET updated_at = ?2, is_deleted = 1
          WHERE workspace_id = ?1 AND is_deleted = 0",

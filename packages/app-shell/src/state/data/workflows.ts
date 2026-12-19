@@ -1,3 +1,4 @@
+import { invalidateWorkflowRunArchives } from "./workflow-runs";
 import {
   useMutation,
   useQueries,
@@ -264,7 +265,7 @@ export function useRenameWorkflow() {
   });
 }
 
-/** Soft-deletes one workflow and cascades to its snapshots. */
+/** Removes the workflow from the library and refreshes its preserved run views. */
 export function useDeleteWorkflow() {
   const client = useContractsClient();
   const queryClient = useQueryClient();
@@ -280,6 +281,7 @@ export function useDeleteWorkflow() {
         (current) => current?.filter((item) => item.id !== workflowId),
       );
       void queryClient.invalidateQueries({ queryKey: workflowLibraryKey });
+      return invalidateWorkflowRunArchives(queryClient);
     },
   });
 }

@@ -213,7 +213,7 @@ where
         let run = WorkflowRun::new(
             self.run_id_generator.generate_run_id(),
             workspace_id.clone(),
-            workflow_id,
+            workflow_id.clone(),
             snapshot.id,
             name,
             WorkflowRunStatus::Pending,
@@ -233,6 +233,11 @@ where
         match created {
             WorkflowRunCreateOutcome::Created(run) => {
                 Ok(CreateWorkflowRunResponse { run: map_run(*run) })
+            }
+            WorkflowRunCreateOutcome::WorkflowNotVisible => {
+                Err(ApplicationError::WorkflowNotFound {
+                    workflow_id: workflow_id.to_string(),
+                })
             }
             WorkflowRunCreateOutcome::WorkspaceNotVisible => Err(workspace_admission_error(
                 &workspace_id,
@@ -317,6 +322,7 @@ where
         let (variables, condition_decisions) =
             project_variable_pool(detail.run.payload.as_deref())?;
         Ok(GetWorkflowRunResponse {
+            workflow_deleted: detail.workflow_deleted,
             root_scope_id: Some(detail.root_scope_id.to_string()),
             run: map_run_awaiting(detail.run, has_awaiting_node),
             name: detail.name,

@@ -14,7 +14,8 @@ export const workflowEditorTranslations = {
     "errors.workflow_cannot_delete_draft": "不能删除工作流草稿。",
     "errors.workflow_cannot_delete_active_version":
       "不能删除当前生效的工作流版本。",
-    "errors.workflow_active_runs": "该工作流仍有运行中的任务。",
+    "errors.workflow_active_runs":
+      "该工作流有待启动、运行中或尚未停稳的执行。请在执行停稳或清除待启动的运行后重试。",
     "errors.workflow_cannot_rollback_to_draft": "不能回滚到工作流草稿。",
     "errors.workflow_cannot_activate_draft": "不能激活工作流草稿。",
     "errors.workflow_snapshot_in_use": "该工作流快照正在使用中。",
@@ -181,7 +182,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.noWorkflows": "没有匹配的工作流",
     "settings.workflow.deleteWorkflowTitle": "删除“{{name}}”？",
     "settings.workflow.deleteWorkflowDescription":
-      "此操作会永久删除该工作流及其草稿和已发布版本，且无法撤销。",
+      "删除工作流后，已停稳的历史运行仍可查看和删除。存在待启动、运行中或尚未停稳的执行时，无法删除该工作流。此操作无法撤销。",
     "settings.workflow.emptyTitle": "还没有工作流",
     "settings.workflow.emptyDescription":
       "新建或导入一个工作流，开始在画布中编排节点。",
@@ -729,7 +730,8 @@ export const workflowEditorTranslations = {
     "errors.workflow_cannot_delete_draft": "Cannot delete the workflow draft.",
     "errors.workflow_cannot_delete_active_version":
       "Cannot delete the active workflow version.",
-    "errors.workflow_active_runs": "The workflow has active runs.",
+    "errors.workflow_active_runs":
+      "This workflow has runs waiting to start, still running, or still stopping. Try again once they have stopped or you have removed the runs waiting to start.",
     "errors.workflow_cannot_rollback_to_draft":
       "Cannot roll back to the workflow draft.",
     "errors.workflow_cannot_activate_draft":
@@ -914,7 +916,7 @@ export const workflowEditorTranslations = {
     "settings.workflow.noWorkflows": "No matching workflows",
     "settings.workflow.deleteWorkflowTitle": "Delete “{{name}}”?",
     "settings.workflow.deleteWorkflowDescription":
-      "This permanently deletes the workflow, its draft, and published versions. It cannot be undone.",
+      "Stopped historical runs remain available to view or delete. Runs that are waiting to start, running, or still stopping block workflow deletion. This action cannot be undone.",
     "settings.workflow.emptyTitle": "No workflows yet",
     "settings.workflow.emptyDescription":
       "Create or import a workflow to start arranging nodes on the canvas.",

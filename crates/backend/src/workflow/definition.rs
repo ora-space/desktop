@@ -68,6 +68,7 @@ pub struct WorkflowApi {
     pool: RepositoryPool,
     skills_root: Option<PathBuf>,
     clock: SystemClock,
+    cancel_fences: super::run::RunCancelFences,
     create: CreateWorkflowHandler<SqliteWorkflowRepository, UuidWorkflowIdGenerator, SystemClock>,
     get: GetWorkflowHandler<SqliteWorkflowRepository>,
     list: ListWorkflowsHandler<SqliteWorkflowRepository>,
@@ -128,6 +129,7 @@ impl WorkflowApi {
             pool,
             skills_root,
             clock,
+            cancel_fences: super::run::RunCancelFences::default(),
             create: CreateWorkflowHandler::new((*repository).clone(), id_generator.clone(), clock),
             get: GetWorkflowHandler::new(repository.clone()),
             list: ListWorkflowsHandler::new(repository.clone()),
@@ -143,6 +145,12 @@ impl WorkflowApi {
             get_snapshot: GetWorkflowSnapshotHandler::new(repository.clone()),
             delete_snapshot: DeleteSnapshotHandler::new(repository, clock),
         }
+    }
+
+    /// Uses the same cancel fences as the workflow execution owner.
+    pub(crate) fn with_cancel_fences(mut self, fences: super::run::RunCancelFences) -> Self {
+        self.cancel_fences = fences;
+        self
     }
 
     /// Creates a definition and its draft without starting a workflow run.
@@ -179,7 +187,11 @@ impl WorkflowApi {
         &self,
         request: DeleteWorkflowRequest,
     ) -> Result<DeleteWorkflowResponse, BackendError> {
-        self.delete.handle(request).map_err(BackendError::from)
+        let workflow_id = ora_domain::WorkflowId::new(&request.workflow_id);
+        self.cancel_fences
+            .with_workflow_deletion(&self.pool, &workflow_id, || {
+                self.delete.handle(request).map_err(BackendError::from)
+            })
     }
 
     /// Loads the mutable draft separately from immutable published versions.
