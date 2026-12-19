@@ -193,6 +193,7 @@ fn member_ownership(ownership: ora_db::PackMemberOwnership) -> ora_contracts::Pa
             ora_contracts::PackMemberOwnership::ManagedByPack
         }
         ora_db::PackMemberOwnership::PreExisting => ora_contracts::PackMemberOwnership::PreExisting,
+        ora_db::PackMemberOwnership::Adopted => ora_contracts::PackMemberOwnership::Adopted,
     }
 }
 
@@ -718,9 +719,13 @@ impl PluginApi {
             preserve: plan
                 .preserve
                 .into_iter()
-                .map(|(member_id, reason)| PackUninstallPreservation {
+                .map(|(member_id, reason, state)| PackUninstallPreservation {
+                    state,
                     member_id,
                     reason: match reason {
+                        PackPreserveReason::SharedByOtherPack => {
+                            PackUninstallPreservationReason::SharedByOtherPack
+                        }
                         PackPreserveReason::PreExisting => {
                             PackUninstallPreservationReason::PreExisting
                         }
@@ -731,6 +736,7 @@ impl PluginApi {
                 })
                 .collect(),
             already_missing: plan.already_missing,
+            hooks: plan.hooks,
         }))
     }
 

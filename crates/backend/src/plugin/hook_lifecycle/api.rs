@@ -16,7 +16,7 @@ use ora_contracts::{
 };
 use ora_domain::PluginId;
 use ora_logging::ora_warn;
-use ora_plugin_manager::PluginContribution;
+use ora_plugin_manager::{PluginContribution, PluginManager};
 
 impl PluginApi {
     /// Runs the `init` lifecycle command of one freshly installed, imported, or updated package.
@@ -43,15 +43,29 @@ impl PluginApi {
     /// package's own executable: after the removal begins, the file the tool needs is already
     /// gone. A package that declares no `deinit` runs nothing and the uninstall continues, which
     /// is what the declaration's optionality means.
-    pub(crate) async fn deinitialize_installed_hook(&self, plugin_id: &str) {
-        let Some(hook) = self.installed_hook(plugin_id) else {
-            return;
+    pub(crate) async fn deinitialize_installed_hook(
+        &self,
+        plugin_id: &str,
+    ) -> Option<HookLifecycleReport> {
+        // Pack confirmation is checked against a fresh discovery, so a cached lifecycle
+        // snapshot must not select an older executable declaration during removal.
+        let installed = PluginManager::discover(&self.home_directory);
+        let plugin = installed
+            .installed_plugins()
+            .iter()
+            .find(|plugin| plugin.id.canonical() == plugin_id)?;
+        let PluginContribution::Hook(descriptor) = &plugin.contributes else {
+            return None;
+        };
+        let hook = InstalledHook {
+            plugin_id: plugin.id.canonical(),
+            package_root: plugin.package_root.clone(),
+            descriptor: descriptor.clone(),
         };
         self.hook_lifecycle
             .execute(&hook, HookLifecyclePhase::Deinit)
-            .await;
+            .await
     }
-
     /// Returns this session's Hook lifecycle results for the settings surface to merge by plugin.
     pub(crate) fn hook_lifecycle_reports(&self) -> Vec<HookLifecycleReport> {
         self.hook_lifecycle.reports()

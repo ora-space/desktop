@@ -406,6 +406,7 @@ pub enum PublicError {
     PluginVersionAlreadyInstalled(EmptyErrorParams),
     PackMemberUnreadable(PackMemberParams),
     PackMemberResolverUnsupported(PackMemberParams),
+    PackUninstallPlanChanged(EmptyErrorParams),
     PluginUninstallDirectoryOccupied(EmptyErrorParams),
     PluginLogLevelsReadOnly(PluginLogLevelsFileParams),
     PluginLogLevelsWriteFailed(PluginLogLevelsFileParams),
@@ -581,6 +582,7 @@ impl PublicError {
             Self::PluginVersionAlreadyInstalled(_) => "plugin_version_already_installed",
             Self::PackMemberUnreadable(_) => "pack_member_unreadable",
             Self::PackMemberResolverUnsupported(_) => "pack_member_resolver_unsupported",
+            Self::PackUninstallPlanChanged(_) => "pack_uninstall_plan_changed",
             Self::PluginUninstallDirectoryOccupied(_) => "plugin_uninstall_directory_occupied",
             Self::PluginLogLevelsReadOnly(_) => "plugin_log_levels_read_only",
             Self::PluginLogLevelsWriteFailed(_) => "plugin_log_levels_write_failed",
@@ -851,6 +853,7 @@ mod tests {
             PublicError::PackMemberUnreadable(PackMemberParams {
                 plugin_id: "official/example".to_owned(),
             }),
+            PublicError::PackUninstallPlanChanged(EmptyErrorParams {}),
             PublicError::PackMemberResolverUnsupported(PackMemberParams {
                 plugin_id: "official/example".to_owned(),
             }),
@@ -1113,6 +1116,7 @@ mod tests {
                 | PublicError::PluginVersionAlreadyInstalled(_)
                 | PublicError::PackMemberUnreadable(_)
                 | PublicError::PackMemberResolverUnsupported(_)
+                | PublicError::PackUninstallPlanChanged(_)
                 | PublicError::PluginUninstallDirectoryOccupied(_)
                 | PublicError::PluginLogLevelsReadOnly(_)
                 | PublicError::PluginLogLevelsWriteFailed(_)

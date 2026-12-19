@@ -18,8 +18,11 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     PackUninstallPlanRequest::export_all(config)?;
     PackUninstallPlanResponse::export_all(config)?;
     PackUninstallPlan::export_all(config)?;
+    PackUninstallHookDisclosure::export_all(config)?;
     PackUninstallPreservation::export_all(config)?;
     PackUninstallPreservationReason::export_all(config)?;
+    UninstallPackRequest::export_all(config)?;
+    UninstallPackResponse::export_all(config)?;
     Ok(())
 }
 /// Requests every recorded pack installation with its reconciled member states.
@@ -70,6 +73,7 @@ pub struct PackMemberStatus {
 pub enum PackMemberOwnership {
     ManagedByPack,
     PreExisting,
+    Adopted,
 }
 
 /// The reconciled state of one journaled pack member against the installed tree.
@@ -120,6 +124,17 @@ pub struct PackUninstallPlan {
     pub preserve: Vec<PackUninstallPreservation>,
     /// Managed members that are already absent: released without filesystem work.
     pub already_missing: Vec<String>,
+    pub hooks: Vec<PackUninstallHookDisclosure>,
+}
+
+/// Describes a Hook among candidates for physical removal, using the installed declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "plugin.ts")]
+pub struct PackUninstallHookDisclosure {
+    pub member_id: String,
+    pub executable: String,
+    pub has_deinit: bool,
 }
 
 /// One preserved member and why the pack uninstall leaves it alone.
@@ -129,6 +144,7 @@ pub struct PackUninstallPlan {
 pub struct PackUninstallPreservation {
     pub member_id: String,
     pub reason: PackUninstallPreservationReason,
+    pub state: PackMemberReconciliationState,
 }
 
 /// Why a pack uninstall preserves a member.
@@ -136,8 +152,54 @@ pub struct PackUninstallPreservation {
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "plugin.ts")]
 pub enum PackUninstallPreservationReason {
+    /// Another installed pack still references the member.
+    SharedByOtherPack,
     /// The pack never created this member; it was already installed when the pack named it.
     PreExisting,
     /// The pack created this member, but the user has independently changed it since.
     VersionChanged,
+}
+
+/// Executes only the removal and Hook cleanup that the user confirmed against a fresh plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "plugin.ts")]
+pub struct UninstallPackRequest {
+    pub pack_id: String,
+    pub data_disposition: super::PluginDataDisposition,
+    pub expected_remove_member_ids: Vec<String>,
+    pub force_remove_member_ids: Vec<String>,
+    pub force_remove_data_disposition: super::PluginDataDisposition,
+    pub acknowledged_hook_member_ids: Vec<String>,
+}
+
+/// A preserved member and the unique pack that inherited reclamation rights, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "plugin.ts")]
+pub struct PackPreservedMember {
+    pub member_id: String,
+    pub adopted_by_pack_id: Option<String>,
+}
+
+/// Identifies the first member whose removal or journal release failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "plugin.ts")]
+pub struct PackUninstallFailure {
+    pub member_id: String,
+    pub error_code: String,
+}
+
+/// Reports completed work even when a later member failed, preserving Hook cleanup results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "plugin.ts")]
+pub struct UninstallPackResponse {
+    pub pack_id: String,
+    pub removed_member_ids: Vec<String>,
+    pub preserved_members: Vec<PackPreservedMember>,
+    pub already_missing_member_ids: Vec<String>,
+    pub hook_deinit_reports: Vec<super::HookLifecycleReport>,
+    pub failed: Option<PackUninstallFailure>,
 }

@@ -9,7 +9,9 @@
 
 use super::PluginApi;
 use crate::error::BackendError;
+use ora_contracts::PackUninstallHookDisclosure;
 use ora_domain::PluginId;
+use ora_plugin_manager::PluginContribution;
 use ora_plugin_manager::{PluginDiscoveryIssueKind, PluginManager};
 
 /// How one recorded pack member compares against the currently installed tree.
@@ -48,12 +50,17 @@ pub(super) enum PackMemberReconciliation {
 pub(super) struct PackReconciliation {
     pack_id: String,
     members: Vec<PackMemberReconciliation>,
+    hooks: Vec<PackUninstallHookDisclosure>,
 }
 
 impl PackReconciliation {
     /// Returns the recorded members for the plan builder, which shares this module.
     pub(super) fn members(&self) -> &[PackMemberReconciliation] {
         &self.members
+    }
+    /// The Hook disclosures come from the same discovery as the member versions.
+    pub(super) fn hooks(&self) -> &[PackUninstallHookDisclosure] {
+        &self.hooks
     }
 }
 
@@ -126,9 +133,32 @@ impl PluginApi {
                 }
             })
             .collect::<Vec<_>>();
+        let hooks = installed
+            .installed_plugins()
+            .iter()
+            .filter_map(|plugin| {
+                let PluginContribution::Hook(descriptor) = &plugin.contributes else {
+                    return None;
+                };
+                let member_id = plugin.id.canonical();
+                if !record
+                    .members
+                    .iter()
+                    .any(|member| member.member_id == member_id)
+                {
+                    return None;
+                }
+                Some(PackUninstallHookDisclosure {
+                    member_id,
+                    executable: descriptor.configuration.hook.executable.as_str().to_owned(),
+                    has_deinit: descriptor.configuration.hook.lifecycle.deinit.is_some(),
+                })
+            })
+            .collect();
         Ok(Some(PackReconciliation {
             pack_id: record.pack_id,
             members,
+            hooks,
         }))
     }
 }

@@ -33,9 +33,10 @@ pub use pack_install::{PackInstallFailure, PackRollbackFailure};
 pub(crate) use pack_status::export as export_pack_status;
 pub use pack_status::{
     ListPackInstallationsRequest, ListPackInstallationsResponse, PackInstallationStatus,
-    PackMemberOwnership, PackMemberReconciliationState, PackMemberStatus, PackUninstallPlan,
-    PackUninstallPlanRequest, PackUninstallPlanResponse, PackUninstallPreservation,
-    PackUninstallPreservationReason,
+    PackMemberOwnership, PackMemberReconciliationState, PackMemberStatus, PackPreservedMember,
+    PackUninstallFailure, PackUninstallHookDisclosure, PackUninstallPlan, PackUninstallPlanRequest,
+    PackUninstallPlanResponse, PackUninstallPreservation, PackUninstallPreservationReason,
+    UninstallPackRequest, UninstallPackResponse,
 };
 pub use workflow_import::{
     ImportedWorkflowOutcome, MarketplaceWorkflowOutcome, RetryWorkflowImportRequest,

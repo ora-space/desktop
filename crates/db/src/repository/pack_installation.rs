@@ -6,13 +6,15 @@ use crate::repository::RepositoryPool;
 /// Whether the pack installation created this member or found it already installed.
 ///
 /// Ownership records the install action, not membership alone: a member the pack named but
-/// never touched stays `PreExisting` forever, which is what makes a later pack uninstall safe.
+/// never touched starts as `PreExisting` and only inherits reclamation rights through adoption.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PackMemberOwnership {
     /// A pack installation created this member.
     ManagedByPack,
     /// The member was already installed when the pack named it; the pack never touched it.
     PreExisting,
+    /// The pack inherited reclamation rights from an uninstalled pack.
+    Adopted,
 }
 
 impl PackMemberOwnership {
@@ -21,6 +23,7 @@ impl PackMemberOwnership {
         match self {
             Self::ManagedByPack => "managed_by_pack",
             Self::PreExisting => "pre_existing",
+            Self::Adopted => "adopted",
         }
     }
 
@@ -29,6 +32,7 @@ impl PackMemberOwnership {
         match value {
             "managed_by_pack" => Some(Self::ManagedByPack),
             "pre_existing" => Some(Self::PreExisting),
+            "adopted" => Some(Self::Adopted),
             _ => None,
         }
     }
@@ -240,6 +244,75 @@ impl SqlitePackInstallationRepository {
         })
     }
 
+    /// Reports whether another installed pack retains a reference to this member.
+    pub fn has_other_member_reference(
+        &self,
+        pack_id: &str,
+        member_id: &str,
+    ) -> Result<bool, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pack_installation_member
+                    WHERE member_id = ?1 AND pack_id <> ?2
+                )",
+                params![member_id, pack_id],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Releases an expected-and-present shared member and transfers reclamation rights
+    /// to a single compatible surviving pack, if necessary, in the same transaction.
+    /// The caller holds the plugin mutation guard and has verified the installed version.
+    pub fn release_shared_member(
+        &self,
+        pack_id: &str,
+        member_id: &str,
+        installed_version: &str,
+        now_ms: i64,
+    ) -> Result<Option<String>, DatabaseError> {
+        self.pool.with_connection_mut(|connection| {
+            let transaction = connection.transaction()?;
+            let successor: Option<String> = transaction
+                .query_row(
+                    "SELECT candidate.pack_id FROM pack_installation_member candidate
+                 WHERE candidate.member_id = ?1 AND candidate.pack_id <> ?2
+                   AND candidate.version_at_install = ?3
+                   AND candidate.ownership = 'pre_existing'
+                   AND EXISTS (
+                       SELECT 1 FROM pack_installation_member source
+                       WHERE source.member_id = ?1 AND source.pack_id = ?2
+                         AND source.version_at_install = ?3
+                         AND source.ownership IN ('managed_by_pack', 'adopted')
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM pack_installation_member owner
+                       WHERE owner.member_id = ?1 AND owner.pack_id <> ?2
+                         AND owner.ownership IN ('managed_by_pack', 'adopted')
+                   )
+                 ORDER BY candidate.created_at, candidate.pack_id
+                 LIMIT 1",
+                    params![member_id, pack_id, installed_version],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(successor) = &successor {
+                transaction.execute(
+                    "UPDATE pack_installation_member SET ownership = 'adopted', updated_at = ?3
+                     WHERE pack_id = ?1 AND member_id = ?2",
+                    params![successor, member_id, now_ms],
+                )?;
+            }
+            transaction.execute(
+                "DELETE FROM pack_installation_member WHERE pack_id = ?1 AND member_id = ?2",
+                params![pack_id, member_id],
+            )?;
+            transaction.commit()?;
+            Ok(successor)
+        })
+    }
+
     /// Removes one member relationship, returning whether a row existed.
     pub fn remove_member(&self, pack_id: &str, member_id: &str) -> Result<bool, DatabaseError> {
         self.pool.with_connection(|connection| {
@@ -267,4 +340,135 @@ fn map_member_row(
         )
     })?;
     Ok((member_id, version_at_install, ownership))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DatabaseLocation, RepositoryPool};
+    use pretty_assertions::assert_eq;
+
+    /// Exercises the production repository with a real SQLite schema and deterministic tie-breaking.
+    #[test]
+    fn shared_release_adopts_one_matching_reference_and_preserves_history() {
+        let pool = RepositoryPool::new(&DatabaseLocation::in_memory()).unwrap();
+        pool.with_connection(|connection| {
+            connection.execute_batch("
+                CREATE TABLE pack_installation (
+                    pack_id TEXT PRIMARY KEY, source_url TEXT NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE pack_installation_member (
+                    pack_id TEXT NOT NULL REFERENCES pack_installation(pack_id),
+                    member_id TEXT NOT NULL, version_at_install TEXT NOT NULL,
+                    ownership TEXT NOT NULL CHECK (ownership IN ('managed_by_pack','pre_existing','adopted')),
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (pack_id, member_id)
+                );
+            ")?;
+            Ok(())
+        }).unwrap();
+        let repository = SqlitePackInstallationRepository::new(pool.clone());
+        let members = [
+            ("source", "1", PackMemberOwnership::ManagedByPack, 1),
+            ("old-drifted", "2", PackMemberOwnership::PreExisting, 2),
+            ("b", "1", PackMemberOwnership::PreExisting, 3),
+            ("a", "1", PackMemberOwnership::PreExisting, 3),
+        ];
+        for (pack, version, ownership, timestamp) in members {
+            repository
+                .upsert_pack(pack, "https://example.com", timestamp)
+                .unwrap();
+            repository
+                .upsert_member(
+                    pack,
+                    &PackInstallationMemberRecord {
+                        member_id: "member".into(),
+                        version_at_install: version.into(),
+                        ownership,
+                    },
+                    timestamp,
+                )
+                .unwrap();
+        }
+
+        // A failure after the ownership update but before deleting the source must roll both back.
+        pool.with_connection(|connection| {
+            connection.execute_batch(
+                "
+                CREATE TRIGGER fail_release BEFORE DELETE ON pack_installation_member
+                WHEN OLD.pack_id = 'source'
+                BEGIN SELECT RAISE(ABORT, 'simulated journal failure'); END;
+            ",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            repository
+                .release_shared_member("source", "member", "1", 9)
+                .is_err()
+        );
+        assert_eq!(
+            repository
+                .load_member("source", "member")
+                .unwrap()
+                .unwrap()
+                .ownership,
+            PackMemberOwnership::ManagedByPack,
+        );
+        assert_eq!(
+            repository
+                .load_member("a", "member")
+                .unwrap()
+                .unwrap()
+                .ownership,
+            PackMemberOwnership::PreExisting,
+        );
+        pool.with_connection(|connection| {
+            connection.execute_batch("DROP TRIGGER fail_release")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            repository
+                .has_other_member_reference("source", "member")
+                .unwrap()
+        );
+        assert_eq!(
+            repository
+                .release_shared_member("source", "member", "1", 10)
+                .unwrap(),
+            Some("a".into())
+        );
+        assert_eq!(repository.load_member("source", "member").unwrap(), None);
+        assert_eq!(
+            repository.load_member("a", "member").unwrap(),
+            Some(PackInstallationMemberRecord {
+                member_id: "member".into(),
+                version_at_install: "1".into(),
+                ownership: PackMemberOwnership::Adopted,
+            })
+        );
+        assert_eq!(
+            repository
+                .release_shared_member("a", "member", "1", 11)
+                .unwrap(),
+            Some("b".into())
+        );
+        assert_eq!(
+            repository
+                .release_shared_member("b", "member", "1", 12)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            repository.load_member("old-drifted", "member").unwrap(),
+            Some(PackInstallationMemberRecord {
+                member_id: "member".into(),
+                version_at_install: "2".into(),
+                ownership: PackMemberOwnership::PreExisting,
+            })
+        );
+    }
 }
