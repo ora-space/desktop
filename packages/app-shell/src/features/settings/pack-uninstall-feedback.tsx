@@ -17,7 +17,10 @@ export function showPackUninstallOutcome(
       failed !== null
         ? t("settings.plugins.packUninstallPartial", {
             member: failed.memberId,
-            code: failed.errorCode,
+            code:
+              failed.errorCode === "plugin_uninstall_directory_occupied"
+                ? t("errors.plugin_uninstall_directory_occupied")
+                : failed.errorCode,
           })
         : t("settings.plugins.packUninstallHookCleanupFailed"),
       {
@@ -27,6 +30,9 @@ export function showPackUninstallOutcome(
           <div className="space-y-2">
             {failed !== null && (
               <p>{t("settings.plugins.packUninstallRetry")}</p>
+            )}
+            {failures.length === 0 && outcome.hookDeinitReports.length > 0 && (
+              <p>{t("settings.plugins.packUninstallHookRestart")}</p>
             )}
             {retained.map((member) => (
               <p key={member}>
