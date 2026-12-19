@@ -62,8 +62,18 @@ pub(super) fn prepare(
         }
     }
     replace(data, &kind, &request.patch, source)?;
-    let candidate = WorkflowGraph::parse(&graph.to_string())
-        .map_err(|e| invalid("", DebugPatchReason::Validation(e.to_string())))?;
+    let candidate = WorkflowGraph::parse(&graph.to_string()).map_err(|error| {
+        // Individual script fields have already been parsed. Graph validation additionally
+        // checks the edited input declarations against the actual graph topology.
+        let path = if matches!(&error, ora_application::GraphError::InvalidScript { node_id, .. } if node_id == &target.node_id)
+            && request.patch.iter().any(|WorkflowDebugPatch::Replace { path, .. }| path == "/scriptConfig/inputs")
+        {
+            "/scriptConfig/inputs"
+        } else {
+            ""
+        };
+        invalid(path, DebugPatchReason::Validation(error.to_string()))
+    })?;
     // Foreach reuses root-pool selector names. A value left by a skipped producer in a
     // preceding item cannot satisfy a newly edited prompt or condition in this item.
     if let Some(index) = target.index {

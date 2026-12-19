@@ -359,14 +359,19 @@ pub(crate) fn enumerate_live_run_scripts(
     run_id: &str,
     target_snapshot_id: Option<&str>,
 ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
-    let (current_snapshot_id, root_scope_id, raw_graph): (String, String, String) = db.query_row(
-        "SELECT r.snapshot_id, root.scope_id, snap.graph
+    let (current_snapshot_id, root_scope_id, raw_graph, raw_payload): (
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = db.query_row(
+        "SELECT r.snapshot_id, root.scope_id, snap.graph, r.payload
          FROM workflow_runs r
          JOIN workflow_run_root_scopes root ON root.run_id = r.id
          JOIN workflow_snapshots snap ON snap.id = r.snapshot_id
          WHERE r.id = ?1",
         [run_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
 
     // Switching to another published snapshot starts a fresh configuration baseline (D4).
@@ -393,20 +398,24 @@ pub(crate) fn enumerate_live_run_scripts(
     let attempts = crate::repository::list_node_runs(db, &run)?;
     let scopes = crate::repository::list_rounds(db, &run)?;
 
-    let mut settled_root_nodes = BTreeSet::new();
+    let payload: ora_application::WorkflowRunPayload = raw_payload
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    // Apply the same retained-row projection as recovery, including inactive branches.
+    let possible = ora_application::dependency_node_ids_for_retained_rows(
+        &top_graph,
+        &attempts,
+        &payload,
+        &ora_domain::WorkflowScopeId::new(root_scope_id.clone()),
+    );
     let mut live_containers: BTreeMap<&str, &str> = BTreeMap::new();
     for attempt in &attempts {
         if attempt.scope_id.as_ref() != root_scope_id {
             continue;
         }
-        if attempt.iteration.is_none()
-            && matches!(
-                attempt.status,
-                WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
-            )
-        {
-            settled_root_nodes.insert(attempt.node_id.as_str());
-        }
+
         if attempt.iteration.is_none()
             && matches!(attempt.node_type.as_str(), "iteration" | "loop")
             && attempt.status != WorkflowNodeStatus::Succeeded
@@ -419,18 +428,41 @@ pub(crate) fn enumerate_live_run_scripts(
 
     let mut entries = Vec::new();
     for node in top_graph.nodes() {
+        if !possible.contains(&node.id) {
+            continue;
+        }
         if node.node_type == NodeType::Script {
             if let Some(owner) = top_graph.region_owner(&node.id) {
-                if settled_root_nodes.contains(owner) {
-                    continue;
-                }
                 if let Some(&container_id) = live_containers.get(owner) {
                     let mut breakpoints = BTreeSet::new();
-                    breakpoints.insert(0_u32);
+                    // A retained iteration prefix is already settled. Its old script revisions
+                    // must not block admission of the suffix after a debug edit or recovery.
+                    let start_index = payload
+                        .iteration_ledger(owner)
+                        .and_then(|ledger| ledger.last_key_value())
+                        .map_or(0, |(index, _)| index.saturating_add(1));
+                    let end_index = top_graph
+                        .node(owner)
+                        .and_then(|owner| owner.iteration_config.as_ref())
+                        .and_then(|config| {
+                            payload
+                                .variable_pool
+                                .resolve(&config.iterator_selector)
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(Value::as_array)
+                        .map(Vec::len);
+                    if end_index.is_some_and(|end| start_index as usize >= end) {
+                        continue;
+                    }
+                    breakpoints.insert(start_index);
                     for op in &ops {
                         if op.node_id == node.id
                             && op.container_node_run_id.as_deref() == Some(container_id)
                             && let Some(idx) = op.index
+                            && idx >= start_index
+                            && end_index.is_none_or(|end| (idx as usize) < end)
                         {
                             breakpoints.insert(idx);
                         }
@@ -461,7 +493,7 @@ pub(crate) fn enumerate_live_run_scripts(
                         applicable_scope: None,
                     });
                 }
-            } else if !settled_root_nodes.contains(node.id.as_str()) {
+            } else {
                 entries.push(EffectiveScriptEntry {
                     node: node.clone(),
                     applicable_scope: None,
@@ -469,9 +501,6 @@ pub(crate) fn enumerate_live_run_scripts(
             }
         }
         if let Some((_, body)) = top_graph.loop_body(&node.id) {
-            if settled_root_nodes.contains(node.id.as_str()) {
-                continue;
-            }
             let live_loop = live_containers.get(node.id.as_str()).copied();
             let active_round = live_loop.and_then(|cid| {
                 scopes

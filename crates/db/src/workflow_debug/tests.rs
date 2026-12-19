@@ -1466,6 +1466,180 @@ fn restart_keeps_top_level_revisions_but_not_container_overrides() {
     );
 }
 
+/// A whole-run restart takes the current revision as its baseline: the new root keeps top-level
+/// edits, while a rebuilt container starts from its entrance configuration and overrides bound to
+/// the previous container execution stay history.
+#[test]
+fn script_restart_uses_top_level_revision_without_old_container_override() {
+    let (_temp, _path, store) = fixture();
+    let graph = json!({"nodes":[
+        {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[string]"}]}},
+        {"id":"top","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"top-old"}}}},
+        {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","items"],"collectSelector":["member","val"]}}},
+        {"id":"member","parentId":"iter","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"inline","code":"member-old"},"outputs":[{"name":"val","valueType":"string"}]}}}],
+        "edges":[{"source":"start","target":"top"},{"source":"start","target":"iter"},{"source":"iter","target":"member"}]});
+    store
+        .pool
+        .with_connection(|db| {
+            bind_graph(db, graph)?;
+            let mut payload = ora_application::WorkflowRunPayload::default();
+            payload
+                .variable_pool
+                .declare("start.items", "array[string]", "start");
+            payload
+                .variable_pool
+                .set("start.items", "start", json!(["a", "b", "c"]))
+                .unwrap();
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [serde_json::to_string(&payload)?],
+            )?;
+            insert_attempt(db, "t1", "top", "script", None)?;
+            insert_attempt(db, "it1", "iter", "iteration", None)?;
+            insert_attempt(db, "f2", "member", "script", Some(2))
+        })
+        .unwrap();
+    let mut item = WorkflowVariablePool::default();
+    item.declare("iter.item", "string", "iter");
+    item.set("iter.item", "iter", json!("c")).unwrap();
+    store
+        .record_agent_dispatch(
+            "other",
+            "t1",
+            &json!({"variablePool":WorkflowVariablePool::default()}),
+        )
+        .unwrap();
+    store
+        .record_agent_dispatch("other", "f2", &json!({"variablePool":item}))
+        .unwrap();
+    let confirm = |node_run: &str, value: Value, revision: u32, key: &str| {
+        let request = PreviewWorkflowDebugRequest {
+            run_id: "other".into(),
+            selection: WorkflowDebugSelection::NodeRunId(node_run.into()),
+            base_revision: revision,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: "/scriptConfig/source".into(),
+                value: json!({"kind":"inline","code":value}),
+            }],
+        };
+        let preview = store.preview(&request, impact).unwrap();
+        let claim = CommitWorkflowDebugRequest {
+            run_id: "other".into(),
+            preview_id: preview.preview_id,
+            request_id: key.into(),
+        };
+        assert!(matches!(
+            store.claim(&claim).unwrap(),
+            DebugClaim::Claimed(_)
+        ));
+        store
+            .apply_after_stop("other", key, 2, |_, _| Ok(()))
+            .unwrap();
+    };
+    confirm("t1", json!("top-new"), 0, "top");
+    confirm("f2", json!("member-new"), 1, "member");
+    let source = |id: &str| {
+        store
+            .attempt(&GetWorkflowDebugAttemptRequest {
+                run_id: "other".into(),
+                node_run_id: id.into(),
+            })
+            .unwrap()
+            .configuration
+            .unwrap()["scriptConfig"]["source"]["code"]
+            .clone()
+    };
+    // The edited attempt keeps what it ran with; the override reaches the later items of the
+    // same container execution.
+    store
+        .pool
+        .with_connection(|db| insert_attempt(db, "f3", "member", "script", Some(3)))
+        .unwrap();
+    assert_eq!(
+        (source("f2"), source("f3")),
+        (json!("member-old"), json!("member-new"))
+    );
+    // A continuing container has a durable settled prefix, so its old configurations
+    // are not part of the next dispatch wave or the ordinary recovery scope.
+    store.pool.with_connection(|db| {
+        db.execute("UPDATE workflow_node_runs SET status=2 WHERE id='t1'", [])?;
+        let raw: String = db.query_row("SELECT payload FROM workflow_runs WHERE id='other'", [], |row| row.get(0))?;
+        let mut payload: Value = serde_json::from_str(&raw)?;
+        payload["iterationLedger"] = json!({"iter":{"0":{"status":"succeeded","item":"a","output":"ok"},"1":{"status":"succeeded","item":"b","output":"ok"}}});
+        db.execute("UPDATE workflow_runs SET payload=?1 WHERE id='other'", [payload.to_string()])?;
+        Ok(())
+    }).unwrap();
+    for entries in [
+        store.effective_scripts_for_run_wave("other").unwrap(),
+        store.effective_scripts_for_recovery("other", None).unwrap(),
+    ] {
+        let actual = entries
+            .into_iter()
+            .map(|entry| {
+                let ora_application::ScriptSource::Inline { code } =
+                    entry.node.script_config.unwrap().source
+                else {
+                    panic!("expected inline source")
+                };
+                (entry.node.id, code)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, vec![("member".into(), "member-new".into())]);
+    }
+    // The actual restart confirmation material must agree with the fresh attempt configuration.
+    let mut effective = store
+        .effective_scripts_for_restart("other")
+        .unwrap()
+        .into_iter()
+        .map(|entry| {
+            let ora_application::ScriptSource::Inline { code } =
+                entry.node.script_config.unwrap().source
+            else {
+                panic!("expected inline script")
+            };
+            (entry.node.id, code)
+        })
+        .collect::<Vec<_>>();
+    effective.sort_unstable();
+    assert_eq!(
+        effective,
+        vec![
+            ("member".into(), "member-old".into()),
+            ("top".into(), "top-new".into())
+        ]
+    );
+    let repository = crate::SqliteWorkflowRunEngineRepository::new(store.pool.clone());
+    store
+        .pool
+        .with_connection(|db| {
+            Ok(db
+                .execute(
+                    "UPDATE workflow_runs SET run_status=3,error='E' WHERE id='other'",
+                    [],
+                )
+                .map(|_| ())?)
+        })
+        .unwrap();
+    assert_eq!(
+        repository
+            .restart_run(&ora_domain::WorkflowRunId::new("other"), 5)
+            .unwrap(),
+        ora_application::RestartWorkflowRunResult::Restarted
+    );
+    store
+        .pool
+        .with_connection(|db| {
+            insert_attempt(db, "t2", "top", "script", None)?;
+            insert_attempt(db, "it2", "iter", "iteration", None)?;
+            insert_attempt(db, "n2", "member", "script", Some(2))
+        })
+        .unwrap();
+    assert_eq!(
+        (source("t2"), source("n2"), source("f3")),
+        (json!("top-new"), json!("member-old"), json!("member-new"))
+    );
+}
+
 /// The run page only offers variables that are declared as arrays at the root. A path into a
 /// nested array is reported on its own field and leaves nothing to confirm.
 #[test]
