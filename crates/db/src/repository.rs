@@ -19,7 +19,7 @@ mod workflow;
 mod workflow_document_import;
 mod workflow_rewrite;
 mod workflow_run;
-pub(crate) use workflow_run::list_node_runs;
+pub(crate) use workflow_run::{ensure_workflow_live, list_node_runs};
 mod workflow_run_engine;
 mod workflow_scope;
 pub(crate) use workflow_scope::list_rounds;

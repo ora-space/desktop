@@ -685,6 +685,7 @@ fn workflow_run_round_trip_uses_workspace_id() {
             .list_runs_by_project(&ProjectId::new("project-1"))
             .unwrap(),
         vec![ora_domain::WorkflowRunSummary {
+            workflow_deleted: false,
             id: run.id.clone(),
             name: run.name.clone(),
             workspace_id: workspace.id.clone(),
@@ -697,6 +698,305 @@ fn workflow_run_round_trip_uses_workspace_id() {
             finished_at: run.finished_at,
             created_at: run.audit_fields.created_at,
         }]
+    );
+}
+
+/// The archived workflow and its last referenced graph change in the same write transactions.
+#[test]
+fn workflow_archive_preserves_shared_frozen_snapshot_until_last_run_is_deleted() {
+    verify_archived_snapshot_reclamation(false);
+}
+
+/// A project cascade must reclaim the same final reference as direct deletion.
+#[test]
+fn project_cascade_reclaims_last_archived_frozen_snapshot() {
+    verify_archived_snapshot_reclamation(true);
+}
+
+fn verify_archived_snapshot_reclamation(cascade: bool) {
+    let (temp_dir, pool) = bootstrapped_pool();
+    let workspace_path = existing_workspace_path(&temp_dir);
+    let project_repository = SqliteProjectRepository::new(pool.clone());
+    let workspace_repository = SqliteWorkspaceRepository::new(pool.clone());
+    let workflow_repository = SqliteWorkflowRepository::new(pool.clone());
+    let run_repository = SqliteWorkflowRunRepository::new(pool.clone());
+    project_repository
+        .create_project(
+            Project::new(
+                ProjectId::new("project-1"),
+                "Demo",
+                AuditFields::new(10, 10, false),
+            ),
+            WorkspaceLocation::local_filesystem(workspace_path.to_string_lossy()),
+        )
+        .unwrap();
+    let workspace = workspace_repository
+        .find_main_workspace(&ProjectId::new("project-1"))
+        .unwrap()
+        .unwrap();
+    let workflow_id = WorkflowId::new("workflow-1");
+    let snapshot_id = WorkflowSnapshotId::new("snapshot-1");
+    workflow_repository
+        .create_workflow(
+            Workflow::new(
+                workflow_id.clone(),
+                Namespace::local(),
+                "Review",
+                None,
+                AuditFields::new(10, 10, false),
+            )
+            .unwrap(),
+            WorkflowSnapshot::new(
+                snapshot_id.clone(),
+                workflow_id.clone(),
+                "draft",
+                "{}",
+                10,
+                Some(10),
+                false,
+            ),
+        )
+        .unwrap();
+    let frozen = WorkflowSnapshotId::new("frozen");
+    workflow_repository
+        .publish_snapshot(&workflow_id, frozen.clone(), "v1".into(), 11)
+        .unwrap();
+    let stopped = |id| {
+        WorkflowRun::new(
+            WorkflowRunId::new(id),
+            workspace.id.clone(),
+            workflow_id.clone(),
+            frozen.clone(),
+            "Historical run",
+            WorkflowRunStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(20),
+            Some(30),
+            AuditFields::new(20, 30, false),
+        )
+    };
+    let mut pending = stopped("pending");
+    pending.status = WorkflowRunStatus::Pending;
+    run_repository.create_run(pending.clone()).unwrap();
+    assert_eq!(
+        workflow_repository
+            .soft_delete_workflow(&workflow_id, 32)
+            .unwrap(),
+        ora_application::DeleteWorkflowResult::ActiveRuns,
+    );
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_runs SET run_status=?1 WHERE id=?2",
+            rusqlite::params![
+                WorkflowRunStatus::Running.database_value(),
+                pending.id.as_ref()
+            ],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        workflow_repository
+            .soft_delete_workflow(&workflow_id, 32)
+            .unwrap(),
+        ora_application::DeleteWorkflowResult::ActiveRuns,
+    );
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_runs SET run_status=?1 WHERE id=?2",
+            rusqlite::params![
+                WorkflowRunStatus::Cancelled.database_value(),
+                pending.id.as_ref()
+            ],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    run_repository.soft_delete_run(&pending.id, 33).unwrap();
+
+    let first = stopped("first");
+    let last = stopped("last");
+    run_repository.create_run(first.clone()).unwrap();
+    run_repository.create_run(last.clone()).unwrap();
+    let assert_active = || {
+        assert_eq!(
+            workflow_repository
+                .soft_delete_workflow(&workflow_id, 34)
+                .unwrap(),
+            ora_application::DeleteWorkflowResult::ActiveRuns,
+        );
+    };
+    let session = create_run_workspace_session(&pool, &first.id);
+    let root = pool.with_connection(|db| {
+        db.query_row("SELECT id FROM workflow_execution_scopes WHERE run_id=?1 AND parent_loop_node_run_id IS NULL",
+            [first.id.as_ref()], |row| row.get::<_, String>(0)).map_err(Into::into)
+    }).unwrap();
+    pool.with_connection(|db| {
+        db.execute(
+            "INSERT INTO workflow_node_runs(id,run_id,scope_id,node_id,node_type,status,created_at,updated_at)
+             VALUES('archive-node',?1,?2,'agent','agent',?3,20,30)",
+            rusqlite::params![first.id.as_ref(), &root, WorkflowNodeStatus::Pending.database_value()],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert_active();
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_node_runs SET status=?1 WHERE id='archive-node'",
+            [WorkflowNodeStatus::Running.database_value()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_active();
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_node_runs SET status=?1,session_id=?2 WHERE id='archive-node'",
+            rusqlite::params![
+                WorkflowNodeStatus::Succeeded.database_value(),
+                session.as_ref()
+            ],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_active();
+    // A soft-deleted historical node must not keep the parent's deletion gate closed.
+    pool.with_connection(|db| {
+        db.execute("UPDATE workflow_node_runs SET is_deleted=1 WHERE id='archive-node'", [])?;
+        db.execute(
+            "INSERT INTO workflow_debug_previews(id,run_id,snapshot_id,root_scope,node_type,read_nodes,read_facts,base_revision,patch,plan)
+             VALUES('archive-preview',?1,?2,?3,'agent','[]','{}',0,'{}','{}')",
+            rusqlite::params![first.id.as_ref(), frozen.as_ref(), &root],
+        )?;
+        db.execute(
+            "INSERT INTO workflow_debug_operations(run_id,request_id,preview_id,state,prior_status)
+             VALUES(?1,'archive-request','archive-preview','stopping',?2)",
+            rusqlite::params![first.id.as_ref(), WorkflowRunStatus::Succeeded.database_value()],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert_active();
+    pool.with_connection(|db| {
+        db.execute("UPDATE workflow_debug_operations SET state='stop_failed',failure='{}' WHERE request_id='archive-request'", [])?;
+        Ok(())
+    }).unwrap();
+    assert_active();
+    pool.with_connection(|db| {
+        db.execute(
+            "UPDATE workflow_debug_operations SET released=1 WHERE request_id='archive-request'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        workflow_repository
+            .soft_delete_workflow(&workflow_id, 34)
+            .unwrap(),
+        ora_application::DeleteWorkflowResult::Deleted,
+    );
+    assert!(
+        workflow_repository
+            .find_snapshot_any_workflow(&snapshot_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        workflow_repository
+            .find_snapshot_any_workflow(&frozen)
+            .unwrap()
+            .is_some()
+    );
+    let summaries = run_repository
+        .list_runs_by_project(&ProjectId::new("project-1"))
+        .unwrap();
+    assert_eq!(summaries.len(), 2);
+    assert!(summaries.iter().all(|run| run.workflow_deleted));
+    let engine = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let rejected_start = engine.start_run(
+        &first.id,
+        &NodeRunToStart {
+            id: WorkflowNodeRunId::new("late-attempt"),
+            scope_id: ora_domain::WorkflowScopeId::new(format!("root:{}", first.id)),
+            node_id: "late".into(),
+            node_type: "agent".into(),
+            input: None,
+            iteration: None,
+        },
+        35,
+    );
+    assert!(
+        matches!(rejected_start, Err(error) if matches!(error.downcast_ref::<crate::DatabaseError>(), Some(crate::DatabaseError::WorkflowRunWorkflowDeleted)))
+    );
+    assert!(
+        matches!(engine.resume_from_failure(&first.id, &["late".into()], 35), Err(error) if matches!(error.downcast_ref::<crate::DatabaseError>(), Some(crate::DatabaseError::WorkflowRunWorkflowDeleted)))
+    );
+    let debug = crate::workflow_debug::WorkflowDebugStore::new(pool.clone());
+    assert!(matches!(
+        debug.preview(
+            &ora_contracts::PreviewWorkflowDebugRequest {
+                run_id: first.id.to_string(),
+                selection: ora_contracts::WorkflowDebugSelection::NodeRunId("archive-node".into()),
+                base_revision: 0,
+                patch: vec![],
+            },
+            |_| panic!("archived run must not reach planning")
+        ),
+        Err(crate::DatabaseError::WorkflowRunWorkflowDeleted)
+    ));
+    assert!(matches!(
+        debug.claim(&ora_contracts::CommitWorkflowDebugRequest {
+            run_id: first.id.to_string(),
+            request_id: "new-claim".into(),
+            preview_id: "archive-preview".into(),
+        }),
+        Err(crate::DatabaseError::WorkflowRunWorkflowDeleted)
+    ));
+    assert!(matches!(
+        SqliteWorkflowRunEngineRepository::new(pool.clone()).restart_run(&first.id, 35),
+        Err(error) if matches!(error.downcast_ref::<crate::DatabaseError>(), Some(crate::DatabaseError::WorkflowRunWorkflowDeleted))
+    ));
+    assert!(matches!(
+        SqliteWorkflowRunEngineRepository::new(pool.clone()).update_run_input(&first.id, Some("modified".into()), Default::default(), 35),
+        Err(error) if matches!(error.downcast_ref::<crate::DatabaseError>(), Some(crate::DatabaseError::WorkflowRunWorkflowDeleted))
+    ));
+    assert_eq!(
+        run_repository.find_run(&first.id).unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(
+        run_repository.create_run(stopped("late")).unwrap(),
+        WorkflowRunCreateOutcome::WorkflowNotVisible,
+    );
+
+    run_repository.soft_delete_run(&first.id, 36).unwrap();
+    assert!(
+        workflow_repository
+            .find_snapshot_any_workflow(&frozen)
+            .unwrap()
+            .is_some()
+    );
+    if cascade {
+        assert_eq!(
+            crate::SqliteCascadeRepository::new(pool)
+                .delete_project(&ProjectId::new("project-1"), 37)
+                .unwrap(),
+            crate::CascadeDeleteOutcome::Deleted,
+        );
+        assert!(run_repository.find_run(&last.id).unwrap().is_none());
+    } else {
+        run_repository.soft_delete_run(&last.id, 37).unwrap();
+    }
+    assert!(
+        workflow_repository
+            .find_snapshot_any_workflow(&frozen)
+            .unwrap()
+            .is_none()
     );
 }
 

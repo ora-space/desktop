@@ -56,6 +56,7 @@ pub(super) fn snapshot_resume(
 ) -> Result<Result<SnapshotResumeBasis, SnapshotIncompatibility>, RepositoryError> {
     pool.with_connection_mut(|connection| {
         let tx = Transaction::new(connection, TransactionBehavior::Immediate)?;
+        crate::repository::ensure_workflow_live(&tx, run.id.as_ref())?;
         let reject = |reason: &str| Ok(Err(SnapshotIncompatibility { reason: reason.to_owned() }));
         let current = tx.query_row(
             "SELECT snapshot_id,run_status,payload FROM workflow_runs WHERE id=?1 AND is_deleted=0",
@@ -209,6 +210,7 @@ pub(super) fn switch_run_snapshot(
 ) -> Result<bool, RepositoryError> {
     pool.with_connection_mut(|connection| {
         let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+        crate::repository::ensure_workflow_live(&transaction, run_id.as_ref())?;
         // A switch starts a new configuration baseline; it must not overtake a confirmation that
         // is still stopping or holds an unreleased fence.
         crate::workflow_debug::fence::ensure_inactive(&transaction, run_id.as_ref())?;

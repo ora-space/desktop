@@ -36,6 +36,10 @@ export const workflowRunTranslations = {
       "工作流运行不能使用草稿快照。",
     "errors.workflow_run_not_found": "未找到该工作流运行。",
     "errors.workflow_run_active": "该工作流运行仍处于活动状态。",
+    "workflowRun.workflowDeleted": "工作流已删除",
+    "errors.workflow_run_workflow_deleted":
+      "工作流已删除，此运行只能查看或删除。",
+    "workflowRun.archiveCheckpoint": "回滚前检查点：{{checkpoint}}",
     "errors.workflow_run_graph_parse": "工作流图解析失败。",
     "errors.workflow_run_validation": "工作流运行校验失败。",
     "errors.workflow_run_input_invalid":
@@ -807,6 +811,10 @@ export const workflowRunTranslations = {
       "Workflow runs cannot use a draft snapshot.",
     "errors.workflow_run_not_found": "Workflow run not found.",
     "errors.workflow_run_active": "The workflow run is still active.",
+    "workflowRun.workflowDeleted": "Workflow deleted",
+    "errors.workflow_run_workflow_deleted":
+      "The workflow was deleted. You can view or delete this run.",
+    "workflowRun.archiveCheckpoint": "Pre-rollback checkpoint: {{checkpoint}}",
     "errors.workflow_run_graph_parse": "Failed to parse the workflow graph.",
     "errors.workflow_run_validation": "Workflow run validation failed.",
     "errors.workflow_run_input_invalid":

@@ -90,6 +90,7 @@ function handlers(
       projects: [{ id: "project-1", name: "Payments" }],
     }),
     getWorkflowRun: async ({ runId }) => ({
+      workflowDeleted: false,
       run: {
         id: runId,
         workspaceId: "workspace-1",

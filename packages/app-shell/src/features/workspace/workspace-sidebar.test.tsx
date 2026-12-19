@@ -1090,6 +1090,30 @@ describe("WorkspaceSidebar", () => {
     ).not.toBeNull();
   });
 
+  it("labels a stopped historical run whose workflow has been deleted", async () => {
+    const state = workspaceWithOneSession();
+    state.workflowRuns = [
+      {
+        id: "archived-run",
+        projectId: PROJECT.id,
+        workflowId: "deleted-workflow",
+        workflowDeleted: true,
+        snapshotId: "frozen",
+        version: "v1",
+        name: "Historical review",
+        status: "succeeded",
+        workspaceId: "workspace-p1",
+        createdAt: 0n,
+        updatedAt: 0n,
+      },
+    ];
+    renderSidebar(state);
+
+    const label = await screen.findByText(/工作流已删除|Workflow deleted/);
+    expect(label).not.toHaveClass("opacity-0");
+    expect(treeRow("Historical review")).not.toBeNull();
+  });
+
   it("uses the Theater HITL colour for an awaiting workflow run", async () => {
     const state = workspaceWithOneSession();
     state.workflowRuns = [

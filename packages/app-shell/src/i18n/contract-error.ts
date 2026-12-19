@@ -68,6 +68,17 @@ export function localizeContractError(error: unknown, t: TFunction): string {
       const runtime = payload.params.runtime;
       params.runtime = SCRIPT_RUNTIME_LABELS[runtime] ?? runtime;
     }
+    if (
+      payload.code === "workflow_run_workflow_deleted" &&
+      payload.params.preRollbackCheckpoint
+    ) {
+      const message = t("errors.workflow_run_workflow_deleted", { lng });
+      const checkpoint = t("workflowRun.archiveCheckpoint", {
+        checkpoint: payload.params.preRollbackCheckpoint,
+        lng,
+      });
+      return `${message} ${checkpoint}`;
+    }
     const key = `errors.${error.code}`;
     if (key in translationResources[lng]) {
       return t(key as TranslationKey, {

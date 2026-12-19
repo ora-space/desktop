@@ -285,6 +285,7 @@ impl WorkflowNodeRun {
 /// Lightweight run summary for list views with direct workspace identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowRunSummary {
+    pub workflow_deleted: bool,
     pub id: WorkflowRunId,
     pub name: String,
     pub workspace_id: WorkspaceId,
@@ -305,6 +306,7 @@ pub struct WorkflowRunSummary {
 /// Full run detail including the run record, its workspace context, and node runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunDetail {
+    pub workflow_deleted: bool,
     /// Active root execution generation, renewed when the run restarts.
     pub root_scope_id: WorkflowScopeId,
     pub run: WorkflowRun,

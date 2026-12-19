@@ -42,15 +42,15 @@ impl SqliteWorkflowScriptConfirmationRepository {
     pub fn confirm_all(
         &self,
         workflow_id: &WorkflowId,
+        run_id: &str,
         entries: &[(String, String)],
         confirmed_at: i64,
     ) -> Result<usize, RepositoryError> {
-        if entries.is_empty() {
-            return Ok(0);
-        }
         self.pool
             .with_connection_mut(|connection| {
-                let transaction = connection.transaction()?;
+                let transaction = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                super::ensure_workflow_live(&transaction, run_id)?;
                 let mut count = 0usize;
                 for (node_id, fingerprint) in entries {
                     let inserted = transaction.execute(

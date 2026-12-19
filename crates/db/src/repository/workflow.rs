@@ -4,8 +4,9 @@ use ora_application::{
     WorkflowRepository,
 };
 use ora_domain::{
-    AuditFields, CreatedWorkflow, Namespace, Workflow, WorkflowDetail, WorkflowId, WorkflowOrigin,
-    WorkflowSnapshot, WorkflowSnapshotId, WorkflowSummary, WorkflowVersion,
+    AuditFields, CreatedWorkflow, Namespace, SessionStatus, Workflow, WorkflowDetail, WorkflowId,
+    WorkflowNodeStatus, WorkflowOrigin, WorkflowRunStatus, WorkflowSnapshot, WorkflowSnapshotId,
+    WorkflowSummary, WorkflowVersion,
 };
 use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
@@ -234,27 +235,45 @@ impl WorkflowRepository for SqliteWorkflowRepository {
                     return Ok(DeleteWorkflowResult::NotFound);
                 }
 
-                // Runs freeze a snapshot as their graph; deleting a workflow that still has live
-                // runs would orphan those runs' graphs, so it is refused just like the
-                // single-snapshot delete guard.
+                // Preserve frozen graphs for stopped runs and reject only live execution.
                 let active_runs = transaction.query_row(
                     "SELECT EXISTS(
                         SELECT 1 FROM workflow_runs wr
-                        WHERE wr.is_deleted = 0
-                          AND wr.snapshot_id IN (
-                              SELECT id FROM workflow_snapshots
-                              WHERE workflow_id = ?1 AND is_deleted = 0
-                          )
+                        WHERE wr.workflow_id = ?1 AND wr.is_deleted = 0 AND (
+                            wr.run_status IN (?2, ?3)
+                            OR EXISTS (
+                                SELECT 1 FROM workflow_node_runs n
+                                LEFT JOIN sessions s ON s.id = n.session_id AND s.is_deleted = 0
+                                WHERE n.run_id = wr.id AND n.is_deleted = 0
+                                  AND (n.status IN (?4, ?5) OR s.status = ?6)
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM workflow_debug_operations d WHERE d.run_id = wr.id
+                                  AND (d.state = 'stopping' OR (d.state = 'stop_failed' AND d.released = 0))
+                            )
+                        )
                     )",
-                    params![workflow_id.as_ref()],
-                    |row| row.get::<_, i64>(0),
-                )? != 0;
+                    params![
+                        workflow_id.as_ref(),
+                        WorkflowRunStatus::Pending.database_value(),
+                        WorkflowRunStatus::Running.database_value(),
+                        WorkflowNodeStatus::Pending.database_value(),
+                        WorkflowNodeStatus::Running.database_value(),
+                        SessionStatus::Running.database_value(),
+                    ],
+                    |row| row.get::<_, bool>(0),
+                )?;
                 if active_runs {
                     return Ok(DeleteWorkflowResult::ActiveRuns);
                 }
 
                 transaction.execute(
-                    "UPDATE workflow_snapshots SET is_deleted = 1 WHERE workflow_id = ?1 AND is_deleted = 0",
+                    "UPDATE workflow_snapshots SET is_deleted = 1
+                     WHERE workflow_id = ?1 AND is_deleted = 0
+                       AND (version = 'draft' OR NOT EXISTS (
+                           SELECT 1 FROM workflow_runs r
+                           WHERE r.snapshot_id = workflow_snapshots.id AND r.is_deleted = 0
+                       ))",
                     params![workflow_id.as_ref()],
                 )?;
                 transaction.execute(

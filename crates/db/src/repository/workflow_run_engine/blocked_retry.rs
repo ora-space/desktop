@@ -24,6 +24,7 @@ impl SqliteWorkflowRunEngineRepository {
     ) -> Result<Option<WorkflowNodeRun>, DatabaseError> {
         self.pool.with_connection_mut(|db| {
             let tx = Transaction::new(db, TransactionBehavior::Immediate)?;
+            crate::repository::ensure_workflow_live(&tx, run.as_ref())?;
             crate::workflow_debug::fence::ensure_inactive(&tx, run.as_ref())?;
             let Some(previous) = find_node_run_by_id(&tx, previous_id)?.filter(|row| {
                 &row.run_id == run && row.node_type == "agent" && row.iteration.is_none()

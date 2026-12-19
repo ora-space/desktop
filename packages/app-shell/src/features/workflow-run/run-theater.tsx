@@ -58,6 +58,7 @@ const INSPECTOR_FADE_START = 120;
 const PANEL_SETTLE_DURATION = 180;
 
 interface RunTheaterProps {
+  archived?: boolean;
   run: GraphWorkflowRun;
   focusNodeId: string | null;
   onFocusNode: (nodeId: string) => void;
@@ -101,6 +102,7 @@ interface RunTheaterProps {
  */
 export function RunTheater({
   run,
+  archived = false,
   focusNodeId,
   onFocusNode,
   onClearFocus,
@@ -406,6 +408,7 @@ export function RunTheater({
   // The Start input is editable whenever the run is not executing — a not-started pending
   // run or any terminal run — so the kickoff input can be changed before a restart re-runs it.
   const isEditableStart =
+    !archived &&
     (run.status === "pending" || isTerminalRunStatus(run.status)) &&
     primaryNode?.data?.kind === "start";
 
@@ -968,6 +971,7 @@ export function RunTheater({
               }}
             >
               <RunActInspector
+                archived={archived}
                 onDebugSessionChange={setDebugSessionOpen}
                 runId={run.id}
                 pendingPosition={
