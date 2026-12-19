@@ -10,6 +10,8 @@ mod archive_tests;
 mod pending_tests;
 #[path = "storage_measurement.rs"]
 mod storage_measurement;
+#[path = "script_wave_measurement.rs"]
+mod script_wave_measurement;
 
 /// Backoff is a real attempt with its own entry, but no invented dispatch. The timer racing
 /// confirmation invalidates the receipt even though the physical attempt ID does not change.
