@@ -1,0 +1,151 @@
+use gitlancer::git::checkpoint_confirmation::{ConfirmedRestorePath, RestorePathState};
+use gitlancer::git::worktree::FindWorktreeRequest;
+use gitlancer::{
+    CliGitRunner, Git, GitCommand, GitExecError, GitOutput, GitRunner, RepoRoot,
+    SnapshotWorktreeRequest, WorktreeHandle,
+};
+use ora_test_support::GitTestScaffold;
+use pretty_assertions::assert_eq;
+use std::fs;
+
+/// Creates a real repository with a recovery checkpoint containing two files.
+fn fixture() -> (GitTestScaffold, Git<CliGitRunner>, WorktreeHandle, String) {
+    let scaffold = GitTestScaffold::new("confirmed-restore").unwrap();
+    fs::write(scaffold.repo_path().join("a.txt"), b"old-a").unwrap();
+    fs::write(scaffold.repo_path().join("b.txt"), b"old-b").unwrap();
+    scaffold.stage_all_and_commit("seed").unwrap();
+    let git = Git::new(CliGitRunner);
+    let repository = git
+        .discover_repository(RepoRoot::new(scaffold.repo_path()))
+        .unwrap();
+    let worktree = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repository,
+            candidate_path: scaffold.repo_path(),
+        })
+        .unwrap();
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "recovery",
+            message: "recovery",
+        })
+        .unwrap();
+    (scaffold, git, worktree, checkpoint.commit_oid)
+}
+
+/// Builds a confirmation from the actual current contents of the named paths.
+fn confirm(worktree: &WorktreeHandle, paths: &[&str]) -> Vec<ConfirmedRestorePath> {
+    paths
+        .iter()
+        .map(|path| ConfirmedRestorePath {
+            path: (*path).to_owned(),
+            state: RestorePathState::capture(worktree, path).unwrap(),
+        })
+        .collect()
+}
+
+/// An unrelated newly created file must remain outside the confirmed restore.
+#[test]
+fn restores_only_confirmed_paths_even_if_another_file_appears() {
+    let (scaffold, git, worktree, checkpoint) = fixture();
+    let root = scaffold.repo_path();
+    fs::write(root.join("a.txt"), b"changed").unwrap();
+    fs::write(root.join("remove.txt"), b"remove").unwrap();
+    let confirmed = confirm(&worktree, &["a.txt", "remove.txt"]);
+    fs::write(root.join("new.txt"), b"keep").unwrap();
+    let response = git
+        .restore_confirmed_paths(&worktree, &checkpoint, &confirmed)
+        .unwrap();
+    assert_eq!(response.restored, vec!["a.txt"]);
+    assert_eq!(response.deleted, vec!["remove.txt"]);
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old-a");
+    assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"keep");
+    assert!(!root.join("remove.txt").exists());
+}
+
+/// Changing the same number of bytes after confirmation invalidates the entire initial check.
+#[test]
+fn refuses_same_length_edit_after_confirmation_without_writing_other_paths() {
+    let (scaffold, git, worktree, checkpoint) = fixture();
+    let root = scaffold.repo_path();
+    fs::write(root.join("a.txt"), b"change-a").unwrap();
+    fs::write(root.join("b.txt"), b"change-b").unwrap();
+    let confirmed = confirm(&worktree, &["a.txt", "b.txt"]);
+    fs::write(root.join("b.txt"), b"newest-b").unwrap();
+    assert!(
+        git.restore_confirmed_paths(&worktree, &checkpoint, &confirmed)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"change-a");
+    assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"newest-b");
+}
+
+/// A formerly missing path that now holds content cannot be overwritten by an old confirmation.
+#[test]
+fn refuses_a_new_file_at_a_previously_missing_confirmed_path() {
+    let (scaffold, git, worktree, checkpoint) = fixture();
+    let root = scaffold.repo_path();
+    fs::remove_file(root.join("a.txt")).unwrap();
+    let confirmed = confirm(&worktree, &["a.txt"]);
+    fs::write(root.join("a.txt"), b"new").unwrap();
+    assert!(
+        git.restore_confirmed_paths(&worktree, &checkpoint, &confirmed)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"new");
+}
+
+/// Saves another confirmed file after Git restores the first one.
+struct SaveDuringRestore;
+
+impl GitRunner for SaveDuringRestore {
+    fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
+        let result = CliGitRunner.run(command)?;
+        if command.args.first().is_some_and(|arg| arg == "restore") {
+            fs::write(command.cwd.join("b.txt"), b"external save").unwrap();
+        }
+        Ok(result)
+    }
+}
+
+/// A save between individual restores leaves the new bytes intact and preserves the snapshot
+/// from which the first restored path can be recovered.
+#[test]
+fn refuses_external_save_after_an_earlier_path_was_restored() {
+    let (scaffold, git, worktree, checkpoint) = fixture();
+    let root = scaffold.repo_path();
+    fs::write(root.join("a.txt"), b"changed-a").unwrap();
+    fs::write(root.join("b.txt"), b"changed-b").unwrap();
+    let confirmed = confirm(&worktree, &["a.txt", "b.txt"]);
+    let recovery = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "pre-restore",
+            message: "pre-restore",
+        })
+        .unwrap();
+
+    let interleaved = Git::new(SaveDuringRestore);
+    assert!(
+        interleaved
+            .restore_confirmed_paths(&worktree, &checkpoint, &confirmed)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old-a");
+    assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"external save");
+    assert_eq!(
+        scaffold
+            .run_git(["rev-parse", "refs/ora/checkpoints/pre-restore"])
+            .unwrap()
+            .trim(),
+        recovery.commit_oid
+    );
+    assert_eq!(
+        scaffold
+            .run_git(["show", "refs/ora/checkpoints/pre-restore:a.txt"])
+            .unwrap()
+            .trim(),
+        "changed-a"
+    );
+}
