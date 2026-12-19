@@ -29,6 +29,11 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "uninstallPack",
+        handler: "commands::plugin::uninstall_pack",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "listMarketplaceSources",
         handler: "commands::plugin::list_marketplace_sources",
         permission: Permission::MainWebview,

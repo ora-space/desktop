@@ -1,3 +1,5 @@
+import { useState } from "react";
+import type { UninstallPackRequest } from "@ora/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -8,6 +10,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  Button,
 } from "@ora/ui";
 import { pluginKeys } from "../../state/data/plugins";
 import { usePluginDisplayName } from "../../state/hooks/use-installed-plugins";
@@ -33,7 +36,7 @@ export function PackUninstallConfirm({
   packId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
+  onConfirm: (request: UninstallPackRequest) => void;
   busy: boolean;
 }) {
   const { t } = useTranslation();
@@ -43,10 +46,39 @@ export function PackUninstallConfirm({
     queryKey: pluginKeys.packUninstallPlan(packId),
     queryFn: () => client.plugin.packUninstallPlan({ pluginId: packId }),
     enabled: open,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   const computed = plan.data?.plan;
-  const removable = computed?.remove ?? [];
+  const [savedSelection, setSelection] = useState({
+    planUpdatedAt: 0,
+    selected: [] as string[],
+    retainUpgradeData: false,
+  });
+  // Choices belong to one confirmed plan. A refreshed plan needs explicit confirmation again.
+  const selection =
+    savedSelection.planUpdatedAt === plan.dataUpdatedAt
+      ? savedSelection
+      : {
+          planUpdatedAt: plan.dataUpdatedAt,
+          selected: [],
+          retainUpgradeData: false,
+        };
+  const { selected, retainUpgradeData } = selection;
+  const candidates = (computed?.preserve ?? []).filter(
+    (entry) => entry.reason === "version_changed",
+  );
+  const forceRemove = candidates
+    .filter((entry) => selected.includes(entry.memberId))
+    .map((entry) => entry.memberId);
+  const removable = [...(computed?.remove ?? []), ...forceRemove];
+  const preserved = (computed?.preserve ?? []).filter(
+    (entry) => !forceRemove.includes(entry.memberId),
+  );
+  const hooks = (computed?.hooks ?? []).filter((hook) =>
+    removable.includes(hook.memberId),
+  );
   const planUnavailable =
     plan.fetchStatus !== "idle" ||
     plan.isError ||
@@ -105,18 +137,26 @@ export function PackUninstallConfirm({
                 </ul>
               </section>
             )}
-            {(computed?.preserve ?? []).length > 0 && (
+            {preserved.length > 0 && (
               <section>
                 <h4 className="mb-1 font-medium">
                   {t("settings.plugins.packUninstallPreserved")}
                 </h4>
                 <ul className="list-disc break-words pl-4 text-muted-foreground">
-                  {(computed?.preserve ?? []).map((entry) => (
+                  {preserved.map((entry) => (
                     <li key={entry.memberId}>
                       {t(
-                        entry.reason === "pre_existing"
-                          ? "settings.plugins.packUninstallPreservedPreExisting"
-                          : "settings.plugins.packUninstallPreservedVersionChanged",
+                        entry.state.state === "missing"
+                          ? "settings.plugins.packUninstallPreservedMissing"
+                          : entry.state.state === "unreadable"
+                            ? "settings.plugins.packUninstallPreservedUnreadable"
+                            : entry.state.state === "resolver_unsupported"
+                              ? "settings.plugins.packUninstallPreservedUnsupported"
+                              : entry.reason === "shared_by_other_pack"
+                                ? "settings.plugins.packUninstallPreservedShared"
+                                : entry.reason === "pre_existing"
+                                  ? "settings.plugins.packUninstallPreservedPreExisting"
+                                  : "settings.plugins.packUninstallPreservedVersionChanged",
                         {
                           member: packMemberLabel(entry.memberId, displayName),
                         },
@@ -141,14 +181,103 @@ export function PackUninstallConfirm({
               </section>
             )}
           </div>
+          {hooks.length > 0 && (
+            <section className="space-y-1 text-sm">
+              <h4 className="font-medium">
+                {t("settings.plugins.packUninstallHooks")}
+              </h4>
+              <ul className="list-disc pl-4 text-muted-foreground">
+                {hooks.map((hook) => (
+                  <li key={hook.memberId}>
+                    {t(
+                      hook.hasDeinit
+                        ? "settings.plugins.packUninstallHookDeinit"
+                        : "settings.plugins.packUninstallHookNoDeinit",
+                      {
+                        member: packMemberLabel(hook.memberId, displayName),
+                        executable: hook.executable,
+                      },
+                    )}
+                    {hook.hasDeinit && (
+                      <span className="block break-all font-mono">
+                        {hook.version} · {JSON.stringify(hook.deinitArgs)}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </RemovalDialogBody>
+        {plan.isError && (
+          <Button
+            variant="outline"
+            disabled={plan.isFetching}
+            onClick={() => void plan.refetch()}
+          >
+            {t("settings.plugins.packUninstallPlanRetry")}
+          </Button>
+        )}
+        {candidates.length > 0 && (
+          <fieldset
+            className="space-y-2 text-sm"
+            disabled={busy || planUnavailable}
+          >
+            <legend className="font-medium">
+              {t("settings.plugins.packUninstallForceRemove")}
+            </legend>
+            <div className="max-h-24 space-y-2 overflow-y-auto wrap-anywhere">
+              {candidates.map((entry) => (
+                <label key={entry.memberId} className="flex gap-2">
+                  <input
+                    type="checkbox"
+                    checked={forceRemove.includes(entry.memberId)}
+                    onChange={(event) =>
+                      setSelection({
+                        ...selection,
+                        selected: event.target.checked
+                          ? [...selected, entry.memberId]
+                          : selected.filter((id) => id !== entry.memberId),
+                      })
+                    }
+                  />
+                  {packMemberLabel(entry.memberId, displayName)}
+                </label>
+              ))}
+            </div>
+            <label className="flex gap-2">
+              <input
+                type="checkbox"
+                checked={retainUpgradeData}
+                disabled={forceRemove.length === 0}
+                onChange={(event) =>
+                  setSelection({
+                    ...selection,
+                    retainUpgradeData: event.target.checked,
+                  })
+                }
+              />
+              {t("settings.plugins.packUninstallRetainUpgradeData")}
+            </label>
+          </fieldset>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction
             disabled={busy || planUnavailable || uninstallImpact.checking}
             onClick={(event) => {
               event.preventDefault();
-              onConfirm();
+              if (!computed) return;
+              onConfirm({
+                packId,
+                dataDisposition: "delete",
+                expectedRemoveMemberIds: computed.remove,
+                forceRemoveMemberIds: forceRemove,
+                forceRemoveDataDisposition: retainUpgradeData
+                  ? "retain"
+                  : "delete",
+                acknowledgedHooks: hooks.filter((hook) => hook.hasDeinit),
+              });
             }}
           >
             {t("settings.plugins.packUninstallConfirm")}

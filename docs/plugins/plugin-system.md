@@ -181,6 +181,7 @@ from request parameters.
 | `listInstalledPlugins`, `scanPlugins`                                           | The installed snapshot; an explicit rescan                                                |
 | `installPlugin`, `updatePlugin`, `importPlugin`                                 | Install or update from the marketplace; import a local `.orax` into the `local` namespace |
 | `activatePlugin`, `stopPlugin`, `uninstallPlugin`                               | Process control and removal (optionally deleting data)                                    |
+| `packUninstallPlan`, `uninstallPack`                                            | Preview and confirm ownership-aware pack removal                                          |
 | `getPluginConfiguration`, `savePluginConfiguration`, `resetPluginConfiguration` | Plugin settings, see below                                                                |
 | `listHookLifecycleReports`, `initializeHook`                                    | Hook lifecycle results; a user-requested `init`                                           |
 | `getPluginLogLevel`, `setPluginLogLevel`                                        | See [Plugin logging](plugin-logging.md)                                                   |
@@ -197,6 +198,14 @@ and emit `PluginStatusChanged`.
 If the package directory has already been removed, an explicit uninstall still clears its installed entry and contributed Skills. The selected data disposition also applies to any remaining private data and logs.
 
 The collection list keeps members it cannot classify and shows whether their files are unreadable or their resolver needs a compatible Desktop version. A managed member in either state blocks collection removal. A missing or confirmed invalid member has its catalog entries reconciled before its journal entry is released; a cleanup failure leaves that entry available for retry.
+
+Pack uninstall uses a dedicated operation. Shared installed members are preserved. If the departing pack
+created the member or adopted reclamation rights, another pack with the same recorded version may inherit
+those rights atomically when the old relationship is released. Independently upgraded, unshared members
+with reclamation rights are retained by default; the confirmation allows removing them, optionally retaining
+their configuration data. The host rechecks the authorized removal and Hook cleanup sets while holding the
+pack and all member mutation keys. A changed plan is rejected before any removal. A partial result reports
+completed members, adoption, Hook cleanup reports, and the first failure so the remaining pack can be retried.
 
 If a newly committed version fails installation finalization, rollback removes that version and restores any surviving version's catalog entries. Plugin operations return a retryable busy error when another install, update, import, uninstall, or Hook initialization is in progress.
 
@@ -232,7 +241,7 @@ integration itself. The host owns only the boundary around running it:
 
 - Installing and running are separate authorizations. `init` runs after a single-plugin install,
   update or import, and `deinit` before an uninstall stages the package away, only when the request
-  carries `hookExecutionAcknowledged`. A pack install runs nothing for its members. `initializeHook`
+  carries `hookExecutionAcknowledged`. A pack install runs nothing for its members. During pack uninstall, the confirmed member IDs authorize the disclosed `deinit` commands before removal. Hook cleanup failures are reported without blocking removal; `deinit` must be idempotent. `initializeHook`
   runs `init` again on explicit request.
 - The executable is resolved inside the installed package and re-validated before every spawn. It
   runs without a shell, in `~/.ora` as working directory, with a minimal environment and no setting

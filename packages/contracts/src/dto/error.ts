@@ -29,6 +29,7 @@ export type ContractError =
     | { "code": "plugin_version_already_installed"; "params": EmptyErrorParams }
     | { "code": "pack_member_unreadable"; "params": PackMemberParams }
     | { "code": "pack_member_resolver_unsupported"; "params": PackMemberParams }
+    | { "code": "pack_uninstall_plan_changed"; "params": EmptyErrorParams }
     | {
       "code": "plugin_uninstall_directory_occupied";
       "params": EmptyErrorParams;
@@ -376,6 +377,7 @@ export type PublicError =
   | { "code": "plugin_version_already_installed"; "params": EmptyErrorParams }
   | { "code": "pack_member_unreadable"; "params": PackMemberParams }
   | { "code": "pack_member_resolver_unsupported"; "params": PackMemberParams }
+  | { "code": "pack_uninstall_plan_changed"; "params": EmptyErrorParams }
   | {
     "code": "plugin_uninstall_directory_occupied";
     "params": EmptyErrorParams;
