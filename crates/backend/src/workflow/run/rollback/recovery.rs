@@ -162,6 +162,23 @@ pub(in crate::workflow::run) fn restore(
         })
         .map_err(|error| git_failure(format!("failed to save pre-restore checkpoint: {error}")))?
         .commit_oid;
+    // Git may omit ignored, untracked files. Never overwrite a confirmed existing file
+    // unless the pre-restore snapshot has a regular file entry for it.
+    for item in &plan.confirmed {
+        if matches!(&item.state, RestorePathState::File { .. })
+            && !plan
+                .git
+                .git
+                .checkpoint_regular_file(&plan.git.worktree, &checkpoint, &item.path)
+                .map_err(|error| git_failure(error.to_string()))?
+        {
+            return Err(git_failure(format!(
+                "pre-restore checkpoint did not capture {}",
+                item.path
+            ))
+            .with_unbacked_path(item.path.clone()));
+        }
+    }
     #[cfg(test)]
     SNAPSHOT_HOOK.with(|slot| {
         if let Some(hook) = slot.borrow_mut().as_mut() {

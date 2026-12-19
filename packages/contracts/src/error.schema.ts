@@ -4,6 +4,7 @@ import { z } from "zod";
 export const requestIdSchema = z.string();
 
 export const recoveryCheckpointParamsSchema = z.object({
+    unbackedPath: z.string().optional(),
     preRestoreCheckpoint: z.string().optional(),
     preRollbackCheckpoint: z.string().optional()
 });

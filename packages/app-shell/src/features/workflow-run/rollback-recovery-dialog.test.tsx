@@ -1,3 +1,4 @@
+import { RemoteContractError } from "@ora/contracts";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createChatStore } from "@ora/chat";
@@ -77,5 +78,54 @@ describe("RollbackRecoveryDialog", () => {
       },
       undefined,
     );
+  });
+  it("explains the path that could not be backed up and allows another preview", async () => {
+    const previewRollbackRecovery = vi.fn(async () => ({
+      confirmation: "confirmation",
+      changes: [{ path: "ignored.txt", operation: "restore" as const }],
+    }));
+    const restoreRollbackRecovery = vi.fn(async () => {
+      throw new RemoteContractError(
+        {
+          code: "internal_error",
+          params: { unbackedPath: "ignored.txt" },
+          requestId: "550e8400-e29b-41d4-a716-446655440001",
+        },
+        null,
+      );
+    });
+    const client = createTestClient({
+      previewRollbackRecovery,
+      restoreRollbackRecovery,
+    });
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      createMemoryWorkflowRuntime(),
+    );
+    render(
+      <Wrapper>
+        <RollbackRecoveryDialog
+          runId="run-1"
+          checkpoint="checkpoint"
+          resumeError="Resume changed"
+          onClose={vi.fn()}
+        />
+      </Wrapper>,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Preview file changes" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Restore confirmed files" }),
+    );
+    expect(
+      await screen.findByText(/could not back up ignored.txt/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Preview file changes" }),
+    ).toBeEnabled();
+    expect(screen.getByText("Resume changed")).toBeVisible();
   });
 });

@@ -636,6 +636,7 @@ export type PublicError =
  * Errors that may expose a saved checkpoint from an interrupted run recovery.
  */
 export type RecoveryCheckpointParams = {
+  unbackedPath?: string;
   preRestoreCheckpoint?: string;
   preRollbackCheckpoint?: string;
 };

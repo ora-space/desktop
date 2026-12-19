@@ -65,7 +65,7 @@ export function RollbackRecoveryDialog({
       });
       setSaved(result.preRestoreCheckpoint);
     } catch (cause) {
-      const message = `${localizeContractError(cause, t)}\n${t(
+      let message = `${localizeContractError(cause, t)}\n${t(
         "workflowRun.recovery.reviewAgain",
       )}`;
       if (
@@ -74,6 +74,15 @@ export function RollbackRecoveryDialog({
         typeof cause.payload.params.preRestoreCheckpoint === "string"
       ) {
         setFailedSnapshot(cause.payload.params.preRestoreCheckpoint);
+      }
+      if (
+        cause instanceof RemoteContractError &&
+        "unbackedPath" in cause.payload.params &&
+        typeof cause.payload.params.unbackedPath === "string"
+      ) {
+        message = t("workflowRun.recovery.unbackedPath", {
+          path: cause.payload.params.unbackedPath,
+        });
       }
       setError(message);
       setPreview(null);

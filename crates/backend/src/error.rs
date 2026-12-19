@@ -145,6 +145,14 @@ impl BackendError {
         }
         self
     }
+    /// Identifies a confirmed path that was omitted from the required recovery backup.
+    pub(crate) fn with_unbacked_path(mut self, path: String) -> Self {
+        if let PublicError::InternalError(params) = &mut self.public_error {
+            params.unbacked_path = Some(path);
+        }
+        self
+    }
+
     /// Builds the public payload using the adapter-owned request identifier.
     pub fn contract_error(&self, request_id: RequestId) -> ContractError {
         ContractError {

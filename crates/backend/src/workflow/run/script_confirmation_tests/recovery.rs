@@ -159,6 +159,43 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             "filter.rollback-write-failure",
         ]);
         std::fs::remove_file(&attrs).unwrap();
+        let exclude = workspace.join(".git").join("info").join("exclude");
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        let previous_exclude = std::fs::read(&exclude).unwrap_or_default();
+        std::fs::write(&exclude, "AAA.txt\n").unwrap();
+        std::fs::write(&intermediate, "ignored manual edit\n").unwrap();
+        std::fs::write(&file, "another confirmed manual edit\n").unwrap();
+        let ignored_preview = runs
+            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+            })
+            .unwrap();
+        assert!(
+            ignored_preview
+                .changes
+                .iter()
+                .any(|change| change.path == "AAA.txt"
+                    && change.operation == RollbackRecoveryOperation::Restore)
+        );
+        let other_before = std::fs::read(&file).unwrap();
+        let ignored_error = runs
+            .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+                confirmation: ignored_preview.confirmation,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(ignored_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some("AAA.txt") && params.pre_restore_checkpoint.is_none())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&intermediate).unwrap(),
+            "ignored manual edit\n"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), other_before);
+        std::fs::write(exclude, previous_exclude).unwrap();
+        std::fs::remove_file(&intermediate).unwrap();
         assert!(
             runs.preview_rollback_recovery(PreviewRollbackRecoveryRequest {
                 run_id: run_id.clone(),
