@@ -53,6 +53,37 @@ export const pluginTranslations = {
     "settings.plugins.packMembersCount": "{{count}} 个成员",
     "settings.plugins.packUninstall": "卸载集合包",
     "settings.plugins.packMemberPreExisting": "预装",
+    "settings.plugins.packMemberAdopted": "接管",
+    "errors.pack_uninstall_plan_changed":
+      "卸载计划已变化，请根据新计划重新确认。",
+    "settings.plugins.packUninstallPreservedShared":
+      "{{member}}（其他集合包仍在使用）及其提供的 Skills 将保留",
+    "settings.plugins.packUninstallPreservedMissing":
+      "{{member}}（已缺失）不会执行删除",
+    "settings.plugins.packUninstallPreservedUnreadable":
+      "{{member}}（文件暂时不可读）不会执行删除",
+    "settings.plugins.packUninstallPreservedUnsupported":
+      "{{member}}（当前 Desktop 不支持该版本包）不会执行删除",
+    "settings.plugins.packUninstallHooks": "Hook 清理",
+    "settings.plugins.packUninstallHookDeinit":
+      "{{member}}：确认后将以当前用户权限运行 {{executable}} 清理 Agent 配置",
+    "settings.plugins.packUninstallHookNoDeinit":
+      "{{member}} 未声明清理命令，其 Agent 配置将保留",
+    "settings.plugins.packUninstallForceRemove":
+      "同时卸载已独立升级的集合包成员",
+    "settings.plugins.packUninstallRetainUpgradeData":
+      "保留已独立升级成员的配置数据",
+    "settings.plugins.packUninstallPlanRetry": "重试加载计划",
+    "settings.plugins.packUninstallPartial":
+      "集合包部分卸载失败：{{member}}（{{code}}）",
+    "settings.plugins.packUninstallHookCleanupFailed":
+      "集合包已卸载，部分 Hook 清理失败",
+    "settings.plugins.packUninstallHookCleanupDetails": "查看 Hook 清理详情",
+    "settings.plugins.packUninstallHookManualCleanup":
+      "可能遗留 Agent 配置，请手动检查并重启相关 Agent。",
+    "settings.plugins.packUninstallHookOutputTruncated": "输出已截断",
+    "settings.plugins.packUninstallHookRestart":
+      "Hook 清理完成，请重新启动相关 Agent。",
     "settings.plugins.packMemberExpected": "正常",
     "settings.plugins.packMemberVersionChanged": "已变更至 {{version}}",
     "settings.plugins.packMemberMissing": "缺失",
@@ -69,9 +100,9 @@ export const pluginTranslations = {
     "settings.plugins.packUninstallRemoved": "将移除",
     "settings.plugins.packUninstallPreserved": "将保留",
     "settings.plugins.packUninstallPreservedPreExisting":
-      "{{member}}（非本集合包安装）将保留",
+      "{{member}}（非本集合包安装）及其提供的 Skills 将保留",
     "settings.plugins.packUninstallPreservedVersionChanged":
-      "{{member}}（已被独立修改）将保留",
+      "{{member}}（已被独立修改）及其提供的 Skills 将保留",
     "settings.plugins.packUninstallAlreadyMissing": "以下成员已不存在",
     "settings.plugins.packUninstallConfirm": "确认卸载",
     "settings.plugins.packUninstallPlanLoading": "正在计算卸载范围…",
@@ -552,6 +583,38 @@ export const pluginTranslations = {
     "settings.plugins.packMembersCount": "{{count}} members",
     "settings.plugins.packUninstall": "Uninstall pack",
     "settings.plugins.packMemberPreExisting": "pre-existing",
+    "settings.plugins.packMemberAdopted": "adopted",
+    "errors.pack_uninstall_plan_changed":
+      "The uninstall plan changed. Review the new plan to confirm again.",
+    "settings.plugins.packUninstallPreservedShared":
+      "{{member}} (used by another pack) and its Skills will be preserved",
+    "settings.plugins.packUninstallPreservedMissing":
+      "{{member}} (already missing) will not be deleted",
+    "settings.plugins.packUninstallPreservedUnreadable":
+      "{{member}} (currently unreadable) will not be deleted",
+    "settings.plugins.packUninstallPreservedUnsupported":
+      "{{member}} (requires a compatible Desktop version) will not be deleted",
+    "settings.plugins.packUninstallHooks": "Hook cleanup",
+    "settings.plugins.packUninstallHookDeinit":
+      "{{member}}: confirming runs {{executable}} as the current user to clean up Agent configuration",
+    "settings.plugins.packUninstallHookNoDeinit":
+      "{{member}} declares no cleanup command. Its Agent configuration will remain",
+    "settings.plugins.packUninstallForceRemove":
+      "Also uninstall independently upgraded pack members",
+    "settings.plugins.packUninstallRetainUpgradeData":
+      "Keep configuration data for independently upgraded members",
+    "settings.plugins.packUninstallPlanRetry": "Retry loading plan",
+    "settings.plugins.packUninstallPartial":
+      "Pack uninstall incomplete: {{member}} ({{code}})",
+    "settings.plugins.packUninstallHookCleanupFailed":
+      "Pack uninstalled, but some Hook cleanup failed",
+    "settings.plugins.packUninstallHookCleanupDetails":
+      "View Hook cleanup details",
+    "settings.plugins.packUninstallHookManualCleanup":
+      "Agent configuration may remain. Check it manually and restart the affected Agents.",
+    "settings.plugins.packUninstallHookOutputTruncated": "Output truncated",
+    "settings.plugins.packUninstallHookRestart":
+      "Hook cleanup completed. Restart the affected Agents.",
     "settings.plugins.packMemberExpected": "up to date",
     "settings.plugins.packMemberVersionChanged": "changed to {{version}}",
     "settings.plugins.packMemberMissing": "missing",
@@ -568,9 +631,9 @@ export const pluginTranslations = {
     "settings.plugins.packUninstallRemoved": "Will be removed",
     "settings.plugins.packUninstallPreserved": "Will be preserved",
     "settings.plugins.packUninstallPreservedPreExisting":
-      "{{member}} (not installed by this pack) will be preserved",
+      "{{member}} (not installed by this pack) and its Skills will be preserved",
     "settings.plugins.packUninstallPreservedVersionChanged":
-      "{{member}} (independently changed) will be preserved",
+      "{{member}} (independently changed) and its Skills will be preserved",
     "settings.plugins.packUninstallAlreadyMissing":
       "The following members are already missing",
     "settings.plugins.packUninstallConfirm": "Uninstall",

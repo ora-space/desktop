@@ -526,24 +526,10 @@ export function pluginHandlers(state: PluginMemoryState) {
       return { plugin };
     },
     uninstallPlugin: async (req) => {
-      const packIndex = state.packInstallations.findIndex(
-        (pack) => pack.packId === req.pluginId,
-      );
-      if (packIndex >= 0) {
-        const pack = state.packInstallations[packIndex];
-        for (const member of pack.members) {
-          if (member.ownership !== "managed_by_pack") continue;
-          const installedIndex = state.installedPlugins.findIndex(
-            (plugin) =>
-              plugin.id === member.memberId &&
-              plugin.version === member.versionAtInstall,
-          );
-          if (installedIndex >= 0)
-            state.installedPlugins.splice(installedIndex, 1);
-        }
-        state.packInstallations.splice(packIndex, 1);
-        state.packUninstallPlans.delete(req.pluginId);
-        return { pluginId: req.pluginId };
+      if (
+        state.packInstallations.some((pack) => pack.packId === req.pluginId)
+      ) {
+        throw new Error("pack removal requires the dedicated operation");
       }
       const idx = state.installedPlugins.findIndex(
         (p) => p.id === req.pluginId,
@@ -676,6 +662,62 @@ export function pluginHandlers(state: PluginMemoryState) {
     listPackInstallations: async () => ({
       packs: [...state.packInstallations],
     }),
+    uninstallPack: async (req) => {
+      const plan = state.packUninstallPlans.get(req.packId);
+      const packIndex = state.packInstallations.findIndex(
+        (pack) => pack.packId === req.packId,
+      );
+      if (!plan || packIndex < 0)
+        throw new Error("pack uninstall plan not configured");
+      const removalIds = [
+        ...req.expectedRemoveMemberIds,
+        ...req.forceRemoveMemberIds,
+      ];
+      const hookDeinitReports: HookLifecycleReport[] = [];
+      for (const memberId of removalIds) {
+        const index = state.installedPlugins.findIndex(
+          (plugin) => plugin.id === memberId,
+        );
+        if (index < 0) continue;
+        const plugin = state.installedPlugins[index];
+        if (
+          plugin.kind === "hook" &&
+          req.acknowledgedHookMemberIds.includes(memberId)
+        ) {
+          recordHookExecution(state, plugin, "deinit");
+          const report = state.hookLifecycleReports.get(memberId);
+          if (report) hookDeinitReports.push(report);
+        }
+        state.installedPlugins.splice(index, 1);
+        const disposition = req.forceRemoveMemberIds.includes(memberId)
+          ? req.forceRemoveDataDisposition
+          : req.dataDisposition;
+        if (disposition === "delete") {
+          state.pluginConfigurations.delete(memberId);
+          state.pluginLogLevels.delete(memberId);
+        }
+      }
+      state.packInstallations.splice(packIndex, 1);
+      state.packUninstallPlans.delete(req.packId);
+      return {
+        packId: req.packId,
+        removedMemberIds: removalIds,
+        preservedMembers: plan.preserve
+          .filter((entry) => !removalIds.includes(entry.memberId))
+          .map((entry) => ({
+            memberId: entry.memberId,
+            adoptedByPackId: null,
+          })),
+        alreadyMissingMemberIds: plan.alreadyMissing,
+        hookDeinitReports,
+        hookConfigurationRetainedMemberIds: plan.hooks
+          .filter(
+            (hook) => !hook.hasDeinit && removalIds.includes(hook.memberId),
+          )
+          .map((hook) => hook.memberId),
+        failed: null,
+      };
+    },
     packUninstallPlan: async (req) => {
       const plan = state.packUninstallPlans.get(req.pluginId);
       return { plan: plan ?? null };

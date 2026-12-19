@@ -74,10 +74,22 @@ it.each([false, true])(
       configured: true,
       readOnlyPath: protectedFile ? "plugins/log-levels.json" : null,
     });
-    const original = handlers.uninstallPlugin!;
-    handlers.uninstallPlugin = async (request, options) => {
+    const original = handlers.uninstallPack!;
+    handlers.uninstallPack = async (request, options) => {
       protectedFile = false;
-      if (partialFailure) throw new Error("later member removal failed");
+      if (partialFailure)
+        return {
+          packId: request.packId,
+          removedMemberIds: [],
+          preservedMembers: [],
+          alreadyMissingMemberIds: [],
+          hookDeinitReports: [],
+          hookConfigurationRetainedMemberIds: [],
+          failed: {
+            memberId: CORE_MEMBER_ID,
+            errorCode: "plugin_uninstall_directory_occupied",
+          },
+        };
       return original(request, options);
     };
     renderSettings(client, createStubPlatform(), <OtherPluginLogProtection />);
@@ -560,8 +572,10 @@ function seedInstalledPack(
       .map((member) => ({
         memberId: member.memberId,
         reason: "pre_existing" as const,
+        state: member.state,
       })),
     alreadyMissing: [],
+    hooks: [],
   });
 }
 
@@ -1114,18 +1128,22 @@ it.each([false, true])(
         return readPlan(request);
       },
     );
-    vi.spyOn(handlers, "uninstallPlugin").mockImplementationOnce(async () => {
+    vi.spyOn(handlers, "uninstallPack").mockImplementationOnce(async () => {
       holdPlan = true;
       seedInstalledPack(state, state.packInstallations[0].members.slice(1));
       if (offline) act(() => onlineManager.setOnline(false));
-      throw new RemoteContractError(
-        {
-          code: "plugin_uninstall_directory_occupied",
-          params: {},
-          requestId: "pack-uninstall",
+      return {
+        packId: PACK_ID,
+        removedMemberIds: [CORE_MEMBER_ID],
+        preservedMembers: [],
+        alreadyMissingMemberIds: [],
+        hookDeinitReports: [],
+        hookConfigurationRetainedMemberIds: [],
+        failed: {
+          memberId: LINT_MEMBER_ID,
+          errorCode: "plugin_uninstall_directory_occupied",
         },
-        null,
-      );
+      };
     });
     const errorToast = vi
       .spyOn(toast, "error")
@@ -1147,13 +1165,10 @@ it.each([false, true])(
 
       await waitFor(() =>
         expect(errorToast).toHaveBeenCalledWith(
-          expect.stringMatching(
-            /部分成员可能已卸载|Some members may already have been removed/,
-          ),
+          expect.stringMatching(/集合包部分卸载失败|Pack uninstall incomplete/),
           expect.objectContaining({
-            description: expect.stringMatching(
-              /目录被占用|directory is occupied/,
-            ),
+            duration: Number.POSITIVE_INFINITY,
+            closeButton: true,
           }),
         ),
       );
@@ -6491,3 +6506,63 @@ describe("replacing a missing local Skill after import", () => {
     expect(within(report).queryByText(/项启用依赖尚未就绪/)).toBeNull();
   });
 });
+
+it.each(["pack_uninstall_plan_changed", "plugin_operation_busy"] as const)(
+  "handles %s without losing the user's confirmation dialog",
+  async (code) => {
+    const user = userEvent.setup();
+    const { state, handlers, client } = clientWithPack();
+    seedInstalledPack(state, [
+      {
+        memberId: CORE_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+      {
+        memberId: LINT_MEMBER_ID,
+        versionAtInstall: "1.0.0",
+        ownership: "managed_by_pack",
+        state: { state: "expected_and_present" },
+      },
+    ]);
+    const readPlan = vi.spyOn(handlers, "packUninstallPlan");
+    const uninstall = vi
+      .spyOn(handlers, "uninstallPack")
+      .mockImplementationOnce(async () => {
+        if (code === "pack_uninstall_plan_changed") {
+          seedInstalledPack(state, state.packInstallations[0].members.slice(1));
+        }
+        throw new RemoteContractError(
+          { code, params: {}, requestId: "plan-change" },
+          null,
+        );
+      });
+    renderSettings(client);
+    await user.click(
+      await screen.findByRole("button", { name: /卸载集合包|Uninstall pack/ }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    const confirm = within(dialog).getByRole("button", {
+      name: /确认卸载|^Uninstall$/,
+    });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    const readsBefore = readPlan.mock.calls.length;
+    await user.click(confirm);
+    await waitFor(() => expect(uninstall).toHaveBeenCalledOnce());
+    await waitFor(() => expect(confirm).toBeEnabled());
+    if (code === "pack_uninstall_plan_changed") {
+      expect(readPlan.mock.calls.length).toBeGreaterThan(readsBefore);
+      expect(
+        within(dialog).queryByText(/ora-space.python-core/),
+      ).not.toBeInTheDocument();
+    } else {
+      expect(readPlan.mock.calls).toHaveLength(readsBefore);
+      expect(
+        within(dialog).getByText(/ora-space.python-core/),
+      ).toBeInTheDocument();
+    }
+    await user.click(confirm);
+    await waitFor(() => expect(state.packInstallations).toHaveLength(0));
+  },
+);
