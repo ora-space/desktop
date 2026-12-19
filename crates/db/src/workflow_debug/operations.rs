@@ -51,21 +51,7 @@ impl WorkflowDebugStore {
             let tx = db.transaction()?;
             let preview = pending_preview(&tx, request)?;
             let (_, input) = Self::confirmed_debug_input(&tx, &preview)?;
-            let plan: String = tx.query_row(
-                "SELECT plan FROM workflow_debug_previews WHERE id=?1",
-                [&preview.preview_id],
-                |row| row.get(0),
-            )?;
-            let stored: Value = serde_json::from_str(&plan)?;
-            let mut node_ids: std::collections::BTreeSet<String> =
-                serde_json::from_value(stored["fenceNodes"].clone())?;
-            node_ids.extend(
-                preview
-                    .impact
-                    .schedule
-                    .into_iter()
-                    .filter(|id| input.candidate.execution_node(id).is_some()),
-            );
+            let node_ids = potential_dispatch_nodes(&tx, &preview.preview_id)?;
             Ok(DebugClaimDependencies {
                 graph: input.candidate,
                 node_ids,
@@ -395,7 +381,27 @@ pub(super) fn pending_preview_by_id(
     if read_set::facts(db, run_id, &nodes)? != serde_json::from_str::<Value>(&facts)? {
         return Err(DebugRejection::StalePreview.into());
     }
-    Ok(serde_json::from_str(&plan)?)
+    let stored: Value = serde_json::from_str(&plan)?;
+    // Pending legacy previews have no proof of the exact dispatch scope.
+    if !stored["potentialDispatchNodes"].is_array() {
+        return Err(DebugRejection::StalePreview.into());
+    }
+    Ok(serde_json::from_value(stored)?)
+}
+
+/// Reads the shared potential-dispatch scope of a validated pending preview.
+pub(super) fn potential_dispatch_nodes(
+    db: &Connection,
+    preview_id: &str,
+) -> Result<std::collections::BTreeSet<String>, DatabaseError> {
+    let plan: String = db.query_row(
+        "SELECT plan FROM workflow_debug_previews WHERE id=?1",
+        [preview_id],
+        |row| row.get(0),
+    )?;
+    let stored: Value = serde_json::from_str(&plan)?;
+    serde_json::from_value(stored["potentialDispatchNodes"].clone())
+        .map_err(|_| DebugRejection::StalePreview.into())
 }
 
 /// Decodes typed JSON from a text column, naming the column when the stored value is corrupt.
