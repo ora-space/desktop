@@ -8577,6 +8577,113 @@ async fn pack_uninstall_reports_failed_deinit_for_an_authorized_uninitialized_ho
     assert!(!member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
 }
 
+/// Keeps the confirmed Hook cleanup in flight while the test probes mutation admission.
+struct BlockingPackHookRunner {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl HookCommandRunner for BlockingPackHookRunner {
+    /// Signals entry into the user-authorized command and waits for the test to release it.
+    async fn run(&self, spec: &HookCommandSpec) -> Result<HookCommandExecution, HookCommandError> {
+        assert_eq!(spec.args, vec!["--deinit".to_owned()]);
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(HookCommandExecution {
+            finished: HookCommandFinished::Exited { code: Some(0) },
+            stderr: HookCommandOutput::default(),
+        })
+    }
+}
+
+/// The dedicated Pack operation holds all journal member keys throughout authorized deinit.
+#[tokio::test]
+async fn pack_uninstall_holds_all_member_keys_during_hook_deinit() {
+    let _trace = trace_guard();
+    let Some(target) = hook_host_target() else {
+        return;
+    };
+    let data_dir = TempDir::new().unwrap();
+    let pool = test_pool(data_dir.path());
+    let (plugins, host) = pack_test_plugins(data_dir.path(), &pool);
+    let (artifact, sha256) = write_hook_artifact(data_dir.path(), HOOK_MEMBER, target.as_str());
+    stage_marketplace_checkout(
+        data_dir.path(),
+        &[
+            (HOOK_MEMBER, hook_listing(HOOK_MEMBER, &sha256)),
+            (
+                PACK_IDENTIFIER,
+                pack_listing(PACK_IDENTIFIER, &member_table(HOOK_MEMBER)),
+            ),
+        ],
+    );
+    host.use_local_marketplace_release(HOOK_ID, artifact);
+    plugins
+        .install(InstallPluginRequest {
+            hook_execution_acknowledged: false,
+            plugin_id: PACK_ID.into(),
+        })
+        .await
+        .unwrap();
+
+    // A pre-existing member is journaled but does not enter the physical removal list.
+    install_member_version(data_dir.path(), VISIBLE_MEMBER, "1.0.0").await;
+    let preserved = format!("official/{VISIBLE_MEMBER}");
+    let journal = SqlitePackInstallationRepository::new(pool);
+    journal
+        .upsert_member(
+            PACK_ID,
+            &ora_db::PackInstallationMemberRecord {
+                member_id: preserved.clone(),
+                version_at_install: "1.0.0".into(),
+                ownership: ora_db::PackMemberOwnership::PreExisting,
+            },
+            10,
+        )
+        .unwrap();
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    host.install_hook_command_runner(BlockingPackHookRunner {
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let request = current_pack_request(&plugins).unwrap();
+    let before = host.pack_installation(PACK_ID).unwrap();
+    let competing = plugins.clone();
+    let probe = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+            .await
+            .expect("confirmed deinit entered");
+        for member_id in [HOOK_ID.to_owned(), preserved.clone()] {
+            let error = competing
+                .uninstall(UninstallPluginRequest {
+                    plugin_id: member_id,
+                    data_disposition: PluginDataDisposition::Delete,
+                    hook_execution_acknowledged: true,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.public_error().code(), "plugin_operation_busy");
+        }
+        assert_eq!(host.pack_installation(PACK_ID).unwrap(), before);
+        assert!(member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
+        release.notify_one();
+    };
+    let (outcome, ()) = tokio::join!(plugins.uninstall_pack(request), probe);
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.failed, None);
+    assert_eq!(outcome.hook_deinit_reports.len(), 1);
+    assert_eq!(outcome.removed_member_ids, vec![HOOK_ID.to_owned()]);
+    assert!(member_installed(data_dir.path(), VISIBLE_MEMBER, "1.0.0"));
+    assert!(host.pack_installation(PACK_ID).unwrap().is_none());
+    assert!(
+        competing
+            .begin_mutation(vec![HOOK_ID.into(), preserved])
+            .is_ok()
+    );
+}
+
 /// Optional removal accepts only owned, unshared upgrades and uses their separate data disposition.
 #[tokio::test]
 async fn pack_uninstall_forced_upgrade_preserves_requested_configuration() {
