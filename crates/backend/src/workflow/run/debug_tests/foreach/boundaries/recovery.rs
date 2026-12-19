@@ -456,6 +456,7 @@ fn parked_foreach_script_confirmation_stops_at_the_last_item() {
                     intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Restart),
                     snapshot_id: None,
                     preview_id: None,
+                    rollback: None,
                 })
                 .unwrap();
             assert_eq!(original.scripts.len(), 1);
@@ -464,6 +465,8 @@ fn parked_foreach_script_confirmation_stops_at_the_last_item() {
                 intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Restart),
                 snapshot_id: None,
                 preview_id: None,
+                rollback: None,
+                resume_plan_fingerprint: None,
                 confirmations: vec![WorkflowScriptNodeConfirmation {
                     node_id: "prefix".into(),
                     fingerprint: original.scripts[0].fingerprint.clone().unwrap(),
@@ -511,6 +514,7 @@ fn parked_foreach_script_confirmation_stops_at_the_last_item() {
                     intent: None,
                     snapshot_id: None,
                     preview_id: Some(preview.preview_id.clone()),
+                    rollback: None,
                 })
                 .unwrap();
             let request = f.commit_request(&preview, "recover");
