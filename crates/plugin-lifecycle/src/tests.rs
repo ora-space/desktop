@@ -372,6 +372,186 @@ async fn scans_new_packages_without_rescanning_cached_queries() {
     );
 }
 
+/// Commits a real local import and returns its version-specific rollback receipt.
+fn import_scan_fixture(
+    directory: &Path,
+    name: &str,
+    version: &str,
+) -> (
+    ora_plugin_manager::InstalledPackage,
+    Option<ora_plugin_manager::CommittedPluginVersion>,
+) {
+    use ora_plugin_manager::{HostTarget, Installer};
+    use ora_utils::archive::ZipExport;
+    use ora_utils::http::LocalFileDownloader;
+
+    let archive = directory.join(format!("{name}-{version}.orax"));
+    let mut writer = ZipExport::create(&archive).expect("create local archive");
+    let manifest = format!(
+        r#"resolver = 1
+identifier = "{name}"
+kind = "agent"
+version = "{version}"
+description = "Concurrent local import"
+"#
+    );
+    writer
+        .add_bytes("orax.toml", manifest.as_bytes())
+        .expect("add package manifest");
+    writer
+        .add_bytes("logo.svg", PACKAGE_LOGO.as_bytes())
+        .expect("add logo");
+    writer
+        .add_bytes("main.js", b"export {};\n")
+        .expect("add package entrypoint");
+    writer.finish().expect("publish archive");
+    Installer::new(LocalFileDownloader)
+        .install_local_with_outcome(&archive, directory, HostTarget::Unsupported)
+        .expect("commit local install")
+}
+
+/// Exercises real committed local imports while a different plugin's runtime stop delays
+/// snapshot publication. Retraction may complete during that unrelated stop, but the
+/// stale discovery must not publish its withdrawn version when the scan resumes.
+#[tokio::test]
+async fn scan_cannot_republish_a_retracted_uncached_version() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (runtime, mut stop_started, release_stop) = ControllableStopRuntime::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+        },
+        ImmediateRuntimeLauncher { runtime },
+        NoopStatusPublisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    let running = PluginId::parse("official/ora.example").expect("plugin id");
+    lifecycle
+        .ensure_running(&running, std::time::Duration::from_secs(1))
+        .await
+        .expect("start existing plugin");
+
+    // This test starts from an existing local namespace so it isolates snapshot behavior
+    // from the independent parent-directory contention handled by the installer.
+    fs::create_dir_all(
+        temp_dir
+            .path()
+            .join("plugins")
+            .join("installed")
+            .join("local"),
+    )
+    .expect("create local namespace");
+    let start = std::sync::Barrier::new(2);
+    let ((failed, receipt), (surviving, _)) = std::thread::scope(|scope| {
+        let failed = scope.spawn(|| {
+            start.wait();
+            with_trace_logging(|| import_scan_fixture(temp_dir.path(), "ora.failed", "1.0.0"))
+        });
+        let surviving = scope.spawn(|| {
+            start.wait();
+            with_trace_logging(|| import_scan_fixture(temp_dir.path(), "ora.surviving", "1.0.0"))
+        });
+        (
+            failed.join().expect("first import"),
+            surviving.join().expect("second import"),
+        )
+    });
+    let receipt = receipt.expect("newly committed version receipt");
+    assert!(lifecycle.installed_plugin(&failed.id).is_none());
+    assert!(lifecycle.installed_plugin(&surviving.id).is_none());
+    fs::remove_dir_all(example_package_root(temp_dir.path())).expect("remove running package");
+
+    let scan = lifecycle.scan_plugins(ScanPluginsRequest {});
+    tokio::pin!(scan);
+    tokio::select! {
+        _ = &mut scan => panic!("scan published before runtime stop"),
+        started = stop_started.recv() => assert_eq!(started, Some(())),
+    }
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        lifecycle.rollback_version(&receipt, |_| ()),
+    )
+    .await
+    .expect("unrelated runtime stop must not delay rollback")
+    .expect("retract failed version");
+    assert!(!failed.package_dir.exists());
+    assert!(lifecycle.installed_plugin(&failed.id).is_none());
+    release_stop.send(()).expect("release scan runtime stop");
+    scan.await.expect("publish scan");
+    assert_eq!(
+        lifecycle
+            .list_installed_plugins()
+            .plugins
+            .into_iter()
+            .map(|plugin| plugin.id)
+            .collect::<Vec<_>>(),
+        vec![surviving.id.canonical()],
+    );
+}
+
+/// A rollback can publish a surviving version outside the scan's discovered identities.
+/// That installed version must also have a usable managed state when the scan completes.
+#[tokio::test]
+async fn scan_keeps_a_concurrently_restored_version_available_for_activation() {
+    let _logging = trace_logging_guard();
+    let temp_dir = TempDir::new().expect("create plugin lifecycle directory");
+    write_plugin_package(temp_dir.path(), "ora.example");
+    let (runtime, mut stop_started, release_stop) = ControllableStopRuntime::new();
+    let lifecycle = PluginLifecycle::open(
+        PluginLifecycleConfig {
+            data_directory: temp_dir.path().to_path_buf(),
+            deno_path: PathBuf::from("deno"),
+            agent_data_dir_access: AgentDataDirAccess::AllowWrite,
+        },
+        ImmediateRuntimeLauncher { runtime },
+        NoopStatusPublisher,
+        NoopNotificationSink,
+        PluginOriginCatalog::UNTRACKED,
+    )
+    .expect("open plugin lifecycle");
+    let running = PluginId::parse("official/ora.example").expect("plugin id");
+    lifecycle
+        .ensure_running(&running, std::time::Duration::from_secs(1))
+        .await
+        .expect("start existing plugin");
+    fs::remove_dir_all(example_package_root(temp_dir.path())).expect("remove running package");
+
+    let scan = lifecycle.scan_plugins(ScanPluginsRequest {});
+    tokio::pin!(scan);
+    tokio::select! {
+        _ = &mut scan => panic!("scan published before runtime stop"),
+        started = stop_started.recv() => assert_eq!(started, Some(())),
+    }
+
+    // Both versions arrive after discovery. Retraction of the newer version publishes
+    // the survivor while the first scan is still stopped at the unrelated runtime.
+    let (surviving, _) = import_scan_fixture(temp_dir.path(), "ora.survivor", "1.0.0");
+    let (failed, receipt) = import_scan_fixture(temp_dir.path(), "ora.survivor", "2.0.0");
+    lifecycle
+        .rollback_version(&receipt.expect("new version receipt"), |_| ())
+        .await
+        .expect("restore earlier version");
+    assert!(!failed.package_dir.exists());
+    assert!(surviving.package_dir.exists());
+
+    release_stop.send(()).expect("release scan runtime stop");
+    let response = scan.await.expect("publish scan");
+    assert_eq!(response.plugins.len(), 1);
+    assert_eq!(response.plugins[0].id, surviving.id.canonical());
+    assert_eq!(response.plugins[0].version, "1.0.0");
+    lifecycle
+        .ensure_running(&surviving.id, std::time::Duration::from_secs(1))
+        .await
+        .expect("restored version can activate without a second scan");
+}
+
 /// Verifies a package discovered after startup is immediately available and stopped.
 #[tokio::test]
 async fn package_discovered_after_startup_is_available() {
