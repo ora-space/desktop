@@ -20,14 +20,15 @@ pub(super) fn record_node_ai_diagnosis(
         let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
         let existing = transaction
             .query_row(
-                "SELECT payload FROM workflow_node_runs WHERE id = ?1 AND is_deleted = 0",
+                "SELECT payload, run_id FROM workflow_node_runs WHERE id = ?1 AND is_deleted = 0",
                 params![node_run_id.as_ref()],
-                |row| row.get::<_, Option<String>>(0),
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?;
-        let Some(existing) = existing else {
+        let Some((existing, run_id)) = existing else {
             return Ok(());
         };
+        crate::repository::ensure_workflow_live(&transaction, &run_id)?;
         let payload = merge_payload_keys(existing.as_deref(), [("ai_diagnosis", diagnosis)])?;
         transaction.execute(
             "UPDATE workflow_node_runs SET payload = ?2, updated_at = ?3

@@ -39,6 +39,16 @@ pub trait GitRunner {
         Ok(output)
     }
 
+    /// Reads bounded output without substituting invalid UTF-8 bytes.
+    fn run_strict_utf8_bounded(
+        &self,
+        command: &GitCommand,
+        max_stdout_bytes: usize,
+        max_stderr_bytes: usize,
+    ) -> Result<GitOutput, GitExecError> {
+        self.run_bounded(command, max_stdout_bytes, max_stderr_bytes)
+    }
+
     /// Runs a command that must finish within `limit`.
     ///
     /// Opt-in per call so existing operations keep their execution semantics. The default hands
@@ -56,7 +66,7 @@ pub struct CliGitRunner;
 impl GitRunner for CliGitRunner {
     /// Spawns the Git CLI with stable automation defaults so upper layers can trust execution semantics.
     fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
-        run_cli(command, /*limits*/ None, /*deadline*/ None)
+        run_cli(command, /*limits*/ None, /*deadline*/ None, false)
     }
 
     /// Kills Git once `limit` passes and reports `TimedOut`, the kind budget-enforcing runners use.
@@ -65,7 +75,7 @@ impl GitRunner for CliGitRunner {
     /// open after Git exits (the grandchild itself is left running). Not covered: reaping a killed
     /// Git that the OS cannot stop yet (an uninterruptible filesystem wait).
     fn run_within(&self, command: &GitCommand, limit: Duration) -> Result<GitOutput, GitExecError> {
-        run_cli(command, /*limits*/ None, Some(limit))
+        run_cli(command, /*limits*/ None, Some(limit), false)
     }
 
     /// Captures Git output concurrently so neither pipe can deadlock or grow without a bound.
@@ -79,6 +89,21 @@ impl GitRunner for CliGitRunner {
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
             /*deadline*/ None,
+            false,
+        )
+    }
+
+    fn run_strict_utf8_bounded(
+        &self,
+        command: &GitCommand,
+        max_stdout_bytes: usize,
+        max_stderr_bytes: usize,
+    ) -> Result<GitOutput, GitExecError> {
+        run_cli(
+            command,
+            Some((max_stdout_bytes, max_stderr_bytes)),
+            None,
+            true,
         )
     }
 }
@@ -88,6 +113,7 @@ fn run_cli(
     command: &GitCommand,
     limits: Option<(usize, usize)>,
     deadline: Option<Duration>,
+    strict_stdout: bool,
 ) -> Result<GitOutput, GitExecError> {
     let logger = logging::get();
     let started_at = Instant::now();
@@ -260,7 +286,14 @@ fn run_cli(
             return Err(error);
         }
     };
-    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    let stdout = if strict_stdout && status.success() {
+        String::from_utf8(stdout).map_err(|source| GitExecError::OutputReadFailed {
+            stream: "stdout",
+            source: std::io::Error::new(ErrorKind::InvalidData, source),
+        })?
+    } else {
+        String::from_utf8_lossy(&stdout).into_owned()
+    };
     let stderr = String::from_utf8_lossy(&stderr).into_owned();
 
     if status.success() {

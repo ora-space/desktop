@@ -48,7 +48,9 @@ import {
 import type {
   ContractsClient,
   GetWorkflowAssetImpactRequest,
-  ResumeRollbackMode,
+  ConfirmWorkflowRunScriptsRequest,
+  PreviewWorkflowRunScriptConfirmationRequest,
+  ResumeWorkflowRunRequest,
   WorkflowRunSummary,
 } from "@ora/contracts";
 import { activeLocale } from "../../i18n/i18n-instance";
@@ -58,6 +60,7 @@ export const workflowRunKeys = {
   byProject: (projectId: string) =>
     ["workflowRun", "byProject", projectId] as const,
   detail: (runId: string) => ["workflowRun", "detail", runId] as const,
+  all: ["workflowRun"] as const,
   projectLists: ["workflowRun", "byProject"] as const,
   workflowLists: ["workflowRun", "byWorkflow"] as const,
   assetImpact: ["workflowRun", "assetImpact"] as const,
@@ -80,6 +83,11 @@ export function useWorkflowAssetImpact(
     refetchInterval: 5000,
     retry: false,
   });
+}
+
+/** Refreshes cached run lists and detail after a workflow is archived. */
+export function invalidateWorkflowRunArchives(queryClient: QueryClient) {
+  return queryClient.invalidateQueries({ queryKey: workflowRunKeys.all });
 }
 
 /** Refreshes the open Theater view and every project sidebar list after a run mutates. */
@@ -305,7 +313,7 @@ export function usePreviewWorkflowRunResume() {
 export function usePreviewWorkflowRunScriptConfirmation() {
   const client = useContractsClient();
   return useMutation({
-    mutationFn: (input: { runId: string; snapshotId?: string }) =>
+    mutationFn: (input: PreviewWorkflowRunScriptConfirmationRequest) =>
       client.workflowRun.previewScriptConfirmation(input),
   });
 }
@@ -314,11 +322,8 @@ export function usePreviewWorkflowRunScriptConfirmation() {
 export function useConfirmWorkflowRunScripts() {
   const client = useContractsClient();
   return useMutation({
-    mutationFn: (input: {
-      runId: string;
-      snapshotId?: string;
-      confirmations: Array<{ nodeId: string; fingerprint: string }>;
-    }) => client.workflowRun.confirmScripts(input),
+    mutationFn: (input: ConfirmWorkflowRunScriptsRequest) =>
+      client.workflowRun.confirmScripts(input),
   });
 }
 
@@ -327,11 +332,8 @@ export function useResumeWorkflowRun() {
   const client = useContractsClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: {
-      runId: string;
-      rollback?: ResumeRollbackMode;
-      snapshotId?: string;
-    }) => client.workflowRun.resumeFromFailure(input),
+    mutationFn: (input: ResumeWorkflowRunRequest) =>
+      client.workflowRun.resumeFromFailure(input),
     onSuccess: (_result, variables) => {
       void queryClient.invalidateQueries({
         queryKey: workflowRunKeys.detail(variables.runId),
@@ -509,12 +511,17 @@ export async function fetchRealWorkflowRunDetail(
     (current) =>
       current?.map((item) =>
         item.id === run.id
-          ? { ...item, status: toListRunStatus(run.status) }
+          ? {
+              ...item,
+              status: toListRunStatus(run.status),
+              workflowDeleted: detail.workflowDeleted,
+            }
           : item,
       ),
   );
   return {
     run,
+    workflowDeleted: detail.workflowDeleted,
     sessionExecutions: workflowSessionExecutions(detail),
     snapshotGraph: snapshot.graph,
     workspaceId: detail.workspaceId,
@@ -546,6 +553,7 @@ export function useRealWorkflowRun(runId: string | null | undefined) {
 
 /** Persisted run detail plus its direct Workspace identity. */
 export type RealWorkflowRunDetail = {
+  workflowDeleted: boolean;
   run: GraphWorkflowRun;
   sessionExecutions?: WorkflowSessionExecution[];
   /** Execution analysis must inspect the frozen source, never the repaired render projection. */

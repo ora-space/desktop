@@ -73,6 +73,6 @@ mod unused_tests;
 mod worktree;
 
 pub(crate) use engine::build_workflow_run_engine;
-pub(crate) use operations::WorkflowRunSetup;
 pub use operations::WorkflowRuns;
+pub(crate) use operations::{RunCancelFences, WorkflowRunSetup};
 pub(crate) use recovery::{prune_orphaned_baselines, run_workflow_run_boot_sweep};

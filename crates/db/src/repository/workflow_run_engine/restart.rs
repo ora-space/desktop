@@ -14,6 +14,7 @@ pub(super) fn restart_run(
 ) -> Result<RestartWorkflowRunResult, RepositoryError> {
     pool.with_connection_mut(|connection| {
         let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+        crate::repository::ensure_workflow_live(&transaction, run_id.as_ref())?;
         let state = transaction
             .query_row(
                 "SELECT run_status, payload FROM workflow_runs WHERE id = ?1 AND is_deleted = 0",

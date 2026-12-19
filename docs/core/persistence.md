@@ -72,6 +72,10 @@ Details of individual migrations live in [`crates/db/src/migration/README.md`](.
 The catalog describes only the current schema; databases whose `migrations` table predates SQL
 snapshots are unsupported and must be recreated.
 
+### Workflow run archives and downgrade
+
+Keep using a Desktop build that supports read-only archives while the database contains runs whose workflow has been deleted. Legacy clients can pass existing snapshot and script revision checks and still try to execute those runs. Before downgrading, delete all archived runs in the newer build and meet the existing downgrade conditions, or restore a backup compatible with the target build that contains no archived runs.
+
 ## Application startup
 
 `DatabaseBootstrapper` checks that the database and the target share an identical version prefix,

@@ -54,6 +54,7 @@ import {
 const KNOWN_NODE_FAILURE_KINDS = new Set<string>(NODE_FAILURE_KINDS);
 
 interface RunActInspectorProps {
+  archived?: boolean;
   onDebugSessionChange?: (open: boolean) => void;
   runId?: string;
   pendingPosition?: PendingWorkflowDebugTarget;
@@ -174,6 +175,7 @@ function Inspector({
   onClose,
   runStatus,
   runSnapshotId,
+  archived = false,
 }: RunActInspectorProps) {
   const { t } = useTranslation();
   // Region nodes hold one state per round; the round strip lets the viewer switch rounds.
@@ -197,6 +199,7 @@ function Inspector({
     onDebugSessionChange?.(editing);
   }, [editing, onDebugSessionChange]);
   const target =
+    !archived &&
     runId &&
     runStatus &&
     runStatus !== "pending" &&
@@ -208,7 +211,7 @@ function Inspector({
         ? { runId, nodeRunId: effectiveState.nodeRunId }
         : pendingPosition && { runId, pendingTarget: pendingPosition }
       : undefined;
-  if (session) {
+  if (!archived && session) {
     return (
       <aside
         aria-label={t("workflowRun.inspector.label")}

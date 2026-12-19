@@ -4,11 +4,12 @@ use ora_domain::{
     WorkflowRunSummary, Workspace, WorkspaceId,
 };
 
-/// Reports whether run creation committed or lost workspace admission.
+/// Reports whether run creation committed or lost workspace or workflow admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowRunCreateOutcome {
     Created(Box<WorkflowRun>),
     WorkspaceNotVisible,
+    WorkflowNotVisible,
 }
 
 /// Describes the outcome of soft-deleting a workflow run while preserving aggregate invariants.

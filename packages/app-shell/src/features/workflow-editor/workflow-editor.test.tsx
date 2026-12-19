@@ -3867,7 +3867,8 @@ describe("WorkflowEditor", () => {
     const deleteDialog = await screen.findByRole("alertdialog", {
       name: "删除“代码审查工作流”？",
     });
-    expect(deleteDialog).toHaveTextContent("永久删除");
+    expect(deleteDialog).toHaveTextContent("已停稳的历史运行仍可查看和删除");
+    expect(deleteDialog).toHaveTextContent("此操作无法撤销");
     expect(deleteDialog).not.toHaveTextContent("mock");
   });
 

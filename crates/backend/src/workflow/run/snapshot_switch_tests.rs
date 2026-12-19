@@ -755,6 +755,79 @@ fn snapshot_resume_rejects_stale_payload_after_rollback_and_keeps_recovery_check
         }
     });
 }
+/// The parent may be deleted after rollback but before the atomic resume commit.
+#[test]
+fn archive_after_rollback_reports_checkpoint_and_rejects_snapshot_commit() {
+    with_trace_logging(|| {
+        for switch_pin in [false, true] {
+            let fixture = fail_c();
+            let workspace = init_git_workspace(&fixture.temp);
+            std::fs::write(workspace.join("kept.txt"), "before").unwrap();
+            let repository = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone());
+            record_pre_node_checkpoint(
+                &repository,
+                &workspace,
+                &fixture.run_id,
+                "c",
+                &fixture.c_old,
+                "snapshot-1",
+                95,
+            )
+            .unwrap();
+            std::fs::write(workspace.join("kept.txt"), "after").unwrap();
+            if switch_pin {
+                publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 96);
+            }
+            let prepared = super::snapshot_switch::prepare_resume(
+                &fixture.pool,
+                &fixture.run_id,
+                switch_pin.then_some("snapshot-2"),
+                |_, _| Ok(Default::default()),
+            )
+            .unwrap();
+            let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+            let checkpoint = apply_rollback(
+                &workspace,
+                &plan,
+                ResumeRollbackMode::Checkpoint,
+                &fixture.run_id,
+                99,
+            )
+            .unwrap();
+            assert!(checkpoint.is_some());
+            let run = find_run(&fixture.pool, &fixture.run_id);
+            assert_eq!(
+                SqliteWorkflowRepository::new(fixture.pool.clone())
+                    .soft_delete_workflow(&run.workflow_id, 100)
+                    .unwrap(),
+                ora_application::DeleteWorkflowResult::Deleted
+            );
+            let rows = live_nodes(&fixture.pool, &fixture.run_id);
+            let error = super::rollback::apply_resume_after_rollback(
+                prepared,
+                &fixture.pool,
+                101,
+                &checkpoint,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.public_error(),
+                &PublicError::WorkflowRunWorkflowDeleted(
+                    ora_contracts::WorkflowRunWorkflowDeletedParams {
+                        pre_rollback_checkpoint: checkpoint
+                    }
+                )
+            );
+            assert_eq!(find_run(&fixture.pool, &fixture.run_id), run);
+            assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), rows);
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("kept.txt")).unwrap(),
+                "before"
+            );
+        }
+    });
+}
+
 /// B9: a compatible published snapshot plus checkpoint rollback both apply, and only rerun rows
 /// pick up the new snapshot id.
 #[test]

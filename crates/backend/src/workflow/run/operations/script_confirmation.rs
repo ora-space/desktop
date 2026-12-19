@@ -16,6 +16,7 @@ impl WorkflowRuns {
         &self,
         request: CommitWorkflowDebugRequest,
     ) -> Result<WorkflowDebugOperation, BackendError> {
+        self.ensure_workflow_live(&request.run_id)?;
         let run_id = request.run_id.clone();
         let preview_id = request.preview_id.clone();
         self.debug
@@ -25,6 +26,7 @@ impl WorkflowRuns {
                     &self.agent_runtime,
                     &run_id,
                     &preview_id,
+                    self.dependency_sources().interpreter_probe,
                 )
             })
             .await
@@ -36,6 +38,7 @@ impl WorkflowRuns {
         request: PreviewWorkflowRunScriptConfirmationRequest,
     ) -> Result<PreviewWorkflowRunScriptConfirmationResponse, BackendError> {
         let _gate = self.run_locks.acquire_shared(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         crate::workflow::run::script::preview_script_confirmation(
             &self.pool,
             &self.agent_runtime,
@@ -49,6 +52,7 @@ impl WorkflowRuns {
         request: ConfirmWorkflowRunScriptsRequest,
     ) -> Result<ConfirmWorkflowRunScriptsResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_workflow_live(&request.run_id)?;
         crate::workflow::run::script::confirm_script_execution(
             &self.pool,
             &self.agent_runtime,

@@ -219,6 +219,10 @@ export type ContractError =
     }
     | { "code": "workflow_run_not_found"; "params": EmptyErrorParams }
     | { "code": "workflow_run_active"; "params": EmptyErrorParams }
+    | {
+      "code": "workflow_run_workflow_deleted";
+      "params": WorkflowRunWorkflowDeletedParams;
+    }
     | { "code": "workflow_run_graph_parse"; "params": EmptyErrorParams }
     | { "code": "workflow_run_validation"; "params": EmptyErrorParams }
     | {
@@ -545,6 +549,10 @@ export type PublicError =
   }
   | { "code": "workflow_run_not_found"; "params": EmptyErrorParams }
   | { "code": "workflow_run_active"; "params": EmptyErrorParams }
+  | {
+    "code": "workflow_run_workflow_deleted";
+    "params": WorkflowRunWorkflowDeletedParams;
+  }
   | { "code": "workflow_run_graph_parse"; "params": EmptyErrorParams }
   | { "code": "workflow_run_validation"; "params": EmptyErrorParams }
   | {
@@ -850,6 +858,13 @@ export type WorkflowNodeTurnKey = { userSeq: number; endedSeq: number };
 export type WorkflowRunInputInvalidParams = {
   variable: string;
   reason: string;
+};
+
+/**
+ * Identifies a worktree checkpoint created before a concurrent workflow deletion.
+ */
+export type WorkflowRunWorkflowDeletedParams = {
+  preRollbackCheckpoint: string | null;
 };
 
 /**

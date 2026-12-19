@@ -368,7 +368,10 @@ impl Backend {
                 clock,
             )),
             agent: Arc::new(AgentApi::new(pool.clone(), clock)),
-            workflow: Arc::new(WorkflowApi::with_skills_root(pool, skills_root, clock)),
+            workflow: Arc::new(
+                WorkflowApi::with_skills_root(pool, skills_root, clock)
+                    .with_cancel_fences(workflow_run.cancel_fences()),
+            ),
             workflow_run,
             app_events,
             database_origin,

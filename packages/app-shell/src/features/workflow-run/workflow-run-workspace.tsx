@@ -496,13 +496,17 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [viewMode]);
 
-  const canStart = run?.status === "pending";
+  const archived = runQuery.data?.workflowDeleted === true;
+  const canStart = !archived && run?.status === "pending";
   const canStop =
     run !== null &&
     (run.status === "running" || run.status === "awaiting_input");
-  const canRunAgain = run !== null && isTerminalRunStatus(run.status);
+  const canRunAgain =
+    !archived && run !== null && isTerminalRunStatus(run.status);
   const canResume =
-    run !== null && (run.status === "failed" || run.status === "cancelled");
+    !archived &&
+    run !== null &&
+    (run.status === "failed" || run.status === "cancelled");
   const resumeDisabled =
     previewResume.data !== undefined && previewResume.data.resumable === false;
   const previewResumeMutate = previewResume.mutate;
@@ -882,6 +886,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
             {viewMode === "theater" ? (
               <RunTheater
                 run={run}
+                archived={archived}
                 focusNodeId={stageFocusNodeId}
                 requestedRound={requestedRound}
                 onRequestedRoundApplied={clearRequestedRound}
@@ -948,7 +953,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {run !== null && (
+      {!archived && run !== null && (
         <WorkflowRunStartDialog
           open={startOpen}
           runName={run.name}
@@ -961,7 +966,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           onStart={handleStartFromDialog}
         />
       )}
-      {run !== null && (
+      {run !== null && (resumeOpen || !archived) && (
         <ResumeRunDialog
           open={resumeOpen}
           runId={run.id}
@@ -970,7 +975,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           onResumed={() => selectWorkflowRun(run.id, run.projectId)}
         />
       )}
-      {run !== null && (
+      {!archived && run !== null && (
         <ScriptConfirmationDialog
           open={scriptConfirmAction !== null}
           runId={run.id}

@@ -88,9 +88,23 @@ impl From<DebugRejection> for BackendError {
 impl BackendError {
     /// Surfaces a refused run-local debug request as its own public error. Any other failure of
     /// the debug store stays internal, like every other storage failure.
+    pub(crate) fn archived_run(pre_rollback_checkpoint: Option<String>) -> Self {
+        Self::new(
+            super::ErrorClassification::Conflict,
+            ora_contracts::PublicError::WorkflowRunWorkflowDeleted(
+                ora_contracts::WorkflowRunWorkflowDeletedParams {
+                    pre_rollback_checkpoint,
+                },
+            ),
+            "run is archived because its workflow was deleted",
+        )
+    }
+
+    /// Preserves typed workflow execution refusals from the SQLite store.
     pub fn from_debug_store(error: ora_db::DatabaseError) -> Self {
         match error {
             ora_db::DatabaseError::WorkflowDebug(rejection) => rejection.into(),
+            ora_db::DatabaseError::WorkflowRunWorkflowDeleted => Self::archived_run(None),
             other => Self::internal("workflow debug store operation failed", other),
         }
     }
@@ -100,6 +114,7 @@ impl BackendError {
     pub fn from_debug_repository(context: &'static str, error: RepositoryError) -> Self {
         match error.downcast_ref::<ora_db::DatabaseError>() {
             Some(ora_db::DatabaseError::WorkflowDebug(rejection)) => rejection.clone().into(),
+            Some(ora_db::DatabaseError::WorkflowRunWorkflowDeleted) => Self::archived_run(None),
             Some(_) | None => Self::internal(context, error),
         }
     }

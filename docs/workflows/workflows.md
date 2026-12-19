@@ -24,8 +24,8 @@ keep graph data out of lists, and the library lists newest first.
 - **Activate** switches the published pointer to another snapshot and syncs its graph into the
   draft.
 - **Delete snapshot** removes a published snapshot but refuses the draft, the active version and any
-  snapshot a live run references (`SnapshotInUse`). Deleting a workflow whose snapshots a live run
-  freezes is refused (`ActiveRuns`); otherwise deletion soft-deletes the workflow and its snapshots.
+  snapshot a run references (`SnapshotInUse`). Workflow deletion refuses active runs or unsettled teardown;
+  otherwise it archives stopped runs, retains referenced snapshots and soft-deletes unreferenced snapshots.
 - **Duplicate** creates a new identity and draft from the source's current draft, without published
   snapshots, the active pointer or runs.
 

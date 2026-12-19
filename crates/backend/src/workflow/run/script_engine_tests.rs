@@ -812,6 +812,7 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
                 run_id: run2_id.clone(),
                 rollback: None,
                 snapshot_id: None,
+                script_confirmation_fingerprint: None,
             })
             .expect_err("resume_from_failure must be rejected while cancel fence is closed");
         assert!(
@@ -2060,6 +2061,17 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
 
         // Wait until `cancel()` has committed Cancelled, raised `Stopping`, and signalled the stub.
         stub.cancel_observed.notified().await;
+        assert_eq!(
+            backend
+                .workflows()
+                .delete(ora_contracts::DeleteWorkflowRequest {
+                    workflow_id: seeded.workflow_id.clone(),
+                })
+                .expect_err("unsettled cancel blocks workflow deletion")
+                .public_error()
+                .code(),
+            "workflow_active_runs",
+        );
 
         // While in the `Stopping` window, restart, resume, debug_preview, and debug_commit must all be refused.
         let stopping_restart = runs
@@ -2084,6 +2096,7 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 run_id: run_id.clone(),
                 rollback: None,
                 snapshot_id: None,
+                script_confirmation_fingerprint: None,
             })
             .expect_err("resume must be refused while Stopping");
         assert_eq!(
@@ -2145,6 +2158,17 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
             .await
             .expect("cancel task joined")
             .expect("cancel returns Cancelled");
+        assert_eq!(
+            backend
+                .workflows()
+                .delete(ora_contracts::DeleteWorkflowRequest {
+                    workflow_id: seeded.workflow_id.clone(),
+                })
+                .expect_err("unsettled cancel blocks workflow deletion")
+                .public_error()
+                .code(),
+            "workflow_active_runs",
+        );
 
         for (label, err) in [
             (
@@ -2160,6 +2184,7 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                     run_id: run_id.clone(),
                     rollback: None,
                     snapshot_id: None,
+                    script_confirmation_fingerprint: None,
                 })
                 .expect_err("resume must be refused under StopFailed"),
             ),

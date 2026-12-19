@@ -76,7 +76,7 @@ where
         }
 
         let _ = self.retry_pending_runtime_stops(/*only*/ None).await;
-        let installed = PluginManager::discover(&self.inner.config.data_directory)
+        let mut installed = PluginManager::discover(&self.inner.config.data_directory)
             .installed_plugins()
             .to_vec();
         let installed_ids = installed
@@ -120,7 +120,7 @@ where
         let invalid_runtimes = {
             let state = self.read_state();
             installed_ids
-                .iter()
+                .intersection(&cached_ids)
                 .filter_map(|plugin_id| {
                     let valid = installed_by_id
                         .get(plugin_id)
@@ -151,11 +151,47 @@ where
                     .push((plugin_id, runtime));
             }
         }
+
+        let mut covered_ids = cached_ids.clone();
+        loop {
+            let uncovered_ids = installed
+                .iter()
+                .map(|plugin| plugin.id.clone())
+                .filter(|id| !covered_ids.contains(id))
+                .collect::<BTreeSet<_>>();
+            if uncovered_ids.is_empty() {
+                break;
+            }
+            // A newly committed package may not yet be cached. Its rollback uses the same
+            // identity lock as uninstall. Acquire that lock only after slow runtime cleanup,
+            // then refresh uncached identities in case a version was already retracted.
+            for id in uncovered_ids {
+                _operations.push(self.acquire_operation(&id).await);
+                covered_ids.insert(id);
+            }
+            installed.retain(|plugin| cached_ids.contains(&plugin.id));
+            installed.extend(
+                PluginManager::discover(&self.inner.config.data_directory)
+                    .installed_plugins()
+                    .iter()
+                    .filter(|plugin| !cached_ids.contains(&plugin.id))
+                    .cloned(),
+            );
+        }
+        let installed_ids = installed
+            .iter()
+            .map(|plugin| plugin.id.clone())
+            .collect::<BTreeSet<_>>();
+        let installed_by_id = installed
+            .iter()
+            .map(|plugin| (plugin.id.clone(), plugin))
+            .collect::<BTreeMap<_, _>>();
         let changed_ids = {
             let mut state = self.write_state();
             let previous_ids = state
                 .installed
                 .iter()
+                .filter(|plugin| covered_ids.contains(&plugin.id))
                 .map(|plugin| plugin.id.clone())
                 .collect::<BTreeSet<_>>();
             let mut managed_by_id = BTreeMap::new();
@@ -185,6 +221,22 @@ where
                 };
                 managed_by_id.insert(plugin_id.clone(), managed);
             }
+            // A removal outside this scan's identity set may have published a surviving
+            // version after discovery. Preserve its state; only replace identities covered
+            // by operation locks, including those that were discovered to be absent.
+            for plugin in state
+                .installed
+                .iter()
+                .filter(|plugin| !covered_ids.contains(&plugin.id))
+            {
+                installed.push(plugin.clone());
+                let managed = state
+                    .managed(&plugin.id)
+                    .cloned()
+                    .unwrap_or(ManagedPluginState::Stopped);
+                managed_by_id.insert(plugin.id.clone(), managed);
+            }
+            installed.sort_by(|left, right| left.id.cmp(&right.id));
             state.installed = installed;
             state.replace_managed(managed_by_id);
             changed_ids

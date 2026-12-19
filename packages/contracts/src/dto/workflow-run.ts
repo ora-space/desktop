@@ -94,6 +94,11 @@ export type ConfirmWorkflowRunScriptsRequest = {
    */
   previewId?: string;
   confirmations: Array<WorkflowScriptNodeConfirmation>;
+  /**
+   * Must match the rollback mode selected for the resume preview.
+   */
+  rollback?: ResumeRollbackMode;
+  resumePlanFingerprint?: string;
 };
 
 /**
@@ -242,6 +247,7 @@ export type GetWorkflowRunRequest = { runId: string };
  * Returns the full run detail including its display name and node runs.
  */
 export type GetWorkflowRunResponse = {
+  workflowDeleted: boolean;
   /**
    * Active root execution for selecting an undispatched position; absent on older hosts.
    */
@@ -405,6 +411,10 @@ export type PreviewWorkflowRunScriptConfirmationRequest = {
    * Optional debug preview receipt binding the confirmation materials to a debug candidate.
    */
   previewId?: string;
+  /**
+   * Present only when previewing failure resume, including the keep mode.
+   */
+  rollback?: ResumeRollbackMode;
 };
 
 /**
@@ -416,6 +426,7 @@ export type PreviewWorkflowRunScriptConfirmationResponse = {
   workflowOrigin: string;
   requiresConfirmation: boolean;
   scripts: Array<WorkflowScriptConfirmationItem>;
+  resumePlanFingerprint?: string;
 };
 
 /**
@@ -485,6 +496,10 @@ export type ResumeWorkflowRunRequest = {
    * `None` keeps the run on its current snapshot.
    */
   snapshotId?: string;
+  /**
+   * Identifies the exact script-confirmation preview of the selected rollback plan.
+   */
+  scriptConfirmationFingerprint?: string;
 };
 
 /**
@@ -847,6 +862,7 @@ export type WorkflowRunStatus =
  * Lightweight run summary for list views with direct workspace ownership.
  */
 export type WorkflowRunSummary = {
+  workflowDeleted: boolean;
   id: string;
   name: string;
   workspaceId: string;

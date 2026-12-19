@@ -31,6 +31,7 @@ pub(super) fn resume_in_transaction(
     node_ids_to_clear: &[String],
     now: i64,
 ) -> Result<(ResumeWorkflowRunResult, BTreeSet<String>), crate::DatabaseError> {
+    crate::repository::ensure_workflow_live(transaction, run_id.as_ref())?;
     let run = transaction
         .query_row(
             "SELECT run_status, payload FROM workflow_runs WHERE id = ?1 AND is_deleted = 0",

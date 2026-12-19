@@ -371,11 +371,20 @@ A node replaced by automatic retries rolls back as one unit with every attempt o
 (`payload.retry_chain`). On-demand AI diagnosis writes `payload.ai_diagnosis`, labelled as a guess and
 never read by scheduling, resume, rollback or snapshot switching.
 
+When resuming an imported or unknown-origin workflow, Desktop reviews the scripts that may still
+dispatch on the selected snapshot. A retained completed node does not need its old entry file. With
+`keep`, the review shows current files. With `node_files` or `checkpoint`, it shows the entry content
+that the selected rollback will restore, or current content for unaffected paths. A missing or
+unreviewable entry blocks resume. Confirmation binds the target snapshot, rollback plan and script
+fingerprints; changes require a fresh review before applying rollback. Dispatch independently verifies
+the actual entry bytes. If the rollback also alters the entry's governing Git attributes or an
+ancestor path so the restored bytes cannot be accurately previewed, choose another rollback mode.
+
 ## Editing and resuming from a selected execution
 
 Select an execution or an undispatched position in the Theater inspector and choose **Edit and resume from here**. Edit the effective configuration, choose **Preview changes**, and review what will be kept, stopped, invalidated and scheduled. Choose **Confirm and resume** to apply the edit. The receipt stays visible until you close the editor. If the reply is lost, retry in the same editor to reuse the original request ID, or check the run’s debug history. If the selection moves while you are drafting, the editor keeps your changes for the original execution. Return to that position to preview them. If the selection changes after preview, close the editor, select a position and preview again. An open editor stays visible when the run finishes. If the server rejects a stale preview, the editor reloads the current configuration for a fresh preview.
 
-For a new debug confirmation, Desktop checks script approvals against the effective configuration before accepting the edit. If you retry an already accepted request, Desktop returns that operation and its current phase.
+For a new debug confirmation, Desktop checks script approvals and rechecks interpreter availability for the effective script configurations in the recompute scope before accepting the edit. A missing interpreter returns `workflow_script_interpreter_not_found` with the node ID, title and runtime, and the same confirmation can be retried once the interpreter is restored. If you retry an already accepted request, Desktop returns that operation and its current phase.
 
 In a Script node, you can edit the runtime, source, inputs, working directory, timeout, retry policy, and environment. For a local workflow, environment values from an edit are retained in this run's debug history. For an imported workflow or one of unknown origin, review the exact configurations at all positions that can rerun from the candidate. When restarting the entire run, review the scripts in the new execution scope, including any previously successful prefix. Ordinary resume reviews the positions that can still dispatch.
 
@@ -429,3 +438,7 @@ work as interrupted. Interrupted outer rows fail as `interrupted_by_restart` and
 interrupted rows inside a running container fail while the container and run survive, and the round
 settles as failed. Valid interactive waits are preserved, and tools with unknown side effects are never
 replayed automatically.
+
+## Archived runs
+
+Deleting a workflow with stopped runs retains their frozen graph and history. The run summary and detail carry `workflowDeleted`; archived runs can be read, renamed and deleted. Execution and editing are refused with `workflow_run_workflow_deleted`. If deletion races with rollback, the error includes `preRollbackCheckpoint` when one was created. Removing the final reference to an archived snapshot reclaims it in the same transaction.
