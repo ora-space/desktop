@@ -39,7 +39,7 @@ interface ResumeRunDialogProps {
   runId: string;
   workflowId: string;
   onOpenChange: (open: boolean) => void;
-  onResumed: () => void;
+  onResumed: (activePrompt: boolean) => void;
   onRecoveryAvailable?: (
     checkpoint: string,
     error: string,
@@ -148,8 +148,8 @@ export function ResumeRunDialog({
           ? { snapshotId: previewData.publishedSnapshotId }
           : {}),
       });
+      onResumed(!controller.signal.aborted);
       if (controller.signal.aborted) return;
-      onResumed();
       onOpenChange(false);
     } catch (cause) {
       if (

@@ -992,9 +992,9 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           runId={run.id}
           workflowId={run.definitionId}
           onOpenChange={setResumeOpen}
-          onResumed={() => {
+          onResumed={(activePrompt) => {
             clearRecovery(run.id);
-            selectWorkflowRun(run.id, run.projectId);
+            if (activePrompt) selectWorkflowRun(run.id, run.projectId);
           }}
           onRecoveryAvailable={(checkpoint, error, openPrompt) => {
             recordRecovery(run.id, { checkpoint, error });

@@ -2425,6 +2425,72 @@ describe("WorkflowRunWorkspace", () => {
     runtime.dispose();
   });
 
+  it("clears a recovery notice when a resume succeeds after its prompt closes", async () => {
+    const state = seedRun();
+    state.workflowRuns[0].status = "failed";
+    const handlers = createFixtureHandlers(state);
+    const resumeWorkflow = handlers.resumeWorkflowRunFromFailure!;
+    let finishResume: () => void = () => {
+      throw new Error("resume not started");
+    };
+    handlers.resumeWorkflowRunFromFailure = vi.fn(async (request) => {
+      await new Promise<void>((resolve) => {
+        finishResume = resolve;
+      });
+      return resumeWorkflow(request);
+    });
+    act(() => {
+      useRollbackRecoveryStore.getState().record("run-1", {
+        checkpoint: "obsolete-recovery",
+        error: "previous rollback failure",
+      });
+    });
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const user = userEvent.setup();
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+    const button = await screen.findByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    const resume = screen.getByRole("alertdialog");
+    const confirm = within(resume).getByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+    await waitFor(() =>
+      expect(handlers.resumeWorkflowRunFromFailure).toHaveBeenCalledTimes(1),
+    );
+    await user.click(
+      within(resume).getByRole("button", { name: /取消|Cancel/ }),
+    );
+    await act(async () => {
+      finishResume();
+    });
+    await waitFor(() =>
+      expect(
+        useRollbackRecoveryStore.getState().recoveries["run-1"],
+      ).toBeUndefined(),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    view.unmount();
+    runtime.dispose();
+  });
+
   it("retains a rejected rollback recovery entry after closing and switching runs", async () => {
     const state = seedRun();
     state.workflowRuns[0].status = "failed";
