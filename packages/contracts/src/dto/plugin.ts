@@ -755,6 +755,9 @@ export type PackUninstallHookDisclosure = {
   version: string;
   executable: string;
   hasDeinit: boolean;
+  /**
+   * The fixed arguments disclosed to the user in their declared order.
+   */
   deinitArgs: Array<string>;
 };
 
@@ -1062,6 +1065,9 @@ export type UninstallPackRequest = {
   expectedRemoveMemberIds: Array<string>;
   forceRemoveMemberIds: Array<string>;
   forceRemoveDataDisposition: PluginDataDisposition;
+  /**
+   * The exact selected Hook disclosures the user confirmed, including their installed versions.
+   */
   acknowledgedHooks: Array<PackUninstallHookDisclosure>;
 };
 
