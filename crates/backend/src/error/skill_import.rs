@@ -124,7 +124,7 @@ pub(super) fn map_skill_import_error(
         | SkillImportError::Repository { .. }
         | SkillImportError::Internal { .. } => (
             ErrorClassification::Internal,
-            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+            PublicError::InternalError(Box::default()),
             "skill import operation failed",
         ),
     }

@@ -233,7 +233,7 @@ async fn forward_events(
 fn stream_failure(context: &'static str) -> BackendError {
     BackendError::new(
         ErrorClassification::Internal,
-        PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+        PublicError::InternalError(Box::default()),
         context,
     )
 }

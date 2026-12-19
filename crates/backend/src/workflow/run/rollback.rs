@@ -613,7 +613,7 @@ fn not_resumable() -> BackendError {
 fn git_failure(message: String) -> BackendError {
     BackendError::new(
         ErrorClassification::Internal,
-        PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+        PublicError::InternalError(Box::default()),
         message,
     )
 }

@@ -123,7 +123,7 @@ impl RuntimeError {
     pub fn internal(context: &'static str, source: impl Error + Send + Sync + 'static) -> Self {
         Self::with_source(
             ErrorClassification::Internal,
-            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+            PublicError::InternalError(Box::default()),
             context,
             source,
         )

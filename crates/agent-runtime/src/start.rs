@@ -178,7 +178,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if existing.is_some() {
             return Err(RuntimeError::new(
                 ErrorClassification::Conflict,
-                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+                PublicError::InternalError(Box::default()),
                 "session identity is already in use",
             ));
         }

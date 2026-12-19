@@ -238,7 +238,7 @@ where
             .map_err(|message| {
                 BackendError::new(
                     ErrorClassification::HostUnavailable,
-                    PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+                    PublicError::InternalError(Box::default()),
                     format!("failed to open the system browser: {message}"),
                 )
             })?;

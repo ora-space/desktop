@@ -669,7 +669,7 @@ fn store_public_error(error: &ora_session_store::SessionStoreError) -> PublicErr
             PublicError::NativeSessionUnprocessable(EmptyErrorParams {})
         }
         SessionStoreError::Io { .. } | SessionStoreError::Sqlite { .. } => {
-            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
+            PublicError::InternalError(Box::default())
         }
     }
 }
@@ -1509,9 +1509,7 @@ mod tests {
         );
         assert_eq!(
             store_public_error(&io),
-            ora_contracts::PublicError::InternalError(
-                ora_contracts::RecoveryCheckpointParams::default()
-            )
+            ora_contracts::PublicError::InternalError(Box::default())
         );
     }
 

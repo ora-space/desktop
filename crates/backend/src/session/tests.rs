@@ -158,7 +158,7 @@ fn failed_rename_preserves_the_session_and_does_not_publish_success() {
             .expect_err("rename must fail");
         assert_eq!(
             error.public_error(),
-            &PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
+            &PublicError::InternalError(Box::default())
         );
         assert_eq!(
             fixture

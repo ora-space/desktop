@@ -122,7 +122,7 @@ mod tests {
             (error.classification(), error.public_error()),
             (
                 ErrorClassification::Internal,
-                &PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+                &PublicError::InternalError(Box::default()),
             ),
         );
     }

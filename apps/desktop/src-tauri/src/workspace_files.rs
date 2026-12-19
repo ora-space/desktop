@@ -208,7 +208,7 @@ pub(crate) fn workspace_file_backend_error(error: WorkspaceFileSystemError) -> B
         | WorkspaceFileSystemError::InvalidSearchOutput { .. }
         | WorkspaceFileSystemError::WatchFailed { .. } => (
             ErrorClassification::Internal,
-            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+            PublicError::InternalError(Box::default()),
             "workspace filesystem operation failed",
         ),
     };

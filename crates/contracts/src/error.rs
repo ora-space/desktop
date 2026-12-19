@@ -413,7 +413,7 @@ pub struct SessionMcpSetupFailedParams {
 #[serde(tag = "code", content = "params", rename_all = "snake_case")]
 #[ts(export_to = "error.ts")]
 pub enum PublicError {
-    InternalError(RecoveryCheckpointParams),
+    InternalError(Box<RecoveryCheckpointParams>),
     InvalidRequest(EmptyErrorParams),
     SkillNameBlank(EmptyErrorParams),
     SkillNameInvalid(EmptyErrorParams),
@@ -562,7 +562,7 @@ pub enum PublicError {
     WorkflowRunCancelTeardownPending(EmptyErrorParams),
     WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
-    WorkflowRunNotResumable(RecoveryCheckpointParams),
+    WorkflowRunNotResumable(Box<RecoveryCheckpointParams>),
     WorkflowSnapshotIncompatibleWithResume(WorkflowSnapshotIncompatibleWithResumeParams),
     WorkflowRunNotEditable(EmptyErrorParams),
     WorkflowNodeNotFound(EmptyErrorParams),
@@ -575,7 +575,7 @@ pub enum PublicError {
     /// The run moved on since the preview was taken; the page previews again.
     WorkflowDebugStalePreview(EmptyErrorParams),
     /// A confirmation for this run is stopping or holds an unreleased fence.
-    WorkflowDebugOperationActive(RecoveryCheckpointParams),
+    WorkflowDebugOperationActive(Box<RecoveryCheckpointParams>),
     /// The request key already names another preview of the same run.
     WorkflowDebugRequestConflict(EmptyErrorParams),
     WorkflowDebugPatchInvalid(WorkflowDebugPatchInvalidParams),
@@ -858,7 +858,7 @@ mod tests {
     fn public_error_samples() -> Vec<PublicError> {
         let empty = EmptyErrorParams {};
         let samples = vec![
-            PublicError::InternalError(super::RecoveryCheckpointParams::default()),
+            PublicError::InternalError(Box::default()),
             PublicError::InvalidRequest(empty),
             PublicError::SkillNameBlank(empty),
             PublicError::SkillNameInvalid(empty),
@@ -1035,7 +1035,7 @@ mod tests {
             PublicError::WorkflowRunWorkflowDeleted(WorkflowRunWorkflowDeletedParams {
                 pre_rollback_checkpoint: None,
             }),
-            PublicError::WorkflowRunNotResumable(super::RecoveryCheckpointParams::default()),
+            PublicError::WorkflowRunNotResumable(Box::default()),
             PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
                     reason: "node_missing:b".to_string(),
@@ -1102,7 +1102,7 @@ mod tests {
                 actual: Some("signal-2".to_string()),
             })),
             PublicError::WorkflowDebugStalePreview(EmptyErrorParams {}),
-            PublicError::WorkflowDebugOperationActive(super::RecoveryCheckpointParams::default()),
+            PublicError::WorkflowDebugOperationActive(Box::default()),
             PublicError::WorkflowDebugRequestConflict(EmptyErrorParams {}),
             PublicError::WorkflowDebugPatchInvalid(WorkflowDebugPatchInvalidParams {
                 detail: None,

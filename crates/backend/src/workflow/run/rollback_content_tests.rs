@@ -203,9 +203,7 @@ fn non_git_workspace_records_checkpoint_error_and_refuses_file_rollback() {
                 .expect_err("file rollback must be refused without a checkpoint");
             assert_eq!(
                 error.public_error(),
-                &PublicError::WorkflowRunNotResumable(
-                    ora_contracts::RecoveryCheckpointParams::default()
-                )
+                &PublicError::WorkflowRunNotResumable(Box::default())
             );
         }
         assert_eq!(

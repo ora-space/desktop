@@ -143,9 +143,7 @@ async fn restart_reports_an_active_debug_operation_and_changes_nothing() {
         ),
         (
             ErrorClassification::Conflict,
-            PublicError::WorkflowDebugOperationActive(
-                ora_contracts::RecoveryCheckpointParams::default()
-            ),
+            PublicError::WorkflowDebugOperationActive(Box::default()),
             WorkflowRunStatus::Cancelled,
         )
     );

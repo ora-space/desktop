@@ -426,9 +426,7 @@ fn resume_checkpoint_rejects_when_siblings_ran_after() {
         .expect_err("checkpoint rollback must be rejected");
         assert_eq!(
             error.public_error(),
-            &PublicError::WorkflowRunNotResumable(
-                ora_contracts::RecoveryCheckpointParams::default()
-            )
+            &PublicError::WorkflowRunNotResumable(Box::default())
         );
         assert_eq!(
             std::fs::read_to_string(workspace_root.join("f1")).unwrap(),
@@ -536,9 +534,7 @@ fn resume_checkpoint_rejects_when_same_wave_sibling_finished_after() {
         .expect_err("checkpoint rollback must be rejected");
         assert_eq!(
             error.public_error(),
-            &PublicError::WorkflowRunNotResumable(
-                ora_contracts::RecoveryCheckpointParams::default()
-            )
+            &PublicError::WorkflowRunNotResumable(Box::default())
         );
         assert_eq!(
             std::fs::read_to_string(workspace_root.join("f1")).unwrap(),

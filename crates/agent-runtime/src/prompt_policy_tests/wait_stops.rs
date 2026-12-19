@@ -316,7 +316,7 @@ fn an_event_queue_overflow_during_the_resend_wait_fails_as_internal() {
         };
         assert_eq!(
             error.public_error(),
-            &PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
+            &PublicError::InternalError(Box::default())
         );
         assert_eq!(
             recorded_turn_end(&fixture),
@@ -434,7 +434,7 @@ fn an_event_queue_overflow_in_the_grace_fails_as_internal() {
         };
         assert_eq!(
             error.public_error(),
-            &PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
+            &PublicError::InternalError(Box::default())
         );
         assert_eq!(
             recorded_turn_end(&fixture)

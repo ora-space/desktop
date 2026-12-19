@@ -103,10 +103,7 @@ fn proxy_settings_ipc_loads_and_reports_corrupt_retained_endpoint() {
         1
     );
     let public: ContractError = serde_json::from_value(invoke(manual).unwrap_err()).unwrap();
-    assert_eq!(
-        public.error,
-        PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
-    );
+    assert_eq!(public.error, PublicError::InternalError(Box::default()));
     assert_eq!(
         invoke(json!({})),
         Ok(GetProxySettingsResponse {
@@ -183,7 +180,7 @@ fn rollback_failure_shares_the_public_error_request_id_and_one_completion() {
     assert_eq!(
         public,
         ContractError {
-            error: PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+            error: PublicError::InternalError(Box::default()),
             request_id: public.request_id,
         }
     );

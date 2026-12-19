@@ -43,7 +43,7 @@ fn assert_storage_failure(error: BackendError) {
         error.contract_error(request_id),
         ContractError {
             request_id,
-            error: PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+            error: PublicError::InternalError(Box::default()),
         }
     );
     assert!(std::error::Error::source(&error).is_some());

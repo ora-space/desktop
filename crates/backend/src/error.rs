@@ -73,7 +73,7 @@ impl BackendError {
     pub fn internal(context: &'static str, source: impl Error + Send + Sync + 'static) -> Self {
         Self::with_source(
             ErrorClassification::Internal,
-            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+            PublicError::InternalError(Box::default()),
             context,
             source,
         )
@@ -86,9 +86,7 @@ impl BackendError {
     ) -> Self {
         Self {
             classification: ErrorClassification::Internal,
-            public_error: PublicError::InternalError(
-                ora_contracts::RecoveryCheckpointParams::default(),
-            ),
+            public_error: PublicError::InternalError(Box::default()),
             context: context.to_string(),
             source: Some(Arc::from(source)),
         }
@@ -269,7 +267,7 @@ impl From<PluginLifecycleError> for BackendError {
             | PluginLifecycleError::UninstallStaging { .. }
             | PluginLifecycleError::LogWriterActive { .. } => (
                 ErrorClassification::Internal,
-                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+                PublicError::InternalError(Box::default()),
                 "plugin lifecycle operation failed",
             ),
         };
@@ -670,7 +668,7 @@ mod tests {
                     source: std::io::Error::from_raw_os_error(5),
                 },
                 ErrorClassification::Internal,
-                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
+                PublicError::InternalError(Box::default()),
             ),
         ] {
             let error = BackendError::from(error);
