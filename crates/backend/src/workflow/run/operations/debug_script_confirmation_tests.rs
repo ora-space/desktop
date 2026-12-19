@@ -508,6 +508,77 @@ fn condition_debug_preview_probes_only_potentially_dispatched_scripts() {
         assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
     });
 }
+
+/// An archive retains accepted debug history but prevents a valid pending scope from being used.
+#[test]
+fn workflow_archive_refuses_pending_debug_scope_and_preserves_history() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run().await;
+        let first = fixture.preview_condition_edit(0, "stop");
+        let accepted = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&first, "accepted-before-archive"))
+            .await
+            .unwrap();
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+
+        let pending = fixture.preview_condition_edit(1, "stop-again");
+        let material_request = PreviewWorkflowRunScriptConfirmationRequest {
+            run_id: fixture.run_id.clone(),
+            intent: None,
+            snapshot_id: None,
+            preview_id: Some(pending.preview_id.clone()),
+        };
+        assert!(
+            fixture
+                .runs
+                .preview_script_confirmation(material_request.clone())
+                .unwrap()
+                .scripts
+                .is_empty()
+        );
+        let detail_request = GetWorkflowRunRequest {
+            run_id: fixture.run_id.clone(),
+        };
+        let workflow_id = fixture
+            .runs
+            .get(detail_request.clone())
+            .unwrap()
+            .run
+            .workflow_id;
+        fixture
+            .backend
+            .workflows()
+            .delete(ora_contracts::DeleteWorkflowRequest { workflow_id })
+            .unwrap();
+        let archived = fixture.runs.get(detail_request.clone()).unwrap();
+        assert!(archived.workflow_deleted);
+
+        let material_error = fixture
+            .runs
+            .preview_script_confirmation(material_request)
+            .unwrap_err();
+        let commit_error = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&pending, "pending-before-archive"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            material_error.public_error().code(),
+            "workflow_run_workflow_deleted"
+        );
+        assert_eq!(
+            commit_error.public_error().code(),
+            "workflow_run_workflow_deleted"
+        );
+        assert_eq!(fixture.history_len(), 1);
+        assert_eq!(fixture.runs.get(detail_request).unwrap(), archived);
+    });
+}
 /// While a run cancel teardown fence is active, idempotent replay of an already-accepted debug
 /// operation must still return that operation, whereas a new debug claim must be rejected.
 #[test]
