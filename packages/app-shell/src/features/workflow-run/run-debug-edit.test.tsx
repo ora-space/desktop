@@ -559,4 +559,7 @@ it("discards an open script confirmation when the selected execution moves", asy
   expect(
     screen.queryByRole("button", { name: "Confirm and resume" }),
   ).toBeNull();
+  expect(
+    screen.queryByRole("dialog", { name: "Confirm External Script Execution" }),
+  ).toBeNull();
 });
