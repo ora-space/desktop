@@ -8,6 +8,8 @@ use serde_json::json;
 mod archive_tests;
 #[path = "pending_tests.rs"]
 mod pending_tests;
+#[path = "script_wave_measurement.rs"]
+mod script_wave_measurement;
 #[path = "storage_measurement.rs"]
 mod storage_measurement;
 

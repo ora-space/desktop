@@ -20,7 +20,7 @@ use crate::workflow_run::engine::retry::{NoRetryTimer, WorkflowRetryTimer};
 use crate::workflow_run::engine::run_end::{
     RunTransition, TransitionOrigin, WorkflowRunEndOutcome, WorkflowRunEnded,
 };
-use crate::workflow_run::engine::skill_delivery::WorkflowRunPayload;
+use crate::workflow_run::engine::skill_delivery::{WorkflowRunPayload, WorkflowRunWavePayload};
 use crate::workflow_run::engine::start_input::validate_start_inputs;
 use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
 use ora_domain::{
@@ -445,7 +445,8 @@ where
             // (such as script nodes in a non-local workflow) once at run level before scheduling,
             // so `continue`-strategy composites cannot absorb rejections, no sibling nodes are
             // dispatched, and dispatch never recurses.
-            if let Some(failure) = self.check_run_dispatch_gate(&graph, &context) {
+            let wave_payload = WorkflowRunWavePayload::new(context.run.payload.as_deref());
+            if let Some(failure) = self.check_run_dispatch_gate(&graph, &context, &wave_payload) {
                 let transition = self.repository.fail_run(run_id, &failure, now)?;
                 if transition == RunTransition::Ended {
                     self.run_events.publish_run_invalidated(run_id);
@@ -464,7 +465,10 @@ where
             let node_runs = self
                 .repository
                 .list_node_runs_in_scope(&context.root_scope_id)?;
-            let (pool, _) = execution_state_from(context.run.payload.as_deref());
+            let pool = wave_payload
+                .into_payload()
+                .map(|payload| payload.variable_pool)
+                .unwrap_or_default();
             // Leave a fenced container and its round/ledger untouched even when an independent
             // callback drives a scheduling wave after boot. The projection below still sees the rows.
             let fence = self.repository.debug_dispatch_fence(run_id)?;

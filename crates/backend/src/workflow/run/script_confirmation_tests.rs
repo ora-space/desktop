@@ -1057,7 +1057,10 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                     ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone())
                         .check_run_wave(
                             &context,
-                            &WorkflowGraph::parse(&graph.to_string()).unwrap()
+                            &WorkflowGraph::parse(&graph.to_string()).unwrap(),
+                            &ora_application::WorkflowRunWavePayload::new(
+                                context.run.payload.as_deref()
+                            )
                         )
                         .unwrap(),
                     Some(()),

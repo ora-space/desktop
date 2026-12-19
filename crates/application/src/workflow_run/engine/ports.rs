@@ -2,7 +2,7 @@ use super::failure::{NodeFailure, NodeFailureKind};
 use super::iteration::RoundOutcome;
 use super::retry::WorkflowRetryRepository;
 use super::run_end::{RunEndingAdvanceResult, RunTransition, WorkflowRunEnded};
-use super::skill_delivery::WorkflowSkillReceipt;
+use super::skill_delivery::{WorkflowRunWavePayload, WorkflowSkillReceipt};
 use crate::RepositoryError;
 use crate::workflow_run::engine::graph::WorkflowGraph;
 use ora_domain::{
@@ -111,6 +111,7 @@ pub trait ScriptExecutionGate: Send + Sync {
         &self,
         _context: &ExecutionContext,
         _graph: &crate::workflow_run::engine::graph::WorkflowGraph,
+        _payload: &WorkflowRunWavePayload<'_>,
     ) -> Result<Option<()>, Box<NodeFailure>> {
         Ok(None)
     }

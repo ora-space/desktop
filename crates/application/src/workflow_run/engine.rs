@@ -76,8 +76,9 @@ pub use ports::{
     script_origin_blocked_message,
 };
 pub use region::{
-    dependency_node_ids_for_retained_rows, resume_clear_node_ids, resume_unit_member_ids,
-    resume_unit_owner_id, resume_with_parked_foreach, running_row_blocks_resume,
+    dependency_node_ids_for_outer_statuses, dependency_node_ids_for_retained_rows,
+    resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
+    resume_with_parked_foreach, running_row_blocks_resume,
 };
 pub use retry::{
     AUTO_RETRY_KEY, AgentRetryPolicy, BeginNodeRetryResult, NoRetryTimer, NodeAutoRetry,
@@ -99,7 +100,8 @@ pub use script_dry_run::{
     ScriptDryRunSchemaStatus, infer_script_output_type, inspect_script_output_schema,
 };
 pub use skill_delivery::{
-    FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowSkillReceipt,
+    FrozenSkillBinding, WorkflowRunPayload, WorkflowRunPayloadError, WorkflowRunWavePayload,
+    WorkflowSkillReceipt,
 };
 pub use snapshot_switch::{
     SnapshotIncompatibility, SnapshotSwitchPlan, plan_snapshot_resume_switch,

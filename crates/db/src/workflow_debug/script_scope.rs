@@ -4,7 +4,7 @@
 
 use super::configuration::PatchSource;
 use super::*;
-use ora_application::{NodeType, WorkflowGraphNode};
+use ora_application::{NodeType, WorkflowGraphNode, WorkflowRunWavePayload};
 use ora_domain::WorkflowNodeStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +72,19 @@ impl WorkflowDebugStore {
         self.pool.with_connection_mut(|connection| {
             let tx = connection.transaction()?;
             enumerate_live_run_scripts(&tx, run_id, None)
+        })
+    }
+
+    /// Reuses the scheduler's parsed payload only if its exact stored representation still
+    /// matches in the same transaction as the current graph, revision and root state.
+    pub fn effective_scripts_for_run_wave_with_payload(
+        &self,
+        run_id: &str,
+        payload: &WorkflowRunWavePayload<'_>,
+    ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
+        self.pool.with_connection_mut(|connection| {
+            let tx = connection.transaction()?;
+            enumerate_live_run_scripts_with_payload(&tx, run_id, None, Some(payload))
         })
     }
 
@@ -359,19 +372,44 @@ pub(crate) fn enumerate_live_run_scripts(
     run_id: &str,
     target_snapshot_id: Option<&str>,
 ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
-    let (current_snapshot_id, root_scope_id, raw_graph, raw_payload): (
+    enumerate_live_run_scripts_with_payload(db, run_id, target_snapshot_id, None)
+}
+
+/// Reads the live scope from one transaction; an exact payload witness avoids decoding it twice.
+fn enumerate_live_run_scripts_with_payload(
+    db: &Connection,
+    run_id: &str,
+    target_snapshot_id: Option<&str>,
+    hint: Option<&WorkflowRunWavePayload<'_>>,
+) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
+    let (current_snapshot_id, root_scope_id, raw_graph, raw_payload, hint_matches): (
         String,
         String,
         String,
         Option<String>,
+        bool,
     ) = db.query_row(
-        "SELECT r.snapshot_id, root.scope_id, snap.graph, r.payload
+        "SELECT r.snapshot_id, root.scope_id, snap.graph,
+                CASE WHEN ?3 AND r.payload IS ?2 THEN NULL ELSE r.payload END,
+                ?3 AND r.payload IS ?2
          FROM workflow_runs r
          JOIN workflow_run_root_scopes root ON root.run_id = r.id
          JOIN workflow_snapshots snap ON snap.id = r.snapshot_id
          WHERE r.id = ?1",
-        [run_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        params![
+            run_id,
+            hint.and_then(WorkflowRunWavePayload::raw),
+            hint.and_then(WorkflowRunWavePayload::parsed).is_some()
+        ],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
     )?;
 
     // Switching to another published snapshot starts a fresh configuration baseline (D4).
@@ -394,37 +432,53 @@ pub(crate) fn enumerate_live_run_scripts(
     let base_json = parse_and_normalize_graph(&raw_graph)?;
     let top_graph = replay_in_memory(&base_json, &ops, None, None, None)?;
 
-    let run = ora_domain::WorkflowRunId::new(run_id.to_owned());
-    let attempts = crate::repository::list_node_runs(db, &run)?;
-    let scopes = crate::repository::list_rounds(db, &run)?;
-
-    let payload: ora_application::WorkflowRunPayload = raw_payload
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()?
-        .unwrap_or_default();
-    // Apply the same retained-row projection as recovery, including inactive branches.
-    let possible = ora_application::dependency_node_ids_for_retained_rows(
-        &top_graph,
-        &attempts,
-        &payload,
-        &ora_domain::WorkflowScopeId::new(root_scope_id.clone()),
-    );
-    let mut live_containers: BTreeMap<&str, &str> = BTreeMap::new();
-    for attempt in &attempts {
-        if attempt.scope_id.as_ref() != root_scope_id {
-            continue;
-        }
-
-        if attempt.iteration.is_none()
-            && matches!(attempt.node_type.as_str(), "iteration" | "loop")
-            && attempt.status != WorkflowNodeStatus::Succeeded
-            && attempt.status != WorkflowNodeStatus::Failed
-            && attempt.status != WorkflowNodeStatus::Cancelled
+    let owned_payload;
+    let payload = if let Some(cached) = hint.and_then(WorkflowRunWavePayload::parsed)
+        && hint_matches
+    {
+        cached
+    } else {
+        owned_payload = raw_payload
+            .as_deref()
+            .map(serde_json::from_str::<ora_application::WorkflowRunPayload>)
+            .transpose()?
+            .unwrap_or_default();
+        &owned_payload
+    };
+    // Foreach members share the root scope; use the run/iteration index to read only outer
+    // positions without copying their execution payloads or scanning historical members.
+    let mut stmt = db.prepare(
+        "SELECT id, node_id, node_type, status
+         FROM workflow_node_runs INDEXED BY idx_workflow_node_runs_iteration
+         WHERE run_id = ?1 AND iteration IS NULL AND scope_id = ?2 AND is_deleted = 0
+         ORDER BY created_at, id",
+    )?;
+    let mut rows = stmt.query(params![run_id, root_scope_id])?;
+    let mut statuses = Vec::new();
+    let mut live_containers = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let node_id: String = row.get(1)?;
+        let node_type: String = row.get(2)?;
+        let status = WorkflowNodeStatus::from_database_value(row.get(3)?)?;
+        if matches!(node_type.as_str(), "iteration" | "loop")
+            && !matches!(
+                status,
+                WorkflowNodeStatus::Succeeded
+                    | WorkflowNodeStatus::Failed
+                    | WorkflowNodeStatus::Cancelled
+            )
         {
-            live_containers.insert(attempt.node_id.as_str(), attempt.id.as_ref());
+            live_containers.insert(node_id.clone(), id);
         }
+        statuses.push((node_id, status));
     }
+    // Share the same branch projection as recovery, including retained inactive branches.
+    let possible = ora_application::dependency_node_ids_for_outer_statuses(
+        &top_graph,
+        statuses.iter().map(|(id, status)| (id.as_str(), *status)),
+        &payload.resolved_condition_decisions(),
+    );
 
     let mut entries = Vec::new();
     for node in top_graph.nodes() {
@@ -433,7 +487,7 @@ pub(crate) fn enumerate_live_run_scripts(
         }
         if node.node_type == NodeType::Script {
             if let Some(owner) = top_graph.region_owner(&node.id) {
-                if let Some(&container_id) = live_containers.get(owner) {
+                if let Some(container_id) = live_containers.get(owner).map(String::as_str) {
                     let mut breakpoints = BTreeSet::new();
                     // A retained iteration prefix is already settled. Its old script revisions
                     // must not block admission of the suffix after a debug edit or recovery.
@@ -454,6 +508,15 @@ pub(crate) fn enumerate_live_run_scripts(
                         .and_then(Value::as_array)
                         .map(Vec::len);
                     if end_index.is_some_and(|end| start_index as usize >= end) {
+                        continue;
+                    }
+                    // Once an eligible item exists, its configuration is already in the graph
+                    // when the active baseline has no applied revisions.
+                    if ops.is_empty() {
+                        entries.push(EffectiveScriptEntry {
+                            node: node.clone(),
+                            applicable_scope: None,
+                        });
                         continue;
                     }
                     breakpoints.insert(start_index);
@@ -501,14 +564,15 @@ pub(crate) fn enumerate_live_run_scripts(
             }
         }
         if let Some((_, body)) = top_graph.loop_body(&node.id) {
-            let live_loop = live_containers.get(node.id.as_str()).copied();
-            let active_round = live_loop.and_then(|cid| {
-                scopes
-                    .iter()
-                    .filter(|s| s.parent_loop_node_run_id.as_ref() == cid)
-                    .map(|s| s.round_index)
-                    .max()
-            });
+            let live_loop = live_containers.get(node.id.as_str()).map(String::as_str);
+            // Only revised Loop bodies need their latest round. The parent/round index
+            // resolves it without reading historical round payloads.
+            let active_round: Option<u32> = match live_loop {
+                Some(container_id) if !ops.is_empty() => db.query_row(
+                    "SELECT MAX(round_index) FROM workflow_execution_scopes WHERE parent_loop_node_run_id=?1 AND run_id=?2",
+                    params![container_id,run_id], |r| r.get(0))?,
+                _ => None,
+            };
             for member in body.nodes() {
                 if member.node_type != NodeType::Script {
                     continue;
