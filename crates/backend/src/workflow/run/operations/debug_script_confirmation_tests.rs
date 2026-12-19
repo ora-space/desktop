@@ -368,6 +368,7 @@ fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_in
                 intent: None,
                 snapshot_id: None,
                 preview_id: Some(excluded.preview_id.clone()),
+                rollback: None,
             })
             .unwrap();
         assert!(material.scripts.is_empty());
@@ -537,6 +538,7 @@ fn workflow_archive_refuses_pending_debug_scope_and_preserves_history() {
             intent: None,
             snapshot_id: None,
             preview_id: Some(pending.preview_id.clone()),
+            rollback: None,
         };
         assert!(
             fixture
