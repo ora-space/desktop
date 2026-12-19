@@ -91,6 +91,27 @@ impl<E: RuntimeEvents, C: HistoryClock> SessionRecorder<E, C> {
         })
     }
 
+    /// Builds a recorder that starts stopped for a history already confirmed unreadable.
+    ///
+    /// Restoring a session actor must not re-read the file whose read just failed;
+    /// constructing the stopped state directly lets the caller persist the degraded
+    /// history state and report the original failure instead.
+    pub(super) fn stopped(
+        root: &Path,
+        session_id: &str,
+        events: E,
+        clock: C,
+    ) -> Result<Self, HistoryError> {
+        Ok(Self {
+            session_id: SessionId::new(session_id.to_string()),
+            writer: HistoryWriter::for_unreadable_history(root, session_id, clock)?,
+            assembler: HistoryAssembler::new(0),
+            state: RecorderState::Stopped,
+            events,
+            last_preview: None,
+        })
+    }
+
     /// Returns the file this recorder appends to.
     pub(super) fn path(&self) -> PathBuf {
         self.writer.path().to_path_buf()
