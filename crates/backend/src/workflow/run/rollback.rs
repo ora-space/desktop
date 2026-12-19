@@ -668,6 +668,19 @@ fn snapshot_pre_rollback(
     let attempt = uuid::Uuid::new_v4();
     let name = format!("pre-rollback-{run_id}-{now}-{attempt}");
     let message = format!("ora pre-rollback checkpoint: run {run_id}, attempt {attempt}");
+    // Publish the new attempt identity before creating its checkpoint. If snapshot creation
+    // fails, the dangling alias rejects recovery instead of falsely authorizing an older attempt.
+    git.git
+        .set_checkpoint_alias(
+            &git.worktree,
+            &latest_recovery_ref(&git, run_id, generation)?,
+            &name,
+        )
+        .map_err(|error| {
+            git_failure(format!(
+                "failed to record latest rollback checkpoint: {error}"
+            ))
+        })?;
     let response = git
         .git
         .snapshot_worktree(SnapshotWorktreeRequest {
@@ -679,18 +692,6 @@ fn snapshot_pre_rollback(
             git_failure(format!(
                 "failed to write pre-rollback checkpoint for run {run_id}: {error}"
             ))
-        })?;
-    git.git
-        .set_checkpoint_alias(
-            &git.worktree,
-            &latest_recovery_ref(&git, run_id, generation)?,
-            &name,
-        )
-        .map_err(|error| {
-            git_failure(format!(
-                "failed to record latest rollback checkpoint: {error}"
-            ))
-            .with_pre_rollback_checkpoint(Some(response.commit_oid.clone()))
         })?;
     Ok(response.commit_oid)
 }
