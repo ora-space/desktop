@@ -132,6 +132,7 @@ pub struct WorkflowExecutionScope {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workflow-run.ts")]
 pub struct WorkflowRunSummary {
+    pub workflow_deleted: bool,
     pub id: String,
     pub name: String,
     pub workspace_id: String,
@@ -206,6 +207,7 @@ pub struct GetWorkflowRunRequest {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workflow-run.ts")]
 pub struct GetWorkflowRunResponse {
+    pub workflow_deleted: bool,
     /// Active root execution for selecting an undispatched position; absent on older hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -932,6 +934,7 @@ mod tests {
         );
         assert_serialized_json(
             &GetWorkflowRunResponse {
+                workflow_deleted: false,
                 root_scope_id: Some("root:run-1".into()),
                 run: run.clone(),
                 name: "Workflow workflow-1 30".to_string(),
@@ -971,6 +974,7 @@ mod tests {
                 "name": "Workflow workflow-1 30",
                 "workspaceId": "workspace-1",
                 "rootScopeId": "root:run-1",
+                "workflowDeleted": false,
                 "projectId": "project-1",
                 "nodes": [{
                     "id": "node-1",
@@ -1039,6 +1043,7 @@ mod tests {
         assert_serialized_json(
             &ListWorkflowRunsResponse {
                 runs: vec![WorkflowRunSummary {
+                    workflow_deleted: false,
                     id: "run-1".to_string(),
                     name: "Workflow workflow-1 30".to_string(),
                     workspace_id: "workspace-1".to_string(),
@@ -1053,6 +1058,7 @@ mod tests {
             },
             json!({
                 "runs": [{
+                    "workflowDeleted": false,
                     "id": "run-1",
                     "name": "Workflow workflow-1 30",
                     "workspaceId": "workspace-1",
@@ -1075,6 +1081,7 @@ mod tests {
         assert_serialized_json(
             &ListWorkflowRunsByWorkflowResponse {
                 runs: vec![WorkflowRunSummary {
+                    workflow_deleted: false,
                     id: "run-1".to_string(),
                     name: "Workflow workflow-1 30".to_string(),
                     workspace_id: "workspace-1".to_string(),
@@ -1089,6 +1096,7 @@ mod tests {
             },
             json!({
                 "runs": [{
+                    "workflowDeleted": false,
                     "id": "run-1",
                     "name": "Workflow workflow-1 30",
                     "workspaceId": "workspace-1",

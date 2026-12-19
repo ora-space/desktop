@@ -113,6 +113,7 @@ pub(crate) fn map_execution_scope(scope: WorkflowExecutionScope) -> ContractExec
 /// Converts a domain run summary into its public contract representation.
 pub(crate) fn map_run_summary(summary: WorkflowRunSummary) -> ContractRunSummary {
     ContractRunSummary {
+        workflow_deleted: summary.workflow_deleted,
         id: summary.id.to_string(),
         name: summary.name,
         workspace_id: summary.workspace_id.to_string(),
@@ -238,6 +239,7 @@ mod tests {
     #[test]
     fn map_run_summary_derives_awaiting_input_for_listing() {
         let summary = WorkflowRunSummary {
+            workflow_deleted: false,
             id: WorkflowRunId::new("run-1"),
             name: "run".to_string(),
             workspace_id: WorkspaceId::new("workspace-1"),

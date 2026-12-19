@@ -58,6 +58,7 @@ export const workflowRunKeys = {
   byProject: (projectId: string) =>
     ["workflowRun", "byProject", projectId] as const,
   detail: (runId: string) => ["workflowRun", "detail", runId] as const,
+  all: ["workflowRun"] as const,
   projectLists: ["workflowRun", "byProject"] as const,
   workflowLists: ["workflowRun", "byWorkflow"] as const,
   assetImpact: ["workflowRun", "assetImpact"] as const,
@@ -80,6 +81,11 @@ export function useWorkflowAssetImpact(
     refetchInterval: 5000,
     retry: false,
   });
+}
+
+/** Refreshes cached run lists and detail after a workflow is archived. */
+export function invalidateWorkflowRunArchives(queryClient: QueryClient) {
+  return queryClient.invalidateQueries({ queryKey: workflowRunKeys.all });
 }
 
 /** Refreshes the open Theater view and every project sidebar list after a run mutates. */
@@ -509,12 +515,17 @@ export async function fetchRealWorkflowRunDetail(
     (current) =>
       current?.map((item) =>
         item.id === run.id
-          ? { ...item, status: toListRunStatus(run.status) }
+          ? {
+              ...item,
+              status: toListRunStatus(run.status),
+              workflowDeleted: detail.workflowDeleted,
+            }
           : item,
       ),
   );
   return {
     run,
+    workflowDeleted: detail.workflowDeleted,
     sessionExecutions: workflowSessionExecutions(detail),
     snapshotGraph: snapshot.graph,
     workspaceId: detail.workspaceId,
@@ -546,6 +557,7 @@ export function useRealWorkflowRun(runId: string | null | undefined) {
 
 /** Persisted run detail plus its direct Workspace identity. */
 export type RealWorkflowRunDetail = {
+  workflowDeleted: boolean;
   run: GraphWorkflowRun;
   sessionExecutions?: WorkflowSessionExecution[];
   /** Execution analysis must inspect the frozen source, never the repaired render projection. */

@@ -424,14 +424,39 @@ pub(super) fn resume_from_failure(
         let workspace_root = agent_runtime.workspace_cwd(&workspace_id)?;
         apply_rollback(&workspace_root, &plan, mode, &run_id, now)?
     };
-    prepared.apply(pool, now)?;
+    apply_resume_after_rollback(prepared, pool, now, &pre_rollback_checkpoint)?;
     transitions.publish_run_invalidated(&run_id);
     let resumed = engine.schedule_resumed_run(&run_id);
-    let ResumeWorkflowRunResponse { run, .. } = resumed.map_err(BackendError::from_run_use_case)?;
+    let ResumeWorkflowRunResponse { run, .. } = resumed
+        .map_err(BackendError::from_run_use_case)
+        .map_err(|error| archive_checkpoint_error(error, &pre_rollback_checkpoint))?;
     Ok(ResumeWorkflowRunResponse {
         run,
         pre_rollback_checkpoint,
     })
+}
+
+/// Commits the prepared resume after rollback and preserves its recovery checkpoint on archive rejection.
+pub(super) fn apply_resume_after_rollback(
+    prepared: super::snapshot_switch::PreparedResume,
+    pool: &RepositoryPool,
+    now: i64,
+    checkpoint: &Option<String>,
+) -> Result<(), BackendError> {
+    prepared
+        .apply(pool, now)
+        .map_err(|error| archive_checkpoint_error(error, checkpoint))
+}
+
+fn archive_checkpoint_error(error: BackendError, checkpoint: &Option<String>) -> BackendError {
+    if matches!(
+        error.public_error(),
+        PublicError::WorkflowRunWorkflowDeleted(_)
+    ) {
+        BackendError::archived_run(checkpoint.clone())
+    } else {
+        error
+    }
 }
 
 /// Resolves the run's worktree and returns the live rollback preview.

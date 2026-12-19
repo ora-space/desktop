@@ -3,7 +3,7 @@ use ora_application::{
     ExecutionContext, FailurePropagation, FileChange, IterationRoundContinuation, LoopRoundAdvance,
     LoopRoundExecutionState, LoopRoundToStart, NodeFailure, NodeRunToStart, RepositoryError,
     RestartWorkflowRunResult, ResumeWorkflowRunResult, RoundOutcome, RunEndingAdvanceResult,
-    RunInputRejection, RunTransition, StartWorkflowRunResult, UpdateWorkflowRunInputResult,
+    RunTransition, StartWorkflowRunResult, UpdateWorkflowRunInputResult,
     WorkflowRunEngineRepository, WorkflowRunPayload,
 };
 #[cfg(test)]
@@ -22,6 +22,7 @@ mod cancel;
 mod current_nodes;
 mod failure_detail;
 mod finish;
+mod input;
 mod iteration;
 mod loop_exit;
 mod loop_round;
@@ -41,10 +42,9 @@ use crate::repository::RepositoryPool;
 use current_nodes::{current_nodes_from_state, current_nodes_to_state, rewrite_current_nodes};
 use failure_detail::{INTERRUPTED_BY_RESTART, fail_orphaned_run};
 use iteration::update_run_execution_state;
-use payload::{
-    UpdateTaskInputError, mirror_run_input_into_pool, reset_run_execution_state,
-    seed_system_variables, update_task_input_in_payload,
-};
+#[cfg(test)]
+use payload::{UpdateTaskInputError, mirror_run_input_into_pool, update_task_input_in_payload};
+use payload::{reset_run_execution_state, seed_system_variables};
 
 /// Persists workflow-run engine state transitions in SQLite.
 ///
@@ -371,6 +371,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
             .with_connection_mut(|connection| {
                 let transaction =
                     Transaction::new(connection, TransactionBehavior::Immediate)?;
+                crate::repository::ensure_workflow_live(&transaction, run_id.as_ref())?;
                 let Some((status, state, payload, workflow_id)) = transaction
                     .query_row(
                         "SELECT run_status, state, payload, workflow_id FROM workflow_runs WHERE id = ?1 AND is_deleted = 0",
@@ -631,66 +632,7 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         variables: std::collections::BTreeMap<String, serde_json::Value>,
         now: i64,
     ) -> Result<UpdateWorkflowRunInputResult, RepositoryError> {
-        self.pool
-            .with_connection_mut(|connection| {
-                let transaction =
-                    Transaction::new(connection, TransactionBehavior::Immediate)?;
-                let Some((status, state, payload)) = transaction
-                    .query_row(
-                        "SELECT run_status, state, payload FROM workflow_runs WHERE id = ?1 AND is_deleted = 0",
-                        params![run_id.as_ref()],
-                        |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                row.get::<_, Option<String>>(1)?,
-                                row.get::<_, Option<String>>(2)?,
-                            ))
-                        },
-                    )
-                    .optional()?
-                else {
-                    return Ok(UpdateWorkflowRunInputResult::NotFound);
-                };
-                let status = WorkflowRunStatus::from_database_value(status)?;
-                let current_nodes = current_nodes_from_state(state.as_deref())?;
-                // The kickoff input is frozen only while the run is executing: a `Running` run (or
-                // a `Pending` pause with in-flight nodes) is using it, but a not-started `Pending`
-                // run and any terminal run may be edited to prepare the next execution.
-                let editable = (status == WorkflowRunStatus::Pending && current_nodes.is_empty())
-                    || matches!(
-                        status,
-                        WorkflowRunStatus::Succeeded
-                            | WorkflowRunStatus::Failed
-                            | WorkflowRunStatus::Cancelled
-                    );
-                if !editable {
-                    return Ok(UpdateWorkflowRunInputResult::NotEditable);
-                }
-                let payload = match update_task_input_in_payload(payload.as_deref(), &variables) {
-                    Ok(payload) => payload,
-                    Err(UpdateTaskInputError::Rejected { variable, reason }) => {
-                        // A rejected value is the user's input problem, not a repository failure:
-                        // no row was written, so the transaction stays empty and the caller sees
-                        // which Start variable to fix.
-                        return Ok(UpdateWorkflowRunInputResult::Rejected(RunInputRejection {
-                            variable,
-                            reason,
-                        }));
-                    }
-                    Err(UpdateTaskInputError::Database(error)) => return Err(error),
-                };
-                // Keep the reserved `{start_id}.input` selector in sync with the dedicated run
-                // instruction column so template references render the text the user just set.
-                let payload = mirror_run_input_into_pool(payload.as_deref(), input.as_deref())?;
-                transaction.execute(
-                    "UPDATE workflow_runs SET input = ?2, payload = ?3, updated_at = ?4
-                     WHERE id = ?1 AND is_deleted = 0",
-                    params![run_id.as_ref(), input, payload, now],
-                )?;
-                transaction.commit()?;
-                Ok(UpdateWorkflowRunInputResult::Updated)
-            })
-            .map_err(engine_repository_error_from_database)
+        input::update_run_input(&self.pool, run_id, input, variables, now)
     }
 
     fn list_recoverable_runs(&self) -> Result<Vec<WorkflowRunId>, RepositoryError> {

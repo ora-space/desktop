@@ -76,6 +76,14 @@ pub struct PluginLogLevelsFileParams {
     pub path: String,
 }
 
+/// Identifies a worktree checkpoint created before a concurrent workflow deletion.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkflowRunWorkflowDeletedParams {
+    pub pre_rollback_checkpoint: Option<String>,
+}
+
 /// Explains why a published snapshot cannot take over an existing run on resume.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -520,6 +528,7 @@ pub enum PublicError {
     WorkflowRunCannotUseDraftSnapshot(EmptyErrorParams),
     WorkflowRunNotFound(EmptyErrorParams),
     WorkflowRunActive(EmptyErrorParams),
+    WorkflowRunWorkflowDeleted(WorkflowRunWorkflowDeletedParams),
     WorkflowRunGraphParse(EmptyErrorParams),
     WorkflowRunValidation(EmptyErrorParams),
     WorkflowRunInputInvalid(WorkflowRunInputInvalidParams),
@@ -707,6 +716,7 @@ impl PublicError {
             Self::WorkflowRunCannotUseDraftSnapshot(_) => "workflow_run_cannot_use_draft_snapshot",
             Self::WorkflowRunNotFound(_) => "workflow_run_not_found",
             Self::WorkflowRunActive(_) => "workflow_run_active",
+            Self::WorkflowRunWorkflowDeleted(_) => "workflow_run_workflow_deleted",
             Self::WorkflowRunGraphParse(_) => "workflow_run_graph_parse",
             Self::WorkflowRunValidation(_) => "workflow_run_validation",
             Self::WorkflowRunInputInvalid(_) => "workflow_run_input_invalid",
@@ -766,6 +776,7 @@ pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     SkillFolderConflictParams::export_all(config)?;
     SelectedSkillUnavailableParams::export_all(config)?;
     PluginLogLevelsFileParams::export_all(config)?;
+    WorkflowRunWorkflowDeletedParams::export_all(config)?;
     WorkflowSnapshotIncompatibleWithResumeParams::export_all(config)?;
     WorkflowDebugPatchInvalidParams::export_all(config)?;
     WorkflowDebugTargetRejectedParams::export_all(config)?;
@@ -794,9 +805,9 @@ mod tests {
         WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
         WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
         WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
-        WorkflowRunInputInvalidParams, WorkflowScriptInterpreterNotFoundParams,
-        WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
-        WorkflowSnapshotIncompatibleWithResumeParams,
+        WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
+        WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
+        WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -1001,6 +1012,9 @@ mod tests {
             PublicError::WorkflowRunCannotUseDraftSnapshot(empty),
             PublicError::WorkflowRunNotFound(empty),
             PublicError::WorkflowRunActive(empty),
+            PublicError::WorkflowRunWorkflowDeleted(WorkflowRunWorkflowDeletedParams {
+                pre_rollback_checkpoint: None,
+            }),
             PublicError::WorkflowRunNotResumable(empty),
             PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
@@ -1227,6 +1241,7 @@ mod tests {
                 | PublicError::WorkflowRunCannotUseDraftSnapshot(_)
                 | PublicError::WorkflowRunNotFound(_)
                 | PublicError::WorkflowRunActive(_)
+                | PublicError::WorkflowRunWorkflowDeleted(_)
                 | PublicError::WorkflowRunGraphParse(_)
                 | PublicError::WorkflowRunValidation(_)
                 | PublicError::WorkflowRunInputInvalid(_)
@@ -1269,7 +1284,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 159);
+        assert_eq!(samples.len(), 160);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

@@ -1556,6 +1556,99 @@ fn local_script_receives_custom_environment() {
     });
 }
 
+/// A truly failed run must reject rollback at entry before touching files or checkpoint refs.
+#[test]
+fn archived_failed_run_refuses_both_rollback_modes_without_worktree_changes() {
+    run_test(async {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = super::test_fixture::init_git_workspace(&temp);
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let graph = inline_script_graph(
+            "javascript",
+            "process.exit(1);",
+            None,
+            json!({}),
+            15000,
+            false,
+        );
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Failed
+        );
+        let file = workspace.join("README.md");
+        std::fs::write(&file, "keep me").unwrap();
+        let refs = || {
+            let output = std::process::Command::new("git")
+                .current_dir(&workspace)
+                .args(["for-each-ref", "refs/ora/checkpoints/"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        let before = refs();
+        backend
+            .workflows()
+            .delete(DeleteWorkflowRequest {
+                workflow_id: seeded.workflow_id,
+            })
+            .unwrap();
+        let archive = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+        for mode in [
+            ora_contracts::ResumeRollbackMode::NodeFiles,
+            ora_contracts::ResumeRollbackMode::Checkpoint,
+        ] {
+            let error = runs
+                .resume_from_failure(ResumeWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                    rollback: Some(mode),
+                    snapshot_id: None,
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.public_error(),
+                &PublicError::WorkflowRunWorkflowDeleted(
+                    ora_contracts::WorkflowRunWorkflowDeletedParams {
+                        pre_rollback_checkpoint: None
+                    }
+                )
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+            assert_eq!(refs(), before);
+            assert_eq!(
+                runs.get(GetWorkflowRunRequest {
+                    run_id: run_id.clone()
+                })
+                .unwrap(),
+                archive
+            );
+        }
+    });
+}
+
 /// Deleting a workflow removes its confirmations, and stale writes cannot recreate them.
 #[test]
 fn deleting_workflow_removes_script_confirmations() {
@@ -1575,7 +1668,7 @@ fn deleting_workflow_removes_script_confirmations() {
         set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
         let run_id = runs
             .create(CreateWorkflowRunRequest {
-                workspace_id: seeded.workspace_id,
+                workspace_id: seeded.workspace_id.clone(),
                 workflow_id: seeded.workflow_id.clone(),
                 locale: WorkflowRunLocale::EnUs,
                 snapshot_id: None,
@@ -1620,18 +1713,139 @@ fn deleting_workflow_removes_script_confirmations() {
         );
         assert!(repo.is_confirmed(&workflow_id, "s1", &fingerprint).unwrap());
 
-        runs.delete(DeleteWorkflowRunRequest { run_id }).unwrap();
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Succeeded,
+        );
         backend
             .workflows()
             .delete(DeleteWorkflowRequest {
-                workflow_id: seeded.workflow_id,
+                workflow_id: seeded.workflow_id.clone(),
             })
             .unwrap();
         assert!(!repo.is_confirmed(&workflow_id, "s1", &fingerprint).unwrap());
         assert!(
-            repo.confirm_all(&workflow_id, &[("s1".to_string(), fingerprint)], 1)
-                .is_err()
+            runs.get(ora_contracts::GetWorkflowRunRequest {
+                run_id: run_id.clone()
+            })
+            .unwrap()
+            .workflow_deleted
         );
+        assert!(matches!(
+            repo.confirm_all(&workflow_id, &run_id, &[("s1".to_string(), fingerprint)], 1),
+            Err(error) if matches!(error.downcast_ref::<ora_db::DatabaseError>(), Some(ora_db::DatabaseError::WorkflowRunWorkflowDeleted))
+        ));
+        assert_eq!(
+            runs.restart(ora_contracts::RestartWorkflowRunRequest {
+                run_id: run_id.clone()
+            })
+            .expect_err("archived runs cannot restart")
+            .public_error()
+            .code(),
+            "workflow_run_workflow_deleted",
+        );
+        let archive = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+        let refusals = [
+            runs.diagnose_node_failure(ora_contracts::DiagnoseWorkflowNodeFailureRequest {
+                run_id: run_id.clone(),
+                node_id: "historical".into(),
+            })
+            .await
+            .unwrap_err(),
+            runs.retry_blocked_node(ora_contracts::RetryBlockedWorkflowNodeRequest {
+                run_id: run_id.clone(),
+                node_run_id: "historical".into(),
+                additional_prompt: None,
+            })
+            .await
+            .unwrap_err(),
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap_err(),
+            runs.preview_resume(ora_contracts::PreviewWorkflowRunResumeRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap_err(),
+            runs.resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run_id.clone(),
+                rollback: Some(ora_contracts::ResumeRollbackMode::NodeFiles),
+                snapshot_id: None,
+            })
+            .unwrap_err(),
+            runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                intent: None,
+                preview_id: None,
+                run_id: run_id.clone(),
+                snapshot_id: None,
+            })
+            .unwrap_err(),
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                intent: None,
+                preview_id: None,
+                run_id: run_id.clone(),
+                snapshot_id: None,
+                confirmations: vec![],
+            })
+            .unwrap_err(),
+            runs.debug_preview(ora_contracts::PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: ora_contracts::WorkflowDebugSelection::NodeRunId("historical".into()),
+                base_revision: 0,
+                patch: vec![],
+            })
+            .unwrap_err(),
+            runs.debug_commit(ora_contracts::CommitWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                request_id: "late".into(),
+                preview_id: "historical".into(),
+            })
+            .await
+            .unwrap_err(),
+            runs.update_input(ora_contracts::UpdateWorkflowRunInputRequest {
+                run_id: run_id.clone(),
+                input: Some("changed".into()),
+                variables: Default::default(),
+            })
+            .unwrap_err(),
+        ];
+        for refusal in refusals {
+            assert_eq!(
+                refusal.public_error().code(),
+                "workflow_run_workflow_deleted"
+            );
+        }
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: run_id.clone()
+            })
+            .unwrap(),
+            archive
+        );
+        assert_eq!(
+            runs.create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id,
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap_err()
+            .public_error()
+            .code(),
+            "workflow_not_found"
+        );
+        runs.delete(DeleteWorkflowRunRequest { run_id }).unwrap();
     });
 }
 

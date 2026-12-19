@@ -242,6 +242,7 @@ export type GetWorkflowRunRequest = { runId: string };
  * Returns the full run detail including its display name and node runs.
  */
 export type GetWorkflowRunResponse = {
+  workflowDeleted: boolean;
   /**
    * Active root execution for selecting an undispatched position; absent on older hosts.
    */
@@ -847,6 +848,7 @@ export type WorkflowRunStatus =
  * Lightweight run summary for list views with direct workspace ownership.
  */
 export type WorkflowRunSummary = {
+  workflowDeleted: boolean;
   id: string;
   name: string;
   workspaceId: string;

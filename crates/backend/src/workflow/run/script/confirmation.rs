@@ -544,7 +544,12 @@ pub(crate) fn confirm_script_execution(
         request.preview_id.as_deref(),
         request.intent,
     )?;
+    let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
     if context.workflow_origin.is_local() || entries.is_empty() {
+        repo.confirm_all(&context.run.workflow_id, &request.run_id, &[], now_millis)
+            .map_err(|error| {
+                BackendError::from_debug_repository("failed to confirm workflow scripts", error)
+            })?;
         return Ok(ConfirmWorkflowRunScriptsResponse { confirmed_count: 0 });
     }
     let nodes: Vec<&WorkflowGraphNode> = entries.iter().map(|entry| &entry.node).collect();
@@ -582,10 +587,16 @@ pub(crate) fn confirm_script_execution(
             to_persist.push((entry.node.id.clone(), live_fp));
         }
     }
-    let repo = SqliteWorkflowScriptConfirmationRepository::new(pool.clone());
     let count = repo
-        .confirm_all(&context.run.workflow_id, &to_persist, now_millis)
-        .map_err(|source| ApplicationError::WorkflowRunRepository { source })?;
+        .confirm_all(
+            &context.run.workflow_id,
+            &request.run_id,
+            &to_persist,
+            now_millis,
+        )
+        .map_err(|error| {
+            BackendError::from_debug_repository("failed to confirm workflow scripts", error)
+        })?;
     Ok(ConfirmWorkflowRunScriptsResponse {
         confirmed_count: u32::try_from(count).unwrap_or(u32::MAX),
     })

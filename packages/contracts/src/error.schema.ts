@@ -42,6 +42,10 @@ export const skillFolderConflictParamsSchema = z.object({
     name: z.string()
 });
 
+export const workflowRunWorkflowDeletedParamsSchema = z.object({
+    preRollbackCheckpoint: z.string().nullable()
+});
+
 export const workflowRunInputInvalidParamsSchema = z.object({
     variable: z.string(),
     reason: z.string()
@@ -622,6 +626,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_run_active"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("workflow_run_workflow_deleted"),
+        "params": workflowRunWorkflowDeletedParamsSchema
+    }), z.object({
         "code": z.literal("workflow_run_graph_parse"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1123,6 +1130,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_run_active"),
         "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_run_workflow_deleted"),
+        "params": workflowRunWorkflowDeletedParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_graph_parse"),
         "params": emptyErrorParamsSchema
