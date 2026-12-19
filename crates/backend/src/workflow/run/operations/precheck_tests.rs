@@ -529,6 +529,7 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .expect_err("a resume must not bypass the dependency precheck");
     assert_eq!(
@@ -549,6 +550,7 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
             run_id,
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .expect("resume once the Skill plugin is installed again");
 }
@@ -648,6 +650,7 @@ async fn removed_mcp_blocks_restart_and_same_snapshot_resume() {
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .unwrap_err();
     assert_eq!(resume.public_error(), restart.public_error());
@@ -720,6 +723,7 @@ async fn target_dependencies_are_checked_before_checkpoint_rollback() {
             run_id: run_id.clone(),
             rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
             snapshot_id: Some("snapshot-2".to_owned()),
+            script_confirmation_fingerprint: None,
         };
         let error = fixture
             .runs
@@ -770,6 +774,7 @@ async fn switched_receipt_freezes_catalog_skill_bindings_without_workspace_paths
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-2".to_owned()),
+            script_confirmation_fingerprint: None,
         })
         .unwrap();
     assert_eq!(resumed.run.snapshot_id, "snapshot-2");
@@ -834,6 +839,7 @@ async fn removed_plugin_skill_does_not_fall_back_to_same_named_local_skill() {
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .expect_err(
             "resume must reject missing frozen plugin skill despite same-named local skill",
@@ -1028,6 +1034,7 @@ async fn a_run_that_cannot_resume_reports_that_before_a_missing_dependency() {
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .unwrap_err();
     assert_eq!(error.public_error().code(), "workflow_run_not_resumable");
@@ -1054,6 +1061,7 @@ async fn a_target_snapshot_without_the_missing_binding_still_switches() {
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-2".to_owned()),
+            script_confirmation_fingerprint: None,
         })
         .expect("a target snapshot without the removed binding must be usable");
     assert_eq!(resumed.run.snapshot_id, "snapshot-2");
@@ -1174,6 +1182,7 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             run_id: switch_run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-2".to_string()),
+            script_confirmation_fingerprint: None,
         })
         .expect_err("ambiguous bare skill name must block snapshot switch");
     assert_eq!(switch_error.public_error(), &expected_public);
@@ -1238,6 +1247,7 @@ async fn ambiguous_bare_skill_name_blocks_create_start_and_snapshot_switch() {
             run_id: switch_run_id.clone(),
             rollback: None,
             snapshot_id: Some("snapshot-3".to_string()),
+            script_confirmation_fingerprint: None,
         })
         .expect("explicit catalog skill ID must allow snapshot switch");
     assert_eq!(switched.run.snapshot_id, "snapshot-3");
@@ -1295,6 +1305,7 @@ async fn corrupt_frozen_payload_rejects_start_and_same_snapshot_resume() {
             run_id: settled_run_id.clone(),
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .expect_err("corrupt run payload must fail same-snapshot resume");
     assert_eq!(
@@ -1311,6 +1322,7 @@ async fn corrupt_frozen_payload_rejects_start_and_same_snapshot_resume() {
             run_id: settled_run_id,
             rollback: None,
             snapshot_id: Some("snapshot-2".to_string()),
+            script_confirmation_fingerprint: None,
         })
         .expect_err("corrupt run payload must fail cross-snapshot switch");
     assert_eq!(
@@ -1403,6 +1415,7 @@ async fn missing_script_interpreter_rejects_start_restart_and_resume_with_parame
             run_id: pending_run_id.clone(),
             rollback: None,
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .expect_err("same-snapshot resume must fail with dedicated interpreter error");
     assert_eq!(same_snapshot_resume_error.public_error(), &expected_python);
@@ -1415,6 +1428,7 @@ async fn missing_script_interpreter_rejects_start_restart_and_resume_with_parame
             run_id: pending_run_id,
             rollback: None,
             snapshot_id: Some("snapshot-2".to_string()),
+            script_confirmation_fingerprint: None,
         })
         .expect_err("snapshot-switch resume must check target snapshot interpreters");
     assert_eq!(
@@ -1578,6 +1592,8 @@ async fn resume_checks_only_dependencies_that_can_dispatch_again() {
                 }
                 let before = fixture.get(&run_id);
                 let result = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    script_confirmation_fingerprint: None,
+
                     run_id: run_id.clone(),
                     rollback: None,
                     snapshot_id: switch_snapshot.then(|| "snapshot-2".to_string()),
@@ -1641,6 +1657,8 @@ async fn resume_checks_only_dependencies_that_can_dispatch_again() {
                             .find(|node| node.node_id == node_id)
                             .unwrap();
                         let again = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                            script_confirmation_fingerprint: None,
+
                             run_id: run_id.clone(), rollback: None, snapshot_id: Some("snapshot-3".to_string()),
                         }).expect("unchanged deferred history remains irrelevant after a second snapshot switch");
                         assert_eq!(again.run.snapshot_id, "snapshot-3");

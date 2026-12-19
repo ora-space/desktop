@@ -225,16 +225,74 @@ fn restore_paths_restores_modified_and_deletes_added_without_touching_index() {
     assert_real_index_untouched(&scaffold);
 }
 
+/// Restore treats recorded filenames literally, so previewing one path cannot authorize another.
+#[test]
+fn restore_paths_does_not_expand_file_name_as_pathspec() {
+    let scaffold = TestScaffold::new("checkpoint-restore-literal").unwrap();
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    let literal = scaffold.repo_path().join("note[1].txt");
+    let sibling = scaffold.repo_path().join("note1.txt");
+    std::fs::write(&literal, "literal").unwrap();
+    std::fs::write(&sibling, "sibling").unwrap();
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "literal",
+            message: "literal restore test",
+        })
+        .unwrap();
+    std::fs::write(&literal, "changed literal").unwrap();
+    std::fs::write(&sibling, "changed sibling").unwrap();
+    git.restore_paths(RestorePathsRequest {
+        worktree: &worktree,
+        commit_oid: &checkpoint.commit_oid,
+        paths: &["note[1].txt".to_string()],
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(literal).unwrap(), "literal");
+    assert_eq!(std::fs::read_to_string(sibling).unwrap(), "changed sibling");
+}
+
 /// Restoring every changed path returns the worktree to the checkpoint tree.
 #[test]
 fn restore_all_matches_the_checkpoint_tree_without_touching_index() {
     let (scaffold, git, worktree, commit_oid) = dirty_after_checkpoint("checkpoint-restore-all");
 
+    let mut paths = git
+        .restore_all_paths(ChangedSinceRequest {
+            worktree: &worktree,
+            commit_oid: &commit_oid,
+        })
+        .expect("plan restore paths");
+    paths.sort();
+    assert_eq!(paths, ["added.txt", "gone.txt", "tracked.txt"]);
+    assert!(scaffold.repo_path().join("added.txt").exists());
+    assert!(!scaffold.repo_path().join("gone.txt").exists());
+    assert_real_index_untouched(&scaffold);
+
+    let preview = git
+        .read_restored_file(&worktree, &commit_oid, "tracked.txt", 64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        git.read_restored_file(&worktree, &commit_oid, "added.txt", 64)
+            .unwrap(),
+        None
+    );
+    assert!(
+        git.read_restored_file(&worktree, &commit_oid, "tracked.txt", 1)
+            .is_err()
+    );
     git.restore_all(RestoreAllRequest {
         worktree: &worktree,
         commit_oid: &commit_oid,
     })
     .expect("restore all paths");
+    assert_eq!(
+        preview,
+        std::fs::read_to_string(scaffold.repo_path().join("tracked.txt")).unwrap()
+    );
 
     let remaining = git
         .changed_since(ChangedSinceRequest {
@@ -254,6 +312,25 @@ fn restore_all_matches_the_checkpoint_tree_without_touching_index() {
     );
     assert!(!scaffold.repo_path().join("added.txt").exists());
     assert_real_index_untouched(&scaffold);
+}
+
+/// Invalid UTF-8 in a checkpoint must remain unreviewable rather than silently normalized.
+#[test]
+fn restored_file_preview_refuses_invalid_utf8() {
+    let scaffold = TestScaffold::new("checkpoint-preview-invalid-utf8").unwrap();
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    std::fs::write(scaffold.repo_path().join("entry.txt"), [0xff, 0xfe]).unwrap();
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "preview-invalid-utf8",
+            message: "invalid UTF-8 fixture",
+        })
+        .unwrap();
+    assert!(
+        matches!(git.read_restored_file(&worktree, &checkpoint.commit_oid, "entry.txt", 64), Err(gitlancer::GitlancerError::Exec(gitlancer::GitExecError::OutputReadFailed { source, .. })) if source.kind() == std::io::ErrorKind::InvalidData)
+    );
 }
 
 /// Restore rejects traversal and absolute paths before touching the worktree.
