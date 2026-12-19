@@ -142,7 +142,9 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 
 ### 回滚
 
-每个节点在运行之前在 `refs/ora/checkpoints/<node_run_id>` 下记录一个 Git 检查点（见 [Gitlancer](../workspaces/gitlancer.zh.md)），在载荷中记录 `checkpoint`、`checkpoint_error` 和 `file_changes`。恢复提供三种回滚方式；回滚之前，Workspace 会被快照为 `pre-rollback-<run>-<ts>`，以便撤销。
+每个节点在运行之前在 `refs/ora/checkpoints/<node_run_id>` 下记录一个 Git 检查点（见 [Gitlancer](../workspaces/gitlancer.zh.md)），在载荷中记录 `checkpoint`、`checkpoint_error` 和 `file_changes`。恢复提供三种回滚方式；回滚之前，Workspace 会被快照为 `pre-rollback-<run>-<ts>-<attempt>`，每次回滚均保留独立恢复点。
+
+若回滚中途失败或续跑事务拒绝，原错误可携带 `preRollbackCheckpoint`。运行工作区提供显式恢复预览，用户查看将恢复和删除的路径后再确认。服务端核对同一执行代次、工作区及最新回滚恢复点，保留的归档运行也适用。文件状态变化须重新预览。写入前另存 `pre-restore` 检查点，文件恢复不启动执行。
 
 | 方式         | 效果                                    | 不可用的情况                                                      |
 | ------------ | --------------------------------------- | ----------------------------------------------------------------- |

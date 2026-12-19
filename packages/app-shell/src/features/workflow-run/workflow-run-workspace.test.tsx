@@ -1,3 +1,4 @@
+import { RemoteContractError } from "@ora/contracts";
 import {
   PREVIEW_WITH_SCRIPTS,
   scriptConfirmationRequired,
@@ -2348,6 +2349,90 @@ describe("WorkflowRunWorkspace", () => {
       "run-1",
     );
 
+    runtime.dispose();
+  });
+
+  it("retains a rejected rollback recovery entry after closing the prompt", async () => {
+    const state = seedRun();
+    state.workflowRuns[0].status = "failed";
+    const handlers = createFixtureHandlers(state);
+    handlers.resumeWorkflowRunFromFailure = vi.fn(async () => {
+      throw new RemoteContractError(
+        {
+          code: "workflow_snapshot_incompatible_with_resume",
+          params: {
+            reason: "snapshot_resume_changed",
+            preRollbackCheckpoint: "recovery-oid",
+          },
+          requestId: "550e8400-e29b-41d4-a716-446655440001",
+        },
+        null,
+      );
+    });
+    const preview = vi.fn(async () => ({
+      confirmation: "confirmation",
+      changes: [{ path: "example.txt", operation: "restore" as const }],
+    }));
+    handlers.previewRollbackRecovery = preview;
+    const restore = vi.fn(async () => ({
+      preRestoreCheckpoint: "pre-restore-oid",
+    }));
+    handlers.restoreRollbackRecovery = restore;
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const user = userEvent.setup();
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+    const button = await screen.findByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    const resume = screen.getByRole("alertdialog");
+    const confirm = within(resume).getByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+    expect(
+      await screen.findByRole("heading", {
+        name: /恢复回滚前的工作区|Recover the pre-rollback worktree/,
+      }),
+    ).toBeVisible();
+    expect(preview).not.toHaveBeenCalled();
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: /取消|Cancel/,
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: /恢复回滚前文件|Recover files/,
+      }),
+    );
+    await user.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: /预览文件变更|Preview file changes/,
+      }),
+    );
+    expect(await screen.findByText(/example.txt/)).toBeVisible();
+    expect(preview).toHaveBeenCalledWith(
+      { runId: "run-1", checkpoint: "recovery-oid" },
+      undefined,
+    );
+    expect(restore).not.toHaveBeenCalled();
+    view.unmount();
     runtime.dispose();
   });
 

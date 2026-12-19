@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
-  RemoteContractError,
   type PreviewWorkflowRunResumeResponse,
+  RemoteContractError,
   type ResumeRollbackMode,
 } from "@ora/contracts";
 import {
@@ -40,6 +40,7 @@ interface ResumeRunDialogProps {
   workflowId: string;
   onOpenChange: (open: boolean) => void;
   onResumed: () => void;
+  onRecoveryAvailable?: (checkpoint: string, error: string) => void;
 }
 
 const SNAPSHOT_REASON_KEYS = {
@@ -66,6 +67,7 @@ export function ResumeRunDialog({
   workflowId,
   onOpenChange,
   onResumed,
+  onRecoveryAvailable,
 }: ResumeRunDialogProps) {
   const { t } = useTranslation();
   const client = useContractsClient();
@@ -147,6 +149,20 @@ export function ResumeRunDialog({
       onOpenChange(false);
     } catch (cause) {
       if (controller.signal.aborted) return;
+      if (
+        cause instanceof RemoteContractError &&
+        "preRollbackCheckpoint" in cause.payload.params &&
+        typeof cause.payload.params.preRollbackCheckpoint === "string" &&
+        onRecoveryAvailable
+      ) {
+        onRecoveryAvailable(
+          cause.payload.params.preRollbackCheckpoint,
+          localizeContractError(cause, t),
+        );
+        setScriptConfirmOpen(false);
+        onOpenChange(false);
+        return;
+      }
       if (
         cause instanceof RemoteContractError &&
         cause.code === "workflow_script_origin_blocked"

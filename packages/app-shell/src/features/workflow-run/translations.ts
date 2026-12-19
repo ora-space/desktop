@@ -209,6 +209,20 @@ export const workflowRunTranslations = {
       "失败节点没有记录可回滚的文件改动",
     "workflowRun.resume.compositeRestart":
       "迭代节点「{{name}}」将从第一轮重新开始",
+    "workflowRun.recovery.close": "关闭",
+    "workflowRun.recovery.action": "恢复回滚前文件",
+    "workflowRun.recovery.title": "恢复回滚前的工作区",
+    "workflowRun.recovery.description":
+      "续跑未完成，工作区文件可能已全部或部分回滚。你可以预览并确认恢复文件。",
+    "workflowRun.recovery.preview": "预览文件变更",
+    "workflowRun.recovery.restore": "确认恢复文件",
+    "workflowRun.recovery.restorePath": "恢复 {{path}}",
+    "workflowRun.recovery.deletePath": "删除 {{path}}",
+    "workflowRun.recovery.noChanges": "当前没有需要恢复的文件。",
+    "workflowRun.recovery.done": "文件已恢复。恢复前检查点：{{checkpoint}}",
+    "workflowRun.recovery.failedSnapshot": "恢复前检查点：{{checkpoint}}",
+    "workflowRun.recovery.reviewAgain":
+      "文件或运行状态可能已变化，请重新预览。",
     "workflowRun.resume.safetyNote": "回滚前会自动再存一个检查点，可以反悔。",
     "workflowRun.resume.loadingPreview": "正在读取改动…",
     "workflowRun.resume.previewFailed": "无法读取改动。",
@@ -999,6 +1013,22 @@ export const workflowRunTranslations = {
       "The failed node did not record file changes that can be rolled back",
     "workflowRun.resume.compositeRestart":
       'Iteration node "{{name}}" will restart from its first round',
+    "workflowRun.recovery.close": "Close",
+    "workflowRun.recovery.action": "Recover files",
+    "workflowRun.recovery.title": "Recover the pre-rollback worktree",
+    "workflowRun.recovery.description":
+      "The resume did not complete. Worktree files may have been fully or partially rolled back. Review and confirm the files to recover.",
+    "workflowRun.recovery.preview": "Preview file changes",
+    "workflowRun.recovery.restore": "Restore confirmed files",
+    "workflowRun.recovery.restorePath": "Restore {{path}}",
+    "workflowRun.recovery.deletePath": "Delete {{path}}",
+    "workflowRun.recovery.noChanges": "No files need recovery.",
+    "workflowRun.recovery.done":
+      "Files recovered. Pre-restore checkpoint: {{checkpoint}}",
+    "workflowRun.recovery.failedSnapshot":
+      "Pre-restore checkpoint: {{checkpoint}}",
+    "workflowRun.recovery.reviewAgain":
+      "The files or run state may have changed. Preview again.",
     "workflowRun.resume.safetyNote":
       "A checkpoint is saved automatically before rollback, so you can undo.",
     "workflowRun.resume.loadingPreview": "Reading changes…",
