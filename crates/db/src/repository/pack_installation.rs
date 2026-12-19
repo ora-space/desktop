@@ -244,6 +244,17 @@ impl SqlitePackInstallationRepository {
         })
     }
 
+    /// Releases the root only when every member relationship has already been released.
+    pub fn remove_empty_pack(&self, pack_id: &str) -> Result<bool, DatabaseError> {
+        self.pool.with_connection(|connection| {
+            Ok(connection.execute(
+                "DELETE FROM pack_installation WHERE pack_id = ?1
+                 AND NOT EXISTS (SELECT 1 FROM pack_installation_member WHERE pack_id = ?1)",
+                params![pack_id],
+            )? > 0)
+        })
+    }
+
     /// Reports whether another installed pack retains a reference to this member.
     pub fn has_other_member_reference(
         &self,

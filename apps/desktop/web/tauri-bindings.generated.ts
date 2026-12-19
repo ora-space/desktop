@@ -165,6 +165,7 @@ export const tauriCommands = {
   stopSession: "stop_session",
   switchSessionAgent: "switch_session_agent",
   syncAvailablePlugins: "sync_available_plugins",
+  uninstallPack: "uninstall_pack",
   uninstallPlugin: "uninstall_plugin",
   unstageWorkspaceChanges: "unstage_workspace_changes",
   updateAgent: "update_agent",

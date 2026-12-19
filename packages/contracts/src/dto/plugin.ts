@@ -695,7 +695,10 @@ export type PackInstallationStatus = {
 /**
  * Whether the pack installation created this member or found it already installed.
  */
-export type PackMemberOwnership = "managed_by_pack" | "pre_existing";
+export type PackMemberOwnership =
+  | "managed_by_pack"
+  | "pre_existing"
+  | "adopted";
 
 /**
  * The reconciled state of one journaled pack member against the installed tree.
@@ -721,6 +724,14 @@ export type PackMemberStatus = {
 };
 
 /**
+ * A preserved member and the unique pack that inherited reclamation rights, if any.
+ */
+export type PackPreservedMember = {
+  memberId: string;
+  adoptedByPackId: string | null;
+};
+
+/**
  * One member whose rollback failed during a failed pack install.
  */
 export type PackRollbackFailure = {
@@ -729,6 +740,20 @@ export type PackRollbackFailure = {
    * The stable public error code the member's rollback failure classified as.
    */
   errorCode: string;
+};
+
+/**
+ * Identifies the first member whose removal or journal release failed.
+ */
+export type PackUninstallFailure = { memberId: string; errorCode: string };
+
+/**
+ * Describes a Hook among candidates for physical removal, using the installed declaration.
+ */
+export type PackUninstallHookDisclosure = {
+  memberId: string;
+  executable: string;
+  hasDeinit: boolean;
 };
 
 /**
@@ -747,6 +772,7 @@ export type PackUninstallPlan = {
    * Managed members that are already absent: released without filesystem work.
    */
   alreadyMissing: Array<string>;
+  hooks: Array<PackUninstallHookDisclosure>;
 };
 
 /**
@@ -765,12 +791,14 @@ export type PackUninstallPlanResponse = { plan: PackUninstallPlan | null };
 export type PackUninstallPreservation = {
   memberId: string;
   reason: PackUninstallPreservationReason;
+  state: PackMemberReconciliationState;
 };
 
 /**
  * Why a pack uninstall preserves a member.
  */
 export type PackUninstallPreservationReason =
+  | "shared_by_other_pack"
   | "pre_existing"
   | "version_changed";
 
@@ -1021,6 +1049,31 @@ export type SyncAvailablePluginsResponse = {
   updatedAt: bigint;
   plugins: Array<AvailablePlugin>;
   failedSources: Array<MarketplaceSourceSyncFailure>;
+};
+
+/**
+ * Executes only the removal and Hook cleanup that the user confirmed against a fresh plan.
+ */
+export type UninstallPackRequest = {
+  packId: string;
+  dataDisposition: PluginDataDisposition;
+  expectedRemoveMemberIds: Array<string>;
+  forceRemoveMemberIds: Array<string>;
+  forceRemoveDataDisposition: PluginDataDisposition;
+  acknowledgedHookMemberIds: Array<string>;
+};
+
+/**
+ * Reports completed work even when a later member failed, preserving Hook cleanup results.
+ */
+export type UninstallPackResponse = {
+  packId: string;
+  removedMemberIds: Array<string>;
+  preservedMembers: Array<PackPreservedMember>;
+  alreadyMissingMemberIds: Array<string>;
+  hookDeinitReports: Array<HookLifecycleReport>;
+  hookConfigurationRetainedMemberIds: Array<string>;
+  failed: PackUninstallFailure | null;
 };
 
 /**

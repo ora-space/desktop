@@ -12,7 +12,6 @@ use crate::error::{BackendError, ErrorClassification};
 use ora_application::Clock;
 use ora_contracts::{
     EmptyErrorParams, PluginDataDisposition, UninstallPackRequest, UninstallPluginRequest,
-    UninstallPluginResponse,
 };
 use ora_contracts::{
     PackMemberParams, PackMemberReconciliationState, PackUninstallHookDisclosure, PublicError,
@@ -235,42 +234,6 @@ impl PluginApi {
         Ok(Some(plan))
     }
 
-    /// Executes an ownership-aware pack uninstall: removable members go through the ordinary
-    /// single-plugin uninstall chain, preserved members keep their packages, and the ownership
-    /// journal releases one relationship at a time so a mid-run failure leaves a retryable state.
-    ///
-    /// The pack root record is deleted only after every journal relationship has been released;
-    /// a member uninstall that fails keeps its journal row and stops the run, and a retry
-    /// re-plans from the surviving journal.
-    pub(crate) async fn uninstall_pack(
-        &self,
-        pack_id: &str,
-        data_disposition: PluginDataDisposition,
-    ) -> Result<UninstallPluginResponse, BackendError> {
-        let plan = self.pack_uninstall_plan_internal(pack_id)?;
-        let Some(plan) = plan else {
-            return Ok(UninstallPluginResponse {
-                plugin_id: pack_id.to_owned(),
-            });
-        };
-        // The old entry is removed once the independent operation is wired. Until then it
-        // follows the same execution path without authorizing Hook commands.
-        let removals = plan
-            .remove
-            .iter()
-            .map(|id| (id.clone(), data_disposition))
-            .collect();
-        let (response, error) = self
-            .execute_pack_uninstall(pack_id, plan, removals, &[])
-            .await;
-        if let Some(error) = error {
-            return Err(error);
-        }
-        Ok(UninstallPluginResponse {
-            plugin_id: response.pack_id,
-        })
-    }
-
     /// Executes a plan already validated under the full mutation guard.
     /// Every successful member is released immediately, and every error retains earlier results.
     pub(crate) async fn execute_pack_uninstall(
@@ -279,13 +242,14 @@ impl PluginApi {
         plan: PackUninstallPlanInternal,
         removals: Vec<(String, PluginDataDisposition)>,
         authorized_hooks: &[String],
-    ) -> (UninstallPackResponse, Option<BackendError>) {
+    ) -> UninstallPackResponse {
         let mut outcome = UninstallPackResponse {
             pack_id: pack_id.to_owned(),
             removed_member_ids: Vec::new(),
             preserved_members: Vec::new(),
             already_missing_member_ids: Vec::new(),
             hook_deinit_reports: Vec::new(),
+            hook_configuration_retained_member_ids: Vec::new(),
             failed: None,
         };
         for (member_id, data_disposition) in removals {
@@ -319,6 +283,15 @@ impl PluginApi {
                         error,
                     ),
                 );
+            }
+            if plan
+                .hooks
+                .iter()
+                .any(|hook| hook.member_id == member_id && !hook.has_deinit)
+            {
+                outcome
+                    .hook_configuration_retained_member_ids
+                    .push(member_id.clone());
             }
             outcome.removed_member_ids.push(member_id);
         }
@@ -362,15 +335,29 @@ impl PluginApi {
             }
         }
         // All members are released. The parent record is retained on failure so retry can finish.
-        if let Err(error) = self.pack_installations.remove(pack_id) {
-            return failed(
-                outcome,
-                pack_id.to_owned(),
-                BackendError::internal("failed to remove the pack journal", error),
-            );
+        match self.pack_installations.remove_empty_pack(pack_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return failed(
+                    outcome,
+                    pack_id.to_owned(),
+                    BackendError::new(
+                        ErrorClassification::Conflict,
+                        PublicError::PackUninstallPlanChanged(EmptyErrorParams {}),
+                        "pack relationships remain after processing the confirmed plan",
+                    ),
+                );
+            }
+            Err(error) => {
+                return failed(
+                    outcome,
+                    pack_id.to_owned(),
+                    BackendError::internal("failed to remove the pack journal", error),
+                );
+            }
         }
         ora_info!(plugin_id = %pack_id, "uninstalled marketplace pack");
-        (outcome, None)
+        outcome
     }
 
     /// Repairs the projection for a confirmed missing member before releasing its journal row.
@@ -401,18 +388,18 @@ impl PluginApi {
     }
 }
 
-/// Converts a failure into a partial result while preserving the classified error for logging.
+/// Converts a classified failure into a partial result and retains its diagnostic in logs.
 fn failed(
     mut outcome: UninstallPackResponse,
     member_id: String,
     error: BackendError,
-) -> (UninstallPackResponse, Option<BackendError>) {
+) -> UninstallPackResponse {
     ora_warn!(%member_id, %error, "pack uninstall stopped");
     outcome.failed = Some(PackUninstallFailure {
         member_id,
         error_code: error.public_error().code().to_owned(),
     });
-    (outcome, Some(error))
+    outcome
 }
 
 #[cfg(test)]

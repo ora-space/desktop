@@ -17,6 +17,7 @@ use ora_utils::http::ProgressCallback;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod pack_uninstall;
 mod workflow_import_log;
 
 #[cfg(test)]
@@ -280,43 +281,18 @@ impl Plugins {
 
     /// Stops and removes one plugin package plus its process-local state.
     ///
-    /// A pack id carries an ownership journal instead of a package: its removable members are
-    /// uninstalled through the ordinary single-plugin chain under an ownership-aware plan, and
-    /// the journal releases one relationship at a time. The agent supervisor is suspended for
-    /// every removed member so its respawn loop cannot race the package removal.
+    /// Pack removal uses the separate, snapshot-confirmed operation.
     pub async fn uninstall(
         &self,
         request: UninstallPluginRequest,
     ) -> Result<UninstallPluginResponse, BackendError> {
         let _mutation = self.begin_mutation()?;
-        if let Some(plan) = self.host.pack_uninstall_plan(&request.plugin_id)? {
-            let member_ids = plan
-                .remove
-                .iter()
-                .chain(plan.preserve.iter().map(|entry| &entry.member_id))
-                .chain(plan.already_missing.iter())
-                .cloned()
-                .collect::<Vec<_>>();
-            for member_id in &plan.remove {
-                self.agent_runtime.suspend_plugin_agent(member_id);
-            }
-            let result = self
-                .host
-                .uninstall_pack(&request.plugin_id, request.data_disposition)
-                .await;
-            for member_id in &member_ids {
-                self.agent_runtime.resume_plugin_agent(member_id);
-            }
-            // A removed member's health identity may not keep presenting once its package is gone.
-            if result.is_ok() {
-                for member_id in &plan.remove {
-                    if let Ok(plugin_id) = PluginId::parse(member_id) {
-                        self.host.mcp_health().invalidate_plugin(&plugin_id);
-                    }
-                }
-            }
-            self.agent_runtime.sync_plugin_agents();
-            return result;
+        if self.host.pack_installation(&request.plugin_id)?.is_some() {
+            return Err(BackendError::new(
+                ErrorClassification::InvalidRequest,
+                PublicError::InvalidRequest(EmptyErrorParams {}),
+                "pack removal requires the dedicated uninstall operation",
+            ));
         }
         let plugin_id = request.plugin_id.clone();
         self.agent_runtime.suspend_plugin_agent(&plugin_id);

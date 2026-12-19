@@ -201,5 +201,6 @@ pub struct UninstallPackResponse {
     pub preserved_members: Vec<PackPreservedMember>,
     pub already_missing_member_ids: Vec<String>,
     pub hook_deinit_reports: Vec<super::HookLifecycleReport>,
+    pub hook_configuration_retained_member_ids: Vec<String>,
     pub failed: Option<PackUninstallFailure>,
 }
