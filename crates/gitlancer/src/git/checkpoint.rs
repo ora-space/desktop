@@ -198,6 +198,104 @@ impl<R: GitRunner> Git<R> {
         })
     }
 
+    /// Checks whether a checkpoint contains a regular file at the literal path.
+    /// Rejects symlinks, submodules and trees rather than restoring an unsupported object.
+    pub fn checkpoint_regular_file(
+        &self,
+        worktree: &WorktreeHandle,
+        oid: &str,
+        path: &str,
+    ) -> Result<bool, GitlancerError> {
+        validate_worktree_relative_path(path, worktree)?;
+        let entry = self
+            .runner()
+            .run(&GitCommand::new(
+                worktree_cwd(worktree),
+                vec![
+                    "ls-tree".into(),
+                    "-z".into(),
+                    oid.into(),
+                    "--".into(),
+                    format!(":(literal){path}"),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ))?
+            .stdout;
+        if entry.is_empty() {
+            return Ok(false);
+        }
+        if entry.starts_with("100644 blob ") || entry.starts_with("100755 blob ") {
+            return Ok(true);
+        }
+        Err(std::io::Error::new(ErrorKind::InvalidData, "unsupported checkpoint object").into())
+    }
+
+    /// Records an alias to a specific checkpoint ref. A deleted target cannot be resolved.
+    pub fn set_checkpoint_alias(
+        &self,
+        worktree: &WorktreeHandle,
+        name: &str,
+        target: &str,
+    ) -> Result<(), GitlancerError> {
+        self.runner().run(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec![
+                "symbolic-ref".into(),
+                checkpoint_ref(name),
+                checkpoint_ref(target),
+            ],
+            GitEnv::default(),
+            GitIntent::Mutating,
+        ))?;
+        Ok(())
+    }
+
+    /// Reads the exact target of a checkpoint alias. Only checkpoint refs are accepted.
+    pub fn checkpoint_alias_target(
+        &self,
+        worktree: &WorktreeHandle,
+        name: &str,
+    ) -> Result<String, GitlancerError> {
+        let output = self.runner().run(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec![
+                "symbolic-ref".into(),
+                "--no-recurse".into(),
+                checkpoint_ref(name),
+            ],
+            GitEnv::default(),
+            GitIntent::ReadOnly,
+        ))?;
+        output
+            .stdout
+            .trim()
+            .strip_prefix("refs/ora/checkpoints/")
+            .map(str::to_string)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "checkpoint alias has an invalid target",
+                )
+                .into()
+            })
+    }
+
+    /// Resolves an exact checkpoint reference, failing closed if it no longer exists.
+    pub fn read_checkpoint_ref(
+        &self,
+        worktree: &WorktreeHandle,
+        name: &str,
+    ) -> Result<String, GitlancerError> {
+        let output = self.runner().run(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec!["rev-parse".into(), "--verify".into(), checkpoint_ref(name)],
+            GitEnv::default(),
+            GitIntent::ReadOnly,
+        ))?;
+        trim_oid(&output.stdout)
+    }
+
     /// Lists paths that differ between a checkpoint commit and the current worktree.
     ///
     /// The comparison uses a temporary index so the caller's real index is never read or written.

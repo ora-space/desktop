@@ -2,9 +2,9 @@ import { RemoteContractError } from "@ora/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { RunSessionIndex } from "./run-session-index";
 import {
-  useRunNodeFocusStore,
   type RunFocusRequest,
   type RunNodeFocusRequest,
+  useRunNodeFocusStore,
 } from "../../state/stores/run-node-focus-store";
 import {
   excludedWorkflowNodeIds,
@@ -15,9 +15,9 @@ import { executableRun } from "./executable-run";
 import { isLoopHistoryNode } from "./loop-round-state";
 import { WorkflowMembershipProvider } from "../workflow-node-chrome";
 import {
-  isTerminalRunStatus,
   type GraphWorkflowNodeState,
   type GraphWorkflowRun,
+  isTerminalRunStatus,
 } from "@ora/workflow-runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,11 +33,11 @@ import {
   AlertDialogTitle,
   Button,
   Spinner,
+  toast,
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
-  toast,
 } from "@ora/ui";
 import {
   IconLayoutSidebarLeftExpand,
@@ -50,6 +50,7 @@ import { useChatStore } from "../../chat-store-context";
 import { DragRegion } from "../../components/drag-region";
 import { WindowControls } from "../../components/window-controls";
 import { useUiStore } from "../../state/stores/ui-store";
+import { useRollbackRecoveryStore } from "../../state/stores/rollback-recovery-store";
 import { useWorkspaceSelectionStore } from "../../state/stores/workspace-selection-store";
 import { useWorkspaceDiffLiveSync } from "../../state/hooks/use-workspace-diff-live-sync";
 import { refreshWorkspaceReview } from "../../state/data/workspace-review";
@@ -80,11 +81,12 @@ import type { WorkflowRunViewMode } from "./run-view-mode";
 import { WorkflowRunStartDialog } from "./workflow-run-start-dialog";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
 import { ResumeRunDialog } from "./resume-run-dialog";
+import { RollbackRecoveryDialog } from "./rollback-recovery-dialog";
 import { RunDebugHistory } from "./run-debug-history";
 import { LocationActionsButton } from "../workspace/location-actions-button";
 import {
-  WorkspaceReviewLayout,
   type WorkspaceReviewContext,
+  WorkspaceReviewLayout,
 } from "../workspace/workspace-review-layout";
 
 /** Below this width, Overview → Theater skips auto-opening the act inspector. */
@@ -194,6 +196,10 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
   const [stopOpen, setStopOpen] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const recovery = useRollbackRecoveryStore((state) => state.recoveries[runId]);
+  const recordRecovery = useRollbackRecoveryStore((state) => state.record);
+  const clearRecovery = useRollbackRecoveryStore((state) => state.clear);
   const [scriptConfirmAction, setScriptConfirmAction] = useState<
     "start" | "restart" | null
   >(null);
@@ -265,6 +271,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     setCompletionAdvanceFromNodeId(null);
     setStopOpen(false);
     setStartOpen(false);
+    setRecoveryOpen(false);
     setScriptConfirmAction(null);
     setOpenInspectorOnTheaterEnter(false);
     setReviewPanelOpen(false);
@@ -629,6 +636,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
       });
       if (canRunAgain) {
         await rerun.mutateAsync({ runId: run.id });
+        clearRecovery(run.id);
         selectWorkflowRun(run.id, run.projectId);
       } else {
         await startRun.mutateAsync({
@@ -666,6 +674,7 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
     try {
       if (action === "restart") {
         await rerun.mutateAsync({ runId: run.id });
+        clearRecovery(run.id);
         selectWorkflowRun(run.id, run.projectId);
       } else {
         await startRun.mutateAsync({ runId: run.id });
@@ -820,6 +829,17 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
               {t("workflowRun.runAgainAction")}
             </Button>
           )}
+          {recovery && run && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-xs"
+              onClick={() => setRecoveryOpen(true)}
+            >
+              {t("workflowRun.recovery.action")}
+            </Button>
+          )}
           {canResume && run && (
             <TooltipProvider>
               <Tooltip disabled={!resumeDisabled}>
@@ -972,7 +992,30 @@ export function WorkflowRunWorkspace({ runId }: WorkflowRunWorkspaceProps) {
           runId={run.id}
           workflowId={run.definitionId}
           onOpenChange={setResumeOpen}
-          onResumed={() => selectWorkflowRun(run.id, run.projectId)}
+          onResumed={() => {
+            clearRecovery(run.id);
+            selectWorkflowRun(run.id, run.projectId);
+          }}
+          onRecoveryAvailable={(checkpoint, error, openPrompt) => {
+            recordRecovery(run.id, { checkpoint, error });
+            if (openPrompt) setRecoveryOpen(true);
+          }}
+        />
+      )}
+      {recovery && recoveryOpen && (
+        <RollbackRecoveryDialog
+          key={`${runId}:${recovery.checkpoint}`}
+          runId={runId}
+          checkpoint={recovery.checkpoint}
+          resumeError={recovery.error}
+          onClose={(completed) => {
+            setRecoveryOpen(false);
+            if (completed) {
+              clearRecovery(runId);
+              if (workspaceId)
+                void refreshWorkspaceReview(queryClient, workspaceId);
+            }
+          }}
         />
       )}
       {!archived && run !== null && (
@@ -1035,7 +1078,9 @@ function runDiffProgressSignature(run: GraphWorkflowRun): string {
       ),
     )
     .sort();
-  return `${run.status}|${nodeParts.join(";")}|${roundParts.join(";")}|${loopParts.join(";")}`;
+  return `${run.status}|${nodeParts.join(";")}|${roundParts.join(";")}|${loopParts.join(
+    ";",
+  )}`;
 }
 
 function nodeStateDiffSignature(
