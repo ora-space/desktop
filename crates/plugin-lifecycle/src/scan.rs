@@ -230,9 +230,11 @@ where
                 .filter(|plugin| !covered_ids.contains(&plugin.id))
             {
                 installed.push(plugin.clone());
-                if let Some(managed) = state.managed(&plugin.id) {
-                    managed_by_id.insert(plugin.id.clone(), managed.clone());
-                }
+                let managed = state
+                    .managed(&plugin.id)
+                    .cloned()
+                    .unwrap_or(ManagedPluginState::Stopped);
+                managed_by_id.insert(plugin.id.clone(), managed);
             }
             installed.sort_by(|left, right| left.id.cmp(&right.id));
             state.installed = installed;
