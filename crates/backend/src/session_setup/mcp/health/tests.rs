@@ -899,27 +899,222 @@ fn rejects_relative_cwd_without_inventing_one() {
     });
 }
 
+/// Manual `probe_mcp_health` logs structured results without `session_id` on failure and success.
+#[test]
+fn manual_probe_logs_results_without_session_id() {
+    let fixture = Fixture::new();
+    let silent = SilentHttpServer::start();
+    let recorder = EventTextRecorder::default();
+    ora_logging::with_recorded_trace_logging(recorder.layer(), || {
+        let (store, _) = store();
+        let http_member = http_member_with_secret(&fixture, "http-tool", silent.url.clone());
+        let stdio_member = unrunnable_stdio_member(&fixture, "stdio-tool");
+        let catalog = FakeCatalog::new(vec![
+            http_member.candidate.clone(),
+            stdio_member.candidate.clone(),
+        ]);
+        let configurations = complete_configurations(&[http_member.clone(), stdio_member.clone()]);
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let http_response = store
+                    .probe(
+                        &catalog,
+                        &configurations,
+                        ProbeMcpHealthRequest {
+                            plugin_id: http_member.candidate.plugin_id.canonical(),
+                            cwd: None,
+                        },
+                    )
+                    .await
+                    .expect("manual http probe");
+                assert_eq!(
+                    http_response.entry.status,
+                    McpHealthStatus::Unhealthy {
+                        error_code: McpHealthErrorCode::McpProbeTimeout
+                    }
+                );
+
+                let stdio_response = store
+                    .probe(
+                        &catalog,
+                        &configurations,
+                        ProbeMcpHealthRequest {
+                            plugin_id: stdio_member.candidate.plugin_id.canonical(),
+                            cwd: Some(fixture.package_root.to_string_lossy().into_owned()),
+                        },
+                    )
+                    .await
+                    .expect("manual stdio probe");
+                assert_eq!(
+                    stdio_response.entry.status,
+                    McpHealthStatus::Unhealthy {
+                        error_code: McpHealthErrorCode::McpSpawnFailed
+                    }
+                );
+            });
+    });
+
+    let probe_events: Vec<_> = recorder
+        .events()
+        .into_iter()
+        .filter(|event| event.fields.contains("host MCP health probe result"))
+        .collect();
+    assert_eq!(probe_events.len(), 2, "{probe_events:?}");
+    for event in &probe_events {
+        assert_eq!(event.level, tracing::Level::WARN, "{event:?}");
+        assert!(
+            !event.fields.contains("session_id="),
+            "manual probe log must not carry session_id: {event:?}"
+        );
+        assert!(event.fields.contains("duration_ms="), "{event:?}");
+    }
+    assert!(
+        probe_events[0]
+            .fields
+            .contains("mcp_health_code=mcp_probe_timeout"),
+        "{:?}",
+        probe_events[0]
+    );
+    assert!(
+        !probe_events[0].fields.contains("super-secret-key"),
+        "{:?}",
+        probe_events[0]
+    );
+    assert!(
+        probe_events[1]
+            .fields
+            .contains("mcp_health_code=mcp_spawn_failed"),
+        "{:?}",
+        probe_events[1]
+    );
+    assert!(
+        probe_events[1].fields.contains("probe_phase=spawn"),
+        "{:?}",
+        probe_events[1]
+    );
+    assert!(
+        probe_events[1].fields.contains("probe_operation=spawn"),
+        "{:?}",
+        probe_events[1]
+    );
+}
+
+/// Redaction scrubs raw, short, and prefix/suffix-bound Setting values from captured stderr.
+#[test]
+fn redact_probe_diagnostics_scrubs_settings_short_values_and_bound_wrappers() {
+    let fixture = Fixture::new();
+    let configuration = CompiledMcpConfiguration {
+        schema_version: 1,
+        settings: None,
+        transport: McpTransport::Stdio(McpStdioTransport {
+            command: PortableRelativePath::parse("assets/server").expect("command"),
+            args: vec![ora_plugin_config::McpArgument::Value(
+                McpValueExpression::Setting {
+                    id: "shortPin".to_string(),
+                    prefix: "--pin=".to_string(),
+                    suffix: ":end".to_string(),
+                },
+            )],
+            env: BTreeMap::from([(
+                "API_TOKEN".to_string(),
+                McpValueExpression::Setting {
+                    id: "apiKey".to_string(),
+                    prefix: "Bearer ".to_string(),
+                    suffix: String::new(),
+                },
+            )]),
+        }),
+    };
+    let member = super::EligibleMcpMember {
+        candidate: candidate(
+            "redact-tool",
+            Version::new(1, 0, 0),
+            &fixture.package_root,
+            configuration,
+        ),
+        configuration_revision: 1,
+        values: BTreeMap::from([
+            (
+                "apiKey".to_string(),
+                SettingValue::String("ora-secret-token-12345".into()),
+            ),
+            ("shortPin".to_string(), SettingValue::String("p1n42".into())),
+            (
+                "unboundSecret".to_string(),
+                SettingValue::String("extra-secret-9999".into()),
+            ),
+        ]),
+    };
+
+    let redacted = super::probe::redact_probe_diagnostics(
+        &member,
+        ora_utils::mcp::ProbeDiagnostics {
+            phase: Some(ora_utils::mcp::ProbePhase::Initialize),
+            operation: Some(ora_utils::mcp::ProbeOperation::Eof),
+            io_error_kind: Some(std::io::ErrorKind::UnexpectedEof),
+            process_exited: Some(true),
+            exit_code: Some(1),
+            killed_by_host: Some(false),
+            stderr_tail: Some(
+                "auth failed header=Bearer ora-secret-token-12345 raw=ora-secret-token-12345 arg=--pin=p1n42:end short=p1n42 extra=extra-secret-9999 keep=diagnostic-clue"
+                    .to_string(),
+            ),
+            stderr_truncated: false,
+        },
+    );
+    let tail = redacted.stderr_tail.expect("redacted stderr tail");
+    assert!(tail.contains("keep=diagnostic-clue"), "{tail}");
+    assert!(tail.contains("[REDACTED]"), "{tail}");
+    for forbidden in [
+        "ora-secret-token-12345",
+        "Bearer ora-secret-token-12345",
+        "p1n42",
+        "--pin=p1n42:end",
+        "extra-secret-9999",
+    ] {
+        assert!(!tail.contains(forbidden), "leaked {forbidden}: {tail}");
+    }
+}
+
+/// One captured tracing event with its level and rendered field lines.
+#[derive(Clone, Debug)]
+struct RecordedEvent {
+    level: tracing::Level,
+    fields: String,
+}
+
 /// Captures the rendered fields of every event emitted into the scoped TRACE subscriber.
 #[derive(Clone, Debug, Default)]
 struct EventTextRecorder {
-    text: Arc<Mutex<String>>,
+    events: Arc<Mutex<Vec<RecordedEvent>>>,
 }
 
 impl EventTextRecorder {
     fn layer(&self) -> EventTextLayer {
         EventTextLayer {
-            text: self.text.clone(),
+            events: self.events.clone(),
         }
     }
 
+    fn events(&self) -> Vec<RecordedEvent> {
+        self.events.lock().expect("recorded events lock").clone()
+    }
+
     fn text(&self) -> String {
-        self.text.lock().expect("recorded event lock").clone()
+        self.events()
+            .into_iter()
+            .map(|event| event.fields)
+            .collect::<String>()
     }
 }
 
 #[derive(Clone, Debug)]
 struct EventTextLayer {
-    text: Arc<Mutex<String>>,
+    events: Arc<Mutex<Vec<RecordedEvent>>>,
 }
 
 impl<S> Layer<S> for EventTextLayer
@@ -927,28 +1122,33 @@ where
     S: tracing::Subscriber,
 {
     fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
-        event.record(&mut EventTextVisitor {
-            text: self.text.clone(),
-        });
+        let mut fields = String::new();
+        event.record(&mut EventTextVisitor { text: &mut fields });
+        self.events
+            .lock()
+            .expect("recorded events lock")
+            .push(RecordedEvent {
+                level: *event.metadata().level(),
+                fields,
+            });
     }
 }
 
 /// Renders each field as `name=value` so the test can assert the whole leak boundary.
-struct EventTextVisitor {
-    text: Arc<Mutex<String>>,
+struct EventTextVisitor<'a> {
+    text: &'a mut String,
 }
 
-impl EventTextVisitor {
+impl EventTextVisitor<'_> {
     fn record(&mut self, field: &tracing::field::Field, value: impl std::fmt::Display) {
-        let mut text = self.text.lock().expect("recorded event lock");
-        text.push_str(field.name());
-        text.push('=');
-        text.push_str(&value.to_string());
-        text.push('\n');
+        self.text.push_str(field.name());
+        self.text.push('=');
+        self.text.push_str(&value.to_string());
+        self.text.push('\n');
     }
 }
 
-impl tracing::field::Visit for EventTextVisitor {
+impl tracing::field::Visit for EventTextVisitor<'_> {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         self.record(field, value);
     }
