@@ -59,7 +59,15 @@ impl WorkflowDebugStore {
             let base_json = parse_and_normalize_graph(&raw_graph)?;
             let nodes = operations::potential_dispatch_nodes(&tx, preview_id)?;
             let scope = nodes.iter().map(String::as_str).collect();
-            enumerate_preview_scope(&base_json, &ops, &preview.target, &scope)
+            let parked = parked_script_positions(&tx, run_id, &preview.impact.invalidate)?;
+            let kept = settled_script_positions(
+                &tx,
+                run_id,
+                &preview.target.scope_id,
+                preview.target.index,
+                &preview.impact.invalidate,
+            )?;
+            enumerate_preview_scope(&base_json, &ops, &preview.target, &scope, &parked, &kept)
         })
     }
 
@@ -209,12 +217,111 @@ fn replay_in_memory(
     WorkflowGraph::parse(&graph.to_string()).map_err(|_| DebugRejection::InvalidTarget.into())
 }
 
+/// The original container execution and first replayed item or round.
+struct ParkedScriptPosition {
+    container_id: String,
+    start: u32,
+    settled_at_start: BTreeSet<String>,
+}
+
+/// A retained settled position in the first replayed item/round does not require
+/// its historical script configuration again. Future items/rounds can still dispatch it.
+fn settled_script_positions(
+    db: &Connection,
+    run_id: &str,
+    scope_id: &str,
+    index: Option<u32>,
+    retiring: &[String],
+) -> Result<BTreeSet<String>, DatabaseError> {
+    let mut statement = db.prepare(
+        "SELECT node_id FROM workflow_node_runs
+         WHERE run_id=?1 AND scope_id=?2 AND iteration IS ?3 AND is_deleted=0
+           AND status IN (?4,?5) AND id NOT IN (SELECT value FROM json_each(?6))",
+    )?;
+    let nodes = statement.query_map(
+        params![
+            run_id,
+            scope_id,
+            index,
+            WorkflowNodeStatus::Succeeded.database_value(),
+            WorkflowNodeStatus::FailedHandled.database_value(),
+            serde_json::to_string(retiring)?
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(nodes.collect::<Result<_, _>>()?)
+}
+/// Extracts retained parked owners using the same retirement boundary as planning.
+/// A retained foreach owner records its rewind index in its most recent applied
+/// member edit; a retained Loop records every pending round reopen on its owner.
+fn parked_script_positions(
+    db: &Connection,
+    run_id: &str,
+    retiring: &[String],
+) -> Result<BTreeMap<String, ParkedScriptPosition>, DatabaseError> {
+    let mut statement = db.prepare(
+        "SELECT n.node_id, n.id, n.node_type, n.scope_id,
+                CASE n.node_type
+                    WHEN 'iteration' THEN (
+                        SELECT json_extract(p.plan,'$.target.index')
+                        FROM workflow_debug_operations o
+                        JOIN workflow_debug_previews p ON p.id=o.preview_id
+                        WHERE o.run_id=n.run_id AND o.state='applied'
+                          AND json_extract(p.plan,'$.target.containerNodeRunId')=n.id
+                        ORDER BY o.revision DESC LIMIT 1)
+                    WHEN 'loop' THEN (
+                        SELECT MIN(json_extract(value,'$.round'))
+                        FROM json_each(n.payload,'$.debugWhileReplays'))
+                END
+         FROM workflow_node_runs n
+         WHERE n.run_id=?1 AND n.is_deleted=0
+           AND n.id NOT IN (SELECT value FROM json_each(?2))
+           AND ((n.node_type='iteration' AND json_type(n.payload,'$.debugForeachReplay')='object')
+             OR (n.node_type='loop' AND json_type(n.payload,'$.debugWhileReplays')='array'))",
+    )?;
+    let rows = statement.query_map(params![run_id, serde_json::to_string(retiring)?], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<u32>>(4)?,
+        ))
+    })?;
+    let mut positions = BTreeMap::new();
+    for row in rows {
+        let (owner, container_id, kind, scope_id, start) = row?;
+        let start = start.ok_or(DebugRejection::MissingInputEvidence)?;
+        let (scope_id, index) = if kind == "iteration" {
+            (scope_id, Some(start))
+        } else {
+            let round_scope = db.query_row(
+                "SELECT id FROM workflow_execution_scopes WHERE parent_loop_node_run_id=?1 AND round_index=?2",
+                params![container_id,start],
+                |row| row.get::<_, String>(0),
+            )?;
+            (round_scope, None)
+        };
+        let settled_at_start = settled_script_positions(db, run_id, &scope_id, index, retiring)?;
+        positions.insert(
+            owner,
+            ParkedScriptPosition {
+                container_id,
+                start,
+                settled_at_start,
+            },
+        );
+    }
+    Ok(positions)
+}
 /// Enumerates every effective script configuration within a preview's scheduled recompute scope.
 fn enumerate_preview_scope(
     normalized_base: &Value,
     ops: &[RecordedOp],
     target: &WorkflowDebugTarget,
     schedule: &BTreeSet<&str>,
+    parked: &BTreeMap<String, ParkedScriptPosition>,
+    kept: &BTreeSet<String>,
 ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
     let top_graph = replay_in_memory(normalized_base, ops, None, None, None)?;
     let mut entries = Vec::new();
@@ -247,9 +354,24 @@ fn enumerate_preview_scope(
             let continuing_same_region = target.index.is_some()
                 && top_graph.region_owner(&target.node_id) == Some(owner)
                 && target.container_node_run_id.is_some();
-            if continuing_same_region {
-                let start_index = target.index.unwrap_or(0);
-                let container_id = target.container_node_run_id.as_deref();
+            let position = if continuing_same_region {
+                target.container_node_run_id.as_deref().zip(
+                    target
+                        .index
+                        .map(|index| index.saturating_add(u32::from(kept.contains(&node_id)))),
+                )
+            } else {
+                parked.get(owner).map(|position| {
+                    (
+                        position.container_id.as_str(),
+                        position.start.saturating_add(u32::from(
+                            position.settled_at_start.contains(&node_id),
+                        )),
+                    )
+                })
+            };
+            if let Some((container_id, start_index)) = position {
+                let container_id = Some(container_id);
                 let mut breakpoints = BTreeSet::new();
                 breakpoints.insert(start_index);
                 for op in ops {
@@ -285,9 +407,24 @@ fn enumerate_preview_scope(
             let continuing_same_loop = target.round.is_some()
                 && top_graph.loop_owner(&target.node_id) == Some(owner)
                 && target.container_node_run_id.is_some();
-            if continuing_same_loop {
-                let start_round = target.round.unwrap_or(1);
-                let container_id = target.container_node_run_id.as_deref();
+            let position = if continuing_same_loop {
+                target.container_node_run_id.as_deref().zip(
+                    target
+                        .round
+                        .map(|round| round.saturating_add(u32::from(kept.contains(&node_id)))),
+                )
+            } else {
+                parked.get(owner).map(|position| {
+                    (
+                        position.container_id.as_str(),
+                        position.start.saturating_add(u32::from(
+                            position.settled_at_start.contains(&node_id),
+                        )),
+                    )
+                })
+            };
+            if let Some((container_id, start_round)) = position {
+                let container_id = Some(container_id);
                 let mut breakpoints = BTreeSet::new();
                 breakpoints.insert(start_round);
                 for op in ops {
@@ -628,8 +765,50 @@ mod tests {
             round: None,
             index: Some(2),
         };
-        let entries =
-            enumerate_preview_scope(&base, &ops, &target, &BTreeSet::from(["script"])).unwrap();
+        let entries = enumerate_preview_scope(
+            &base,
+            &ops,
+            &target,
+            &BTreeSet::from(["script"]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        // An independent edit that reactivates the parked owner must enumerate the
+        // same suffix revisions instead of reading only the original script.
+        let mut sibling_target = target.clone();
+        sibling_target.node_id = "independent".into();
+        sibling_target.container_node_run_id = None;
+        sibling_target.index = None;
+        let parked = BTreeMap::from([(
+            "iter".into(),
+            ParkedScriptPosition {
+                container_id: "foreach-attempt".into(),
+                start: 2,
+                settled_at_start: BTreeSet::new(),
+            },
+        )]);
+        let reactivated = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(reactivated, entries);
+        let kept = BTreeSet::from(["script".into()]);
+        let suffix = enumerate_preview_scope(
+            &base,
+            &ops,
+            &target,
+            &BTreeSet::from(["script"]),
+            &BTreeMap::new(),
+            &kept,
+        )
+        .unwrap();
+        assert_eq!(suffix, entries[1..]);
         let actual = entries
             .into_iter()
             .map(|entry| {

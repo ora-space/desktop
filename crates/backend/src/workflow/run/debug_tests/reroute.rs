@@ -129,27 +129,7 @@ fn terminal_reroute_preserves_legacy_side_decision_and_drops_inactive_region() {
         assert!(f.store.existing_operation(&request).unwrap().is_none());
 
         // The new route and still-active join both freeze the exact available identity.
-        use ora_application::SkillRepository;
-        use ora_domain::{AuditFields, Namespace, Skill, SkillId};
-        let directory = f._temp.path().join("skills").join("needed");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(
-            directory.join("SKILL.md"),
-            "---\nname: needed\ndescription: needed\n---\n",
-        )
-        .unwrap();
-        ora_db::SqliteSkillRepository::new(f.pool.clone())
-            .create_skill(
-                Skill::new(
-                    SkillId::new("exact-needed"),
-                    Namespace::local(),
-                    "needed",
-                    "needed",
-                    AuditFields::new(1, 1, /*is_deleted*/ false),
-                )
-                .unwrap(),
-            )
-            .unwrap();
+        f.install_debug_skill("needed");
         let operation = f.coordinator.commit(request).await.unwrap();
         assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
         let row = SqliteWorkflowRunRepository::new(f.pool.clone())

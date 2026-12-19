@@ -372,15 +372,35 @@ fn ordinary_recovery_after_the_reverse_race_replays_the_edited_round() {
 fn debugging_the_failed_sibling_after_the_reverse_race_replays_the_edited_round() {
     run_test(async {
         let barrier = Arc::new(super::lifecycle::StopBarrier::default());
-        let f = Fixture::with_graph(barrier.clone(), &five_rounds_with_outside());
+        let mut graph: serde_json::Value =
+            serde_json::from_str(&five_rounds_with_outside()).unwrap();
+        for node in graph["nodes"].as_array_mut().unwrap() {
+            if node["id"] == "writer" {
+                node["data"]["agentConfig"]["skills"] =
+                    json!([{"skillId":"local:parked-writer","enabled":true}]);
+            }
+        }
+        let f = Fixture::with_graph(barrier.clone(), &graph.to_string());
+        f.install_debug_skill("parked-writer");
         let (round_three, _, first) = f.edit_round_three_while_outside_fails(&barrier).await;
         let op1 = first.operation_id;
         let outside = f.row("outside");
+        f.defer_debug_skill("writer", "parked-writer");
         let sibling = f.prompt_preview(outside.id.as_ref(), 1, "fixed");
         assert!(sibling.impact.schedule.contains(&"writer".to_string()));
         let request = f.commit_request(&sibling, "sibling");
         let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
         assert!(dependencies.node_ids.contains("writer"));
+        assert!(
+            f.store
+                .effective_scripts_for_preview(f.run_id.as_ref(), &sibling.preview_id)
+                .unwrap()
+                .is_empty()
+        );
+        let rejected = f.coordinator.commit(request.clone()).await.unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(f.store.existing_operation(&request).unwrap().is_none());
+        f.restore_debug_skill_file("parked-writer");
         let op = f.coordinator.commit(request).await.unwrap();
         assert_eq!(op.phase, WorkflowDebugPhase::Applied { revision: 2 });
         assert_eq!(f.run_status(), WorkflowRunStatus::Running);
