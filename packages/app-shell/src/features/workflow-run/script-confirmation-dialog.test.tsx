@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatStore } from "@ora/chat";
@@ -219,6 +219,180 @@ describe("ScriptConfirmationDialog", () => {
     },
   );
 
+  it.each(["preview", "rollback"] as const)("ignores a late preview and confirmation after the %s changes", async (selection) => {
+    const user = userEvent.setup();
+    let resolveOldPreview!: (
+      value: PreviewWorkflowRunScriptConfirmationResponse,
+    ) => void;
+    const oldPreview =
+      new Promise<PreviewWorkflowRunScriptConfirmationResponse>((resolve) => {
+        resolveOldPreview = resolve;
+      });
+    let resolveOldConfirmation!: (value: { confirmedCount: number }) => void;
+    const oldConfirmation = new Promise<{ confirmedCount: number }>(
+      (resolve) => {
+        resolveOldConfirmation = resolve;
+      },
+    );
+    const preview = vi
+      .fn<NonNullable<TestHandlers["previewWorkflowRunScriptConfirmation"]>>()
+      .mockImplementationOnce(() => oldPreview)
+      .mockResolvedValueOnce(PREVIEW_WITH_SCRIPTS)
+      .mockResolvedValueOnce({
+        ...PREVIEW_WITH_SCRIPTS,
+        scripts: [
+          {
+            ...PREVIEW_WITH_SCRIPTS.scripts[0]!,
+            nodeTitle: "Current candidate",
+            fingerprint: "current-fp",
+          },
+        ],
+      });
+    const confirm = vi
+      .fn<NonNullable<TestHandlers["confirmWorkflowRunScripts"]>>()
+      .mockImplementationOnce(() => oldConfirmation)
+      .mockResolvedValueOnce({ confirmedCount: 1 });
+    const client = createTestClient({
+      previewWorkflowRunScriptConfirmation: preview,
+      confirmWorkflowRunScripts: confirm,
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const onConfirmed = vi.fn();
+    const onOpenChange = vi.fn();
+    const rollbackModes = {
+      first: "keep",
+      second: "node_files",
+      third: "checkpoint",
+    } as const;
+    const dialog = (candidate: keyof typeof rollbackModes) => (
+      <Wrapper>
+        <ScriptConfirmationDialog
+          open
+          runId="run-1"
+          {...(selection === "preview"
+            ? { previewId: candidate }
+            : { intent: "resume" as const, rollback: rollbackModes[candidate] })}
+          onOpenChange={onOpenChange}
+          onConfirmed={onConfirmed}
+        />
+      </Wrapper>
+    );
+    const view = render(dialog("first"));
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+    view.rerender(dialog("second"));
+    await screen.findByText("Transform Data");
+    await act(async () => {
+      resolveOldPreview({
+        ...PREVIEW_WITH_SCRIPTS,
+        scripts: [
+          { ...PREVIEW_WITH_SCRIPTS.scripts[0]!, nodeTitle: "Old candidate" },
+        ],
+      });
+    });
+    expect(screen.queryByText("Old candidate")).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Confirm & Continue" }),
+    );
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    view.rerender(dialog("third"));
+    await screen.findByText("Current candidate");
+    await act(async () => {
+      resolveOldConfirmation({ confirmedCount: 2 });
+    });
+    expect(onConfirmed).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "Confirm & Continue" }),
+    );
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[1]?.[0]).toEqual({
+      runId: "run-1",
+      ...(selection === "preview"
+        ? { previewId: "third" }
+        : { intent: "resume", rollback: "checkpoint" }),
+      confirmations: [{ nodeId: "s1", fingerprint: "current-fp" }],
+    });
+    runtime.dispose();
+  });
+
+  it("refreshes stale reviewed bytes and presents each distinct fingerprint of the same node", async () => {
+    const user = userEvent.setup();
+    const first = {
+      ...PREVIEW_WITH_SCRIPTS.scripts[0]!,
+      applicableScope: "item 1",
+    };
+    const second = {
+      ...first,
+      inlineCode: "different revision",
+      fingerprint: "second-fp",
+      applicableScope: "item 2+",
+    };
+    const preview = vi
+      .fn<NonNullable<TestHandlers["previewWorkflowRunScriptConfirmation"]>>()
+      .mockResolvedValueOnce({
+        ...PREVIEW_WITH_SCRIPTS,
+        scripts: [first, second],
+      })
+      .mockResolvedValueOnce({
+        ...PREVIEW_WITH_SCRIPTS,
+        scripts: [
+          { ...first, inlineCode: "updated bytes", fingerprint: "updated-fp" },
+          second,
+        ],
+      });
+    const confirm = vi
+      .fn<NonNullable<TestHandlers["confirmWorkflowRunScripts"]>>()
+      .mockRejectedValueOnce(scriptConfirmationRequired())
+      .mockResolvedValueOnce({ confirmedCount: 2 });
+    const client = createTestClient({
+      previewWorkflowRunScriptConfirmation: preview,
+      confirmWorkflowRunScripts: confirm,
+    });
+    const runtime = createMemoryWorkflowRuntime();
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      runtime,
+    );
+    const onConfirmed = vi.fn();
+    render(
+      <Wrapper>
+        <ScriptConfirmationDialog
+          open
+          runId="run-1"
+          previewId="candidate"
+          onOpenChange={vi.fn()}
+          onConfirmed={onConfirmed}
+        />
+      </Wrapper>,
+    );
+    await screen.findByText("different revision");
+    await user.click(
+      screen.getByRole("button", { name: "Confirm & Continue" }),
+    );
+    await screen.findByText("updated bytes");
+    expect(onConfirmed).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "Confirm & Continue" }),
+    );
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[1]?.[0]).toEqual({
+      runId: "run-1",
+      previewId: "candidate",
+      confirmations: [
+        { nodeId: "s1", fingerprint: "updated-fp" },
+        { nodeId: "s1", fingerprint: "second-fp" },
+      ],
+    });
+    runtime.dispose();
+  });
   it("opens from ResumeRunDialog on workflow_script_origin_blocked and retries resume after confirming", async () => {
     const user = userEvent.setup();
     const resumePreview: PreviewWorkflowRunResumeResponse = {
