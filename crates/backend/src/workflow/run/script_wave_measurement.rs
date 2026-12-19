@@ -121,6 +121,7 @@ fn confirmed_foreach_end_to_end_growth() {
                     intent: None,
                     snapshot_id: None,
                     preview_id: None,
+                    rollback: None,
                 })
                 .unwrap();
             assert_eq!(preview.scripts.len(), 1);
@@ -130,6 +131,8 @@ fn confirmed_foreach_end_to_end_growth() {
                 intent: None,
                 snapshot_id: None,
                 preview_id: None,
+                rollback: None,
+                resume_plan_fingerprint: None,
                 confirmations: preview
                     .scripts
                     .into_iter()
