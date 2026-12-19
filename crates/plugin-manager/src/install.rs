@@ -1137,7 +1137,17 @@ mod tests {
     /// A second install must preserve the first verified archive and both packages must commit.
     #[test]
     fn disjoint_releases_install_concurrently() {
-        struct CoordinatedDownloader(Arc<std::sync::Barrier>);
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        const WAIT_LIMIT: Duration = Duration::from_secs(15);
+
+        struct InstallGate {
+            verified: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        struct CoordinatedDownloader(Option<InstallGate>);
 
         impl HttpDownload for CoordinatedDownloader {
             fn download(
@@ -1145,20 +1155,24 @@ mod tests {
                 request: DownloadRequest,
             ) -> impl Future<Output = Result<DownloadOutcome, DownloadError>> + Send {
                 async move {
-                    let first = request.destination.ends_with("weather-1.0.0.orax");
-                    let result = LocalFileDownloader.download(request).await;
-                    if first {
-                        self.0.wait();
+                    let outcome = LocalFileDownloader.download(request).await?;
+                    if let Some(gate) = &self.0 {
+                        gate.verified
+                            .send(())
+                            .expect("test stopped waiting for verification");
+                        gate.resume
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(WAIT_LIMIT)
+                            .expect("second install did not finish in time");
                     }
-                    self.0.wait();
-                    result
+                    Ok(outcome)
                 }
             }
         }
 
         let temp_dir = TempDir::new().unwrap();
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let install = |name: &str| {
+        let install = |name: &str, downloader| {
             let archive = temp_dir.path().join(format!("{name}.orax"));
             write_orax_zip(
                 &archive,
@@ -1175,19 +1189,32 @@ mod tests {
             let manifest =
                 PluginManifest::parse(&manifest_with_kind_digest(name, "1.0.0", "agent", digest))
                     .unwrap();
-            block_on(
-                Installer::new(CoordinatedDownloader(Arc::clone(&barrier))).install(
-                    &manifest,
-                    &PluginNamespace::official(),
-                    ResolvedReleaseSource::universal(DownloadSource::Local(archive), digest),
-                    temp_dir.path(),
-                ),
-            )
+            block_on(Installer::new(downloader).install(
+                &manifest,
+                &PluginNamespace::official(),
+                ResolvedReleaseSource::universal(DownloadSource::Local(archive), digest),
+                temp_dir.path(),
+            ))
         };
         std::thread::scope(|scope| {
-            let first = scope.spawn(|| install("weather"));
-            barrier.wait();
-            let second = install("calendar");
+            let (verified, wait_for_verification) = mpsc::channel();
+            let (resume_first, resume) = mpsc::channel();
+            let first = scope.spawn(|| {
+                install(
+                    "weather",
+                    CoordinatedDownloader(Some(InstallGate {
+                        verified,
+                        resume: Mutex::new(resume),
+                    })),
+                )
+            });
+            wait_for_verification
+                .recv_timeout(WAIT_LIMIT)
+                .expect("first archive was not verified in time");
+            let second = install("calendar", CoordinatedDownloader(None));
+            resume_first
+                .send(())
+                .expect("first install stopped waiting");
             assert!(first.join().unwrap().unwrap().join("orax.toml").is_file());
             assert!(second.unwrap().join("orax.toml").is_file());
         });
