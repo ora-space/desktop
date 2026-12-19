@@ -378,11 +378,10 @@ fn debugging_the_failed_sibling_after_the_reverse_race_replays_the_edited_round(
         let outside = f.row("outside");
         let sibling = f.prompt_preview(outside.id.as_ref(), 1, "fixed");
         assert!(sibling.impact.schedule.contains(&"writer".to_string()));
-        let op = f
-            .coordinator
-            .commit(f.commit_request(&sibling, "sibling"))
-            .await
-            .unwrap();
+        let request = f.commit_request(&sibling, "sibling");
+        let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
+        assert!(dependencies.node_ids.contains("writer"));
+        let op = f.coordinator.commit(request).await.unwrap();
         assert_eq!(op.phase, WorkflowDebugPhase::Applied { revision: 2 });
         assert_eq!(f.run_status(), WorkflowRunStatus::Running);
         let replay = last_dispatch(&f.executor, "writer");

@@ -57,9 +57,9 @@ impl WorkflowDebugStore {
                 patch: candidate_patch,
             });
             let base_json = parse_and_normalize_graph(&raw_graph)?;
-            let schedule_set: BTreeSet<&str> =
-                preview.impact.schedule.iter().map(String::as_str).collect();
-            enumerate_preview_scope(&base_json, &ops, &preview.target, &schedule_set)
+            let nodes = operations::potential_dispatch_nodes(&tx, preview_id)?;
+            let scope = nodes.iter().map(String::as_str).collect();
+            enumerate_preview_scope(&base_json, &ops, &preview.target, &scope)
         })
     }
 
@@ -220,42 +220,19 @@ fn enumerate_preview_scope(
     let mut entries = Vec::new();
     let mut visited_nodes = BTreeSet::new();
 
-    // Collect every script node in `schedule` or reachable downstream from `target.node_id`
-    // (covering conditional branches while excluding preserved prefixes and independent siblings),
-    // plus script members of any rebuilt container in that scope.
-    let mut in_recompute_scope: BTreeSet<String> =
-        schedule.iter().map(|id| (*id).to_string()).collect();
-    let mut stack = vec![target.node_id.clone()];
-    while let Some(current) = stack.pop() {
-        if in_recompute_scope.insert(current.clone()) {
-            for edge in top_graph.outgoing_edges(&current) {
-                stack.push(edge.target.clone());
-            }
-        } else {
-            for edge in top_graph.outgoing_edges(&current) {
-                if !in_recompute_scope.contains(&edge.target) {
-                    stack.push(edge.target.clone());
-                }
-            }
-        }
-    }
-
+    // The persisted planning scope already includes every possible composite member.
     let mut candidate_script_ids = Vec::new();
     for node in top_graph.nodes() {
-        if node.node_type == NodeType::Script {
-            let in_scope = in_recompute_scope.contains(node.id.as_str())
-                || top_graph
-                    .region_owner(&node.id)
-                    .is_some_and(|owner| in_recompute_scope.contains(owner));
-            if in_scope && visited_nodes.insert(node.id.clone()) {
-                candidate_script_ids.push(node.id.clone());
-            }
+        if node.node_type == NodeType::Script
+            && schedule.contains(node.id.as_str())
+            && visited_nodes.insert(node.id.clone())
+        {
+            candidate_script_ids.push(node.id.clone());
         }
         if let Some((_, body)) = top_graph.loop_body(&node.id) {
-            let loop_in_scope = in_recompute_scope.contains(node.id.as_str());
             for member in body.nodes() {
                 if member.node_type == NodeType::Script
-                    && (loop_in_scope || in_recompute_scope.contains(member.id.as_str()))
+                    && schedule.contains(member.id.as_str())
                     && visited_nodes.insert(member.id.clone())
                 {
                     candidate_script_ids.push(member.id.clone());
@@ -263,7 +240,6 @@ fn enumerate_preview_scope(
             }
         }
     }
-
     for node_id in candidate_script_ids {
         if let Some(owner) = top_graph.region_owner(&node_id) {
             // Foreach member: if continuing the existing container (target is a member of this

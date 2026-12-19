@@ -124,10 +124,12 @@ async fn park_and_recover(failed_prefix: bool, debug_sibling: bool) {
         for node in ["sibling", "iter", "member", "next", "consumer"] {
             assert!(edit.impact.schedule.iter().any(|id| id == node));
         }
-        f.coordinator
-            .commit(f.commit_request(&edit, "fix-independent"))
-            .await
-            .unwrap();
+        let request = f.commit_request(&edit, "fix-independent");
+        let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
+        for node in ["member", "consumer"] {
+            assert!(dependencies.node_ids.contains(node));
+        }
+        f.coordinator.commit(request).await.unwrap();
         complete(&f, "sibling", "recovered");
         assert_eq!(f.run_status(), WorkflowRunStatus::Running);
     } else {

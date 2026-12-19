@@ -595,11 +595,10 @@ fn editing_loop_limit_restarts_at_entry_and_retires_the_running_member() {
         })).unwrap()).unwrap();
         assert!(preview.impact.keep.contains(&start.id.to_string()));
         assert!(preview.impact.stop.contains(&writer.id.to_string()));
-        let operation = f
-            .coordinator
-            .commit(f.commit_request(&preview, "limit"))
-            .await
-            .unwrap();
+        let request = f.commit_request(&preview, "limit");
+        let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
+        assert!(dependencies.node_ids.contains("writer"));
+        let operation = f.coordinator.commit(request).await.unwrap();
         assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
         assert_ne!(old_parent.id, f.row("loop").id);
         assert_ne!(writer.scope_id, f.row("writer").scope_id);
