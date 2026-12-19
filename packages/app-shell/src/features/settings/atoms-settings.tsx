@@ -19,7 +19,6 @@ import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
-  AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -78,6 +77,7 @@ import {
 import { SettingsHeading } from "./settings-heading";
 import { useWorkflowUninstallImpact } from "./use-workflow-uninstall-impact";
 import { WorkflowUninstallImpact } from "./workflow-uninstall-impact";
+import { RemovalDialogBody, RemovalDialogContent } from "./removal-dialog-body";
 import { invalidateAgents } from "../../state/data/agents";
 import { invalidateSkills } from "../../state/data/skills";
 
@@ -461,7 +461,7 @@ function DeletePluginSkillsDialog({
 
   return (
     <AlertDialog open={pluginId !== null} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <RemovalDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t("settings.skills.deletePluginTitle", {
@@ -474,7 +474,9 @@ function DeletePluginSkillsDialog({
         </AlertDialogHeader>
         {/* Plugin-provided Skills cannot be deleted on their own, so the removal has to name
             the workflows that would lose the Skill before the user confirms it. */}
-        <WorkflowUninstallImpact state={uninstallImpact} />
+        <RemovalDialogBody>
+          <WorkflowUninstallImpact state={uninstallImpact} />
+        </RemovalDialogBody>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={uninstalling}>
             {t("common.cancel")}
@@ -507,7 +509,7 @@ function DeletePluginSkillsDialog({
             {t("settings.skills.deletePluginConfirm")}
           </Button>
         </AlertDialogFooter>
-      </AlertDialogContent>
+      </RemovalDialogContent>
     </AlertDialog>
   );
 }
@@ -1953,7 +1955,7 @@ function DeleteAtomDialog({
       open={target !== null}
       onOpenChange={(open) => !deleting && onOpenChange(open)}
     >
-      <AlertDialogContent>
+      <RemovalDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t(`${tPrefix}.deleteTitle`, { name: target?.name ?? "" })}
@@ -1962,7 +1964,9 @@ function DeleteAtomDialog({
             {t(`${tPrefix}.deleteDescription`)}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <WorkflowUninstallImpact state={impact} />
+        <RemovalDialogBody>
+          <WorkflowUninstallImpact state={impact} />
+        </RemovalDialogBody>
         {error && <p className="text-xs text-destructive">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={deleting}>
@@ -1977,7 +1981,7 @@ function DeleteAtomDialog({
             {deleting ? t("delete.deleting") : t("common.delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
-      </AlertDialogContent>
+      </RemovalDialogContent>
     </AlertDialog>
   );
 }

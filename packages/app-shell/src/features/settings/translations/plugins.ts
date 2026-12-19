@@ -267,6 +267,7 @@ export const pluginTranslations = {
       "{{count}} 个工作流依赖待移除资产",
     "settings.plugins.uninstallDependencyDescription":
       "移除后这些工作流会缺依赖。缺少 Agent 时，对应节点创建会话会失败；缺少已启用的 MCP 或 Skill 时，启动会被拒绝。",
+    "settings.plugins.removalDetails": "移除影响详情",
     "settings.plugins.activeRunImpactTitle": "有活跃工作流运行依赖待移除资产",
     "settings.plugins.activeRunImpactDescription":
       "移除 Agent 或 MCP 可能中断正在执行的节点；缺少 Agent、MCP 或 Skill 可能导致后续节点失败。建议等待运行完成或先取消。",
@@ -796,6 +797,7 @@ export const pluginTranslations = {
       "{{count}} workflows depend on the assets being removed",
     "settings.plugins.uninstallDependencyDescription":
       "Removing these assets leaves workflows with missing dependencies. A missing Agent causes session creation to fail at its node. Missing enabled MCP or Skill bindings prevent the run from starting.",
+    "settings.plugins.removalDetails": "Removal impact details",
     "settings.plugins.activeRunImpactTitle":
       "Active runs depend on these assets",
     "settings.plugins.activeRunImpactDescription":

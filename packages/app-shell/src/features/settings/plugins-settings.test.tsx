@@ -1218,6 +1218,44 @@ it.each([false, true])(
   },
 );
 
+/**
+ * The pack's member plan shares the one scrollable region with the workflow warnings, so a long
+ * pack never stacks two scrollers or pushes its confirm button off-screen (ora-space/circus#2144).
+ */
+it("lists Pack uninstall members inside the single scrollable region", async () => {
+  const { state, client } = clientWithPack();
+  seedInstalledPack(state, [
+    {
+      memberId: CORE_MEMBER_ID,
+      versionAtInstall: "1.0.0",
+      ownership: "managed_by_pack",
+      state: { state: "expected_and_present" },
+    },
+  ]);
+  renderSettings(
+    client,
+    createStubPlatform(),
+    <PackUninstallConfirm
+      packId={PACK_ID}
+      open
+      busy={false}
+      onConfirm={vi.fn()}
+      onOpenChange={vi.fn()}
+    />,
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  const details = within(dialog).getByRole("region", { name: "移除影响详情" });
+  expect(
+    await within(details).findByText(/ora-space.python-core/),
+  ).toBeVisible();
+  expect(within(details).queryByRole("button")).toBeNull();
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole("button", { name: /确认卸载|Uninstall/ }),
+    ).toBeEnabled(),
+  );
+});
+
 /** Refetching a cached plan blocks confirmation even without an in-flight uninstall mutation. */
 it("blocks a cached Pack uninstall plan during online refresh with no active uninstall", async () => {
   const user = userEvent.setup();
@@ -2757,6 +2795,64 @@ it("names the workflows that depend on a plugin before uninstalling it", async (
   // The warning reports the impact; it does not take the decision away from the user.
   await user.click(within(dialog).getByRole("button", { name: "卸载" }));
   await waitFor(() => expect(state.installedPlugins).toHaveLength(0));
+});
+
+/**
+ * However many workflows an uninstall breaks, their list scrolls inside one region between the
+ * title and the buttons, so cancel and confirm stay reachable (ora-space/circus#2144).
+ */
+it("keeps the uninstall buttons outside the scrollable impact list", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWorkflowPackage();
+  state.installedPlugins.push({
+    ...weatherInstalled(),
+    kind: "skill",
+    configuration: { state: "not_declared" },
+  });
+  state.skills.skills.push({
+    id: "skill-release-notes",
+    namespace: "local",
+    name: "release-notes",
+    description: "Writes release notes",
+    source: {
+      kind: "plugin",
+      pluginId: "official/weather",
+      origin: { kind: "official" },
+    },
+    availability: "available",
+  });
+  for (let index = 1; index <= 30; index += 1) {
+    seedImportedWorkflow(
+      state,
+      `workflow-${index}`,
+      `发布流程 ${index}`,
+      agentGraph({ skills: ["release-notes"] }),
+    );
+  }
+  renderSettings(client);
+
+  await openManagePlugins(user);
+  await user.click(
+    await screen.findByRole("button", { name: /打开 weather 的菜单/ }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "卸载" }));
+
+  const dialog = await screen.findByRole("alertdialog");
+  expect(
+    await within(dialog).findByText(/30 个工作流依赖待移除资产/),
+  ).toBeVisible();
+  const details = within(dialog).getByRole("region", { name: "移除影响详情" });
+  expect(within(details).getByText("发布流程 1")).toBeVisible();
+  expect(within(details).getByText("发布流程 30")).toBeVisible();
+  // The overflowing list is keyboard-scrollable; the controls that decide the removal are not
+  // inside it, so they never scroll out of view with the list.
+  expect(details).toHaveAttribute("tabindex", "0");
+  expect(
+    within(details).queryByRole("checkbox", { name: /删除配置数据/ }),
+  ).toBeNull();
+  expect(within(details).queryByRole("button")).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "卸载" })).toBeEnabled();
+  expect(within(dialog).getByRole("button", { name: "取消" })).toBeEnabled();
 });
 
 /** A plugin no workflow binds keeps the confirmation exactly as short as it was. */
