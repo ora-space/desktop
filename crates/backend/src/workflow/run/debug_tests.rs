@@ -228,6 +228,62 @@ impl Fixture {
         }
     }
 
+    /// Installs a catalog entry and its backing file for a debug confirmation fixture.
+    fn install_debug_skill(&self, name: &str) {
+        use ora_application::SkillRepository;
+        use ora_domain::{AuditFields, Namespace, Skill, SkillId};
+        self.restore_debug_skill_file(name);
+        ora_db::SqliteSkillRepository::new(self.pool.clone())
+            .create_skill(
+                Skill::new(
+                    SkillId::new(format!("exact-{name}")),
+                    Namespace::local(),
+                    name,
+                    name,
+                    AuditFields::new(1, 1, /*is_deleted*/ false),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+
+    /// Recreates the file for an already registered fixture Skill.
+    fn restore_debug_skill_file(&self, name: &str) {
+        let directory = self._temp.path().join("skills").join(name);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name}\n---\n"),
+        )
+        .unwrap();
+    }
+
+    /// Seeds the persisted history-only deferred Skill state without restarting the parked owner.
+    fn defer_debug_skill(&self, node_id: &str, name: &str) {
+        use ora_application::WorkflowRunPayload;
+        let db = rusqlite::Connection::open(self._temp.path().join("repository.sqlite3")).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT payload FROM workflow_runs WHERE id=?1",
+                [self.run_id.as_ref()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut payload: WorkflowRunPayload = serde_json::from_str(&raw).unwrap();
+        payload
+            .skill_receipt
+            .bindings
+            .retain(|binding| binding.node_id != node_id);
+        db.execute(
+            "UPDATE workflow_runs SET payload=?1 WHERE id=?2",
+            (
+                serde_json::to_string(&payload).unwrap(),
+                self.run_id.as_ref(),
+            ),
+        )
+        .unwrap();
+        std::fs::remove_file(self._temp.path().join("skills").join(name).join("SKILL.md")).unwrap();
+    }
     fn row(&self, node_id: &str) -> WorkflowNodeRun {
         node_runs(&self.pool, &self.run_id)
             .into_iter()
@@ -584,7 +640,15 @@ fn editing_loop_condition_replaces_the_live_else_path_with_an_explicit_exit() {
 #[test]
 fn editing_loop_limit_restarts_at_entry_and_retires_the_running_member() {
     run_test(async {
-        let f = Fixture::with_graph(Arc::new(NoSessions), super::loop_resume_tests::LOOP_GRAPH);
+        let mut graph: serde_json::Value =
+            serde_json::from_str(super::loop_resume_tests::LOOP_GRAPH).unwrap();
+        for node in graph["nodes"].as_array_mut().unwrap() {
+            if node["id"] == "writer" {
+                node["data"]["agentConfig"]["skills"] =
+                    json!([{"skillId":"local:loop-writer","enabled":true}]);
+            }
+        }
+        let f = Fixture::with_graph(Arc::new(NoSessions), &graph.to_string());
         let start = f.row("start");
         let old_parent = f.row("loop");
         let writer = f.row("writer");
@@ -595,11 +659,14 @@ fn editing_loop_limit_restarts_at_entry_and_retires_the_running_member() {
         })).unwrap()).unwrap();
         assert!(preview.impact.keep.contains(&start.id.to_string()));
         assert!(preview.impact.stop.contains(&writer.id.to_string()));
-        let operation = f
-            .coordinator
-            .commit(f.commit_request(&preview, "limit"))
-            .await
-            .unwrap();
+        let request = f.commit_request(&preview, "limit");
+        let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
+        assert!(dependencies.node_ids.contains("writer"));
+        let rejected = f.coordinator.commit(request.clone()).await.unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(f.store.existing_operation(&request).unwrap().is_none());
+        f.install_debug_skill("loop-writer");
+        let operation = f.coordinator.commit(request).await.unwrap();
         assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
         assert_ne!(old_parent.id, f.row("loop").id);
         assert_ne!(writer.scope_id, f.row("writer").scope_id);

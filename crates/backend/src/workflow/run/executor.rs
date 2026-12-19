@@ -1115,6 +1115,13 @@ mod tests {
             }]
         );
 
+        // A node reached outside the confirmed scope has no frozen binding. Even
+        // an available catalog entry with the referenced name cannot authorize dispatch.
+        assert!(matches!(
+            resolve_required_skills(&pool, &skills_root, &payload, "outside-scope", &bare_skills),
+            Err(NodeExecutionError::MissingRequiredSkill { node_id, skill_id })
+                if node_id == "outside-scope" && skill_id == "review"
+        ));
         // Uninstall plugin while same-named local skill remains active.
         repo.remove_plugin_skills(&plugin_id, 3).unwrap();
         assert!(matches!(

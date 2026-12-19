@@ -65,7 +65,24 @@ fn editing_the_failed_sibling_keeps_the_reactivated_foreach_in_scope() {
 
 async fn park_and_recover(failed_prefix: bool, debug_sibling: bool) {
     let barrier = Arc::new(super::super::lifecycle::StopBarrier::default());
-    let f = batch_graph(barrier.clone(), true);
+    let f = if debug_sibling {
+        let mut graph = batch_definition(true);
+        graph["nodes"][2]["data"]["agentConfig"]["skills"] =
+            json!([{"skillId":"local:parked-member","enabled":true}]);
+        let f = Fixture::with_inputs(
+            barrier.clone(),
+            &graph.to_string(),
+            [
+                ("items".into(), json!(["a", "b", "c", "d", "e"])),
+                ("objects".into(), json!([{"label":"new"}])),
+            ]
+            .into(),
+        );
+        f.install_debug_skill("parked-member");
+        f
+    } else {
+        batch_graph(barrier.clone(), true)
+    };
     let owner = active(&f, "iter").id;
     let first_row = active(&f, "member").id;
     if failed_prefix {
@@ -120,14 +137,27 @@ async fn park_and_recover(failed_prefix: bool, debug_sibling: bool) {
     );
     assert_eq!(dispatched(&f.executor, "member"), 5);
     if debug_sibling {
+        f.defer_debug_skill("member", "parked-member");
         let edit = f.preview(sibling.id.as_ref(), 1);
         for node in ["sibling", "iter", "member", "next", "consumer"] {
             assert!(edit.impact.schedule.iter().any(|id| id == node));
         }
-        f.coordinator
-            .commit(f.commit_request(&edit, "fix-independent"))
-            .await
-            .unwrap();
+        let request = f.commit_request(&edit, "fix-independent");
+        let dependencies = f.store.effective_claim_dependencies(&request).unwrap();
+        assert!(
+            f.store
+                .effective_scripts_for_preview(f.run_id.as_ref(), &edit.preview_id)
+                .unwrap()
+                .is_empty()
+        );
+        for node in ["member", "consumer"] {
+            assert!(dependencies.node_ids.contains(node));
+        }
+        let rejected = f.coordinator.commit(request.clone()).await.unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(f.store.existing_operation(&request).unwrap().is_none());
+        f.restore_debug_skill_file("parked-member");
+        f.coordinator.commit(request).await.unwrap();
         complete(&f, "sibling", "recovered");
         assert_eq!(f.run_status(), WorkflowRunStatus::Running);
     } else {
