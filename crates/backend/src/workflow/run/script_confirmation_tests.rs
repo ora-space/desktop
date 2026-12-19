@@ -1700,6 +1700,7 @@ fn archived_failed_run_refuses_both_rollback_modes_without_worktree_changes() {
         ] {
             let error = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
+                    script_confirmation_fingerprint: None,
                     run_id: run_id.clone(),
                     rollback: Some(mode),
                     snapshot_id: None,
@@ -1858,12 +1859,14 @@ fn deleting_workflow_removes_script_confirmations() {
             })
             .unwrap_err(),
             runs.resume_from_failure(ResumeWorkflowRunRequest {
+                script_confirmation_fingerprint: None,
                 run_id: run_id.clone(),
                 rollback: Some(ora_contracts::ResumeRollbackMode::NodeFiles),
                 snapshot_id: None,
             })
             .unwrap_err(),
             runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
                 intent: None,
                 preview_id: None,
                 run_id: run_id.clone(),
@@ -1871,6 +1874,8 @@ fn deleting_workflow_removes_script_confirmations() {
             })
             .unwrap_err(),
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
                 intent: None,
                 preview_id: None,
                 run_id: run_id.clone(),
