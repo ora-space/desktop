@@ -95,6 +95,7 @@ it("discloses and confirms only selected upgraded Hook members", async () => {
   ).not.toBeInTheDocument();
   await user.click(checkbox);
   expect(await within(dialog).findByText(/cleanup.exe/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/2\.0\.0.*--cleanup/)).toBeInTheDocument();
   await user.click(
     within(dialog).getByRole("checkbox", {
       name: /保留已独立升级成员的配置数据|Keep configuration data for independently upgraded members/,
@@ -160,6 +161,9 @@ it("keeps failed Hook cleanup details until the user closes the global feedback"
     );
     const [title, options] = errorToast.mock.calls[0]!;
     expect(title).toMatch(/集合包部分卸载失败|Pack uninstall incomplete/);
+    expect(title).toContain(
+      appI18n.t("errors.plugin_uninstall_directory_occupied"),
+    );
     expect(options).toMatchObject({
       duration: Number.POSITIVE_INFINITY,
       closeButton: true,
@@ -168,6 +172,48 @@ it("keeps failed Hook cleanup details until the user closes the global feedback"
     expect(screen.getByText("official/hook")).toBeInTheDocument();
     expect(screen.getByText("timed out")).toBeInTheDocument();
     expect(screen.getByText("cleanup diagnostic")).toBeInTheDocument();
+  } finally {
+    errorToast.mockRestore();
+  }
+});
+
+it("retains the Hook restart reminder after a later member fails", () => {
+  const errorToast = vi
+    .spyOn(toast, "error")
+    .mockReturnValue("partial-uninstall");
+  try {
+    showPackUninstallOutcome(
+      {
+        packId: "official/pack",
+        removedMemberIds: ["official/hook"],
+        preservedMembers: [],
+        alreadyMissingMemberIds: [],
+        hookConfigurationRetainedMemberIds: [],
+        hookDeinitReports: [
+          {
+            pluginId: "official/hook",
+            phase: "deinit",
+            executable: "cleanup.exe",
+            outcome: { state: "succeeded", durationMs: 1 },
+            output: "",
+            outputTruncated: false,
+          },
+        ],
+        failed: {
+          memberId: "official/later",
+          errorCode: "plugin_uninstall_directory_occupied",
+        },
+      },
+      appI18n.t.bind(appI18n),
+    );
+    const [title, options] = errorToast.mock.calls[0]!;
+    expect(title).toContain(
+      appI18n.t("errors.plugin_uninstall_directory_occupied"),
+    );
+    render(<>{options?.description}</>);
+    expect(
+      screen.getByText(appI18n.t("settings.plugins.packUninstallHookRestart")),
+    ).toBeInTheDocument();
   } finally {
     errorToast.mockRestore();
   }
