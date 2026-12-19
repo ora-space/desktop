@@ -895,6 +895,7 @@ fn script_node_debug_commit_probes_edited_runtime_interpreter() {
         let confirmation = fixture
             .runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
                 run_id: fixture.run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -904,6 +905,8 @@ fn script_node_debug_commit_probes_edited_runtime_interpreter() {
         fixture
             .runs
             .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
                 run_id: fixture.run_id.clone(),
                 intent: None,
                 snapshot_id: None,
