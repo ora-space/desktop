@@ -48,7 +48,9 @@ import {
 import type {
   ContractsClient,
   GetWorkflowAssetImpactRequest,
-  ResumeRollbackMode,
+  ConfirmWorkflowRunScriptsRequest,
+  PreviewWorkflowRunScriptConfirmationRequest,
+  ResumeWorkflowRunRequest,
   WorkflowRunSummary,
 } from "@ora/contracts";
 import { activeLocale } from "../../i18n/i18n-instance";
@@ -311,7 +313,7 @@ export function usePreviewWorkflowRunResume() {
 export function usePreviewWorkflowRunScriptConfirmation() {
   const client = useContractsClient();
   return useMutation({
-    mutationFn: (input: { runId: string; snapshotId?: string }) =>
+    mutationFn: (input: PreviewWorkflowRunScriptConfirmationRequest) =>
       client.workflowRun.previewScriptConfirmation(input),
   });
 }
@@ -320,11 +322,8 @@ export function usePreviewWorkflowRunScriptConfirmation() {
 export function useConfirmWorkflowRunScripts() {
   const client = useContractsClient();
   return useMutation({
-    mutationFn: (input: {
-      runId: string;
-      snapshotId?: string;
-      confirmations: Array<{ nodeId: string; fingerprint: string }>;
-    }) => client.workflowRun.confirmScripts(input),
+    mutationFn: (input: ConfirmWorkflowRunScriptsRequest) =>
+      client.workflowRun.confirmScripts(input),
   });
 }
 
@@ -333,11 +332,8 @@ export function useResumeWorkflowRun() {
   const client = useContractsClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: {
-      runId: string;
-      rollback?: ResumeRollbackMode;
-      snapshotId?: string;
-    }) => client.workflowRun.resumeFromFailure(input),
+    mutationFn: (input: ResumeWorkflowRunRequest) =>
+      client.workflowRun.resumeFromFailure(input),
     onSuccess: (_result, variables) => {
       void queryClient.invalidateQueries({
         queryKey: workflowRunKeys.detail(variables.runId),

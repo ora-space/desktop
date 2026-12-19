@@ -6,8 +6,7 @@ use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::{BackendError, ErrorClassification};
 use gitlancer::git::worktree::FindWorktreeRequest;
 use gitlancer::{
-    CliGitRunner, Git, GitlancerError, RepoRoot, RestoreAllRequest, RestorePathsRequest,
-    SnapshotWorktreeRequest,
+    CliGitRunner, Git, GitlancerError, RepoRoot, RestorePathsRequest, SnapshotWorktreeRequest,
 };
 use ora_application::{
     ApplicationError, FileChange, NodeType, WorkflowGraph, WorkflowRunEngineRepository,
@@ -28,6 +27,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod chain;
+mod prepared;
+pub(super) use prepared::{PreparedRollback, prepare_rollback};
 
 /// One failed or cancelled node together with the checkpoint recorded on its payload.
 ///
@@ -288,9 +289,8 @@ pub(super) fn preview(
     })
 }
 
-/// Applies the requested rollback. `Keep` touches nothing; other modes snapshot first so the
-/// operator can undo, but only after the mode is known to be available so a rejection cannot
-/// leave a pre-rollback ref behind.
+/// Plans then applies a rollback using the same steps exposed to admission.
+#[cfg(test)]
 pub(super) fn apply_rollback(
     workspace_root: &Path,
     plan: &RollbackPlan,
@@ -298,87 +298,48 @@ pub(super) fn apply_rollback(
     run_id: &WorkflowRunId,
     now: i64,
 ) -> Result<Option<String>, BackendError> {
-    match mode {
-        ResumeRollbackMode::Keep => Ok(None),
-        ResumeRollbackMode::NodeFiles => {
-            if !plan.node_files_available() {
-                return Err(not_resumable());
-            }
-            let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, now)?;
-            let git = open_git(workspace_root)?;
-            let mut restored = 0usize;
-            let mut deleted = 0usize;
-            for node in plan.failed.iter().rev() {
-                let Some(checkpoint) = node.checkpoint.as_deref() else {
-                    continue;
-                };
-                let paths: Vec<String> = node
-                    .node_file_changes
-                    .iter()
-                    .map(|change| change.path.clone())
-                    .collect();
-                if paths.is_empty() {
-                    continue;
-                }
-                let response = git
-                    .git
-                    .restore_paths(RestorePathsRequest {
-                        worktree: &git.worktree,
-                        commit_oid: checkpoint,
-                        paths: &paths,
-                    })
-                    .map_err(|error| {
-                        git_failure(format!(
-                            "failed to restore node files for run {run_id} node {}: {error}",
-                            node.node_id
-                        ))
-                    })?;
-                restored += response.restored.len();
-                deleted += response.deleted.len();
-            }
-            ora_info!(
-                run_id = %run_id,
-                mode = "node_files",
-                pre_rollback_oid = %pre_rollback,
-                restored,
-                deleted,
-                "applied workflow resume rollback"
-            );
-            Ok(Some(pre_rollback))
-        }
-        ResumeRollbackMode::Checkpoint => {
-            if !plan.checkpoint_available {
-                return Err(not_resumable());
-            }
-            let Some(checkpoint) = plan.checkpoint_oid.as_deref() else {
-                return Err(not_resumable());
-            };
-            let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, now)?;
-            let git = open_git(workspace_root)?;
-            let response = git
-                .git
-                .restore_all(RestoreAllRequest {
-                    worktree: &git.worktree,
-                    commit_oid: checkpoint,
-                })
-                .map_err(|error| {
-                    git_failure(format!(
-                        "failed to restore checkpoint for run {run_id}: {error}"
-                    ))
-                })?;
-            ora_info!(
-                run_id = %run_id,
-                mode = "checkpoint",
-                pre_rollback_oid = %pre_rollback,
-                restored = response.restored.len(),
-                deleted = response.deleted.len(),
-                "applied workflow resume rollback"
-            );
-            Ok(Some(pre_rollback))
-        }
-    }
+    let prepared = prepare_rollback(Some(workspace_root), plan, mode)?;
+    apply_prepared_rollback(workspace_root, &prepared, run_id, now)
 }
 
+/// Applies exactly the validated restore steps. The recovery ref is written only after admission.
+fn apply_prepared_rollback(
+    workspace_root: &Path,
+    prepared: &PreparedRollback,
+    run_id: &WorkflowRunId,
+    now: i64,
+) -> Result<Option<String>, BackendError> {
+    let Some(git) = prepared.git.as_ref() else {
+        return Ok(None);
+    };
+    let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, now)?;
+    let mut restored = 0usize;
+    let mut deleted = 0usize;
+    for (checkpoint, paths) in &prepared.steps {
+        let response = git
+            .git
+            .restore_paths(RestorePathsRequest {
+                worktree: &git.worktree,
+                commit_oid: checkpoint,
+                paths,
+            })
+            .map_err(|error| {
+                git_failure(format!(
+                    "failed to restore checkpoint files for run {run_id}: {error}"
+                ))
+            })?;
+        restored += response.restored.len();
+        deleted += response.deleted.len();
+    }
+    ora_info!(
+        run_id = %run_id,
+        pre_rollback_oid = %pre_rollback,
+        restored,
+        deleted,
+        "applied workflow resume rollback"
+    );
+    Ok(Some(pre_rollback))
+}
 /// Plans and applies rollback, then optionally switches snapshot, then resumes through the engine.
 ///
 /// A resume checks dependencies for the target snapshot's remaining dispatch obligations.
@@ -400,6 +361,12 @@ pub(super) fn resume_from_failure(
     if !plan.resumable() {
         return Err(not_resumable());
     }
+    let workspace_root = (mode != ResumeRollbackMode::Keep)
+        .then(|| {
+            load_workspace_id(pool, &run_id).and_then(|id| Ok(agent_runtime.workspace_cwd(&id)?))
+        })
+        .transpose()?;
+    let rollback = prepare_rollback(workspace_root.as_deref(), &plan, mode)?;
     let prepared = super::snapshot_switch::prepare_resume(
         pool,
         &run_id,
@@ -411,19 +378,18 @@ pub(super) fn resume_from_failure(
         None,
         dependencies.interpreter_probe,
     )?;
-    super::script::ensure_run_scripts_confirmed(
+    super::script::ensure_rollback_scripts_confirmed(
         pool,
         agent_runtime,
-        &request.run_id,
+        &request,
         prepared.effective_scripts(),
+        &rollback,
     )?;
-    let pre_rollback_checkpoint = if mode == ResumeRollbackMode::Keep {
-        None
-    } else {
-        let workspace_id = load_workspace_id(pool, &run_id)?;
-        let workspace_root = agent_runtime.workspace_cwd(&workspace_id)?;
-        apply_rollback(&workspace_root, &plan, mode, &run_id, now)?
-    };
+    let pre_rollback_checkpoint = workspace_root
+        .as_deref()
+        .map(|root| apply_prepared_rollback(root, &rollback, &run_id, now))
+        .transpose()?
+        .flatten();
     apply_resume_after_rollback(prepared, pool, now, &pre_rollback_checkpoint)?;
     transitions.publish_run_invalidated(&run_id);
     let resumed = engine.schedule_resumed_run(&run_id);

@@ -78,6 +78,7 @@ export function ResumeRunDialog({
   const [inspecting, setInspecting] = useState(false);
   const activeAttempt = useRef<AbortController | null>(null);
   const [scriptConfirmOpen, setScriptConfirmOpen] = useState(false);
+  const [scriptReviewAttempt, setScriptReviewAttempt] = useState(0);
   const [seedKey, setSeedKey] = useState<string | null>(null);
   const previewMutate = preview.mutate;
   const previewReset = preview.reset;
@@ -118,7 +119,9 @@ export function ResumeRunDialog({
   );
 
   /** Submits the chosen rollback mode and closes only after the run actually resumes. */
-  async function confirm(): Promise<void> {
+  async function confirm(
+    scriptConfirmationFingerprint?: string,
+  ): Promise<void> {
     setError(null);
     setEditorNodeIds(null);
     activeAttempt.current?.abort();
@@ -132,6 +135,9 @@ export function ResumeRunDialog({
       await resume.mutateAsync({
         runId,
         rollback,
+        ...(scriptConfirmationFingerprint
+          ? { scriptConfirmationFingerprint }
+          : {}),
         ...(usePublished && previewData?.publishedSnapshotId != null
           ? { snapshotId: previewData.publishedSnapshotId }
           : {}),
@@ -145,6 +151,7 @@ export function ResumeRunDialog({
         cause instanceof RemoteContractError &&
         cause.code === "workflow_script_origin_blocked"
       ) {
+        setScriptReviewAttempt((attempt) => attempt + 1);
         setScriptConfirmOpen(true);
         return;
       }
@@ -194,9 +201,11 @@ export function ResumeRunDialog({
   if (scriptConfirmOpen) {
     return (
       <ScriptConfirmationDialog
+        key={scriptReviewAttempt}
         open
         runId={runId}
         intent="resume"
+        rollback={rollback}
         snapshotId={
           usePublished && previewData?.publishedSnapshotId != null
             ? previewData.publishedSnapshotId

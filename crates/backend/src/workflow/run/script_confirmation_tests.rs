@@ -2,6 +2,8 @@
 //! invalidation across content/config mutations, restart persistence, and non-script external
 //! workflow passthrough (ADR `20261208-script-execution-node.md` D4 / Invariant 3, #1869).
 
+mod resume;
+
 use super::script::{
     ConfirmedScriptExecutionGate, RawProcessOutput, ScriptBackendError, ScriptBackendRequest,
     ScriptExecutionBackend, prepare_confirmed_script,
@@ -192,6 +194,8 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
             // Preview exposes full script content, config, and unconfirmed fingerprint.
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -211,6 +215,9 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
             // Confirm with exact reviewed fingerprint.
             let confirmed = runs
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                    rollback: None,
+                    resume_plan_fingerprint: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -230,6 +237,8 @@ fn external_and_unknown_script_workflows_confirm_persist_across_restart_and_exec
             let runs2 = backend2.workflow_runs();
             let preview_after = runs2
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -293,6 +302,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
 
         let base_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: base_run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -305,6 +316,9 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             .expect("base fingerprint");
 
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
+
             run_id: base_run_id.clone(),
             intent: None,
             snapshot_id: None,
@@ -344,6 +358,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             .id;
         let unchanged_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: unchanged_run_id,
                 intent: None,
                 snapshot_id: None,
@@ -468,6 +484,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
 
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -493,6 +511,9 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             // Submitting the old stale fingerprint must be rejected.
             let stale_err = runs
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                    rollback: None,
+                    resume_plan_fingerprint: None,
+
                     run_id,
                     intent: None,
                     snapshot_id: None,
@@ -544,6 +565,8 @@ fn confirmation_invalidates_on_any_code_or_config_mutation_and_does_not_leak_to_
             .run;
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: copy_run.id,
                 intent: None,
                 snapshot_id: None,
@@ -674,6 +697,8 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         // Before file exists: preview reports missing and fingerprint is None.
         let missing_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -714,6 +739,8 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
 
         let present_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -733,6 +760,9 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
             .expect("v1 fingerprint");
 
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
+
             run_id: run_id.clone(),
             intent: None,
             snapshot_id: None,
@@ -801,6 +831,8 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         std::fs::write(&script_path, vec![b' '; 64 * 1024 + 1]).expect("write oversized file");
         let large = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -811,6 +843,9 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         assert_eq!(large.scripts[0].fingerprint, None);
         assert!(
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -827,6 +862,8 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         // Re-confirming against v2 allows restart to succeed.
         let v2_preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -836,6 +873,9 @@ fn workspace_file_confirmation_binds_file_bytes_and_invalidates_on_disk_edit() {
         assert!(v2_preview.requires_confirmation);
         let v2_fp = v2_preview.scripts[0].fingerprint.clone().expect("v2 fp");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
+
             run_id: run_id.clone(),
             intent: None,
             snapshot_id: None,
@@ -925,6 +965,8 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                 .id;
             let preview = |intent| {
                 runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: Some(intent),
                     snapshot_id: None,
@@ -935,6 +977,9 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
             let confirm =
                 |intent, materials: ora_contracts::PreviewWorkflowRunScriptConfirmationResponse| {
                     runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                        rollback: None,
+                        resume_plan_fingerprint: None,
+
                         run_id: run_id.clone(),
                         intent: Some(intent),
                         snapshot_id: None,
@@ -1039,6 +1084,8 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                     .unwrap();
                 let switched_preview = runs
                     .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                        rollback: None,
+
                         run_id: run_id.clone(),
                         intent: Some(Resume),
                         snapshot_id: Some(published.snapshot.id.clone()),
@@ -1132,8 +1179,10 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
             .run
             .id;
         let confirm_preview = |intent, snapshot_id: Option<String>, expected: &[&str]| {
+            let rollback = (intent == Resume).then_some(ora_contracts::ResumeRollbackMode::Keep);
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback,
                     run_id: run_id.clone(),
                     intent: Some(intent),
                     snapshot_id: snapshot_id.clone(),
@@ -1148,7 +1197,11 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
                     .collect::<Vec<_>>(),
                 expected
             );
+            let fingerprint = preview.resume_plan_fingerprint.clone();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback,
+                resume_plan_fingerprint: fingerprint.clone(),
+
                 run_id: run_id.clone(),
                 intent: Some(intent),
                 snapshot_id,
@@ -1163,6 +1216,7 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
                     .collect(),
             })
             .unwrap();
+            fingerprint
         };
         confirm_preview(Start, None, &["s1", "s2"]);
         runs.start(StartWorkflowRunRequest {
@@ -1193,8 +1247,10 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
             .unwrap()
             .snapshot
             .id;
-        confirm_preview(Resume, Some(snapshot_id.clone()), &["s2"]);
+        let fingerprint = confirm_preview(Resume, Some(snapshot_id.clone()), &["s2"]);
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            script_confirmation_fingerprint: fingerprint,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: Some(snapshot_id),
@@ -1241,6 +1297,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
 
         let p1 = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -1248,6 +1306,9 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
             })
             .expect("preview failing script");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
+
             run_id: run_id.clone(),
             intent: None,
             snapshot_id: None,
@@ -1277,6 +1338,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
 
         let resume_err = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                script_confirmation_fingerprint: None,
+
                 run_id: run_id.clone(),
                 rollback: None,
                 snapshot_id: None,
@@ -1290,6 +1353,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
         // Confirm fixed script and resume -> succeeds.
         let p2 = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -1297,6 +1362,9 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
             })
             .expect("preview fixed script");
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
+
             run_id: run_id.clone(),
             intent: None,
             snapshot_id: None,
@@ -1309,6 +1377,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
         .expect("confirm fixed script");
 
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            script_confirmation_fingerprint: None,
+
             run_id: run_id.clone(),
             rollback: None,
             snapshot_id: None,
@@ -1353,6 +1423,8 @@ fn external_imported_workflows_without_script_nodes_pass_gate_without_confirmati
 
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -1447,6 +1519,8 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
 
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -1456,6 +1530,9 @@ fn non_local_custom_env_is_rejected_at_preview_confirm_start_and_dispatch() {
             assert_eq!(preview.public_error(), &expected);
             let confirm = runs
                 .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                    rollback: None,
+                    resume_plan_fingerprint: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -1623,6 +1700,7 @@ fn archived_failed_run_refuses_both_rollback_modes_without_worktree_changes() {
         ] {
             let error = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
+                    script_confirmation_fingerprint: None,
                     run_id: run_id.clone(),
                     rollback: Some(mode),
                     snapshot_id: None,
@@ -1681,6 +1759,8 @@ fn deleting_workflow_removes_script_confirmations() {
             .id;
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -1689,6 +1769,9 @@ fn deleting_workflow_removes_script_confirmations() {
             .unwrap();
         let fingerprint = preview.scripts[0].fingerprint.clone().unwrap();
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
+
             run_id: run_id.clone(),
             intent: None,
             snapshot_id: None,
@@ -1776,12 +1859,14 @@ fn deleting_workflow_removes_script_confirmations() {
             })
             .unwrap_err(),
             runs.resume_from_failure(ResumeWorkflowRunRequest {
+                script_confirmation_fingerprint: None,
                 run_id: run_id.clone(),
                 rollback: Some(ora_contracts::ResumeRollbackMode::NodeFiles),
                 snapshot_id: None,
             })
             .unwrap_err(),
             runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
                 intent: None,
                 preview_id: None,
                 run_id: run_id.clone(),
@@ -1789,6 +1874,8 @@ fn deleting_workflow_removes_script_confirmations() {
             })
             .unwrap_err(),
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
                 intent: None,
                 preview_id: None,
                 run_id: run_id.clone(),
@@ -1992,6 +2079,8 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
 
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -2005,6 +2094,9 @@ fn non_utf8_workspace_file_is_rejected_at_preview_confirm_start_and_dispatch() {
 
         assert_eq!(
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -2142,6 +2234,8 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                 .id;
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -2149,6 +2243,9 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                 })
                 .unwrap();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -2220,6 +2317,8 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                 .id;
             let preview = runs
                 .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                    rollback: None,
+
                     run_id: run_id.clone(),
                     intent: None,
                     snapshot_id: None,
@@ -2227,6 +2326,9 @@ fn python_workflow_origin_controls_user_site_isolation_end_to_end() {
                 })
                 .unwrap();
             runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
+
                 run_id: run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -2307,6 +2409,7 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
             .id;
         let preview = runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
                 intent: Some(WorkflowRunScriptConfirmationIntent::Start),
                 preview_id: None,
                 run_id: run_id.clone(),
@@ -2315,6 +2418,8 @@ fn changed_foreach_entry_at_dispatch_fails_entire_run() {
             .unwrap();
         assert_eq!(preview.scripts.len(), 2);
         runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            rollback: None,
+            resume_plan_fingerprint: None,
             intent: Some(WorkflowRunScriptConfirmationIntent::Start),
             preview_id: None,
             run_id: run_id.clone(),

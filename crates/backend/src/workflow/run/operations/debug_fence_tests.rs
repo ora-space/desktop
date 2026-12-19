@@ -187,6 +187,7 @@ async fn fenced_checkpoint_resume_preserves_files_and_admits_no_attempts() {
             run_id: id.clone(),
             rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })
         .unwrap_err();
     assert_eq!(err.public_error().code(), "workflow_debug_operation_active");

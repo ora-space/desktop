@@ -146,6 +146,7 @@ fn resume_from_failure_retries_the_structured_node_after_injected_context() -> T
             run_id: run.id.clone(),
             rollback: Some(ResumeRollbackMode::Keep),
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })?;
         wait_run_status(&runs, &run.id, WorkflowRunStatus::Succeeded).await?;
         let succeeded = runs.get(GetWorkflowRunRequest {
@@ -295,6 +296,7 @@ fn resume_from_failure_restarts_a_loop_round_with_injected_context() -> TestResu
             run_id: run.id.clone(),
             rollback: Some(ResumeRollbackMode::Keep),
             snapshot_id: None,
+            script_confirmation_fingerprint: None,
         })?;
         wait_run_status(&runs, &run.id, WorkflowRunStatus::Succeeded).await?;
         let succeeded = runs.get(GetWorkflowRunRequest {

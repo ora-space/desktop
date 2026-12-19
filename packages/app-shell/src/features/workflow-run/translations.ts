@@ -89,6 +89,8 @@ export const workflowRunTranslations = {
       "工作区中未找到该脚本文件，无法确认未知内容，请先确认文件存在后重试。",
     "workflowRun.scriptConfirm.fileInvalidPath":
       "脚本路径越界或指向工作区外部，已拒绝确认。",
+    "workflowRun.scriptConfirm.restoreUnreviewable":
+      "回滚会改变脚本路径或 Git 文件转换规则，无法准确预览恢复后的正文。请选择其他回滚方案后重试。",
     "workflowRun.scriptConfirm.confirmAction": "确认并继续运行",
     "workflowRun.scriptConfirm.confirming": "正在确认…",
     "workflowRun.scriptConfirm.origin.file_import": "本地文件导入",
@@ -865,6 +867,8 @@ export const workflowRunTranslations = {
       "Target script file was not found in the workspace. Unknown script content cannot be confirmed.",
     "workflowRun.scriptConfirm.fileInvalidPath":
       "Script file path escapes the workspace boundary and cannot be confirmed.",
+    "workflowRun.scriptConfirm.restoreUnreviewable":
+      "Rollback changes the script path or Git file conversion rules, so the restored content cannot be accurately previewed. Select a different rollback mode and try again.",
     "workflowRun.scriptConfirm.confirmAction": "Confirm & Continue",
     "workflowRun.scriptConfirm.confirming": "Confirming…",
     "workflowRun.scriptConfirm.origin.file_import": "File import",

@@ -753,6 +753,7 @@ fn a_failed_run_can_resume_around_a_succeeded_nodes_mcp() -> TestResult {
                 run_id: run.id.clone(),
                 rollback: None,
                 snapshot_id: None,
+                script_confirmation_fingerprint: None,
             })?;
         let resumed = terminal(&backend, &run.id).await?;
         assert_eq!(
