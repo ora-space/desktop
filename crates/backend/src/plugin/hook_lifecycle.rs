@@ -40,6 +40,7 @@ use runner::{HookCommandRunnerSlot, report_output};
 /// The descriptor carries the declaration discovery validated; the package root is what
 /// containment is re-checked against, because the declaration alone cannot prove the file is
 /// still inside the package it named.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InstalledHook {
     pub plugin_id: String,
     pub package_root: PathBuf,

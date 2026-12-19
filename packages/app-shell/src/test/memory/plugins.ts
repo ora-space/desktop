@@ -682,7 +682,7 @@ export function pluginHandlers(state: PluginMemoryState) {
         const plugin = state.installedPlugins[index];
         if (
           plugin.kind === "hook" &&
-          req.acknowledgedHookMemberIds.includes(memberId)
+          req.acknowledgedHooks.some((hook) => hook.memberId === memberId)
         ) {
           recordHookExecution(state, plugin, "deinit");
           const report = state.hookLifecycleReports.get(memberId);

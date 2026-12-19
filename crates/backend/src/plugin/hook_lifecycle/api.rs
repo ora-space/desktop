@@ -47,8 +47,7 @@ impl PluginApi {
         &self,
         plugin_id: &str,
     ) -> Option<HookLifecycleReport> {
-        // Pack confirmation is checked against a fresh discovery, so a cached lifecycle
-        // snapshot must not select an older executable declaration during removal.
+        // A cached lifecycle snapshot must not select an older executable declaration during removal.
         let installed = PluginManager::discover(&self.home_directory);
         let plugin = installed
             .installed_plugins()

@@ -198,6 +198,11 @@ export function PackUninstallConfirm({
                         executable: hook.executable,
                       },
                     )}
+                    {hook.hasDeinit && (
+                      <span className="block break-all font-mono">
+                        {hook.version} · {JSON.stringify(hook.deinitArgs)}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -271,9 +276,7 @@ export function PackUninstallConfirm({
                 forceRemoveDataDisposition: retainUpgradeData
                   ? "retain"
                   : "delete",
-                acknowledgedHookMemberIds: hooks
-                  .filter((hook) => hook.hasDeinit)
-                  .map((hook) => hook.memberId),
+                acknowledgedHooks: hooks.filter((hook) => hook.hasDeinit),
               });
             }}
           >

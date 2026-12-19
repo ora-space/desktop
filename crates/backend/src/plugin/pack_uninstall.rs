@@ -7,6 +7,7 @@
 //! relationships one at a time so a mid-run failure leaves a retryable state.
 
 use super::PluginApi;
+use super::hook_lifecycle::InstalledHook;
 use super::pack_reconcile::PackMemberReconciliation;
 use crate::error::{BackendError, ErrorClassification};
 use ora_application::Clock;
@@ -20,7 +21,7 @@ use ora_contracts::{PackPreservedMember, PackUninstallFailure, UninstallPackResp
 use ora_db::PackMemberOwnership;
 use ora_domain::PluginId;
 use ora_logging::{ora_info, ora_warn};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a pack uninstall preserves a member instead of removing it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +44,7 @@ pub(crate) struct PackUninstallPlanInternal {
     pub(crate) remove: Vec<String>,
     pub(crate) preserve: Vec<(String, PackPreserveReason, PackMemberReconciliationState)>,
     pub(crate) hooks: Vec<PackUninstallHookDisclosure>,
+    installed_hooks: BTreeMap<String, InstalledHook>,
     pub(crate) already_missing: Vec<String>,
     shared_handoffs: std::collections::BTreeMap<String, String>,
 }
@@ -63,7 +65,7 @@ impl PackUninstallPlanInternal {
             .filter(|(_, reason, _)| *reason == PackPreserveReason::VersionChanged)
             .map(|(id, _, _)| id)
             .collect();
-        let acknowledged: BTreeSet<_> = request.acknowledged_hook_member_ids.iter().collect();
+        let acknowledged: BTreeSet<_> = request.acknowledged_hooks.iter().collect();
         let required: BTreeSet<_> = self
             .hooks
             .iter()
@@ -71,7 +73,6 @@ impl PackUninstallPlanInternal {
                 hook.has_deinit
                     && (automatic.contains(&hook.member_id) || forced.contains(&hook.member_id))
             })
-            .map(|hook| &hook.member_id)
             .collect();
         if expected != automatic || !forced.is_subset(&eligible) || acknowledged != required {
             return Err(BackendError::new(
@@ -109,6 +110,7 @@ impl PluginApi {
             remove: Vec::new(),
             preserve: Vec::new(),
             hooks: Vec::new(),
+            installed_hooks: BTreeMap::new(),
             already_missing: Vec::new(),
             shared_handoffs: Default::default(),
         };
@@ -231,6 +233,7 @@ impl PluginApi {
             })
             .cloned()
             .collect();
+        plan.installed_hooks = reconciliation.installed_hooks;
         Ok(Some(plan))
     }
 
@@ -241,7 +244,6 @@ impl PluginApi {
         pack_id: &str,
         plan: PackUninstallPlanInternal,
         removals: Vec<(String, PluginDataDisposition)>,
-        authorized_hooks: &[String],
     ) -> UninstallPackResponse {
         let mut outcome = UninstallPackResponse {
             pack_id: pack_id.to_owned(),
@@ -253,8 +255,12 @@ impl PluginApi {
             failed: None,
         };
         for (member_id, data_disposition) in removals {
-            if authorized_hooks.contains(&member_id)
-                && let Some(report) = self.deinitialize_installed_hook(&member_id).await
+            // Use the same declaration that passed the confirmation check under mutation admission.
+            if let Some(hook) = plan.installed_hooks.get(&member_id)
+                && let Some(report) = self
+                    .hook_lifecycle
+                    .execute(hook, ora_contracts::HookLifecyclePhase::Deinit)
+                    .await
             {
                 outcome.hook_deinit_reports.push(report);
             }
@@ -407,7 +413,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    /// The user may select only eligible upgraded members, and exactly the disclosed deinit IDs.
+    /// The user may select only eligible upgraded members and the exact disclosed deinit commands.
     #[test]
     fn confirmation_requires_current_removal_and_hook_sets() {
         let plan = PackUninstallPlanInternal {
@@ -429,10 +435,13 @@ mod tests {
             already_missing: vec![],
             hooks: vec![PackUninstallHookDisclosure {
                 member_id: "upgraded".into(),
+                version: "2".into(),
+                deinit_args: vec!["--cleanup".into()],
                 executable: "hook.exe".into(),
                 has_deinit: true,
             }],
             shared_handoffs: Default::default(),
+            installed_hooks: BTreeMap::new(),
         };
         let request = UninstallPackRequest {
             pack_id: "pack".into(),
@@ -440,7 +449,7 @@ mod tests {
             expected_remove_member_ids: vec!["automatic".into()],
             force_remove_member_ids: vec!["upgraded".into()],
             force_remove_data_disposition: PluginDataDisposition::Retain,
-            acknowledged_hook_member_ids: vec!["upgraded".into()],
+            acknowledged_hooks: plan.hooks.clone(),
         };
         assert_eq!(
             plan.confirmed_removals(&request).unwrap(),
@@ -459,11 +468,28 @@ mod tests {
                 ..request.clone()
             },
             UninstallPackRequest {
-                acknowledged_hook_member_ids: vec![],
+                acknowledged_hooks: vec![],
                 ..request.clone()
             },
             UninstallPackRequest {
-                acknowledged_hook_member_ids: vec!["upgraded".into(), "shared".into()],
+                acknowledged_hooks: vec![PackUninstallHookDisclosure {
+                    version: "3".into(),
+                    ..plan.hooks[0].clone()
+                }],
+                ..request.clone()
+            },
+            UninstallPackRequest {
+                acknowledged_hooks: vec![PackUninstallHookDisclosure {
+                    executable: "different.exe".into(),
+                    ..plan.hooks[0].clone()
+                }],
+                ..request.clone()
+            },
+            UninstallPackRequest {
+                acknowledged_hooks: vec![PackUninstallHookDisclosure {
+                    deinit_args: vec!["--other".into()],
+                    ..plan.hooks[0].clone()
+                }],
                 ..request
             },
         ] {

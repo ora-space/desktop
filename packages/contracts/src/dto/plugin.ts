@@ -752,8 +752,10 @@ export type PackUninstallFailure = { memberId: string; errorCode: string };
  */
 export type PackUninstallHookDisclosure = {
   memberId: string;
+  version: string;
   executable: string;
   hasDeinit: boolean;
+  deinitArgs: Array<string>;
 };
 
 /**
@@ -1060,7 +1062,7 @@ export type UninstallPackRequest = {
   expectedRemoveMemberIds: Array<string>;
   forceRemoveMemberIds: Array<string>;
   forceRemoveDataDisposition: PluginDataDisposition;
-  acknowledgedHookMemberIds: Array<string>;
+  acknowledgedHooks: Array<PackUninstallHookDisclosure>;
 };
 
 /**

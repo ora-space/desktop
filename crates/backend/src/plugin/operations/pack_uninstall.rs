@@ -47,12 +47,7 @@ impl Plugins {
         }
         let outcome = self
             .host
-            .execute_pack_uninstall(
-                &request.pack_id,
-                plan,
-                removals,
-                &request.acknowledged_hook_member_ids,
-            )
+            .execute_pack_uninstall(&request.pack_id, plan, removals)
             .await;
         // A partial result has already committed some removals. Invalidate those exact identities.
         for member_id in outcome

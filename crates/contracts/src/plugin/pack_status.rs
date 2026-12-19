@@ -128,13 +128,16 @@ pub struct PackUninstallPlan {
 }
 
 /// Describes a Hook among candidates for physical removal, using the installed declaration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "plugin.ts")]
 pub struct PackUninstallHookDisclosure {
     pub member_id: String,
+    pub version: String,
     pub executable: String,
     pub has_deinit: bool,
+    /// The fixed arguments disclosed to the user in their declared order.
+    pub deinit_args: Vec<String>,
 }
 
 /// One preserved member and why the pack uninstall leaves it alone.
@@ -170,7 +173,8 @@ pub struct UninstallPackRequest {
     pub expected_remove_member_ids: Vec<String>,
     pub force_remove_member_ids: Vec<String>,
     pub force_remove_data_disposition: super::PluginDataDisposition,
-    pub acknowledged_hook_member_ids: Vec<String>,
+    /// The exact selected Hook disclosures the user confirmed, including their installed versions.
+    pub acknowledged_hooks: Vec<PackUninstallHookDisclosure>,
 }
 
 /// A preserved member and the unique pack that inherited reclamation rights, if any.
@@ -221,7 +225,13 @@ mod tests {
             expected_remove_member_ids: vec!["official/auto".into()],
             force_remove_member_ids: vec!["official/upgraded".into()],
             force_remove_data_disposition: PluginDataDisposition::Retain,
-            acknowledged_hook_member_ids: vec!["official/upgraded".into()],
+            acknowledged_hooks: vec![PackUninstallHookDisclosure {
+                member_id: "official/upgraded".into(),
+                version: "2.0.0".into(),
+                executable: "hook.exe".into(),
+                has_deinit: true,
+                deinit_args: vec!["--cleanup".into()],
+            }],
         };
         let wire = json!({
             "packId": "official/pack",
@@ -229,7 +239,7 @@ mod tests {
             "expectedRemoveMemberIds": ["official/auto"],
             "forceRemoveMemberIds": ["official/upgraded"],
             "forceRemoveDataDisposition": "retain",
-            "acknowledgedHookMemberIds": ["official/upgraded"],
+            "acknowledgedHooks": [{"memberId": "official/upgraded", "version": "2.0.0", "executable": "hook.exe", "hasDeinit": true, "deinitArgs": ["--cleanup"]}],
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), wire);
         assert_eq!(

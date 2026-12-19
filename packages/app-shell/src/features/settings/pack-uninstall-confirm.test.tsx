@@ -39,7 +39,15 @@ it("discloses and confirms only selected upgraded Hook members", async () => {
       },
     ],
     alreadyMissing: [],
-    hooks: [{ memberId: optional, executable: "cleanup.exe", hasDeinit: true }],
+    hooks: [
+      {
+        memberId: optional,
+        version: "2.0.0",
+        executable: "cleanup.exe",
+        hasDeinit: true,
+        deinitArgs: ["--cleanup"],
+      },
+    ],
   });
   const uninstallPack = vi.fn(async (request: UninstallPackRequest) => ({
     packId: request.packId,
@@ -104,7 +112,15 @@ it("discloses and confirms only selected upgraded Hook members", async () => {
       expectedRemoveMemberIds: [automatic],
       forceRemoveMemberIds: [optional],
       forceRemoveDataDisposition: "retain",
-      acknowledgedHookMemberIds: [optional],
+      acknowledgedHooks: [
+        {
+          memberId: optional,
+          version: "2.0.0",
+          executable: "cleanup.exe",
+          hasDeinit: true,
+          deinitArgs: ["--cleanup"],
+        },
+      ],
     },
     undefined,
   );

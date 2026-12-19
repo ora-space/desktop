@@ -8,11 +8,13 @@
 //! — and the recorded `version_at_install` is treated as an immutable historical fact.
 
 use super::PluginApi;
+use super::hook_lifecycle::InstalledHook;
 use crate::error::BackendError;
 use ora_contracts::PackUninstallHookDisclosure;
 use ora_domain::PluginId;
 use ora_plugin_manager::PluginContribution;
 use ora_plugin_manager::{PluginDiscoveryIssueKind, PluginManager};
+use std::collections::BTreeMap;
 
 /// How one recorded pack member compares against the currently installed tree.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,6 +53,7 @@ pub(super) struct PackReconciliation {
     pack_id: String,
     members: Vec<PackMemberReconciliation>,
     hooks: Vec<PackUninstallHookDisclosure>,
+    pub(super) installed_hooks: BTreeMap<String, InstalledHook>,
 }
 
 impl PackReconciliation {
@@ -133,6 +136,7 @@ impl PluginApi {
                 }
             })
             .collect::<Vec<_>>();
+        let mut installed_hooks = BTreeMap::new();
         let hooks = installed
             .installed_plugins()
             .iter()
@@ -148,10 +152,27 @@ impl PluginApi {
                 {
                     return None;
                 }
+                installed_hooks.insert(
+                    member_id.clone(),
+                    InstalledHook {
+                        plugin_id: member_id.clone(),
+                        package_root: plugin.package_root.clone(),
+                        descriptor: descriptor.clone(),
+                    },
+                );
                 Some(PackUninstallHookDisclosure {
                     member_id,
+                    version: plugin.version.to_string(),
                     executable: descriptor.configuration.hook.executable.as_str().to_owned(),
                     has_deinit: descriptor.configuration.hook.lifecycle.deinit.is_some(),
+                    deinit_args: descriptor
+                        .configuration
+                        .hook
+                        .lifecycle
+                        .deinit
+                        .as_ref()
+                        .map(|command| command.args().to_vec())
+                        .unwrap_or_default(),
                 })
             })
             .collect();
@@ -159,6 +180,7 @@ impl PluginApi {
             pack_id: record.pack_id,
             members,
             hooks,
+            installed_hooks,
         }))
     }
 }

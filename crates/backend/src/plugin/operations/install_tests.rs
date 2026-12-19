@@ -1739,11 +1739,11 @@ fn current_pack_request(plugins: &Plugins) -> Result<UninstallPackRequest, crate
         })?
         .plan
         .expect("installed pack has a plan");
-    let acknowledged_hook_member_ids = plan
+    let acknowledged_hooks = plan
         .hooks
         .iter()
         .filter(|hook| hook.has_deinit && plan.remove.contains(&hook.member_id))
-        .map(|hook| hook.member_id.clone())
+        .cloned()
         .collect();
     Ok(UninstallPackRequest {
         pack_id: PACK_ID.to_owned(),
@@ -1751,7 +1751,7 @@ fn current_pack_request(plugins: &Plugins) -> Result<UninstallPackRequest, crate
         expected_remove_member_ids: plan.remove,
         force_remove_member_ids: vec![],
         force_remove_data_disposition: PluginDataDisposition::Retain,
-        acknowledged_hook_member_ids,
+        acknowledged_hooks,
     })
 }
 
@@ -2164,7 +2164,7 @@ async fn pack_uninstall_retries_after_a_member_manifest_becomes_readable() {
         expected_remove_member_ids: vec![format!("official/{HIDDEN_MEMBER}")],
         force_remove_member_ids: vec![],
         force_remove_data_disposition: PluginDataDisposition::Retain,
-        acknowledged_hook_member_ids: vec![],
+        acknowledged_hooks: vec![],
     };
     assert_eq!(
         plugins
@@ -8319,7 +8319,7 @@ async fn pack_uninstall_hands_off_shared_reclamation_to_a_surviving_pack() {
             expected_remove_member_ids: vec![member_id.clone()],
             force_remove_member_ids: vec![],
             force_remove_data_disposition: PluginDataDisposition::Retain,
-            acknowledged_hook_member_ids: vec![],
+            acknowledged_hooks: vec![],
         })
         .await
         .unwrap();
@@ -8364,12 +8364,16 @@ async fn pack_uninstall_reports_failed_deinit_for_an_authorized_uninitialized_ho
 
     let request = current_pack_request(&plugins).unwrap();
     assert_eq!(
-        request.acknowledged_hook_member_ids,
-        vec![HOOK_ID.to_owned()]
+        request
+            .acknowledged_hooks
+            .iter()
+            .map(|hook| hook.member_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![HOOK_ID]
     );
     let denied = plugins
         .uninstall_pack(UninstallPackRequest {
-            acknowledged_hook_member_ids: vec![],
+            acknowledged_hooks: vec![],
             ..request.clone()
         })
         .await
@@ -8377,6 +8381,17 @@ async fn pack_uninstall_reports_failed_deinit_for_an_authorized_uninitialized_ho
     assert_eq!(denied.public_error().code(), "pack_uninstall_plan_changed");
     assert!(runner.calls().is_empty());
     assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+
+    // Even a changed declaration at the same package version invalidates the earlier confirmation.
+    let config =
+        installed_executable(data_dir.path(), HOOK_MEMBER, "0.1.0").with_file_name("config.json");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, original.replace("--deinit", "--different-cleanup")).unwrap();
+    let stale = plugins.uninstall_pack(request.clone()).await.unwrap_err();
+    assert_eq!(stale.public_error().code(), "pack_uninstall_plan_changed");
+    assert!(runner.calls().is_empty());
+    assert!(host.pack_installation(PACK_ID).unwrap().is_some());
+    fs::write(&config, original).unwrap();
 
     let outcome = plugins.uninstall_pack(request).await.unwrap();
     assert_eq!(outcome.failed, None);
