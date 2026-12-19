@@ -465,11 +465,10 @@ where
             let node_runs = self
                 .repository
                 .list_node_runs_in_scope(&context.root_scope_id)?;
-            let default_pool = WorkflowVariablePool::default();
             let pool = wave_payload
-                .parsed()
-                .map(|payload| &payload.variable_pool)
-                .unwrap_or(&default_pool);
+                .into_payload()
+                .map(|payload| payload.variable_pool)
+                .unwrap_or_default();
             // Leave a fenced container and its round/ledger untouched even when an independent
             // callback drives a scheduling wave after boot. The projection below still sees the rows.
             let fence = self.repository.debug_dispatch_fence(run_id)?;
@@ -503,7 +502,7 @@ where
                 let completion = SwiftCompletion {
                     node_run,
                     run_input: context.run.input.as_deref(),
-                    pool,
+                    pool: &pool,
                     node_runs: &node_runs,
                 };
                 match runtime.complete_running(node, &completion) {

@@ -115,6 +115,11 @@ impl<'a> WorkflowRunWavePayload<'a> {
     pub fn parsed(&self) -> Option<&WorkflowRunPayload> {
         self.parsed.as_ref()
     }
+
+    /// Releases the decoded state after the gate so the scheduler can take its variable pool.
+    pub(super) fn into_payload(self) -> Option<WorkflowRunPayload> {
+        self.parsed
+    }
 }
 
 /// Older run payloads omitted this switch; treating them as on preserves the current default.
