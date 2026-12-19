@@ -300,7 +300,7 @@ mod tests {
         let cases = vec![
             (
                 ErrorClassification::Internal,
-                PublicError::InternalError(empty),
+                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
             ),
             (
                 ErrorClassification::Conflict,

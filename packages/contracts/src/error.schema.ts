@@ -3,6 +3,11 @@ import { z } from "zod";
 
 export const requestIdSchema = z.string();
 
+export const recoveryCheckpointParamsSchema = z.object({
+    preRestoreCheckpoint: z.string().optional(),
+    preRollbackCheckpoint: z.string().optional()
+});
+
 export const emptyErrorParamsSchema = z.record(z.string(), z.never());
 
 export const selectedSkillUnavailableParamsSchema = z.object({
@@ -83,7 +88,8 @@ export const scriptInvalidConfigParamsSchema = z.object({
 });
 
 export const workflowSnapshotIncompatibleWithResumeParamsSchema = z.object({
-    reason: z.string()
+    reason: z.string(),
+    preRollbackCheckpoint: z.string().optional()
 });
 
 export const workflowNodeOutputChangedParamsSchema = z.object({
@@ -225,7 +231,7 @@ export const workflowDebugPatchInvalidParamsSchema = z.object({
 
 export const publicErrorSchema = z.union([z.object({
         "code": z.literal("internal_error"),
-        "params": emptyErrorParamsSchema
+        "params": recoveryCheckpointParamsSchema
     }), z.object({
         "code": z.literal("invalid_request"),
         "params": emptyErrorParamsSchema
@@ -672,7 +678,7 @@ export const publicErrorSchema = z.union([z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_not_resumable"),
-        "params": emptyErrorParamsSchema
+        "params": recoveryCheckpointParamsSchema
     }), z.object({
         "code": z.literal("workflow_snapshot_incompatible_with_resume"),
         "params": workflowSnapshotIncompatibleWithResumeParamsSchema
@@ -705,7 +711,7 @@ export const publicErrorSchema = z.union([z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_operation_active"),
-        "params": emptyErrorParamsSchema
+        "params": recoveryCheckpointParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_request_conflict"),
         "params": emptyErrorParamsSchema
@@ -730,7 +736,7 @@ export const contractErrorSchema = z.object({
     requestId: requestIdSchema
 }).and(z.union([z.object({
         "code": z.literal("internal_error"),
-        "params": emptyErrorParamsSchema
+        "params": recoveryCheckpointParamsSchema
     }), z.object({
         "code": z.literal("invalid_request"),
         "params": emptyErrorParamsSchema
@@ -1177,7 +1183,7 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workflow_run_not_resumable"),
-        "params": emptyErrorParamsSchema
+        "params": recoveryCheckpointParamsSchema
     }), z.object({
         "code": z.literal("workflow_snapshot_incompatible_with_resume"),
         "params": workflowSnapshotIncompatibleWithResumeParamsSchema
@@ -1210,7 +1216,7 @@ export const contractErrorSchema = z.object({
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_operation_active"),
-        "params": emptyErrorParamsSchema
+        "params": recoveryCheckpointParamsSchema
     }), z.object({
         "code": z.literal("workflow_debug_request_conflict"),
         "params": emptyErrorParamsSchema

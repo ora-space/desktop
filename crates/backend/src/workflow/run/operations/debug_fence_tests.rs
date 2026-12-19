@@ -10,10 +10,9 @@ use crate::error::ErrorClassification;
 use crate::test_backend::backend_paths;
 use crate::workflow::run::test_fixture::{SeededWorkflow, seeded_workflow};
 use ora_contracts::{
-    CancelWorkflowRunRequest, CreateWorkflowRunRequest, EmptyErrorParams,
-    GetWorkflowDebugAttemptRequest, GetWorkflowRunRequest, PublicError, RestartWorkflowRunRequest,
-    StartWorkflowRunRequest, WorkflowDebugTargetRejectedParams, WorkflowRunLocale,
-    WorkflowRunStatus,
+    CancelWorkflowRunRequest, CreateWorkflowRunRequest, GetWorkflowDebugAttemptRequest,
+    GetWorkflowRunRequest, PublicError, RestartWorkflowRunRequest, StartWorkflowRunRequest,
+    WorkflowDebugTargetRejectedParams, WorkflowRunLocale, WorkflowRunStatus,
 };
 use pretty_assertions::assert_eq;
 use std::path::PathBuf;
@@ -144,7 +143,9 @@ async fn restart_reports_an_active_debug_operation_and_changes_nothing() {
         ),
         (
             ErrorClassification::Conflict,
-            PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}),
+            PublicError::WorkflowDebugOperationActive(
+                ora_contracts::RecoveryCheckpointParams::default()
+            ),
             WorkflowRunStatus::Cancelled,
         )
     );

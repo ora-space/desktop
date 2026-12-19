@@ -1730,6 +1730,240 @@ fn archived_failed_run_refuses_both_rollback_modes_without_worktree_changes() {
     });
 }
 
+/// Uses the same public file recovery entry points as the UI and actual Git checkpoints.
+#[test]
+fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
+    run_test(async {
+        use ora_contracts::{
+            PreviewRollbackRecoveryRequest, RestoreRollbackRecoveryRequest, ResumeRollbackMode,
+            RollbackRecoveryChange, RollbackRecoveryOperation,
+        };
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = super::test_fixture::init_git_workspace(&temp);
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let graph = inline_script_graph(
+            "javascript",
+            "process.exit(1);",
+            None,
+            json!({}),
+            15000,
+            false,
+        );
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let run_id = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        runs.start(StartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Failed
+        );
+        let id = WorkflowRunId::new(&run_id);
+        let file = workspace.join("README.md");
+        let origin = super::checkpoint::take_checkpoint(
+            &workspace,
+            &id,
+            "s1",
+            &ora_domain::WorkflowNodeRunId::new("recovery-origin"),
+        )
+        .commit_oid
+        .unwrap();
+        let db_path = temp.path().join("ora.sqlite3");
+        let seed_checkpoint = || {
+            assert_eq!(rusqlite::Connection::open(&db_path).unwrap().execute(
+                "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
+                rusqlite::params![run_id, origin],
+            ).unwrap(), 1);
+        };
+        seed_checkpoint();
+        backend
+            .workflows()
+            .update_draft(UpdateDraftRequest {
+                workflow_id: seeded.workflow_id.clone(),
+                graph: graph.clone(),
+            })
+            .unwrap();
+        let published = backend
+            .workflows()
+            .publish(PublishWorkflowRequest {
+                workflow_id: seeded.workflow_id.clone(),
+                version: None,
+            })
+            .unwrap();
+        let rollback = |contents: &str, switch: bool| {
+            std::fs::write(&file, contents).unwrap();
+            let path = db_path.clone();
+            let run = run_id.clone();
+            let marker = contents.to_string();
+            let error = super::rollback::with_after_rollback_for_test(move || {
+                assert_eq!(rusqlite::Connection::open(path).unwrap().execute(
+                    "UPDATE workflow_runs SET payload=json_set(COALESCE(payload,'{}'),'$.recoveryTestMarker',?2) WHERE id=?1",
+                    rusqlite::params![run, marker],
+                ).unwrap(), 1);
+            }, || runs.resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run_id.clone(), rollback: Some(ResumeRollbackMode::Checkpoint),
+                snapshot_id: switch.then(|| published.snapshot.id.clone()), script_confirmation_fingerprint: None,
+            })).unwrap_err();
+            let PublicError::WorkflowSnapshotIncompatibleWithResume(params) = error.public_error()
+            else {
+                panic!("{error:?}");
+            };
+            assert_eq!(params.reason, "snapshot_resume_changed");
+            params.pre_rollback_checkpoint.clone().unwrap()
+        };
+        let first = rollback("first file\n", false);
+        let latest = rollback("second file\n", true);
+        assert_ne!(first, latest);
+        let preview = |checkpoint: &str| {
+            runs.preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: checkpoint.into(),
+            })
+        };
+        assert!(preview(&first).is_err());
+        let original = preview(&latest).unwrap();
+        assert_eq!(
+            original.changes,
+            vec![RollbackRecoveryChange {
+                path: "README.md".into(),
+                operation: RollbackRecoveryOperation::Restore
+            }]
+        );
+        let restore = |checkpoint: &str, confirmation: String| {
+            runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: checkpoint.to_string(),
+                confirmation,
+            })
+        };
+        std::fs::write(&file, "user edit\n").unwrap();
+        assert!(restore(&latest, original.confirmation).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "user edit\n");
+        runs.resume_from_failure(ResumeWorkflowRunRequest {
+            run_id: run_id.clone(),
+            rollback: Some(ResumeRollbackMode::Keep),
+            snapshot_id: None,
+            script_confirmation_fingerprint: None,
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Failed
+        );
+        assert!(
+            preview(&latest).is_err(),
+            "a successful resume invalidates the old generation"
+        );
+        seed_checkpoint();
+        let before_restart = rollback("before restart\n", false);
+        runs.restart(RestartWorkflowRunRequest {
+            run_id: run_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            wait_for_run_terminal(&backend, &run_id).await,
+            WorkflowRunStatus::Failed
+        );
+        assert!(
+            preview(&before_restart).is_err(),
+            "a full restart invalidates the old generation"
+        );
+        seed_checkpoint();
+        let archived_checkpoint = rollback("archived file\n", false);
+        let fresh = preview(&archived_checkpoint).unwrap();
+        let lock = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let lock_slot = lock.clone();
+        let root = workspace.clone();
+        let before = std::fs::read(&file).unwrap();
+        let failed = super::rollback::recovery::with_snapshot_hook(
+            move |name, after| {
+                assert!(!after, "a failed checkpoint must not enter the write phase");
+                let path = root
+                    .join(".git")
+                    .join("refs")
+                    .join("ora")
+                    .join("checkpoints")
+                    .join(format!("{name}.lock"));
+                std::fs::write(&path, "held lock").unwrap();
+                lock_slot.replace(Some(path));
+            },
+            || restore(&archived_checkpoint, fresh.confirmation.clone()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failed.public_error(), PublicError::InternalError(params) if params.pre_restore_checkpoint.is_none())
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        std::fs::remove_file(lock.borrow_mut().take().unwrap()).unwrap();
+        let changed_file = file.clone();
+        let new_file = workspace.join("unconfirmed.txt");
+        let created = new_file.clone();
+        let failed = super::rollback::recovery::with_snapshot_hook(
+            move |_, after| {
+                if after {
+                    std::fs::write(&changed_file, "external save\n").unwrap();
+                    std::fs::write(&created, "unconfirmed\n").unwrap();
+                }
+            },
+            || restore(&archived_checkpoint, fresh.confirmation),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failed.public_error(), PublicError::InternalError(params) if params.pre_restore_checkpoint.is_some())
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "external save\n");
+        assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "unconfirmed\n");
+        let fresh = preview(&archived_checkpoint).unwrap();
+        assert!(
+            fresh
+                .changes
+                .iter()
+                .any(|change| change.path == "unconfirmed.txt"
+                    && change.operation == RollbackRecoveryOperation::Delete)
+        );
+        backend
+            .workflows()
+            .delete(DeleteWorkflowRequest {
+                workflow_id: seeded.workflow_id,
+            })
+            .unwrap();
+        let archived = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+        let recovered = restore(&archived_checkpoint, fresh.confirmation).unwrap();
+        assert!(!recovered.pre_restore_checkpoint.is_empty());
+        assert!(
+            !new_file.exists(),
+            "the newly confirmed deletion must execute"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "archived file\n"
+        );
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest { run_id }).unwrap(),
+            archived
+        );
+    });
+}
 /// Deleting a workflow removes its confirmations, and stale writes cannot recreate them.
 #[test]
 fn deleting_workflow_removes_script_confirmations() {

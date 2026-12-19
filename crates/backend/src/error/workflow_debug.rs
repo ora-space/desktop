@@ -35,7 +35,9 @@ impl From<DebugRejection> for BackendError {
             ),
             DebugRejection::OperationActive => (
                 ErrorClassification::Conflict,
-                PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}),
+                PublicError::WorkflowDebugOperationActive(
+                    ora_contracts::RecoveryCheckpointParams::default(),
+                ),
                 "a workflow debug operation is active for the run",
             ),
             DebugRejection::RequestConflict => (
@@ -155,7 +157,9 @@ mod tests {
             (
                 DebugRejection::OperationActive,
                 ErrorClassification::Conflict,
-                PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}),
+                PublicError::WorkflowDebugOperationActive(
+                    ora_contracts::RecoveryCheckpointParams::default(),
+                ),
             ),
             (
                 DebugRejection::EmptyRequestId,
@@ -227,7 +231,7 @@ mod tests {
 
         let internal = (
             ErrorClassification::Internal,
-            PublicError::InternalError(EmptyErrorParams {}),
+            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
         );
         let storage = || ora_db::DatabaseError::IncompleteWorkflowRunContext;
         for error in [

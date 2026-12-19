@@ -58,7 +58,7 @@ impl WorkspaceApi {
             .map_err(|_poisoned| {
                 BackendError::new(
                     ErrorClassification::Internal,
-                    PublicError::InternalError(EmptyErrorParams {}),
+                    PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
                     "worktree root configuration is unavailable",
                 )
             })
@@ -84,7 +84,7 @@ impl WorkspaceApi {
         let mut configured_root = self.worktree_root.write().map_err(|_poisoned| {
             BackendError::new(
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
                 "worktree root configuration is unavailable",
             )
         })?;

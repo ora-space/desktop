@@ -1516,9 +1516,9 @@ fn concurrent_resume_from_failure_reruns_the_failed_node_once() {
         });
         let outcomes = [first, second].map(|result| match result.expect("resume") {
             ResumeWorkflowRunResult::Resumed => Ok(()),
-            ResumeWorkflowRunResult::NotResumable => {
-                Err(PublicError::WorkflowRunNotResumable(EmptyErrorParams {}))
-            }
+            ResumeWorkflowRunResult::NotResumable => Err(PublicError::WorkflowRunNotResumable(
+                ora_contracts::RecoveryCheckpointParams::default(),
+            )),
             ResumeWorkflowRunResult::NotFound => {
                 Err(PublicError::WorkflowRunNotFound(EmptyErrorParams {}))
             }

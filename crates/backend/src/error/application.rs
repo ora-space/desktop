@@ -124,7 +124,7 @@ impl From<ApplicationError> for BackendError {
             ),
             ApplicationError::ProjectBranchListing { .. } => (
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
                 "project branch listing operation failed",
             ),
             ApplicationError::TaskNotFound { .. } => (
@@ -197,7 +197,7 @@ impl From<ApplicationError> for BackendError {
             ApplicationError::ScheduledRunArtifactStorage { .. }
             | ApplicationError::ScheduledRunArtifactRepository { .. } => (
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
                 "scheduled run artifact operation failed",
             ),
             ApplicationError::ScheduledTaskNameBlank
@@ -235,7 +235,7 @@ impl From<ApplicationError> for BackendError {
             | ApplicationError::WorkflowRepository { .. }
             | ApplicationError::WorkflowRunRepository { .. } => (
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
                 "application operation failed",
             ),
             ApplicationError::WorkflowNameBlank => (
@@ -478,7 +478,7 @@ impl From<ApplicationError> for BackendError {
             ),
             ApplicationError::WorkflowRunNotResumable => (
                 ErrorClassification::Conflict,
-                PublicError::WorkflowRunNotResumable(EmptyErrorParams {}),
+                PublicError::WorkflowRunNotResumable(ora_contracts::RecoveryCheckpointParams::default()),
                 "workflow run cannot be resumed from failure",
             ),
             ApplicationError::WorkflowSnapshotIncompatibleWithResume { reason } => (
@@ -486,6 +486,7 @@ impl From<ApplicationError> for BackendError {
                 PublicError::WorkflowSnapshotIncompatibleWithResume(
                     WorkflowSnapshotIncompatibleWithResumeParams {
                         reason: reason.clone(),
+                        pre_rollback_checkpoint: None,
                     },
                 ),
                 "workflow snapshot is incompatible with resume",

@@ -13,8 +13,8 @@ use ora_application::{
     WorkflowRunRepository, resume_unit_member_ids, resume_unit_owner_id, running_row_blocks_resume,
 };
 use ora_contracts::{
-    EmptyErrorParams, PreviewWorkflowRunResumeRequest, PreviewWorkflowRunResumeResponse,
-    PublicError, ResumeFailedNodePreview, ResumeRollbackMode, ResumeWorkflowRunRequest,
+    PreviewWorkflowRunResumeRequest, PreviewWorkflowRunResumeResponse, PublicError,
+    ResumeFailedNodePreview, ResumeRollbackMode, ResumeWorkflowRunRequest,
     ResumeWorkflowRunResponse, WorkflowFileChange,
 };
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository};
@@ -28,7 +28,31 @@ use std::path::Path;
 
 mod chain;
 mod prepared;
+pub(super) mod recovery;
 pub(super) use prepared::{PreparedRollback, prepare_rollback};
+#[cfg(test)]
+thread_local! {
+    static AFTER_ROLLBACK_FOR_TEST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Injects a deterministic competing database write at the actual resume boundary.
+#[cfg(test)]
+pub(super) fn with_after_rollback_for_test<T: std::fmt::Debug>(
+    hook: impl FnOnce() + 'static,
+    action: impl FnOnce() -> T,
+) -> T {
+    AFTER_ROLLBACK_FOR_TEST.with(|slot| {
+        assert!(slot.replace(Some(Box::new(hook))).is_none());
+    });
+    let result = action();
+    AFTER_ROLLBACK_FOR_TEST.with(|slot| {
+        assert!(
+            slot.take().is_none(),
+            "resume never reached the post-rollback boundary: {result:?}"
+        )
+    });
+    result
+}
 
 /// One failed or cancelled node together with the checkpoint recorded on its payload.
 ///
@@ -51,6 +75,8 @@ pub(super) struct FailedNodeCheckpoint {
 /// and missing timestamps last so a later restore can let the earliest checkpoint win.
 pub(super) struct RollbackPlan {
     pub run_status: WorkflowRunStatus,
+    /// Durable execution identity: restart replaces the root scope, resume replaces live attempt IDs.
+    pub recovery_generation: String,
     pub has_running_node: bool,
     pub failed: Vec<FailedNodeCheckpoint>,
     pub checkpoint_available: bool,
@@ -204,8 +230,22 @@ pub(super) fn plan_rollback(
     } else {
         (true, None)
     };
+    let mut node_attempts = node_runs
+        .iter()
+        .map(|node| node.id.to_string())
+        .collect::<Vec<_>>();
+    node_attempts.sort();
+    let generation = serde_json::to_vec(&(
+        &context.run.workspace_id,
+        &context.root_scope_id,
+        context.run.status,
+        node_attempts,
+    ))
+    .map_err(|error| BackendError::internal("failed to identify rollback generation", error))?;
+    let generation = ora_utils::hash::sha256_hex(&generation);
     Ok(RollbackPlan {
         run_status: context.run.status,
+        recovery_generation: generation,
         has_running_node,
         failed,
         checkpoint_available,
@@ -299,7 +339,13 @@ pub(super) fn apply_rollback(
     now: i64,
 ) -> Result<Option<String>, BackendError> {
     let prepared = prepare_rollback(Some(workspace_root), plan, mode)?;
-    apply_prepared_rollback(workspace_root, &prepared, run_id, now)
+    apply_prepared_rollback(
+        workspace_root,
+        &prepared,
+        run_id,
+        &plan.recovery_generation,
+        now,
+    )
 }
 
 /// Applies exactly the validated restore steps. The recovery ref is written only after admission.
@@ -307,12 +353,13 @@ fn apply_prepared_rollback(
     workspace_root: &Path,
     prepared: &PreparedRollback,
     run_id: &WorkflowRunId,
+    generation: &str,
     now: i64,
 ) -> Result<Option<String>, BackendError> {
     let Some(git) = prepared.git.as_ref() else {
         return Ok(None);
     };
-    let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, now)?;
+    let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, generation, now)?;
     let mut restored = 0usize;
     let mut deleted = 0usize;
     for (checkpoint, paths) in &prepared.steps {
@@ -327,6 +374,7 @@ fn apply_prepared_rollback(
                 git_failure(format!(
                     "failed to restore checkpoint files for run {run_id}: {error}"
                 ))
+                .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
             })?;
         restored += response.restored.len();
         deleted += response.deleted.len();
@@ -387,22 +435,28 @@ pub(super) fn resume_from_failure(
     )?;
     let pre_rollback_checkpoint = workspace_root
         .as_deref()
-        .map(|root| apply_prepared_rollback(root, &rollback, &run_id, now))
+        .map(|root| {
+            apply_prepared_rollback(root, &rollback, &run_id, &plan.recovery_generation, now)
+        })
         .transpose()?
         .flatten();
+    #[cfg(test)]
+    if let Some(hook) = AFTER_ROLLBACK_FOR_TEST.with(std::cell::RefCell::take) {
+        hook();
+    }
     apply_resume_after_rollback(prepared, pool, now, &pre_rollback_checkpoint)?;
     transitions.publish_run_invalidated(&run_id);
     let resumed = engine.schedule_resumed_run(&run_id);
     let ResumeWorkflowRunResponse { run, .. } = resumed
         .map_err(BackendError::from_run_use_case)
-        .map_err(|error| archive_checkpoint_error(error, &pre_rollback_checkpoint))?;
+        .map_err(|error| error.with_pre_rollback_checkpoint(pre_rollback_checkpoint.clone()))?;
     Ok(ResumeWorkflowRunResponse {
         run,
         pre_rollback_checkpoint,
     })
 }
 
-/// Commits the prepared resume after rollback and preserves its recovery checkpoint on archive rejection.
+/// Commits the prepared resume after rollback and preserves its recovery checkpoint on rejection.
 pub(super) fn apply_resume_after_rollback(
     prepared: super::snapshot_switch::PreparedResume,
     pool: &RepositoryPool,
@@ -411,18 +465,7 @@ pub(super) fn apply_resume_after_rollback(
 ) -> Result<(), BackendError> {
     prepared
         .apply(pool, now)
-        .map_err(|error| archive_checkpoint_error(error, checkpoint))
-}
-
-fn archive_checkpoint_error(error: BackendError, checkpoint: &Option<String>) -> BackendError {
-    if matches!(
-        error.public_error(),
-        PublicError::WorkflowRunWorkflowDeleted(_)
-    ) {
-        BackendError::archived_run(checkpoint.clone())
-    } else {
-        error
-    }
+        .map_err(|error| error.with_pre_rollback_checkpoint(checkpoint.clone()))
 }
 
 /// Resolves the run's worktree and returns the live rollback preview.
@@ -570,7 +613,7 @@ fn not_resumable() -> BackendError {
 fn git_failure(message: String) -> BackendError {
     BackendError::new(
         ErrorClassification::Internal,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
         message,
     )
 }
@@ -618,11 +661,13 @@ fn discover_git(workspace_root: &Path) -> Result<OpenGit, GitlancerError> {
 fn snapshot_pre_rollback(
     workspace_root: &Path,
     run_id: &WorkflowRunId,
+    generation: &str,
     now: i64,
 ) -> Result<String, BackendError> {
     let git = open_git(workspace_root)?;
-    let name = format!("pre-rollback-{run_id}-{now}");
-    let message = format!("ora pre-rollback checkpoint: run {run_id}");
+    let attempt = uuid::Uuid::new_v4();
+    let name = format!("pre-rollback-{run_id}-{now}-{attempt}");
+    let message = format!("ora pre-rollback checkpoint: run {run_id}, attempt {attempt}");
     let response = git
         .git
         .snapshot_worktree(SnapshotWorktreeRequest {
@@ -635,5 +680,34 @@ fn snapshot_pre_rollback(
                 "failed to write pre-rollback checkpoint for run {run_id}: {error}"
             ))
         })?;
+    git.git
+        .set_checkpoint_alias(
+            &git.worktree,
+            &latest_recovery_ref(&git, run_id, generation)?,
+            &name,
+        )
+        .map_err(|error| {
+            git_failure(format!(
+                "failed to record latest rollback checkpoint: {error}"
+            ))
+            .with_pre_rollback_checkpoint(Some(response.commit_oid.clone()))
+        })?;
     Ok(response.commit_oid)
+}
+
+fn latest_recovery_ref(
+    git: &OpenGit,
+    run_id: &WorkflowRunId,
+    generation: &str,
+) -> Result<String, BackendError> {
+    let root = git
+        .worktree
+        .worktree_root()
+        .as_path()
+        .canonicalize()
+        .map_err(|error| BackendError::internal("failed to identify recovery worktree", error))?;
+    let worktree = ora_utils::hash::sha256_hex(root.as_os_str().as_encoded_bytes());
+    let source =
+        ora_utils::hash::sha256_hex(format!("{run_id}:{generation}:{worktree}").as_bytes());
+    Ok(format!("rollback-recovery-latest-{source}"))
 }
