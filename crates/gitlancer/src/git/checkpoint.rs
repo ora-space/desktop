@@ -232,23 +232,30 @@ impl<R: GitRunner> Git<R> {
     }
 
     /// Hashes the bytes Git would restore, including checkout filters and line endings.
-    /// Missing entries cannot protect an existing worktree file.
+    /// Missing entries cannot protect an existing worktree file. When supplied,
+    /// attributes come from the specified tree rather than from the current worktree.
     pub fn checkpoint_restored_sha256(
         &self,
         worktree: &WorktreeHandle,
         oid: &str,
         path: &str,
+        attr_source: Option<&str>,
     ) -> Result<Option<String>, GitlancerError> {
         if !self.checkpoint_regular_file(worktree, oid, path)? {
             return Ok(None);
         }
+        let mut args = Vec::new();
+        if let Some(tree) = attr_source {
+            args.push(format!("--attr-source={tree}"));
+        }
+        args.extend([
+            "cat-file".into(),
+            "--filters".into(),
+            format!("{oid}:{path}"),
+        ]);
         let digest = self.runner().stdout_sha256(&GitCommand::new(
             worktree_cwd(worktree),
-            vec![
-                "cat-file".into(),
-                "--filters".into(),
-                format!("{oid}:{path}"),
-            ],
+            args,
             GitEnv::default(),
             GitIntent::ReadOnly,
         ))?;

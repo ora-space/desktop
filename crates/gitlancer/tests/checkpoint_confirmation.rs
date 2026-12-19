@@ -178,14 +178,87 @@ fn checkpoint_digest_matches_binary_and_checkout_bytes() {
             panic!("expected a file");
         };
         assert_eq!(
-            git.checkpoint_restored_sha256(&worktree, &checkpoint, path)
+            git.checkpoint_restored_sha256(&worktree, &checkpoint, path, /*attr_source*/ None)
                 .unwrap(),
             Some(sha256)
         );
     }
     assert_eq!(
-        git.checkpoint_restored_sha256(&worktree, &checkpoint, "missing.bin")
-            .unwrap(),
+        git.checkpoint_restored_sha256(
+            &worktree,
+            &checkpoint,
+            "missing.bin",
+            /*attr_source*/ None
+        )
+        .unwrap(),
         None
     );
+}
+
+/// Demonstrates the actual two-file checkout hazard when recovery changes attributes.
+#[test]
+fn checkpoint_digest_detects_bytes_lost_after_attribute_recovery() {
+    let (scaffold, git, worktree, _) = fixture();
+    let root = scaffold.repo_path();
+    let path = ".env";
+    fs::write(root.join(path), b"old setting").unwrap();
+    fs::write(root.join(".gitattributes"), b".env -text\n").unwrap();
+    let target = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "attribute-target",
+            message: "attribute target",
+        })
+        .unwrap()
+        .commit_oid;
+    fs::write(
+        root.join(".gitattributes"),
+        b".env working-tree-encoding=UTF-16LE\n",
+    )
+    .unwrap();
+    let encoded: Vec<u8> = "manual edit"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(root.join(path), &encoded).unwrap();
+    let backup = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "attribute-backup",
+            message: "attribute backup",
+        })
+        .unwrap()
+        .commit_oid;
+    let expected = ora_utils::hash::sha256_hex(&encoded);
+    assert_eq!(
+        git.checkpoint_restored_sha256(&worktree, &backup, path, /*attr_source*/ None)
+            .unwrap(),
+        Some(expected.clone())
+    );
+    let future = git
+        .checkpoint_restored_sha256(&worktree, &backup, path, Some(&target))
+        .unwrap()
+        .unwrap();
+    assert_ne!(future, expected);
+    // A normal Git restore of both paths in one invocation uses the current attributes.
+    let checkout = |oid: &str| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args([
+                "restore",
+                &format!("--source={oid}"),
+                "--worktree",
+                "--",
+                ".gitattributes",
+                path,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    checkout(&target);
+    checkout(&backup);
+    let restored = fs::read(root.join(path)).unwrap();
+    assert_ne!(restored, encoded);
+    assert_eq!(ora_utils::hash::sha256_hex(&restored), future);
 }

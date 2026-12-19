@@ -227,6 +227,52 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         assert!(!intermediate.exists());
         git_config(&["config", "--remove-section", "filter.lossy"]);
         std::fs::remove_file(&attrs).unwrap();
+        // The current checkout can reproduce the UTF-16LE file, but the target
+        // checkpoint restores older attributes that would make future checkout UTF-8.
+        std::fs::write(&attrs, ".env working-tree-encoding=UTF-16LE\n").unwrap();
+        let encoded: Vec<u8> = "manual setting\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let encoded_file = workspace.join(".env");
+        std::fs::write(&encoded_file, &encoded).unwrap();
+        let attribute_preview = runs
+            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+            })
+            .unwrap();
+        assert!(
+            attribute_preview
+                .changes
+                .iter()
+                .any(|change| change.path == ".gitattributes")
+        );
+        assert!(
+            attribute_preview
+                .changes
+                .iter()
+                .any(|change| change.path == ".env")
+        );
+        let attribute_error = runs
+            .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+                confirmation: attribute_preview.confirmation,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(attribute_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(".env") && params.pre_restore_checkpoint.is_none()),
+            "{attribute_error:?}"
+        );
+        assert_eq!(std::fs::read(&encoded_file).unwrap(), encoded);
+        assert_eq!(
+            std::fs::read_to_string(&attrs).unwrap(),
+            ".env working-tree-encoding=UTF-16LE\n"
+        );
+        assert!(!intermediate.exists());
+        std::fs::remove_file(&attrs).unwrap();
+        std::fs::remove_file(&encoded_file).unwrap();
         let exclude = workspace.join(".git").join("info").join("exclude");
         std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         let previous_exclude = std::fs::read(&exclude).unwrap_or_default();

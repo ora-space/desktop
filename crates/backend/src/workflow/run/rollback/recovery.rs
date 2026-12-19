@@ -163,22 +163,40 @@ pub(in crate::workflow::run) fn restore(
         .map_err(|error| git_failure(format!("failed to save pre-restore checkpoint: {error}")))?
         .commit_oid;
     // Git may omit ignored files or transform bytes through clean/checkout filters.
-    // Only a checkpoint that can reproduce the confirmed bytes can protect an existing file.
+    // Check both the current attribute context and the context after recovery, because
+    // restoring .gitattributes could otherwise invalidate the backup's checkout bytes.
+    let changes_attributes = plan.confirmed.iter().any(|item| {
+        item.path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".gitattributes"))
+    });
     for item in &plan.confirmed {
         if let RestorePathState::File { sha256, .. } = &item.state {
-            let restored = plan
-                .git
-                .git
-                .checkpoint_restored_sha256(&plan.git.worktree, &checkpoint, &item.path)
-                .map_err(|error| {
-                    git_failure(error.to_string()).with_unbacked_path(item.path.clone())
-                })?;
-            if restored.as_ref() != Some(sha256) {
-                return Err(git_failure(format!(
-                    "pre-restore checkpoint did not capture {}",
-                    item.path
-                ))
-                .with_unbacked_path(item.path.clone()));
+            let mut attr_sources = vec![None];
+            if changes_attributes {
+                attr_sources.extend([Some(request.checkpoint.as_str()), Some(checkpoint.as_str())]);
+            }
+            for attr_source in attr_sources {
+                let restored = plan
+                    .git
+                    .git
+                    .checkpoint_restored_sha256(
+                        &plan.git.worktree,
+                        &checkpoint,
+                        &item.path,
+                        attr_source,
+                    )
+                    .map_err(|error| {
+                        git_failure(error.to_string()).with_unbacked_path(item.path.clone())
+                    })?;
+                if restored.as_ref() != Some(sha256) {
+                    return Err(git_failure(format!(
+                        "pre-restore checkpoint did not capture {}",
+                        item.path
+                    ))
+                    .with_unbacked_path(item.path.clone()));
+                }
             }
         }
     }
