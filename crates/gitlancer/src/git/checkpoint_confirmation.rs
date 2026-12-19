@@ -90,6 +90,92 @@ pub struct ConfirmedRestorePath {
 }
 
 impl<R: GitRunner> Git<R> {
+    /// Proves the tree-based attribute contexts describe the actual affected worktree path.
+    ///
+    /// A path can see root and ancestor .gitattributes, including ignored files and the real
+    /// index fallback. The current, target, and backup contexts suffice only if every relevant
+    /// attribute file is accounted for and at most one can change during the confirmed writes.
+    /// Multiple changed ancestors would admit intermediate combinations after a partial write.
+    /// Returns whether this path needs checkout verification under both checkpoint trees.
+    pub fn verify_recovery_attributes(
+        &self,
+        worktree: &WorktreeHandle,
+        target: &str,
+        backup: &str,
+        path: &str,
+        changed_attributes: &[&str],
+    ) -> Result<bool, GitlancerError> {
+        let mut attribute_paths = vec![".gitattributes".to_owned()];
+        let mut remaining = path;
+        while let Some((parent, _)) = remaining.rsplit_once('/') {
+            attribute_paths.push(format!("{parent}/.gitattributes"));
+            remaining = parent;
+        }
+        let changes = |attribute: &str| {
+            changed_attributes.iter().any(|changed| {
+                if cfg!(windows) {
+                    changed.eq_ignore_ascii_case(attribute)
+                } else {
+                    *changed == attribute
+                }
+            })
+        };
+        let changed_count = attribute_paths
+            .iter()
+            .filter(|attribute| changes(attribute))
+            .count();
+        if changed_count == 0 {
+            return Ok(false);
+        }
+        if changed_count > 1 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "multiple changing attribute files can produce an unverified intermediate context",
+            )
+            .into());
+        }
+
+        for attribute in attribute_paths {
+            let current = match RestorePathState::capture(worktree, &attribute)? {
+                RestorePathState::Missing => None,
+                RestorePathState::File { sha256, .. } => Some(sha256),
+            };
+            let backup_blob = self.checkpoint_blob_sha256(worktree, backup, &attribute)?;
+            let target_blob = self.checkpoint_blob_sha256(worktree, target, &attribute)?;
+            if current != backup_blob || (!changes(&attribute) && current != target_blob) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!("actual attribute file {attribute} is not represented by the checkpoint trees"),
+                ).into());
+            }
+            if (current.is_none() || target_blob.is_none())
+                && self.index_contains_path(worktree, &attribute)?
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!("attribute file {attribute} can fall back to the real Git index"),
+                )
+                .into());
+            }
+            if changes(&attribute) && target_blob.is_some() {
+                // Git reads the blob in an attribute source tree, but normal checkout can
+                // transform the attribute file itself. Require those representations to agree.
+                for source in [None, Some(target), Some(backup)] {
+                    if self.checkpoint_restored_sha256(worktree, target, &attribute, source)?
+                        != target_blob
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            format!("checkout transforms attribute file {attribute}"),
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Restores only the confirmed paths, after the caller has created a pre-restore snapshot.
     ///
     /// A full validation pass avoids partial writes on an already stale confirmation. Checking

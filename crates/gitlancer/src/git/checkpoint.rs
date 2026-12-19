@@ -231,6 +231,47 @@ impl<R: GitRunner> Git<R> {
         Err(std::io::Error::new(ErrorKind::InvalidData, "unsupported checkpoint object").into())
     }
 
+    /// Reads the raw tree blob digest, because Git reads attribute files directly.
+    pub(super) fn checkpoint_blob_sha256(
+        &self,
+        worktree: &WorktreeHandle,
+        oid: &str,
+        path: &str,
+    ) -> Result<Option<String>, GitlancerError> {
+        if !self.checkpoint_regular_file(worktree, oid, path)? {
+            return Ok(None);
+        }
+        let digest = self.runner().stdout_sha256(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec!["cat-file".into(), "blob".into(), format!("{oid}:{path}")],
+            GitEnv::default(),
+            GitIntent::ReadOnly,
+        ))?;
+        Ok(Some(digest))
+    }
+
+    /// Checks the real index, which Git may consult for absent worktree attributes.
+    pub(super) fn index_contains_path(
+        &self,
+        worktree: &WorktreeHandle,
+        path: &str,
+    ) -> Result<bool, GitlancerError> {
+        validate_worktree_relative_path(path, worktree)?;
+        let output = self.runner().run(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec![
+                "ls-files".into(),
+                "--stage".into(),
+                "-z".into(),
+                "--".into(),
+                format!(":(literal){path}"),
+            ],
+            GitEnv::default(),
+            GitIntent::ReadOnly,
+        ))?;
+        Ok(!output.stdout.is_empty())
+    }
+
     /// Hashes the bytes Git would restore, including checkout filters and line endings.
     /// Missing entries cannot protect an existing worktree file. When supplied,
     /// attributes come from the specified tree rather than from the current worktree.

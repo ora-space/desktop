@@ -366,7 +366,7 @@ can carry `preRollbackCheckpoint`. The run workspace offers an explicit recovery
 which paths will be restored or deleted, then confirm. The backend validates the checkpoint against
 the latest rollback of the same execution generation and worktree, including for retained archived
 runs. Any changed file state requires a new preview. Before writing, recovery saves a separate
-`pre-restore` checkpoint and verifies that it can reproduce the confirmed file contents. When the recovery also changes Git attributes, it checks the backup against the attributes in both checkpoints. Recovery refuses all writes if Git ignores a file or its checkout filters cannot reproduce the confirmed bytes. Recovery never schedules execution.
+`pre-restore` checkpoint and verifies that it can reproduce the confirmed file contents. When the recovery changes Git attributes, it first checks that both checkpoint trees represent the actual ancestor attribute files and that the restore cannot pass through an unverified combination of changing attributes (including a Git index fallback). It then checks the backup against both trees. Recovery refuses all writes if Git ignores a file, an attribute context cannot be verified, or checkout filters cannot reproduce the confirmed bytes. Recovery never schedules execution.
 
 | Mode         | Effect                                                      | Unavailable when                                                  |
 | ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------- |

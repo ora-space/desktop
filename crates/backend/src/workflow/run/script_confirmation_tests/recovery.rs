@@ -85,7 +85,11 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         git_config(&["config", "core.autocrlf", "false"]);
         let attrs = workspace.join(".gitattributes");
         let intermediate = workspace.join("AAA.txt");
-        std::fs::write(&attrs, "README.md filter=rollback-write-failure\n").unwrap();
+        std::fs::write(
+            &attrs,
+            "README.md filter=rollback-write-failure\n[attr]local-profile filter=local-profile\n",
+        )
+        .unwrap();
         std::fs::write(&intermediate, "new earlier file\n").unwrap();
         std::fs::write(&file, "failed resume file\n").unwrap();
         git_config(&["config", "filter.rollback-write-failure.clean", "cat"]);
@@ -276,6 +280,67 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         let exclude = workspace.join(".git").join("info").join("exclude");
         std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         let previous_exclude = std::fs::read(&exclude).unwrap_or_default();
+        // A root attribute macro in the rollback target can activate an ignored
+        // nested attribute file absent from both trees. The public restore refuses
+        // the incomplete attribute context before activating the lossy checkout.
+        let nested = workspace.join(".env-dir");
+        std::fs::create_dir_all(&nested).unwrap();
+        let local_attrs = nested.join(".gitattributes");
+        let settings = nested.join("settings.env");
+        std::fs::write(&exclude, ".env-dir/.gitattributes\n").unwrap();
+        git_config(&["config", "filter.local-profile.clean", "cat"]);
+        git_config(&["config", "filter.local-profile.smudge", "sed '/^local=/d'"]);
+        git_config(&["config", "filter.local-profile.required", "true"]);
+        std::fs::write(&attrs, "# no macro\n").unwrap();
+        std::fs::write(&local_attrs, "settings.env local-profile\n").unwrap();
+        let settings_before = b"manual setting\nlocal=private\n";
+        std::fs::write(&settings, settings_before).unwrap();
+        let mixed_preview = runs
+            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+            })
+            .unwrap();
+        assert!(
+            mixed_preview
+                .changes
+                .iter()
+                .any(|change| change.path == ".gitattributes")
+        );
+        assert!(
+            mixed_preview
+                .changes
+                .iter()
+                .any(|change| change.path == ".env-dir/settings.env")
+        );
+        assert!(
+            !mixed_preview
+                .changes
+                .iter()
+                .any(|change| change.path == ".env-dir/.gitattributes")
+        );
+        let mixed_error = runs
+            .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+                confirmation: mixed_preview.confirmation,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(mixed_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(".env-dir/settings.env") && params.pre_restore_checkpoint.is_none()),
+            "{mixed_error:?}"
+        );
+        assert_eq!(std::fs::read(&settings).unwrap(), settings_before);
+        assert_eq!(std::fs::read_to_string(&attrs).unwrap(), "# no macro\n");
+        assert_eq!(
+            std::fs::read_to_string(&local_attrs).unwrap(),
+            "settings.env local-profile\n"
+        );
+        assert!(!intermediate.exists());
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::remove_file(&local_attrs).unwrap();
+        std::fs::remove_file(&attrs).unwrap();
+        git_config(&["config", "--remove-section", "filter.local-profile"]);
         std::fs::write(&exclude, "AAA.txt\n").unwrap();
         std::fs::write(&intermediate, "ignored manual edit\n").unwrap();
         std::fs::write(&file, "another confirmed manual edit\n").unwrap();

@@ -262,3 +262,151 @@ fn checkpoint_digest_detects_bytes_lost_after_attribute_recovery() {
     assert_ne!(restored, encoded);
     assert_eq!(ora_utils::hash::sha256_hex(&restored), future);
 }
+
+/// An ignored nested attribute file is absent in both trees but still controls checkout.
+#[test]
+fn rejects_ignored_attribute_macro_in_mixed_recovery_context() {
+    let (scaffold, git, worktree, _) = fixture();
+    let root = scaffold.repo_path();
+    let folder = root.join(".env-dir");
+    fs::create_dir(&folder).unwrap();
+    let path = ".env-dir/settings.env";
+    let attributes = folder.join(".gitattributes");
+    let config = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    config(&["config", "core.autocrlf", "false"]);
+    config(&["config", "filter.local-profile.clean", "cat"]);
+    config(&["config", "filter.local-profile.smudge", "sed '/^local=/d'"]);
+    config(&["config", "filter.local-profile.required", "true"]);
+    fs::write(
+        root.join(".git").join("info").join("exclude"),
+        b".env-dir/.gitattributes\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".gitattributes"),
+        b"[attr]local-profile filter=local-profile\n",
+    )
+    .unwrap();
+    fs::write(&attributes, b"settings.env local-profile\n").unwrap();
+    fs::write(root.join(path), b"old setting\n").unwrap();
+    let target = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "macro-target",
+            message: "macro target",
+        })
+        .unwrap()
+        .commit_oid;
+    fs::write(root.join(".gitattributes"), b"# no macro\n").unwrap();
+    let original = b"manual setting\nlocal=private\n";
+    fs::write(root.join(path), original).unwrap();
+    let backup = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "macro-backup",
+            message: "macro backup",
+        })
+        .unwrap()
+        .commit_oid;
+    for oid in [&target, &backup] {
+        assert!(
+            !git.checkpoint_regular_file(&worktree, oid, ".env-dir/.gitattributes")
+                .unwrap()
+        );
+    }
+    let expected = ora_utils::hash::sha256_hex(original);
+    for source in [None, Some(target.as_str()), Some(backup.as_str())] {
+        assert_eq!(
+            git.checkpoint_restored_sha256(&worktree, &backup, path, source)
+                .unwrap(),
+            Some(expected.clone())
+        );
+    }
+    let error = git
+        .verify_recovery_attributes(&worktree, &target, &backup, path, &[".gitattributes"])
+        .unwrap_err();
+    assert!(error.to_string().contains(".env-dir/.gitattributes"));
+    assert_eq!(fs::read(root.join(path)).unwrap(), original);
+    // The real checkout still sees the ignored attributes; the old three tree-only
+    // checks above missed the macro activated by the first restore.
+    for oid in [&target, &backup] {
+        config(&[
+            "restore",
+            &format!("--source={oid}"),
+            "--worktree",
+            "--",
+            ".gitattributes",
+            path,
+        ]);
+    }
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"manual setting\n");
+    assert_eq!(
+        fs::read(&attributes).unwrap(),
+        b"settings.env local-profile\n"
+    );
+}
+
+/// Only complete attribute contexts with at most one changing ancestor can be proven.
+#[test]
+fn verifies_complete_attributes_and_rejects_index_fallback_or_partial_contexts() {
+    let (scaffold, git, worktree, _) = fixture();
+    scaffold
+        .run_git(["config", "core.autocrlf", "false"])
+        .unwrap();
+    let root = scaffold.repo_path();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let attr = root.join(".gitattributes");
+    let nested_attr = nested.join(".gitattributes");
+    fs::write(&attr, b"# old root\n").unwrap();
+    fs::write(&nested_attr, b"# old nested\n").unwrap();
+    fs::write(nested.join("settings.env"), b"old data\n").unwrap();
+    scaffold.stage_all_and_commit("attribute seed").unwrap();
+    let snapshot = |name: &str| {
+        git.snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name,
+            message: name,
+        })
+        .unwrap()
+        .commit_oid
+    };
+    let target = snapshot("attribute-base");
+    fs::write(&attr, b"# new root\n").unwrap();
+    let path = "nested/settings.env";
+    let backup = snapshot("single-attribute");
+    assert!(
+        git.verify_recovery_attributes(&worktree, &target, &backup, path, &[".gitattributes"])
+            .unwrap()
+    );
+    fs::write(&nested_attr, b"# new nested\n").unwrap();
+    let mixed = snapshot("mixed-attributes");
+    let error = git
+        .verify_recovery_attributes(
+            &worktree,
+            &target,
+            &mixed,
+            path,
+            &[".gitattributes", "nested/.gitattributes"],
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("multiple changing attribute files")
+    );
+    fs::write(&nested_attr, b"# old nested\n").unwrap();
+    fs::remove_file(&attr).unwrap();
+    let absent = snapshot("index-fallback");
+    let error = git
+        .verify_recovery_attributes(&worktree, &target, &absent, path, &[".gitattributes"])
+        .unwrap_err();
+    assert!(error.to_string().contains("real Git index"));
+}
