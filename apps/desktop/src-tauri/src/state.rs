@@ -215,7 +215,9 @@ impl DesktopState {
                         .settle_download(download_id, Some(error.to_string()));
                     return Err(CommandError::from_backend(BackendError::new(
                         ErrorClassification::Internal,
-                        PublicError::InternalError(ora_contracts::EmptyErrorParams {}),
+                        PublicError::InternalError(
+                            ora_contracts::RecoveryCheckpointParams::default(),
+                        ),
                         "failed to save the downloaded file",
                     )));
                 }

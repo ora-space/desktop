@@ -183,7 +183,9 @@ fn verify(executor: Executor, outcome: Outcome) {
         }
         Outcome::Failure | Outcome::RollbackFailure | Outcome::Panic => {
             let public_error = match outcome {
-                Outcome::Panic => PublicError::InternalError(EmptyErrorParams {}),
+                Outcome::Panic => {
+                    PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
+                }
                 Outcome::Failure | Outcome::RollbackFailure => {
                     PublicError::InvalidRequest(EmptyErrorParams {})
                 }

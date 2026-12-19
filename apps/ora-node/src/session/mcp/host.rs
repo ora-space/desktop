@@ -72,7 +72,7 @@ impl HostServers {
         self.refused.notify_one();
         Err(RuntimeError::with_source(
             ErrorClassification::Unprocessable,
-            PublicError::InternalError(ora_contracts::EmptyErrorParams {}),
+            PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
             "host MCP servers need HTTP MCP",
             HostMcpCapabilityMissing,
         ))

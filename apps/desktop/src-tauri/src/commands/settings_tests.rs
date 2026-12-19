@@ -2,9 +2,7 @@
 
 use super::update_runtime_log_level;
 use crate::commands::execution_tests::Recorder;
-use ora_contracts::{
-    ContractError, EmptyErrorParams, PublicError, RuntimeLogLevel, SetRuntimeLogLevelRequest,
-};
+use ora_contracts::{ContractError, PublicError, RuntimeLogLevel, SetRuntimeLogLevelRequest};
 use ora_logging::{LogLevel, with_recorded_trace_logging};
 use ora_runtime_settings::{
     PreferredLogLevelStore, RuntimeLogLevelControl, RuntimeLogLevelManager,
@@ -107,7 +105,7 @@ fn proxy_settings_ipc_loads_and_reports_corrupt_retained_endpoint() {
     let public: ContractError = serde_json::from_value(invoke(manual).unwrap_err()).unwrap();
     assert_eq!(
         public.error,
-        PublicError::InternalError(EmptyErrorParams {})
+        PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default())
     );
     assert_eq!(
         invoke(json!({})),
@@ -185,7 +183,7 @@ fn rollback_failure_shares_the_public_error_request_id_and_one_completion() {
     assert_eq!(
         public,
         ContractError {
-            error: PublicError::InternalError(EmptyErrorParams {}),
+            error: PublicError::InternalError(ora_contracts::RecoveryCheckpointParams::default()),
             request_id: public.request_id,
         }
     );
