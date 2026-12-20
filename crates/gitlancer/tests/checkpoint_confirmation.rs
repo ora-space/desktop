@@ -410,3 +410,242 @@ fn verifies_complete_attributes_and_rejects_index_fallback_or_partial_contexts()
         .unwrap_err();
     assert!(error.to_string().contains("real Git index"));
 }
+
+/// A new hard link can make a confirmed write affect a different, unconfirmed path.
+#[cfg(any(unix, windows))]
+#[test]
+fn refuses_hard_link_identity_before_any_confirmed_writes() {
+    let (scaffold, git, worktree, checkpoint) = fixture();
+    let root = scaffold.repo_path();
+    fs::write(root.join("a.txt"), b"manual-a").unwrap();
+    let confirmed = confirm(&worktree, &["a.txt"]);
+    let alias = root.join("unconfirmed-link.txt");
+    fs::hard_link(root.join("a.txt"), &alias).unwrap();
+    for path in ["a.txt", "unconfirmed-link.txt"] {
+        let error = RestorePathState::capture(&worktree, path).unwrap_err();
+        assert!(error.to_string().contains("multiple hard links"));
+    }
+    assert!(
+        git.restore_confirmed_paths(&worktree, &checkpoint, &confirmed)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"manual-a");
+    assert_eq!(fs::read(alias).unwrap(), b"manual-a");
+}
+
+/// A differently cased target tree key is invisible to exact tree lookups but still
+/// activates Git's real attributes on a case-insensitive Windows checkout.
+#[cfg(windows)]
+#[test]
+fn rejects_uppercase_attribute_checkout_alias() {
+    let (scaffold, git, worktree, _) = fixture();
+    let root = scaffold.repo_path();
+    for args in [
+        ["config", "core.autocrlf", "false"],
+        ["config", "core.ignorecase", "true"],
+        ["config", "filter.case-alias.clean", "cat"],
+        ["config", "filter.case-alias.smudge", "sed '/^local=/d'"],
+        ["config", "filter.case-alias.required", "true"],
+    ] {
+        scaffold.run_git(args).unwrap();
+    }
+    let path = ".env";
+    fs::write(root.join(".GITATTRIBUTES"), b".env filter=case-alias\n").unwrap();
+    fs::write(root.join(path), b"old setting\n").unwrap();
+    let snapshot = |name: &str| {
+        git.snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name,
+            message: name,
+        })
+        .unwrap()
+        .commit_oid
+    };
+    let target = snapshot("case-target");
+    fs::remove_file(root.join(".GITATTRIBUTES")).unwrap();
+    let original = b"manual setting\nlocal=private\n";
+    fs::write(root.join(path), original).unwrap();
+    let backup = snapshot("case-backup");
+    assert!(
+        !git.checkpoint_regular_file(&worktree, &target, ".gitattributes")
+            .unwrap()
+    );
+    assert!(
+        git.checkpoint_regular_file(&worktree, &target, ".GITATTRIBUTES")
+            .unwrap()
+    );
+    let digest = ora_utils::hash::sha256_hex(original);
+    for source in [None, Some(target.as_str()), Some(backup.as_str())] {
+        assert_eq!(
+            git.checkpoint_restored_sha256(&worktree, &backup, path, source)
+                .unwrap(),
+            Some(digest.clone())
+        );
+    }
+    let error = git
+        .verify_recovery_attributes(&worktree, &target, &backup, path, &[".GITATTRIBUTES"])
+        .unwrap_err();
+    assert!(error.to_string().contains("aliases .gitattributes"));
+    assert_eq!(fs::read(root.join(path)).unwrap(), original);
+
+    // Actual checkout, not a simulated tree lookup, demonstrates the loss when the
+    // unsafe restore would create an uppercase alias for the normal attribute path.
+    scaffold
+        .run_git([
+            "restore",
+            &format!("--source={target}"),
+            "--worktree",
+            "--",
+            ".GITATTRIBUTES",
+            path,
+        ])
+        .unwrap();
+    assert_eq!(
+        fs::read(root.join(".gitattributes")).unwrap(),
+        b".env filter=case-alias\n"
+    );
+    assert!(RestorePathState::capture(&worktree, ".gitattributes").is_err());
+    scaffold
+        .run_git([
+            "restore",
+            &format!("--source={backup}"),
+            "--worktree",
+            "--",
+            path,
+        ])
+        .unwrap();
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"manual setting\n");
+}
+
+/// A mismatched ancestor spelling can redirect an attribute write and a data path
+/// to the same actual Windows directory even when the attribute basename is canonical.
+#[cfg(windows)]
+#[test]
+fn rejects_case_alias_of_existing_ancestor_and_attribute_key() {
+    let (scaffold, git, worktree, _) = fixture();
+    let root = scaffold.repo_path();
+    for args in [
+        ["config", "core.autocrlf", "false"],
+        ["config", "core.ignorecase", "true"],
+        ["config", "filter.ancestor-case.clean", "cat"],
+        ["config", "filter.ancestor-case.smudge", "sed '/^local=/d'"],
+        ["config", "filter.ancestor-case.required", "true"],
+    ] {
+        scaffold.run_git(args).unwrap();
+    }
+    let actual = root.join("Settings");
+    let uppercase = root.join("SETTINGS");
+    let temporary = root.join("case-rename-temp");
+    fs::create_dir(&uppercase).unwrap();
+    fs::write(
+        uppercase.join(".gitattributes"),
+        b"manual.env filter=ancestor-case\n",
+    )
+    .unwrap();
+    fs::write(uppercase.join("manual.env"), b"old setting\n").unwrap();
+    let snapshot = |name: &str| {
+        git.snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name,
+            message: name,
+        })
+        .unwrap()
+        .commit_oid
+    };
+    let target = snapshot("ancestor-case-target");
+    // Use an intermediate name to force a genuine case-only directory rename on NTFS.
+    fs::rename(&uppercase, &temporary).unwrap();
+    fs::rename(&temporary, &actual).unwrap();
+    fs::remove_file(actual.join(".gitattributes")).unwrap();
+    let original = b"manual setting\nlocal=private\n";
+    fs::write(actual.join("manual.env"), original).unwrap();
+    let backup = snapshot("ancestor-case-backup");
+    assert!(
+        git.checkpoint_regular_file(&worktree, &target, "SETTINGS/.gitattributes")
+            .unwrap()
+    );
+    assert!(
+        !git.checkpoint_regular_file(&worktree, &target, "Settings/.gitattributes")
+            .unwrap()
+    );
+    assert!(RestorePathState::capture(&worktree, "Settings/manual.env").is_ok());
+    let error = RestorePathState::capture(&worktree, "SETTINGS/manual.env").unwrap_err();
+    assert!(error.to_string().contains("directory-entry alias"));
+    let error = RestorePathState::capture(&worktree, "SETTINGS/.gitattributes").unwrap_err();
+    assert!(error.to_string().contains("directory-entry alias"));
+    let error = git
+        .verify_recovery_attributes(
+            &worktree,
+            &target,
+            &backup,
+            "Settings/manual.env",
+            &["SETTINGS/.gitattributes"],
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("aliases Settings/.gitattributes")
+    );
+    assert_eq!(fs::read(actual.join("manual.env")).unwrap(), original);
+
+    scaffold
+        .run_git([
+            "restore",
+            &format!("--source={target}"),
+            "--worktree",
+            "--",
+            "SETTINGS/.gitattributes",
+        ])
+        .unwrap();
+    assert_eq!(
+        fs::read(actual.join(".gitattributes")).unwrap(),
+        b"manual.env filter=ancestor-case\n"
+    );
+    scaffold
+        .run_git([
+            "restore",
+            &format!("--source={backup}"),
+            "--worktree",
+            "--",
+            "Settings/manual.env",
+        ])
+        .unwrap();
+    assert_eq!(
+        fs::read(actual.join("manual.env")).unwrap(),
+        b"manual setting\n"
+    );
+}
+
+/// An exact lowercase tree lookup cannot rule out a differently cased real index entry.
+#[cfg(windows)]
+#[test]
+fn rejects_windows_index_attribute_alias_when_attribute_is_absent() {
+    let (scaffold, git, worktree, _) = fixture();
+    let root = scaffold.repo_path();
+    scaffold
+        .run_git(["config", "core.autocrlf", "false"])
+        .unwrap();
+    fs::write(root.join(".GITATTRIBUTES"), b"# indexed alias\n").unwrap();
+    scaffold
+        .stage_all_and_commit("uppercase index attribute")
+        .unwrap();
+    fs::remove_file(root.join(".GITATTRIBUTES")).unwrap();
+    let base = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "absent-attribute",
+            message: "absent",
+        })
+        .unwrap()
+        .commit_oid;
+    assert!(
+        !git.checkpoint_regular_file(&worktree, &base, ".gitattributes")
+            .unwrap()
+    );
+    assert!(!root.join(".gitattributes").exists());
+    let error = git
+        .verify_recovery_attributes(&worktree, &base, &base, "a.txt", &[".gitattributes"])
+        .unwrap_err();
+    assert!(error.to_string().contains("real Git index"), "{error}");
+}

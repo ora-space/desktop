@@ -6,7 +6,9 @@ use super::{
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::BackendError;
-use gitlancer::git::checkpoint_confirmation::{ConfirmedRestorePath, RestorePathState};
+use gitlancer::git::checkpoint_confirmation::{
+    ConfirmedRestorePath, RestorePathState, is_recovery_attribute_path,
+};
 use gitlancer::{ChangedSinceRequest, SnapshotWorktreeRequest};
 use ora_contracts::{
     PreviewRollbackRecoveryRequest, PreviewRollbackRecoveryResponse,
@@ -144,6 +146,23 @@ pub(in crate::workflow::run) fn restore(
     if plan.preview.confirmation != request.confirmation {
         return Err(not_resumable());
     }
+    let mut changed_attributes = Vec::new();
+    for item in &plan.confirmed {
+        if is_recovery_attribute_path(&item.path)
+            .map_err(|error| git_failure(error.to_string()).with_unbacked_path(item.path.clone()))?
+        {
+            // A differently spelled attribute key in a checkpoint cannot stand in for the
+            // path Git actually opens on Windows, even if that file does not exist yet.
+            if item.path.rsplit('/').next() != Some(".gitattributes") {
+                return Err(git_failure(format!(
+                    "attribute path {} has a checkout alias",
+                    item.path
+                ))
+                .with_unbacked_path(item.path.clone()));
+            }
+            changed_attributes.push(item.path.as_str());
+        }
+    }
     let attempt = uuid::Uuid::new_v4();
     let name = format!("pre-restore-{run_id}-{attempt}");
     #[cfg(test)]
@@ -165,17 +184,6 @@ pub(in crate::workflow::run) fn restore(
     // Git may omit ignored files or transform bytes through clean/checkout filters.
     // Check both the current attribute context and the context after recovery, because
     // restoring .gitattributes could otherwise invalidate the backup's checkout bytes.
-    let changed_attributes: Vec<_> = plan
-        .confirmed
-        .iter()
-        .filter_map(|item| {
-            item.path
-                .rsplit('/')
-                .next()
-                .filter(|name| name.eq_ignore_ascii_case(".gitattributes"))
-                .map(|_| item.path.as_str())
-        })
-        .collect();
     for item in &plan.confirmed {
         if let RestorePathState::File { sha256, .. } = &item.state {
             let mut attr_sources = vec![None];

@@ -417,6 +417,45 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             assert_eq!(params.reason, "snapshot_resume_changed");
             params.pre_rollback_checkpoint.clone().unwrap()
         };
+        #[cfg(windows)]
+        {
+            git_config(&["config", "core.ignorecase", "true"]);
+            git_config(&["config", "filter.case-alias.clean", "cat"]);
+            git_config(&["config", "filter.case-alias.smudge", "sed '/^local=/d'"]);
+            git_config(&["config", "filter.case-alias.required", "true"]);
+            let uppercase_attrs = workspace.join(".GITATTRIBUTES");
+            std::fs::write(&uppercase_attrs, "README.md filter=case-alias\n").unwrap();
+            let case_target = rollback("before case recovery\n", false);
+            assert!(!uppercase_attrs.exists());
+            let manual = b"manual setting\nlocal=private\n";
+            std::fs::write(&file, manual).unwrap();
+            let case_preview = runs
+                .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                    run_id: run_id.clone(),
+                    checkpoint: case_target.clone(),
+                })
+                .unwrap();
+            assert!(
+                case_preview
+                    .changes
+                    .iter()
+                    .any(|change| change.path == ".GITATTRIBUTES")
+            );
+            let case_error = runs
+                .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                    run_id: run_id.clone(),
+                    checkpoint: case_target,
+                    confirmation: case_preview.confirmation,
+                })
+                .unwrap_err();
+            assert!(
+                matches!(case_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(".GITATTRIBUTES") && params.pre_restore_checkpoint.is_none()),
+                "{case_error:?}"
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), manual);
+            assert!(!uppercase_attrs.exists());
+            git_config(&["config", "--remove-section", "filter.case-alias"]);
+        }
         let first = rollback("first file\n", false);
         let latest = rollback("second file\n", true);
         assert_ne!(first, latest);
@@ -517,6 +556,16 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             .unwrap();
         drop(connection);
 
+        #[cfg(any(unix, windows))]
+        {
+            let link = workspace.join("hardlink-user-file.txt");
+            std::fs::hard_link(&file, &link).unwrap();
+            let before = std::fs::read(&file).unwrap();
+            assert!(preview(&latest).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(std::fs::read(&link).unwrap(), before);
+            std::fs::remove_file(link).unwrap();
+        }
         let original = preview(&latest).unwrap();
         assert_eq!(
             original.changes,

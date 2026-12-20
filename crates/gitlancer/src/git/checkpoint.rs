@@ -257,19 +257,44 @@ impl<R: GitRunner> Git<R> {
         path: &str,
     ) -> Result<bool, GitlancerError> {
         validate_worktree_relative_path(path, worktree)?;
-        let output = self.runner().run(&GitCommand::new(
-            worktree_cwd(worktree),
-            vec![
-                "ls-files".into(),
-                "--stage".into(),
-                "-z".into(),
-                "--".into(),
-                format!(":(literal){path}"),
-            ],
-            GitEnv::default(),
-            GitIntent::ReadOnly,
-        ))?;
-        Ok(!output.stdout.is_empty())
+        #[cfg(windows)]
+        {
+            // Git's literal tree/index keys and the Windows name lookup are different
+            // equivalence relations. A differently cased index entry can be a fallback.
+            let output = self.runner().run(&GitCommand::new(
+                worktree_cwd(worktree),
+                vec![
+                    "ls-files".into(),
+                    "--cached".into(),
+                    "--full-name".into(),
+                    "-z".into(),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ))?;
+            for candidate in output.stdout.split_terminator('\0') {
+                if ora_utils::path::windows_case_insensitive_eq(candidate, path)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        #[cfg(not(windows))]
+        {
+            let output = self.runner().run(&GitCommand::new(
+                worktree_cwd(worktree),
+                vec![
+                    "ls-files".into(),
+                    "--stage".into(),
+                    "-z".into(),
+                    "--".into(),
+                    format!(":(literal){path}"),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ))?;
+            Ok(!output.stdout.is_empty())
+        }
     }
 
     /// Hashes the bytes Git would restore, including checkout filters and line endings.

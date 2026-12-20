@@ -2,7 +2,11 @@ use crate::{
     Git, GitRunner, GitlancerError, RestorePathsRequest, RestorePathsResponse, WorktreeHandle,
 };
 use ora_utils::hash::sha256_reader;
-use ora_utils::path::{PortableRelativePath, check_directory_without_symlinks};
+use ora_utils::path::{
+    PortableRelativePath, check_directory_without_symlinks, has_multiple_hard_links,
+};
+#[cfg(windows)]
+use ora_utils::path::{check_windows_relative_spelling, windows_case_insensitive_eq};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -32,7 +36,10 @@ impl RestorePathState {
 
         let root = worktree.worktree_root().as_path();
         check_directory_without_symlinks(root)?;
-        let file_path = root.join(relative.to_path_buf());
+        let relative_path = relative.to_path_buf();
+        #[cfg(windows)]
+        check_windows_relative_spelling(root, &relative_path)?;
+        let file_path = root.join(relative_path);
         let parent = file_path.parent().expect("relative file has a parent");
         match check_directory_without_symlinks(parent) {
             Ok(()) => {}
@@ -45,6 +52,16 @@ impl RestorePathState {
             Err(error) => return Err(error.into()),
         };
         let before = regular_file_metadata(&file_path, before)?;
+        if has_multiple_hard_links(&file_path)? {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "restore path has multiple hard links: {}",
+                    file_path.display()
+                ),
+            )
+            .into());
+        }
         let file = File::open(&file_path)?;
         let opened = regular_file_metadata(&file_path, file.metadata()?)?;
         let sha256 = sha256_reader(&file)?;
@@ -89,6 +106,24 @@ pub struct ConfirmedRestorePath {
     pub state: RestorePathState,
 }
 
+/// Recognizes the attribute file name using checkout-platform case semantics.
+pub fn is_recovery_attribute_path(path: &str) -> Result<bool, GitlancerError> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    Ok(checkout_names_equal(name, ".gitattributes")?)
+}
+
+/// Compares checkout spellings without treating them as interchangeable tree keys.
+fn checkout_names_equal(left: &str, right: &str) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        windows_case_insensitive_eq(left, right)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(left == right)
+    }
+}
+
 impl<R: GitRunner> Git<R> {
     /// Proves the tree-based attribute contexts describe the actual affected worktree path.
     ///
@@ -111,19 +146,27 @@ impl<R: GitRunner> Git<R> {
             attribute_paths.push(format!("{parent}/.gitattributes"));
             remaining = parent;
         }
-        let changes = |attribute: &str| {
-            changed_attributes.iter().any(|changed| {
-                if cfg!(windows) {
-                    changed.eq_ignore_ascii_case(attribute)
-                } else {
-                    *changed == attribute
+        let mut relevant = Vec::new();
+        let mut changed_count = 0;
+        for attribute in attribute_paths {
+            let mut changed = false;
+            for candidate in changed_attributes {
+                if checkout_names_equal(candidate, &attribute)? {
+                    if *candidate != attribute {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            format!(
+                                "attribute path {candidate} aliases {attribute} during checkout"
+                            ),
+                        )
+                        .into());
+                    }
+                    changed = true;
                 }
-            })
-        };
-        let changed_count = attribute_paths
-            .iter()
-            .filter(|attribute| changes(attribute))
-            .count();
+            }
+            changed_count += usize::from(changed);
+            relevant.push((attribute, changed));
+        }
         if changed_count == 0 {
             return Ok(false);
         }
@@ -135,14 +178,14 @@ impl<R: GitRunner> Git<R> {
             .into());
         }
 
-        for attribute in attribute_paths {
+        for (attribute, changed) in relevant {
             let current = match RestorePathState::capture(worktree, &attribute)? {
                 RestorePathState::Missing => None,
                 RestorePathState::File { sha256, .. } => Some(sha256),
             };
             let backup_blob = self.checkpoint_blob_sha256(worktree, backup, &attribute)?;
             let target_blob = self.checkpoint_blob_sha256(worktree, target, &attribute)?;
-            if current != backup_blob || (!changes(&attribute) && current != target_blob) {
+            if current != backup_blob || (!changed && current != target_blob) {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,
                     format!("actual attribute file {attribute} is not represented by the checkpoint trees"),
@@ -157,7 +200,7 @@ impl<R: GitRunner> Git<R> {
                 )
                 .into());
             }
-            if changes(&attribute) && target_blob.is_some() {
+            if changed && target_blob.is_some() {
                 // Git reads the blob in an attribute source tree, but normal checkout can
                 // transform the attribute file itself. Require those representations to agree.
                 for source in [None, Some(target), Some(backup)] {
