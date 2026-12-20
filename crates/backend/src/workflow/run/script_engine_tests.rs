@@ -2502,3 +2502,171 @@ fn real_executor_loop_exit_fails_when_sibling_script_stop_is_unconfirmed() {
         }
     });
 }
+
+/// Witnesses two real script executions sharing one Git checkout, with a file-controlled
+/// release and a cancellation that must affect only its own run.
+#[test]
+fn real_shared_checkout_runs_have_independent_script_lifetimes() {
+    shared_checkout_script_lifetimes(/*distinct_workspace_ids*/ false);
+}
+
+/// Exercises separate SQLite workspace records pointing to the same physical directory.
+#[test]
+fn separate_workspace_ids_can_reach_the_same_checkout() {
+    shared_checkout_script_lifetimes(/*distinct_workspace_ids*/ true);
+}
+
+/// Runs the same observed process lifecycle for either database identity arrangement.
+fn shared_checkout_script_lifetimes(distinct_workspace_ids: bool) {
+    run_test(async {
+        use crate::Backend;
+        use crate::test_backend::backend_paths;
+        use crate::workflow::run::test_fixture::{init_git_workspace, seeded_workflow};
+        use ora_contracts::{
+            CancelWorkflowRunRequest, CreateWorkflowRunRequest, GetWorkflowRunRequest,
+            StartWorkflowRunRequest, WorkflowRunLocale, WorkflowRunStatus as PublicStatus,
+        };
+        use std::time::Duration;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = init_git_workspace(&temp);
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let root_json = serde_json::to_string(&root).unwrap();
+        let code = format!(
+            r#"
+const fs = require('fs');
+const path = require('path');
+async function main() {{
+    const root = process.cwd();
+    if (fs.realpathSync(root) !== fs.realpathSync({root_json})) throw new Error("unexpected workspace cwd");
+    const marker = name => path.join(root, name);
+    // The test waits for first-entered before starting the second run.
+    const slot = fs.existsSync(marker('first-entered')) ? 'second' : 'first';
+    fs.writeFileSync(marker(slot + '-entered.tmp'), String(process.pid));
+    fs.renameSync(marker(slot + '-entered.tmp'), marker(slot + '-entered'));
+    while (!fs.existsSync(marker('release'))) {{
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }}
+    fs.writeFileSync(marker(slot + '-finished'), String(process.pid));
+    return {{}};
+}}
+"#
+        );
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"s1","data":{"kind":"script","scriptConfig":{
+                    "runtime":"javascript",
+                    "source":{"kind":"inline","code":code},
+                    "outputs":[],
+                    "timeoutMs":30000,
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                }}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"s1"},{"source":"s1","target":"out"}]
+        })
+        .to_string();
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let create = |workspace_id: &str| {
+            runs.create(CreateWorkflowRunRequest {
+                workspace_id: workspace_id.to_owned(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id
+        };
+        let first = create(&seeded.workspace_id);
+        let second_workspace_id = if distinct_workspace_ids {
+            use ora_application::ProjectRepository;
+            use ora_domain::{AuditFields, Project, ProjectId, WorkspaceLocation};
+            let project_id = ProjectId::new("second-project");
+            ora_db::SqliteProjectRepository::new(runs.pool_for_test().clone())
+                .create_project(
+                    Project::new(
+                        project_id.clone(),
+                        "Aliased project",
+                        AuditFields::new(1, 1, false),
+                    ),
+                    WorkspaceLocation::local_filesystem(root.to_string_lossy()),
+                )
+                .unwrap();
+            ora_db::SqliteWorkspaceRepository::new(runs.pool_for_test().clone())
+                .find_main_workspace(&project_id)
+                .unwrap()
+                .unwrap()
+                .id
+                .to_string()
+        } else {
+            seeded.workspace_id.clone()
+        };
+        let second = create(&second_workspace_id);
+        assert_ne!(first, second);
+        let detail = |id: &str| {
+            runs.get(GetWorkflowRunRequest {
+                run_id: id.to_owned(),
+            })
+            .unwrap()
+        };
+        assert_eq!(detail(&first).workspace_id, seeded.workspace_id);
+        assert_eq!(detail(&second).workspace_id, second_workspace_id);
+        assert_eq!(
+            detail(&first).workspace_id != detail(&second).workspace_id,
+            distinct_workspace_ids
+        );
+
+        for (id, entered) in [(&first, "first-entered"), (&second, "second-entered")] {
+            runs.start(StartWorkflowRunRequest { run_id: id.clone() })
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !root.join(entered).exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("script did not reach its file barrier");
+        }
+        assert_eq!(
+            [detail(&first).run.status, detail(&second).run.status],
+            [PublicStatus::Running, PublicStatus::Running],
+        );
+        let first_pid = std::fs::read_to_string(root.join("first-entered")).unwrap();
+        let second_pid = std::fs::read_to_string(root.join("second-entered")).unwrap();
+        assert_ne!(first_pid, second_pid);
+        assert!(!root.join("release").exists());
+
+        let cancelled = runs
+            .cancel(CancelWorkflowRunRequest {
+                run_id: first.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(cancelled.run.status, PublicStatus::Cancelled);
+        assert_eq!(detail(&second).run.status, PublicStatus::Running);
+        std::fs::write(root.join("release"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while detail(&second).run.status == PublicStatus::Running {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("surviving run did not finish");
+
+        assert_eq!(
+            [detail(&first).run.status, detail(&second).run.status],
+            [PublicStatus::Cancelled, PublicStatus::Succeeded],
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("second-finished")).unwrap(),
+            second_pid
+        );
+        assert!(!root.join("first-finished").exists());
+    });
+}
