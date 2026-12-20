@@ -437,3 +437,254 @@ fn foreach_later_item_prefix_requires_deferred_skill_before_claim() {
         assert!(f.store.existing_operation(&request).unwrap().is_none());
     });
 }
+
+/// Each later script revision must require its own confirmation and interpreter while the
+/// settled prefix of the selected item retains the original script configuration.
+#[test]
+fn foreach_debug_confirmation_uses_later_script_revision_and_skips_retained_prefix() {
+    use crate::test_backend::backend_paths;
+    use crate::workflow::run::script::{AdapterError, ResolvedInterpreter};
+    use ora_application::ScriptRuntime;
+    use ora_contracts::{
+        ConfirmWorkflowRunScriptsRequest, PreviewWorkflowDebugRequest,
+        PreviewWorkflowRunScriptConfirmationRequest, WorkflowDebugPatch, WorkflowDebugSelection,
+        WorkflowScriptNodeConfirmation,
+    };
+    use std::path::PathBuf;
+
+    run_test(async {
+        let mut graph = batch_definition(false);
+        graph["nodes"].as_array_mut().unwrap().push(json!({
+            "id":"prefix","parentId":"iter","data":{"kind":"script","scriptConfig":{
+                "runtime":"javascript","source":{"kind":"inline","code":"function main() { return { val: 'old' }; }"},
+                "outputs":[{"name":"val","valueType":"string"}]
+            }}
+        }));
+        graph["edges"][1]["target"] = json!("prefix");
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":"prefix","target":"member"}));
+        let temp = tempfile::tempdir().unwrap();
+        let backend = crate::Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let f = Fixture::with_storage(
+            Arc::new(NoSessions),
+            &graph.to_string(),
+            [
+                ("items".into(), json!(["first", "second", "third"])),
+                ("objects".into(), json!([])),
+            ]
+            .into(),
+            temp,
+            runs.pool_for_test().clone(),
+        );
+        let finish_prefix = || {
+            let row = active(&f, "prefix");
+            f.engine
+                .complete_node(
+                    &f.run_id,
+                    &row.id,
+                    Some("prefix".into()),
+                    Some(json!({"val":"prefix"})),
+                    None,
+                    vec![],
+                )
+                .unwrap();
+            row
+        };
+        let original = finish_prefix();
+        let first_member = active(&f, "member");
+        evidence(&f, &first_member, &payload(&f).variable_pool);
+        complete(&f, "member", "first");
+        let later = finish_prefix();
+        complete(&f, "member", "second");
+        finish_prefix();
+        complete(&f, "member", "third");
+        complete(&f, "consumer", "first");
+        complete(&f, "consumer", "second");
+        complete(&f, "consumer", "third");
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        assert_eq!((original.iteration, later.iteration), (Some(0), Some(1)));
+
+        // Build a real persisted revision through the recording scheduler, before importing the
+        // workflow's confirmation policy. The public APIs below use the same persisted run.
+        let revision = f.coordinator.preview(PreviewWorkflowDebugRequest {
+            run_id: f.run_id.to_string(), selection: WorkflowDebugSelection::NodeRunId(later.id.to_string()),
+            base_revision: 0, patch: vec![
+                WorkflowDebugPatch::Replace { path: "/scriptConfig/runtime".into(), value: json!("python") },
+                WorkflowDebugPatch::Replace { path: "/scriptConfig/source".into(), value: json!({"kind":"inline","code":"def main():\n    return {'val': 'new'}"}) },
+            ],
+        }).unwrap();
+        assert_eq!(
+            f.coordinator
+                .commit(f.commit_request(&revision, "revise-later-item"))
+                .await
+                .unwrap()
+                .phase,
+            WorkflowDebugPhase::Applied { revision: 1 }
+        );
+        finish_prefix();
+        complete(&f, "member", "revised");
+        let third = finish_prefix();
+        complete(&f, "member", "third");
+        complete(&f, "consumer", "first");
+        complete(&f, "consumer", "revised");
+        complete(&f, "consumer", "third");
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        let third_revision = f.coordinator.preview(PreviewWorkflowDebugRequest {
+            run_id: f.run_id.to_string(),
+            selection: WorkflowDebugSelection::NodeRunId(third.id.to_string()),
+            base_revision: 1,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: "/scriptConfig/source".into(),
+                value: json!({"kind":"inline","code":"def main():\n    return {'val': 'third'}"}),
+            }],
+        }).unwrap();
+        assert_eq!(
+            f.coordinator
+                .commit(f.commit_request(&third_revision, "revise-third-item"))
+                .await
+                .unwrap()
+                .phase,
+            WorkflowDebugPhase::Applied { revision: 2 }
+        );
+        finish_prefix();
+        complete(&f, "member", "new-third");
+        for value in ["first", "revised", "new-third"] {
+            complete(&f, "consumer", value);
+        }
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        let db = rusqlite::Connection::open(f._temp.path().join("ora.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflows SET origin='file_import' WHERE id='workflow-1'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE workflow_snapshots SET origin='file_import' WHERE workflow_id='workflow-1'",
+            [],
+        )
+        .unwrap();
+        let edit = PreviewWorkflowDebugRequest {
+            run_id: f.run_id.to_string(),
+            selection: WorkflowDebugSelection::NodeRunId(first_member.id.to_string()),
+            base_revision: 2,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: "/agentConfig/prompt".into(),
+                value: json!("update first item"),
+            }],
+        };
+        runs.set_interpreter_probe_for_test(|runtime| match runtime {
+            ScriptRuntime::Python => Err(AdapterError::InterpreterNotFound { runtime: "python" }),
+            other => Ok(ResolvedInterpreter {
+                program: PathBuf::from(other.as_str()),
+                prefix_args: vec![],
+                display_name: other.as_str().into(),
+            }),
+        });
+        let missing = runs.debug_preview(edit.clone()).unwrap_err();
+        assert_eq!(
+            missing.public_error().code(),
+            "workflow_script_interpreter_not_found"
+        );
+        runs.set_interpreter_probe_for_test(|runtime| match runtime {
+            ScriptRuntime::JavaScript => Err(AdapterError::InterpreterNotFound {
+                runtime: "javascript",
+            }),
+            other => Ok(ResolvedInterpreter {
+                program: PathBuf::from(other.as_str()),
+                prefix_args: vec![],
+                display_name: other.as_str().into(),
+            }),
+        });
+        let preview = runs
+            .debug_preview(edit)
+            .expect("the retained JavaScript prefix must not block preview");
+        let material = runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: f.run_id.to_string(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(preview.preview_id.clone()),
+                rollback: None,
+            })
+            .unwrap();
+        assert!(material.requires_confirmation);
+        assert_eq!(
+            material
+                .scripts
+                .iter()
+                .map(|script| (
+                    script.node_id.as_str(),
+                    script.runtime.as_str(),
+                    script.applicable_scope.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("prefix", "python", Some("item 1")),
+                ("prefix", "python", Some("item 2+"))
+            ]
+        );
+        assert_ne!(
+            material.scripts[0].fingerprint,
+            material.scripts[1].fingerprint
+        );
+        assert!(
+            material
+                .scripts
+                .iter()
+                .all(|script| !script.confirmed && script.fingerprint.is_some())
+        );
+        let request = f.commit_request(&preview, "recover-first-item");
+        let rejected = runs.debug_commit(request.clone()).await.unwrap_err();
+        assert_eq!(
+            rejected.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        let mut confirmation = ConfirmWorkflowRunScriptsRequest {
+            run_id: f.run_id.to_string(),
+            intent: None,
+            snapshot_id: None,
+            preview_id: Some(preview.preview_id.clone()),
+            rollback: None,
+            resume_plan_fingerprint: None,
+            confirmations: vec![WorkflowScriptNodeConfirmation {
+                node_id: "prefix".into(),
+                fingerprint: material.scripts[0].fingerprint.clone().unwrap(),
+            }],
+        };
+        assert_eq!(
+            runs.confirm_scripts(confirmation.clone())
+                .unwrap_err()
+                .public_error()
+                .code(),
+            "workflow_script_origin_blocked"
+        );
+        confirmation
+            .confirmations
+            .push(WorkflowScriptNodeConfirmation {
+                node_id: "prefix".into(),
+                fingerprint: material.scripts[1].fingerprint.clone().unwrap(),
+            });
+        assert_eq!(
+            runs.confirm_scripts(confirmation).unwrap().confirmed_count,
+            2
+        );
+        runs.set_interpreter_probe_for_test(|runtime| match runtime {
+            ScriptRuntime::Python => Err(AdapterError::InterpreterNotFound { runtime: "python" }),
+            other => Ok(ResolvedInterpreter {
+                program: PathBuf::from(other.as_str()),
+                prefix_args: vec![],
+                display_name: other.as_str().into(),
+            }),
+        });
+        let rejected = runs.debug_commit(request.clone()).await.unwrap_err();
+        assert_eq!(
+            rejected.public_error().code(),
+            "workflow_script_interpreter_not_found"
+        );
+        assert!(f.store.existing_operation(&request).unwrap().is_none());
+        assert_eq!(f.store.history(f.run_id.as_ref()).unwrap().len(), 2);
+    });
+}
