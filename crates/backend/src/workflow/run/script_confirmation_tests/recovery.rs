@@ -146,34 +146,110 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 run_id: run_id.clone(),
             })
             .unwrap();
-        let partial = runs
-            .resume_from_failure(ResumeWorkflowRunRequest {
-                rollback_confirmation: runs
-                    .confirm_resume_for_test(&run_id, ResumeRollbackMode::NodeFiles),
-
-                run_id: run_id.clone(),
-                rollback: Some(ResumeRollbackMode::NodeFiles),
-                snapshot_id: None,
-                script_confirmation_fingerprint: None,
+        backend
+            .workflows()
+            .update_draft(UpdateDraftRequest {
+                workflow_id: seeded.workflow_id.clone(),
+                graph: graph.clone(),
             })
+            .unwrap();
+        let published = backend
+            .workflows()
+            .publish(PublishWorkflowRequest {
+                workflow_id: seeded.workflow_id.clone(),
+                version: None,
+            })
+            .unwrap();
+        // Fail the real candidate snapshot after obtaining an otherwise valid file confirmation.
+        for snapshot_id in [None, Some(published.snapshot.id.clone())] {
+            let confirmation = runs.confirm_resume_for_test(&run_id, ResumeRollbackMode::NodeFiles);
+            assert!(confirmation.is_some());
+            let root = workspace.clone();
+            let error = rollback::recovery::with_snapshot_hook(
+                move |name, after| {
+                    assert!(name.starts_with("pre-rollback-"));
+                    assert!(!after, "the failing candidate must never finish saving");
+                    let output = std::process::Command::new("git")
+                        .current_dir(&root)
+                        .args(["config", "filter.rollback-write-failure.clean", "false"])
+                        .output()
+                        .unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                },
+                || {
+                    runs.resume_from_failure(ResumeWorkflowRunRequest {
+                        rollback_confirmation: confirmation,
+                        run_id: run_id.clone(),
+                        rollback: Some(ResumeRollbackMode::NodeFiles),
+                        snapshot_id,
+                        script_confirmation_fingerprint: None,
+                    })
+                },
+            )
             .unwrap_err();
-        let PublicError::InternalError(params) = partial.public_error() else {
-            panic!("{partial:?}");
-        };
-        let partial_checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
-        legacy_source(&workspace, &run_id, &partial_checkpoint);
-        git_config(&["config", "filter.rollback-write-failure.smudge", "false"]);
-        assert!(
-            !intermediate.exists(),
-            "the first rollback path must have been written before the second failed"
-        );
-        assert_eq!(
-            runs.get(GetWorkflowRunRequest {
-                run_id: run_id.clone()
-            })
-            .unwrap(),
-            before_partial
-        );
+            git_config(&["config", "filter.rollback-write-failure.clean", "cat"]);
+            assert!(
+                matches!(error.public_error(), PublicError::InternalError(params) if params.pre_rollback_checkpoint.is_none()),
+                "{error:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("failed to write pre-rollback checkpoint"),
+                "{error:?}"
+            );
+            assert_eq!(std::fs::read(&intermediate).unwrap(), b"new earlier file\n");
+            assert_eq!(std::fs::read(&file).unwrap(), b"failed resume file\n");
+            assert_eq!(
+                runs.get(GetWorkflowRunRequest {
+                    run_id: run_id.clone()
+                })
+                .unwrap(),
+                before_partial
+            );
+        }
+        git_config(&["config", "filter.rollback-write-failure.clean", "cat"]);
+        // Exercise both public pin choices through the same deterministic partial Git write.
+        // Each attempt must return the new checkpoint and leave the run unchanged.
+        let mut partial_checkpoint = String::new();
+        for snapshot_id in [None, Some(published.snapshot.id.clone())] {
+            std::fs::write(&intermediate, "new earlier file\n").unwrap();
+            std::fs::write(&file, "failed resume file\n").unwrap();
+            let partial = runs
+                .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs
+                        .confirm_resume_for_test(&run_id, ResumeRollbackMode::NodeFiles),
+                    run_id: run_id.clone(),
+                    rollback: Some(ResumeRollbackMode::NodeFiles),
+                    snapshot_id,
+                    script_confirmation_fingerprint: None,
+                })
+                .unwrap_err();
+            let PublicError::InternalError(params) = partial.public_error() else {
+                panic!("{partial:?}");
+            };
+            let checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
+            assert_ne!(partial_checkpoint, checkpoint);
+            partial_checkpoint = checkpoint;
+            assert!(
+                !intermediate.exists(),
+                "the first rollback path must have been written before the second failed"
+            );
+            let snapshot = std::process::Command::new("git")
+                .current_dir(&workspace)
+                .args(["show", &format!("{partial_checkpoint}:AAA.txt")])
+                .output()
+                .unwrap();
+            assert!(snapshot.status.success(), "{snapshot:?}");
+            assert_eq!(snapshot.stdout, b"new earlier file\n");
+            assert_eq!(
+                runs.get(GetWorkflowRunRequest {
+                    run_id: run_id.clone()
+                })
+                .unwrap(),
+                before_partial
+            );
+        }
         std::fs::write(&file, "manual after rollback failure\n").unwrap();
         let partial_preview = runs
             .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
@@ -181,6 +257,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 checkpoint: partial_checkpoint.clone(),
             })
             .unwrap();
+        git_config(&["config", "filter.rollback-write-failure.smudge", "false"]);
         // Reject an unrecoverable snapshot before restoring even the earlier path.
         let failed_restore = runs
             .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
@@ -272,6 +349,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         runs.delete(ora_contracts::DeleteWorkflowRunRequest { run_id: pending })
             .unwrap();
         assert_eq!(std::fs::read(&intermediate).unwrap(), b"new earlier file\n");
+        // Subsequent whole-diff scenarios exercise historical sources, not the new fixed scope.
+        legacy_source(&workspace, &run_id, &partial_checkpoint);
         std::fs::remove_file(&intermediate).unwrap();
         git_config(&[
             "config",
@@ -463,20 +542,6 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             })
             .is_ok()
         );
-        backend
-            .workflows()
-            .update_draft(UpdateDraftRequest {
-                workflow_id: seeded.workflow_id.clone(),
-                graph: graph.clone(),
-            })
-            .unwrap();
-        let published = backend
-            .workflows()
-            .publish(PublishWorkflowRequest {
-                workflow_id: seeded.workflow_id.clone(),
-                version: None,
-            })
-            .unwrap();
         let rollback = |contents: &str, switch: bool| {
             std::fs::write(&file, contents).unwrap();
             let path = db_path.clone();
@@ -531,6 +596,64 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
             std::fs::remove_file(&uppercase_attrs).unwrap();
             git_config(&["config", "--remove-section", "filter.case-alias"]);
         }
+        // A deferred foreign-key violation allows every write to execute but rejects COMMIT.
+        // The trigger only runs on the final snapshot update, after the preview and real rollback.
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE recovery_test_parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE recovery_test_child(parent_id INTEGER REFERENCES recovery_test_parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER recovery_test_commit_fault AFTER UPDATE OF snapshot_id ON workflow_runs
+             BEGIN INSERT INTO recovery_test_child VALUES (1); END;",
+        ).unwrap();
+        for snapshot_id in [None, Some(published.snapshot.id.clone())] {
+            std::fs::write(&file, "before rejected commit\n").unwrap();
+            let before = runs
+                .get(GetWorkflowRunRequest {
+                    run_id: run_id.clone(),
+                })
+                .unwrap();
+            let error = runs
+                .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs
+                        .confirm_resume_for_test(&run_id, ResumeRollbackMode::Checkpoint),
+                    run_id: run_id.clone(),
+                    rollback: Some(ResumeRollbackMode::Checkpoint),
+                    snapshot_id,
+                    script_confirmation_fingerprint: None,
+                })
+                .unwrap_err();
+            let PublicError::InternalError(params) = error.public_error() else {
+                panic!("{error:?}");
+            };
+            assert!(
+                format!("{error:?}").contains("FOREIGN KEY constraint failed"),
+                "{error:?}"
+            );
+            let checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), b"seed\n");
+            let retained = std::process::Command::new("git")
+                .current_dir(&workspace)
+                .args(["show", &format!("{checkpoint}:README.md")])
+                .output()
+                .unwrap();
+            assert!(retained.status.success(), "{retained:?}");
+            assert_eq!(retained.stdout, b"before rejected commit\n");
+            assert_eq!(
+                runs.get(GetWorkflowRunRequest {
+                    run_id: run_id.clone()
+                })
+                .unwrap(),
+                before
+            );
+            let inserted: i64 = connection
+                .query_row("SELECT COUNT(*) FROM recovery_test_child", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(inserted, 0);
+        }
+        connection.execute_batch("DROP TRIGGER recovery_test_commit_fault; DROP TABLE recovery_test_child; DROP TABLE recovery_test_parent;").unwrap();
+        drop(connection);
         let first = rollback("first file\n", false);
         let latest = rollback("second file\n", true);
         assert_ne!(first, latest);
@@ -656,6 +779,37 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
                 confirmation,
             })
         };
+        // A valid confirmation must not outlive a later transition to an active node.
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection.execute("UPDATE workflow_node_runs SET status=?2 WHERE run_id=?1 AND node_id='s1' AND is_deleted=0", rusqlite::params![run_id, ora_domain::WorkflowNodeStatus::Running.database_value()]).unwrap();
+        let active_before = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let rejected = rollback::recovery::with_snapshot_hook(
+            |_, _| panic!("an inactive-run admission failure must precede the snapshot"),
+            || restore(&latest, original.confirmation.clone()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                rejected.public_error(),
+                PublicError::WorkflowRunNotResumable(_)
+            ),
+            "{rejected:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: run_id.clone()
+            })
+            .unwrap(),
+            active_before
+        );
+        connection.execute("UPDATE workflow_node_runs SET status=?2 WHERE run_id=?1 AND node_id='s1' AND is_deleted=0", rusqlite::params![run_id, ora_domain::WorkflowNodeStatus::Failed.database_value()]).unwrap();
+        drop(connection);
         std::fs::write(&file, "user edit\n").unwrap();
         assert!(restore(&latest, original.confirmation).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "user edit\n");
