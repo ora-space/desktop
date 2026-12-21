@@ -328,6 +328,57 @@ mod tests {
     use ora_domain::WorkflowNodeStatus;
     use pretty_assertions::assert_eq;
 
+    /// A task gate survives alone, but a crash with another generating root settles all rows.
+    #[test]
+    fn task_verdict_parked_with_interrupted_parallel_node_fails_on_boot() {
+        use crate::workflow::run::test_fixture::{TWO_AGENT_GRAPH, started_run};
+        let (temp, pool) = bootstrap();
+        let mut graph: serde_json::Value = serde_json::from_str(TWO_AGENT_GRAPH).unwrap();
+        graph["nodes"][1]["data"]["agentConfig"]["schemaVersion"] = serde_json::json!(5);
+        graph["nodes"][1]["data"]["agentConfig"]["failureBlock"] =
+            serde_json::json!({"criteria":"checks pass"});
+        let (run, rows) = started_run(&temp, &pool, &graph.to_string());
+        let parked = rows.iter().find(|row| row.node_id == "l").unwrap();
+        let generating = rows.iter().find(|row| row.node_id == "r").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool);
+        repository.park_node_run(&parked.id, &serde_json::json!({
+            "taskVerdict":{"status":"missing"},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[{"path":"changed.rs","additions":1,"deletions":0}]}
+        }), 50).unwrap();
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&generating.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Running
+        );
+        sweep_one_run(&repository, &run, 60).unwrap();
+        sweep_one_run(&repository, &run, 70).unwrap();
+        for node in [parked, generating] {
+            let recovered = repository.find_node_run_by_id(&node.id).unwrap().unwrap();
+            assert_eq!(recovered.status, WorkflowNodeStatus::Failed);
+            let payload: serde_json::Value =
+                serde_json::from_str(recovered.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(payload["error_detail"]["kind"], "interrupted_by_restart");
+            if node.id == parked.id {
+                assert_eq!(
+                    payload["blockedOutcome"]["fileChanges"],
+                    serde_json::json!([{"path":"changed.rs","additions":1,"deletions":0}])
+                );
+            }
+        }
+        assert_eq!(
+            repository
+                .find_execution_context(&run)
+                .unwrap()
+                .unwrap()
+                .run
+                .status,
+            ora_domain::WorkflowRunStatus::Failed
+        );
+    }
+
     /// A run whose only interrupted rows sit inside a running iteration's region keeps the run
     /// and the composite row alive: the interrupted round settles as a failed ledger entry under
     /// `continue`, the remaining round still executes, and the node completes with the ledger

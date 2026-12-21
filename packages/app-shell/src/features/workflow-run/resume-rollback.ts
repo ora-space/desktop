@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 export const RESUME_ROLLBACK_UNAVAILABLE_REASONS = [
   "no_file_changes",
   "composite_region",
+  "ambiguous_parallel_file_changes",
   "no_checkpoint",
   "siblings_ran_after_checkpoint",
   "not_resumable",
@@ -16,6 +17,8 @@ export type ResumeRollbackUnavailableReason =
 export const ROLLBACK_UNAVAILABLE_KEYS = {
   no_file_changes: "workflowRun.resume.rollbackUnavailable.no_file_changes",
   composite_region: "workflowRun.resume.rollbackUnavailable.composite_region",
+  ambiguous_parallel_file_changes:
+    "workflowRun.resume.rollbackUnavailable.ambiguous_parallel_file_changes",
   no_checkpoint: "workflowRun.resume.reason.no_checkpoint",
   siblings_ran_after_checkpoint:
     "workflowRun.resume.reason.siblings_ran_after_checkpoint",

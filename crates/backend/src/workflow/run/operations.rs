@@ -26,9 +26,12 @@ use std::sync::Arc;
 
 mod asset_impact;
 mod blocked_retry;
+mod cancel;
 mod cancel_fences;
+mod restart_resume;
 mod script_confirmation;
 
+#[cfg(test)]
 use cancel_fences::CancelFenceState;
 pub(crate) use cancel_fences::RunCancelFences;
 
@@ -311,104 +314,6 @@ impl WorkflowRuns {
         )
     }
 
-    /// Cancels a running workflow run and stops its live node sessions.
-    ///
-    /// The engine commits the `Cancelled` transition first; then every session still bound to the
-    /// run's node runs is stopped. Without this second step the agent keeps executing its prompt
-    /// and the delete guard treats the lingering `Running` session as an active run.
-    pub async fn cancel(
-        &self,
-        request: CancelWorkflowRunRequest,
-    ) -> Result<CancelWorkflowRunResponse, BackendError> {
-        let run_id = ora_domain::WorkflowRunId::new(&request.run_id);
-        let engine = self.engine.clone();
-        let run_locks = self.run_locks.clone();
-        let pool = self.pool.clone();
-        let cancel_fences = self.cancel_fences.clone();
-        let (response, pinned_nodes) = spawn_repository_work(move || {
-            // Serialize the `Cancelled` transition against every other mutation for the run, pin
-            // the attempts to stop, and raise the cancel teardown fence while holding the gate so
-            // no restart or resume can slip in and soft-delete the old attempts before they stop.
-            let _gate = run_locks.acquire_exclusive(request.run_id.clone());
-            let repository = SqliteWorkflowRunEngineRepository::new(pool);
-            let run_id_inner = ora_domain::WorkflowRunId::new(&request.run_id);
-            let was_running = repository
-                .find_execution_context(&run_id_inner)
-                .map_err(|source| ApplicationError::WorkflowRunRepository { source })?
-                .is_some_and(|ctx| ctx.run.status == ora_domain::WorkflowRunStatus::Running);
-            let mut states = cancel_fences
-                .states
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let pinned_nodes = if was_running {
-                Some(
-                    repository
-                        .list_node_runs(&run_id_inner)
-                        .map_err(|source| ApplicationError::WorkflowRunRepository { source })?,
-                )
-            } else {
-                None
-            };
-            let response = engine.cancel(request).map_err(BackendError::from)?;
-            if was_running {
-                states.insert(run_id_inner.to_string(), CancelFenceState::Stopping);
-            }
-            Ok((response, pinned_nodes))
-        })
-        .await?;
-        if let Some(node_runs) = pinned_nodes {
-            self.stop_pinned_workflow_run_attempts(&run_id, node_runs)
-                .await;
-        }
-        Ok(response)
-    }
-
-    /// Stops every agent session and script process tree pinned during the cancel transaction,
-    /// releasing the cancel fence only once every pinned script tree exit is confirmed.
-    async fn stop_pinned_workflow_run_attempts(
-        &self,
-        run_id: &ora_domain::WorkflowRunId,
-        node_runs: Vec<ora_domain::WorkflowNodeRun>,
-    ) {
-        let mut script_stop_failure: Option<String> = None;
-        for node_run in node_runs {
-            // The run is cancelled, so no token from any of its nodes may stay callable.
-            self.agent_signals.revoke_node(node_run.id.as_ref());
-            if node_run.node_type == "script"
-                && let Err(error) = self.script_attempts.stop_and_wait(&node_run.id).await
-            {
-                ora_warn!(
-                    run_id = %run_id,
-                    node_run_id = %node_run.id,
-                    error = %error,
-                    "cancel: failed to confirm script process tree exit; keeping cancel fence closed"
-                );
-                if script_stop_failure.is_none() {
-                    script_stop_failure = Some(error);
-                }
-            }
-            let Some(session_id) = node_run.session_id else {
-                continue;
-            };
-            if let Err(error) = self
-                .agent_runtime
-                .stop_session(StopSessionRequest {
-                    session_id: session_id.to_string(),
-                })
-                .await
-            {
-                ora_warn!(
-                    run_id = %run_id,
-                    session_id = %session_id,
-                    error = %error,
-                    "cancel: failed to stop workflow run session"
-                );
-            }
-        }
-        self.cancel_fences
-            .finish(run_id.as_ref(), script_stop_failure);
-    }
-
     /// Completes one awaiting interactive workflow node as a human request.
     ///
     /// The node is fenced first so no concurrent prompt can start, then its final assistant output
@@ -666,75 +571,6 @@ impl WorkflowRuns {
             Ok(())
         })
         .await;
-    }
-
-    /// Restarts a finished workflow run.
-    ///
-    /// A restart re-executes the frozen graph, so it re-validates the same dependencies a start
-    /// does and cannot be used to bypass the precheck.
-    pub fn restart(
-        &self,
-        request: RestartWorkflowRunRequest,
-    ) -> Result<RestartWorkflowRunResponse, BackendError> {
-        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
-        self.ensure_workflow_live(&request.run_id)?;
-        self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.ensure_no_fence(&request.run_id)?;
-        self.precheck_dependencies(&request.run_id, StartOperation::Restart)?;
-        self.engine
-            .restart(request)
-            .map_err(BackendError::from_run_use_case)
-    }
-
-    /// Resumes a failed or cancelled workflow run from its failed nodes.
-    pub fn resume_from_failure(
-        &self,
-        request: ResumeWorkflowRunRequest,
-    ) -> Result<ResumeWorkflowRunResponse, BackendError> {
-        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
-        self.ensure_workflow_live(&request.run_id)?;
-        // Rollback may restore files before the repository writes the new run state.
-        self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.ensure_no_fence(&request.run_id)?;
-        super::rollback::resume_from_failure(
-            self.dependency_sources(),
-            &self.agent_runtime,
-            &self.engine,
-            &self.transitions,
-            request,
-            SystemClock.now_timestamp_millis(),
-        )
-    }
-
-    /// Previews explicit file recovery for a rejected rollback, including archived runs.
-    pub fn preview_rollback_recovery(
-        &self,
-        request: PreviewRollbackRecoveryRequest,
-    ) -> Result<PreviewRollbackRecoveryResponse, BackendError> {
-        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
-        self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.ensure_no_fence(&request.run_id)?;
-        super::rollback::recovery::preview(&self.pool, &self.agent_runtime, request)
-    }
-
-    /// Restores only the confirmed files after checkpoint provenance and activity are revalidated.
-    pub fn restore_rollback_recovery(
-        &self,
-        request: RestoreRollbackRecoveryRequest,
-    ) -> Result<RestoreRollbackRecoveryResponse, BackendError> {
-        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
-        self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.ensure_no_fence(&request.run_id)?;
-        super::rollback::recovery::restore(&self.pool, &self.agent_runtime, request)
-    }
-    /// Reads rollback availability and live worktree diffs without mutating the run.
-    pub fn preview_resume(
-        &self,
-        request: PreviewWorkflowRunResumeRequest,
-    ) -> Result<PreviewWorkflowRunResumeResponse, BackendError> {
-        let _gate = self.run_locks.acquire_shared(request.run_id.clone());
-        self.ensure_workflow_live(&request.run_id)?;
-        super::rollback::preview_resume(&self.pool, &self.agent_runtime, request)
     }
 
     /// Asks the node's own agent to guess why it failed. The answer is stored as provenance only.

@@ -8,6 +8,8 @@ use ora_application::{NodeType, WorkflowGraphNode, WorkflowRunWavePayload};
 use ora_domain::WorkflowNodeStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod condition_prediction;
+
 /// One effective script node configuration bound to an optional breakpoint scope label.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveScriptEntry {
@@ -612,11 +614,15 @@ fn enumerate_live_run_scripts_with_payload(
         statuses.push((node_id, status));
     }
     // Share the same branch projection as recovery, including retained inactive branches.
-    let possible = ora_application::dependency_node_ids_for_outer_statuses(
-        &top_graph,
-        statuses.iter().map(|(id, status)| (id.as_str(), *status)),
-        &payload.resolved_condition_decisions(),
-    );
+    let predictions = condition_prediction::live_debug_condition_predictions(
+        db,
+        run_id,
+        &current_snapshot_id,
+        &root_scope_id,
+        revision,
+    )?;
+    let possible =
+        condition_prediction::possible_dispatch_nodes(&top_graph, statuses, payload, predictions);
 
     let mut entries = Vec::new();
     for node in top_graph.nodes() {

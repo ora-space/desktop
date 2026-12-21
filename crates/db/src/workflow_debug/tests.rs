@@ -1120,6 +1120,124 @@ fn condition_preview_uses_the_observed_input_and_preserves_the_old_decision() {
     ));
 }
 
+/// Independent active reroutes retain their own proof; an affected target and stale live inputs
+/// must lose the exemption even before the Condition has dispatched.
+#[test]
+fn run_wave_uses_only_live_independent_debug_condition_predictions() {
+    use ora_application::{WorkflowRunPayload, WorkflowSkillReceipt};
+    use ora_domain::{WorkflowNodeStatus, WorkflowRunStatus};
+    let (_temp, _, store) = fixture();
+    let condition = |id: &str, expected: bool| {
+        json!({"id":id,"data":{"kind":"condition","cases":[
+        {"id":"yes","logic":"and","conditions":[{"variableSelector":["start","flag"],"operator":"is","value":expected}]}]}})
+    };
+    let script = |id: &str| {
+        json!({"id":id,"data":{"kind":"script","scriptConfig":{
+        "runtime":"javascript","source":{"kind":"inline","code":"function main() { return {}; }"}}}})
+    };
+    let graph = json!({"nodes":[
+        {"id":"start","data":{"kind":"start","inputVariables":[{"name":"flag","valueType":"boolean"}]}},
+        condition("c1", /*expected*/ false), condition("c2", /*expected*/ true),
+        script("a"), script("b"), script("c"), script("d"), script("independent")],
+        "edges":[{"source":"start","target":"c1"},{"source":"start","target":"c2"},
+        {"source":"start","target":"independent"},{"source":"c1","sourceHandle":"yes","target":"a"},
+        {"source":"c1","sourceHandle":"else","target":"b"},{"source":"c2","sourceHandle":"yes","target":"c"},
+        {"source":"c2","sourceHandle":"else","target":"d"}]});
+    let parsed = WorkflowGraph::parse(&graph.to_string()).unwrap();
+    let mut pool = WorkflowVariablePool::from_graph(&parsed);
+    pool.set("start.flag", "start", json!(true)).unwrap();
+    let mut payload = WorkflowRunPayload::with_variable_pool(
+        ora_contracts::WorkflowRunLocale::EnUs,
+        WorkflowSkillReceipt::default(),
+        Some("start".into()),
+        pool,
+    );
+    store
+        .pool
+        .with_connection(|db| {
+            bind_graph(db, graph)?;
+            insert_attempt(db, "wave-start", "start", "start", /*index*/ None)?;
+            db.execute(
+                "UPDATE workflow_node_runs SET status=?1 WHERE id='wave-start'",
+                [WorkflowNodeStatus::Succeeded.database_value()],
+            )?;
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [serde_json::to_string(&payload)?],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let apply = |revision: u32, target: &str, branch: Option<&str>, fence: &[&str]| {
+        let id = format!("proof-{revision}");
+        let plan = json!({"target":{"nodeId":target,"scopeId":"root:other"},
+            "predictedBranch":branch,"fenceNodes":fence,"potentialDispatchNodes":[target]});
+        store.pool.with_connection(|db| {
+            db.execute("INSERT INTO workflow_debug_previews(id,run_id,snapshot_id,root_scope,node_type,read_nodes,read_facts,base_revision,patch,plan)
+                VALUES(?1,'other','selected','root:other','condition','[]','{}',?2,?3,?4)", params![id, revision - 1, json!([{"op":"replace","path":"/cases/0/logic","value":"and"}]).to_string(), plan.to_string()])?;
+            db.execute("INSERT INTO workflow_debug_operations(run_id,request_id,preview_id,state,revision,prior_status)
+                VALUES('other',?1,?1,'applied',?2,1)", params![id, revision])?;
+            db.execute("INSERT OR IGNORE INTO workflow_debug_dispatch(run_id,operation_id)
+                SELECT 'other',id FROM workflow_debug_operations WHERE preview_id=?1", [&id])?;
+            Ok(())
+        }).unwrap();
+    };
+    let scope = || {
+        let mut ids = store
+            .effective_scripts_for_run_wave("other")
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.node.id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    apply(/*revision*/ 1, "c1", Some("else"), &["c1", "a", "b"]);
+    apply(/*revision*/ 2, "c2", Some("yes"), &["c2", "c", "d"]);
+    assert_eq!(scope(), vec!["b", "c", "independent"]);
+    // A later edit without a proof affects the first target, leaving the independent second proof.
+    apply(
+        /*revision*/ 3,
+        "c1",
+        /*branch*/ None,
+        &["c1", "a", "b"],
+    );
+    assert_eq!(scope(), vec!["a", "b", "c", "independent"]);
+    payload
+        .variable_pool
+        .set("start.flag", "start", json!(false))
+        .unwrap();
+    store
+        .pool
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_runs SET payload=?1 WHERE id='other'",
+                [serde_json::to_string(&payload)?],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(scope(), vec!["a", "b", "c", "d", "independent"]);
+    payload
+        .variable_pool
+        .set("start.flag", "start", json!(true))
+        .unwrap();
+    store
+        .pool
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_runs SET run_status=?1,payload=?2 WHERE id='other'",
+                params![
+                    WorkflowRunStatus::Failed.database_value(),
+                    serde_json::to_string(&payload)?
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // Terminal transition ends the live debug dispatch, even when the old proof would still match.
+    assert_eq!(scope(), vec!["a", "b", "c", "d", "independent"]);
+}
 /// Records a completed Condition with its frozen input and selected branch.
 fn record_condition_attempt(store: &WorkflowDebugStore) {
     let branch = |name: &str| json!({"id":name,"data":{"kind":"agent","agentConfig":{"executor":{"agentCli":"cli","modelId":"m"},"prompt":name}}});
