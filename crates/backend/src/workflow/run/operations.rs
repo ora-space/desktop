@@ -706,6 +706,27 @@ impl WorkflowRuns {
         )
     }
 
+    /// Previews explicit file recovery for a rejected rollback, including archived runs.
+    pub fn preview_rollback_recovery(
+        &self,
+        request: PreviewRollbackRecoveryRequest,
+    ) -> Result<PreviewRollbackRecoveryResponse, BackendError> {
+        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_no_cancel_fence(&request.run_id)?;
+        self.debug.ensure_no_fence(&request.run_id)?;
+        super::rollback::recovery::preview(&self.pool, &self.agent_runtime, request)
+    }
+
+    /// Restores only the confirmed files after checkpoint provenance and activity are revalidated.
+    pub fn restore_rollback_recovery(
+        &self,
+        request: RestoreRollbackRecoveryRequest,
+    ) -> Result<RestoreRollbackRecoveryResponse, BackendError> {
+        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
+        self.ensure_no_cancel_fence(&request.run_id)?;
+        self.debug.ensure_no_fence(&request.run_id)?;
+        super::rollback::recovery::restore(&self.pool, &self.agent_runtime, request)
+    }
     /// Reads rollback availability and live worktree diffs without mutating the run.
     pub fn preview_resume(
         &self,

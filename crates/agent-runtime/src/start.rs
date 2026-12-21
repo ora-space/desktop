@@ -26,7 +26,7 @@ use agent_client_protocol_schema::v1::{
     SessionConfigOption, SessionConfigOptionValue, SessionNotification, SessionUpdate,
 };
 use ora_acp::{AcpClient, AcpTransport, ReadOrder};
-use ora_contracts::{EmptyErrorParams, PublicError, StartSessionRequest, StartSessionResponse};
+use ora_contracts::{PublicError, StartSessionRequest, StartSessionResponse};
 use ora_domain::{AgentRef, PluginId, SessionId};
 use ora_domain::{AuditFields, Session, SessionStatus, WorkspaceId};
 use ora_domain::{SessionHostCapabilities, SessionMcpSelection};
@@ -178,7 +178,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if existing.is_some() {
             return Err(RuntimeError::new(
                 ErrorClassification::Conflict,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(Box::default()),
                 "session identity is already in use",
             ));
         }

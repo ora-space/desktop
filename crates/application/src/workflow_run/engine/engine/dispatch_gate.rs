@@ -11,6 +11,7 @@ use crate::workflow_run::engine::ports::{
     ExecutionContext, FailurePropagation, WorkflowNodeRunIdGenerator, WorkflowRunEngineRepository,
 };
 use crate::workflow_run::engine::run_end::EndingNodeRun;
+use crate::workflow_run::engine::skill_delivery::WorkflowRunWavePayload;
 use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
 use ora_domain::WorkflowNodeRunId;
 use std::sync::Arc;
@@ -27,12 +28,13 @@ where
         &self,
         graph: &WorkflowGraph,
         context: &ExecutionContext,
+        payload: &WorkflowRunWavePayload<'_>,
     ) -> Option<Box<NodeFailure>> {
         let mut script_wave_handled = false;
         if let Some(RegisteredNodeRuntime::Async(script_rt)) =
             self.runtimes.runtime(NodeType::Script)
         {
-            match script_rt.check_run_wave(graph, context) {
+            match script_rt.check_run_wave(graph, context, payload) {
                 Ok(Some(())) => script_wave_handled = true,
                 Ok(None) => {}
                 Err(failure) => return Some(failure),

@@ -311,8 +311,7 @@ fn set_workflow_origin(temp: &TempDir, workflow_id: &str, origin: WorkflowOrigin
 /// Public `WorkflowRuns::debug_commit` must verify script confirmation under the run gate:
 /// 1. Modifying a `workspaceFile` script while `debug_commit` waits on the run gate rejects the
 ///    claim and leaves debug history empty.
-/// 2. Re-confirming the updated script lets the same `request_id` succeed (requiring the workspace
-///    root to be passed through).
+/// 2. A different preview that excludes the unconfirmed script may be applied.
 /// 3. Invalidating confirmation again still lets an idempotent replay of the accepted request
 ///    return the original operation without re-checking scripts.
 /// 4. A fresh preview with a new `request_id` against the invalidated script is blocked.
@@ -320,7 +319,7 @@ fn set_workflow_origin(temp: &TempDir, workflow_id: &str, origin: WorkflowOrigin
 fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_invalidation() {
     run_test(async {
         let fixture = ScriptDebugFixture::start_confirmed_run().await;
-        let preview1 = fixture.preview_condition_edit(0, "stop");
+        let preview1 = fixture.preview_condition_edit(0, "skip");
         let request1 = fixture.commit_request(&preview1, "req-1");
 
         // Hold a shared run gate so `debug_commit` queues as a writer; a second reader is refused
@@ -360,13 +359,25 @@ fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_in
         );
         assert_eq!(fixture.history_len(), 0);
 
-        // Re-confirm v2: the same request_id must now be admitted and applied.
-        fixture.confirm_current_script();
+        // Excluding the script removes its confirmation obligation.
+        let excluded = fixture.preview_condition_edit(0, "stop");
+        let material = fixture
+            .runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(excluded.preview_id.clone()),
+                rollback: None,
+            })
+            .unwrap();
+        assert!(material.scripts.is_empty());
+        let request1 = fixture.commit_request(&excluded, "req-excluded");
         let accepted = fixture
             .runs
             .debug_commit(request1.clone())
             .await
-            .expect("re-confirmed script must admit the retried request_id");
+            .expect("excluded script must not block the new request");
         assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
         assert_eq!(fixture.history_len(), 1);
         assert_eq!(
@@ -386,7 +397,7 @@ fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_in
         assert_eq!(fixture.history_len(), 1);
 
         // A new preview and new request_id must still be blocked by the invalidated confirmation.
-        let preview2 = fixture.preview_condition_edit(1, "go");
+        let preview2 = fixture.preview_condition_edit(1, "skip");
         let request2 = fixture.commit_request(&preview2, "req-2");
         let blocked_new = fixture.runs.debug_commit(request2).await.expect_err(
             "new preview with new request_id must be blocked when script is unconfirmed",
@@ -404,7 +415,7 @@ fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_in
 fn debug_commit_rechecks_interpreter_before_claim() {
     run_test(async {
         let fixture = ScriptDebugFixture::start_confirmed_run().await;
-        let preview = fixture.preview_condition_edit(0, "go");
+        let preview = fixture.preview_condition_edit(0, "skip");
         let request = fixture.commit_request(&preview, "interpreter-precheck");
         let before = fixture
             .runs
@@ -467,6 +478,114 @@ fn debug_commit_rechecks_interpreter_before_claim() {
     });
 }
 
+/// The interpreter probe shares the condition's potential dispatch range.
+#[test]
+fn condition_debug_preview_probes_only_potentially_dispatched_scripts() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run().await;
+        fixture.runs.set_interpreter_probe_for_test(|_| {
+            Err(AdapterError::InterpreterNotFound {
+                runtime: "javascript",
+            })
+        });
+        let excluded = fixture.preview_condition_edit(0, "stop");
+        assert!(!excluded.impact.schedule.contains(&"s1".into()));
+        let selected = fixture
+            .runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(
+                    excluded.target.node_run_id.clone().unwrap(),
+                ),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/cases/0/conditions/0/value".into(),
+                    value: json!("skip"),
+                }],
+            })
+            .unwrap_err();
+        assert_eq!(
+            selected.public_error().code(),
+            "workflow_script_interpreter_not_found"
+        );
+        assert_eq!(fixture.history_len(), 0);
+        let request = fixture.commit_request(&excluded, "excluded-interpreter");
+        let accepted = fixture.runs.debug_commit(request).await.unwrap();
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+    });
+}
+
+/// An archive retains accepted debug history but prevents a valid pending scope from being used.
+#[test]
+fn workflow_archive_refuses_pending_debug_scope_and_preserves_history() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run().await;
+        let first = fixture.preview_condition_edit(0, "stop");
+        let accepted = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&first, "accepted-before-archive"))
+            .await
+            .unwrap();
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+
+        let pending = fixture.preview_condition_edit(1, "stop-again");
+        let material_request = PreviewWorkflowRunScriptConfirmationRequest {
+            run_id: fixture.run_id.clone(),
+            intent: None,
+            snapshot_id: None,
+            preview_id: Some(pending.preview_id.clone()),
+            rollback: None,
+        };
+        assert!(
+            fixture
+                .runs
+                .preview_script_confirmation(material_request.clone())
+                .unwrap()
+                .scripts
+                .is_empty()
+        );
+        let detail_request = GetWorkflowRunRequest {
+            run_id: fixture.run_id.clone(),
+        };
+        let workflow_id = fixture
+            .runs
+            .get(detail_request.clone())
+            .unwrap()
+            .run
+            .workflow_id;
+        fixture
+            .backend
+            .workflows()
+            .delete(ora_contracts::DeleteWorkflowRequest { workflow_id })
+            .unwrap();
+        let archived = fixture.runs.get(detail_request.clone()).unwrap();
+        assert!(archived.workflow_deleted);
+
+        let material_error = fixture
+            .runs
+            .preview_script_confirmation(material_request)
+            .unwrap_err();
+        let commit_error = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&pending, "pending-before-archive"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            material_error.public_error().code(),
+            "workflow_run_workflow_deleted"
+        );
+        assert_eq!(
+            commit_error.public_error().code(),
+            "workflow_run_workflow_deleted"
+        );
+        assert_eq!(fixture.history_len(), 1);
+        assert_eq!(fixture.runs.get(detail_request).unwrap(), archived);
+    });
+}
 /// While a run cancel teardown fence is active, idempotent replay of an already-accepted debug
 /// operation must still return that operation, whereas a new debug claim must be rejected.
 #[test]
@@ -520,7 +639,7 @@ fn debug_commit_replays_accepted_operation_during_cancel_teardown_while_blocking
 
 /// Opens a real backend with a non-local inline JavaScript workflow (`start -> s1 -> out`),
 /// confirms v1, and runs it to completion so debug previews can target `s1` directly.
-async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
+async fn start_confirmed_inline_script_run(origin: WorkflowOrigin) -> ScriptDebugFixture {
     let temp = TempDir::new().expect("inline script debug tempdir");
     let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
     let runs = backend.workflow_runs();
@@ -565,7 +684,7 @@ async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
     .to_string();
 
     let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-    set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::FileImport);
+    set_workflow_origin(&temp, &seeded.workflow_id, origin);
 
     let run_id = runs
         .create(CreateWorkflowRunRequest {
@@ -588,7 +707,9 @@ async fn start_confirmed_inline_script_run() -> ScriptDebugFixture {
         run_id,
         script_path: PathBuf::new(),
     };
-    fixture.confirm_current_script();
+    if !origin.is_local() {
+        fixture.confirm_current_script();
+    }
     fixture
         .runs
         .start(StartWorkflowRunRequest {
@@ -611,7 +732,7 @@ fn script_node_debug_edit_dispatches_and_retries_the_confirmed_revision() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         let detail = fixture
             .runs
             .get(GetWorkflowRunRequest {
@@ -764,7 +885,7 @@ fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         let detail = fixture
             .runs
             .get(GetWorkflowRunRequest {
@@ -795,7 +916,7 @@ fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
             "workflow_debug_patch_invalid"
         );
 
-        for frozen_path in ["/scriptConfig/outputs", "/scriptConfig/executionProfile"] {
+        for frozen_path in ["/scriptConfig/outputs", "/scriptConfig/executionProfile", "/failureStrategy"] {
             let err = fixture
                 .runs
                 .debug_preview(PreviewWorkflowDebugRequest {
@@ -808,7 +929,7 @@ fn script_node_debug_preview_rejects_non_local_env_and_frozen_fields() {
                     }],
                 })
                 .expect_err("frozen script field must be rejected");
-            assert_eq!(err.public_error().code(), "workflow_debug_patch_invalid");
+            assert!(matches!(err.public_error(), ora_contracts::PublicError::WorkflowDebugPatchInvalid(params) if params.path == frozen_path));
         }
     });
 }
@@ -821,7 +942,7 @@ fn script_node_debug_preview_probes_edited_runtime_interpreter() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         fixture
             .runs
             .set_interpreter_probe_for_test(|runtime| match runtime {
@@ -866,7 +987,7 @@ fn script_node_debug_preview_probes_edited_runtime_interpreter() {
 #[test]
 fn script_node_debug_commit_probes_edited_runtime_interpreter() {
     run_test(async {
-        let fixture = start_confirmed_inline_script_run().await;
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::FileImport).await;
         fixture
             .runs
             .set_interpreter_probe_for_test(always_available_interpreter);
@@ -946,3 +1067,5 @@ fn script_node_debug_commit_probes_edited_runtime_interpreter() {
         assert_eq!(fixture.history_len(), 0);
     });
 }
+#[path = "debug_script_scope_tests.rs"]
+mod debug_script_scope_tests;

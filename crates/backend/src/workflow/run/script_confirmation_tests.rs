@@ -2,6 +2,7 @@
 //! invalidation across content/config mutations, restart persistence, and non-script external
 //! workflow passthrough (ADR `20261208-script-execution-node.md` D4 / Invariant 3, #1869).
 
+mod recovery;
 mod resume;
 
 use super::script::{
@@ -1057,7 +1058,10 @@ fn restarting_a_terminal_run_requires_confirmation_for_its_settled_script_prefix
                     ConfirmedScriptExecutionGate::new(runs.pool_for_test().clone())
                         .check_run_wave(
                             &context,
-                            &WorkflowGraph::parse(&graph.to_string()).unwrap()
+                            &WorkflowGraph::parse(&graph.to_string()).unwrap(),
+                            &ora_application::WorkflowRunWavePayload::new(
+                                context.run.payload.as_deref()
+                            )
                         )
                         .unwrap(),
                     Some(()),

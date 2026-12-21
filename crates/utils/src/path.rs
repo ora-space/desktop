@@ -19,6 +19,8 @@ pub use canonical::{canonicalize, strip_verbatim_prefix};
 mod directories;
 mod glob;
 mod links;
+#[cfg(windows)]
+mod windows_spelling;
 pub use containment::{CanonicalPathRoot, PathContainmentError};
 pub use directories::{check_directory_without_symlinks, create_directories_without_symlinks};
 pub use glob::{RelativeGlob, RelativeGlobError};
@@ -30,5 +32,7 @@ pub use portable::{PortableRelativePath, PortableRelativePathError};
 pub use strict::{RelativePathLimits, StrictRelativePath, StrictRelativePathError};
 #[cfg(unix)]
 pub use trusted::{TrustedPathKind, open_private_path, open_trusted_path};
+#[cfg(windows)]
+pub use windows_spelling::{check_windows_relative_spelling, windows_case_insensitive_eq};
 
 pub(crate) use portable::is_windows_reserved_device_name;

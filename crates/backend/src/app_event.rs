@@ -1,7 +1,7 @@
 use crate::agent_runtime::SessionEventStream;
 use crate::{BackendError, ErrorClassification};
 use ora_agent_runtime::RuntimeError;
-use ora_contracts::{AppEvent, EmptyErrorParams, PublicError};
+use ora_contracts::{AppEvent, PublicError};
 use ora_domain::PluginId;
 use ora_logging::ora_debug;
 use ora_plugin_lifecycle::PluginStatusPublisher;
@@ -233,7 +233,7 @@ async fn forward_events(
 fn stream_failure(context: &'static str) -> BackendError {
     BackendError::new(
         ErrorClassification::Internal,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::InternalError(Box::default()),
         context,
     )
 }

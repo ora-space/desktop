@@ -537,3 +537,29 @@ it("confirms external scripts before retrying the same debug commit", async () =
   );
   expect(commit.mock.calls[0]?.[0]).toEqual(commit.mock.calls[1]?.[0]);
 });
+
+it("discards an open script confirmation when the selected execution moves", async () => {
+  const { previewEdit, user, select, commit, confirmScripts } = setup(
+    physical,
+    "running",
+    scriptConfirmationRequired(),
+  );
+  await user.click(await previewEdit());
+  await screen.findByRole("button", { name: "Confirm & Continue" });
+  select({ runId: "F", nodeRunId: "other" });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Confirm & Continue" }),
+    ).toBeNull(),
+  );
+  expect(await screen.findByText(/selected execution changed/i)).toBeVisible();
+  expect(confirmScripts).not.toHaveBeenCalled();
+  expect(commit).toHaveBeenCalledTimes(1);
+  select(physical);
+  expect(
+    screen.queryByRole("button", { name: "Confirm and resume" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("dialog", { name: "Confirm External Script Execution" }),
+  ).toBeNull();
+});

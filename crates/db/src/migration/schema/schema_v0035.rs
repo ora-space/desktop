@@ -326,6 +326,36 @@ mod tests {
         }
     }
 
+    /// A nonzero baseline must not hide subsequent applied script revisions.
+    #[test]
+    fn downgrade_aborts_for_script_patch_after_nonzero_baseline() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let previous = catalog_through("0034");
+        let target = catalog_through("0035");
+        reconcile_database_versions(&mut db, &target, &TestClock::new(1)).unwrap();
+        seed_run(&db, "run-1", 2);
+        db.execute(
+            "INSERT INTO workflow_debug_baselines(run_id, revision, snapshot_id)
+             VALUES ('run-1', 2, 'snap-1')",
+            [],
+        )
+        .unwrap();
+        insert_script_operation(&db, "run-1", "prev-1", "req-1", "applied", Some(3), None, 0);
+
+        let err = reconcile_database_versions(&mut db, &previous, &TestClock::new(2))
+            .expect_err("a script patch after the baseline must prevent downgrade");
+        assert!(err.to_string().contains("0035"), "unexpected error: {err}");
+        let revision: i64 = db
+            .query_row(
+                "SELECT revision FROM workflow_debug_operations WHERE request_id = 'req-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(revision, 3);
+        reconcile_database_versions(&mut db, &target, &TestClock::new(3)).unwrap();
+    }
+
     /// Downgrade succeeds once affected runs are deleted or switched to a newer baseline, leaves
     /// no placeholder rows in `migrations` or leftover temp triggers, and allows old version
     /// restart.
@@ -427,5 +457,37 @@ mod tests {
 
         // Old version can start up again cleanly.
         reconcile_database_versions(&mut db, &previous, &TestClock::new(3)).unwrap();
+    }
+    /// The startup bootstrapper can downgrade a persistent database whose old script edits are
+    /// entirely historical, close it, and reopen it using the previous catalog.
+    #[test]
+    fn historical_script_baseline_allows_two_previous_catalog_startups() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let location = crate::DatabaseLocation::path(temp.path().join("downgrade.sqlite3"));
+        let previous = catalog_through("0034");
+        let target = catalog_through("0035");
+        let pool = crate::DatabaseBootstrapper::new(TestClock::new(1))
+            .bootstrap_repository_pool(&location, &target)
+            .unwrap();
+        pool.with_connection(|db| {
+            seed_run(db, "run-1", 2);
+            insert_script_operation(db, "run-1", "prev-1", "req-1", "applied", Some(1), None, 0);
+            db.execute("INSERT INTO workflow_debug_baselines(run_id, revision, snapshot_id) VALUES ('run-1',2,'snap-1')", [])?;
+            Ok(())
+        }).unwrap();
+        drop(pool);
+        for now in [2, 3] {
+            let pool = crate::DatabaseBootstrapper::new(TestClock::new(now))
+                .bootstrap_repository_pool(&location, &previous)
+                .unwrap();
+            pool.with_connection(|db| {
+                let versions: i64 = db.query_row("SELECT COUNT(*) FROM migrations WHERE version='' OR version='0035'", [], |row| row.get(0))?;
+                let historical: i64 = db.query_row("SELECT revision FROM workflow_debug_operations WHERE run_id='run-1'", [], |row| row.get(0))?;
+                let temp_objects: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_temp_master WHERE name LIKE '_ora_downgrade_gate_0035%'", [], |row| row.get(0))?;
+                assert_eq!((versions,historical,temp_objects), (0,1,0));
+                Ok(())
+            }).unwrap();
+            drop(pool);
+        }
     }
 }

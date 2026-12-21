@@ -563,6 +563,23 @@ pub(crate) fn ensure_workflow_live(
 }
 
 impl SqliteWorkflowRunRepository {
+    /// Determines whether a live node or its bound session can still mutate a run's worktree.
+    pub fn has_active_worktree_users(
+        &self,
+        run_id: &WorkflowRunId,
+    ) -> Result<bool, crate::DatabaseError> {
+        self.pool.with_connection(|db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_node_runs
+                  WHERE run_id = ?1 AND status IN (?2, ?3) AND is_deleted = 0)
+                  OR EXISTS(SELECT 1 FROM sessions s JOIN workflow_node_runs n ON n.session_id = s.id
+                  WHERE n.run_id = ?1 AND n.is_deleted = 0 AND s.status = ?4 AND s.is_deleted = 0)",
+                params![run_id.as_ref(), WorkflowNodeStatus::Pending.database_value(), WorkflowNodeStatus::Running.database_value(), SessionStatus::Running.database_value()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// Rejects archived runs before dependency checks or worktree effects.
     pub fn ensure_workflow_live(&self, run_id: &str) -> Result<(), crate::DatabaseError> {
         self.pool

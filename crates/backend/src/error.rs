@@ -73,7 +73,7 @@ impl BackendError {
     pub fn internal(context: &'static str, source: impl Error + Send + Sync + 'static) -> Self {
         Self::with_source(
             ErrorClassification::Internal,
-            PublicError::InternalError(EmptyErrorParams {}),
+            PublicError::InternalError(Box::default()),
             context,
             source,
         )
@@ -86,7 +86,7 @@ impl BackendError {
     ) -> Self {
         Self {
             classification: ErrorClassification::Internal,
-            public_error: PublicError::InternalError(EmptyErrorParams {}),
+            public_error: PublicError::InternalError(Box::default()),
             context: context.to_string(),
             source: Some(Arc::from(source)),
         }
@@ -115,6 +115,40 @@ impl BackendError {
     /// Returns the strongly typed public error without exposing internal diagnostics.
     pub const fn public_error(&self) -> &PublicError {
         &self.public_error
+    }
+
+    /// Retains the original error and diagnostics while exposing a saved rollback checkpoint.
+    pub(crate) fn with_pre_rollback_checkpoint(mut self, checkpoint: Option<String>) -> Self {
+        match &mut self.public_error {
+            PublicError::InternalError(params)
+            | PublicError::WorkflowRunNotResumable(params)
+            | PublicError::WorkflowDebugOperationActive(params) => {
+                params.pre_rollback_checkpoint = checkpoint;
+            }
+            PublicError::WorkflowRunWorkflowDeleted(params) => {
+                params.pre_rollback_checkpoint = checkpoint;
+            }
+            PublicError::WorkflowSnapshotIncompatibleWithResume(params) => {
+                params.pre_rollback_checkpoint = checkpoint;
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// Exposes the recovery snapshot if restoring the user's confirmed files failed.
+    pub(crate) fn with_pre_restore_checkpoint(mut self, checkpoint: String) -> Self {
+        if let PublicError::InternalError(params) = &mut self.public_error {
+            params.pre_restore_checkpoint = Some(checkpoint);
+        }
+        self
+    }
+    /// Identifies a confirmed path that was omitted from the required recovery backup.
+    pub(crate) fn with_unbacked_path(mut self, path: String) -> Self {
+        if let PublicError::InternalError(params) = &mut self.public_error {
+            params.unbacked_path = Some(path);
+        }
+        self
     }
 
     /// Builds the public payload using the adapter-owned request identifier.
@@ -233,7 +267,7 @@ impl From<PluginLifecycleError> for BackendError {
             | PluginLifecycleError::UninstallStaging { .. }
             | PluginLifecycleError::LogWriterActive { .. } => (
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(Box::default()),
                 "plugin lifecycle operation failed",
             ),
         };
@@ -575,6 +609,7 @@ mod tests {
                 PublicError::WorkflowSnapshotIncompatibleWithResume(
                     WorkflowSnapshotIncompatibleWithResumeParams {
                         reason: "node_missing:b".to_string(),
+                        pre_rollback_checkpoint: None,
                     },
                 ),
             ),
@@ -633,7 +668,7 @@ mod tests {
                     source: std::io::Error::from_raw_os_error(5),
                 },
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(Box::default()),
             ),
         ] {
             let error = BackendError::from(error);

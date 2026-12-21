@@ -255,7 +255,7 @@ export function RunDebugEdit({
         </Button>
       )}
       <ScriptConfirmationDialog
-        open={scriptConfirmOpen}
+        open={scriptConfirmOpen && !reselect}
         runId={target.runId}
         previewId={ticket?.preview.previewId}
         onOpenChange={setScriptConfirmOpen}

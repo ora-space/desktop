@@ -234,7 +234,7 @@ fn a_failing_catalog_is_not_reported_as_an_unusable_pick() {
 
         assert_eq!(
             error.public_error(),
-            &PublicError::InternalError(EmptyErrorParams {})
+            &PublicError::InternalError(Box::default())
         );
     });
 }

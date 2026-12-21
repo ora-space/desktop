@@ -64,7 +64,7 @@ impl From<SurfaceError> for CommandError {
             ),
             SurfaceError::Internal(_) => (
                 ErrorClassification::Internal,
-                PublicError::InternalError(EmptyErrorParams {}),
+                PublicError::InternalError(Box::default()),
             ),
         };
         CommandError::from_backend(BackendError::new(classification, public_error, context))

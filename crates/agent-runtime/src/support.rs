@@ -265,7 +265,7 @@ pub(super) fn session_history_unreadable() -> RuntimeError {
 pub(super) fn session_event_overflow(context: &'static str) -> RuntimeError {
     RuntimeError::new(
         ErrorClassification::Internal,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::InternalError(Box::default()),
         context,
     )
 }
@@ -277,7 +277,7 @@ pub(super) fn session_event_overflow(context: &'static str) -> RuntimeError {
 pub(super) fn protocol_violation(context: &'static str) -> RuntimeError {
     RuntimeError::new(
         ErrorClassification::Internal,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::InternalError(Box::default()),
         context,
     )
 }
@@ -286,7 +286,7 @@ pub(super) fn protocol_violation(context: &'static str) -> RuntimeError {
 pub(super) fn map_acp_error(error: ora_acp::AcpError) -> RuntimeError {
     RuntimeError::with_source(
         ErrorClassification::Internal,
-        PublicError::InternalError(EmptyErrorParams {}),
+        PublicError::InternalError(Box::default()),
         "agent protocol operation failed",
         error,
     )
@@ -471,7 +471,7 @@ mod tests {
         );
         assert_eq!(
             unknown.public_error(),
-            &PublicError::InternalError(EmptyErrorParams {})
+            &PublicError::InternalError(Box::default())
         );
     }
 
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(error.classification(), ErrorClassification::Internal);
         assert_eq!(
             error.public_error(),
-            &PublicError::InternalError(EmptyErrorParams {})
+            &PublicError::InternalError(Box::default())
         );
     }
 

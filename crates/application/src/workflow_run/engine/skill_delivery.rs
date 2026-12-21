@@ -89,6 +89,39 @@ pub struct WorkflowRunPayload {
     pub debug_parked_withdrawals: std::collections::BTreeSet<String>,
 }
 
+/// The encoded payload and its parsed value belong to one scheduler read. A consumer may
+/// reuse the parsed state only after proving the encoded value is still current.
+pub struct WorkflowRunWavePayload<'a> {
+    raw: Option<&'a str>,
+    parsed: Option<WorkflowRunPayload>,
+}
+
+impl<'a> WorkflowRunWavePayload<'a> {
+    /// Parses the exact bytes from the execution context once. An invalid value supplies no hint.
+    pub fn new(raw: Option<&'a str>) -> Self {
+        let parsed = match raw {
+            Some(raw) => serde_json::from_str(raw).ok(),
+            None => Some(WorkflowRunPayload::default()),
+        };
+        Self { raw, parsed }
+    }
+
+    /// Returns the encoded value used to derive the parsed state.
+    pub fn raw(&self) -> Option<&str> {
+        self.raw
+    }
+
+    /// Returns the decoded payload, if its stored representation was valid.
+    pub fn parsed(&self) -> Option<&WorkflowRunPayload> {
+        self.parsed.as_ref()
+    }
+
+    /// Releases the decoded state after the gate so the scheduler can take its variable pool.
+    pub(super) fn into_payload(self) -> Option<WorkflowRunPayload> {
+        self.parsed
+    }
+}
+
 /// Older run payloads omitted this switch; treating them as on preserves the current default.
 fn default_inject_last_failure() -> bool {
     true

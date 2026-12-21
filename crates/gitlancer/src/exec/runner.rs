@@ -49,6 +49,14 @@ pub trait GitRunner {
         self.run_bounded(command, max_stdout_bytes, max_stderr_bytes)
     }
 
+    /// Returns the SHA-256 digest of actual stdout bytes without decoding them as text.
+    fn stdout_sha256(&self, _command: &GitCommand) -> Result<String, GitExecError> {
+        Err(GitExecError::OutputReadFailed {
+            stream: "stdout",
+            source: std::io::Error::new(ErrorKind::Unsupported, "binary output is unsupported"),
+        })
+    }
+
     /// Runs a command that must finish within `limit`.
     ///
     /// Opt-in per call so existing operations keep their execution semantics. The default hands
@@ -66,7 +74,12 @@ pub struct CliGitRunner;
 impl GitRunner for CliGitRunner {
     /// Spawns the Git CLI with stable automation defaults so upper layers can trust execution semantics.
     fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
-        run_cli(command, /*limits*/ None, /*deadline*/ None, false)
+        run_cli(
+            command,
+            /*limits*/ None,
+            /*deadline*/ None,
+            StdoutFormat::LossyText,
+        )
     }
 
     /// Kills Git once `limit` passes and reports `TimedOut`, the kind budget-enforcing runners use.
@@ -75,7 +88,12 @@ impl GitRunner for CliGitRunner {
     /// open after Git exits (the grandchild itself is left running). Not covered: reaping a killed
     /// Git that the OS cannot stop yet (an uninterruptible filesystem wait).
     fn run_within(&self, command: &GitCommand, limit: Duration) -> Result<GitOutput, GitExecError> {
-        run_cli(command, /*limits*/ None, Some(limit), false)
+        run_cli(
+            command,
+            /*limits*/ None,
+            Some(limit),
+            StdoutFormat::LossyText,
+        )
     }
 
     /// Captures Git output concurrently so neither pipe can deadlock or grow without a bound.
@@ -89,7 +107,7 @@ impl GitRunner for CliGitRunner {
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
             /*deadline*/ None,
-            false,
+            StdoutFormat::LossyText,
         )
     }
 
@@ -103,9 +121,26 @@ impl GitRunner for CliGitRunner {
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
             None,
-            true,
+            StdoutFormat::StrictText,
         )
     }
+    /// Streams binary stdout through the shared SHA-256 reader.
+    fn stdout_sha256(&self, command: &GitCommand) -> Result<String, GitExecError> {
+        Ok(run_cli(
+            command,
+            /*limits*/ None,
+            /*deadline*/ None,
+            StdoutFormat::Sha256,
+        )?
+        .stdout)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StdoutFormat {
+    LossyText,
+    StrictText,
+    Sha256,
 }
 
 /// Executes one CLI command with optional per-stream capture limits and an optional deadline.
@@ -113,7 +148,7 @@ fn run_cli(
     command: &GitCommand,
     limits: Option<(usize, usize)>,
     deadline: Option<Duration>,
-    strict_stdout: bool,
+    stdout_format: StdoutFormat,
 ) -> Result<GitOutput, GitExecError> {
     let logger = logging::get();
     let started_at = Instant::now();
@@ -169,10 +204,14 @@ fn run_cli(
     let stdout_reader = std::thread::spawn({
         let reader_state = Arc::clone(&reader_state);
         move || {
-            let result = read_bounded(stdout, stdout_limit, stdout_exceeded, {
-                let reader_state = Arc::clone(&reader_state);
-                move || signal_output_exceeded(&reader_state)
-            });
+            let result = match stdout_format {
+                StdoutFormat::Sha256 => ora_utils::hash::sha256_reader(stdout)
+                    .map(|digest| (digest.into_bytes(), false)),
+                _ => read_bounded(stdout, stdout_limit, stdout_exceeded, {
+                    let reader_state = Arc::clone(&reader_state);
+                    move || signal_output_exceeded(&reader_state)
+                }),
+            };
             signal_reader_finished(&reader_state);
             result
         }
@@ -286,13 +325,14 @@ fn run_cli(
             return Err(error);
         }
     };
-    let stdout = if strict_stdout && status.success() {
-        String::from_utf8(stdout).map_err(|source| GitExecError::OutputReadFailed {
-            stream: "stdout",
-            source: std::io::Error::new(ErrorKind::InvalidData, source),
-        })?
-    } else {
-        String::from_utf8_lossy(&stdout).into_owned()
+    let stdout = match (stdout_format, status.success()) {
+        (StdoutFormat::StrictText, true) => {
+            String::from_utf8(stdout).map_err(|source| GitExecError::OutputReadFailed {
+                stream: "stdout",
+                source: std::io::Error::new(ErrorKind::InvalidData, source),
+            })?
+        }
+        _ => String::from_utf8_lossy(&stdout).into_owned(),
     };
     let stderr = String::from_utf8_lossy(&stderr).into_owned();
 
