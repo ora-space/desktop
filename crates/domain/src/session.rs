@@ -86,8 +86,7 @@ impl HistoryState {
 ///
 /// The set is composable: an interactive node may need both the completion and handoff tools,
 /// and automatic nodes add runtime-only capabilities that are never persisted. Persisted rows
-/// encode only the durable members (`workflow_completion`, `workflow_handoff`); runtime-only
-/// members (`workflow_task_verdict`) map to `none` in storage, matching the pre-existing rule.
+/// encode the durable members; automatic-session runtime-only sets map to `none` in storage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct SessionHostCapabilities(u8);
 
@@ -97,6 +96,9 @@ impl SessionHostCapabilities {
     const HANDOFF: u8 = 2;
     const TASK_VERDICT: u8 = 4;
     const RUNTIME_ONLY: u8 = 8;
+    const COMPLETION_HANDOFF: u8 = Self::COMPLETION | Self::HANDOFF;
+    const COMPLETION_VERDICT: u8 = Self::COMPLETION | Self::TASK_VERDICT;
+    const HANDOFF_VERDICT: u8 = Self::HANDOFF | Self::TASK_VERDICT;
 
     /// No host-only MCP server is injected.
     pub const None: Self = Self(0);
@@ -104,7 +106,7 @@ impl SessionHostCapabilities {
     pub const WorkflowCompletion: Self = Self(Self::COMPLETION);
     /// The node handoff MCP server is injected for handoff-enabled Agent nodes.
     pub const WorkflowHandoff: Self = Self(Self::HANDOFF);
-    /// Task verdict delivery is scoped to the lifetime of an automatic workflow turn.
+    /// The task verdict MCP server is injected for verdict-enabled workflow turns.
     pub const WorkflowTaskVerdict: Self = Self(Self::TASK_VERDICT);
     /// Marks every member of this set as runtime-only; automatic workflow sessions persist `none`.
     pub const RuntimeOnly: Self = Self(Self::RUNTIME_ONLY);
@@ -132,20 +134,23 @@ impl SessionHostCapabilities {
         if (self.0 & Self::RUNTIME_ONLY) != 0 {
             0
         } else {
-            self.0 & (Self::COMPLETION | Self::HANDOFF)
+            self.0 & (Self::COMPLETION | Self::HANDOFF | Self::TASK_VERDICT)
         }
     }
 
     /// Returns the canonical text stored in the sessions table.
     ///
-    /// Fixed order, no spaces, comma-separated; the empty Durable set is `none`. Runtime-only
-    /// task-verdict capability is deliberately excluded so automatic sessions persist `none`.
+    /// Fixed order, no spaces, comma-separated; the empty set is `none`.
     pub fn database_value(self) -> &'static str {
         match self.persisted() {
             0 => "none",
             Self::COMPLETION => "workflow_completion",
             Self::HANDOFF => "workflow_handoff",
-            _ => "workflow_completion,workflow_handoff",
+            Self::COMPLETION_HANDOFF => "workflow_completion,workflow_handoff",
+            Self::TASK_VERDICT => "workflow_task_verdict",
+            Self::COMPLETION_VERDICT => "workflow_completion,workflow_task_verdict",
+            Self::HANDOFF_VERDICT => "workflow_handoff,workflow_task_verdict",
+            _ => "workflow_completion,workflow_handoff,workflow_task_verdict",
         }
     }
 
@@ -157,6 +162,16 @@ impl SessionHostCapabilities {
             "workflow_handoff" => Ok(Self::WorkflowHandoff),
             "workflow_completion,workflow_handoff" => {
                 Ok(Self::WorkflowCompletion.union(Self::WorkflowHandoff))
+            }
+            "workflow_task_verdict" => Ok(Self::WorkflowTaskVerdict),
+            "workflow_completion,workflow_task_verdict" => {
+                Ok(Self::WorkflowCompletion | Self::WorkflowTaskVerdict)
+            }
+            "workflow_handoff,workflow_task_verdict" => {
+                Ok(Self::WorkflowHandoff | Self::WorkflowTaskVerdict)
+            }
+            "workflow_completion,workflow_handoff,workflow_task_verdict" => {
+                Ok(Self::WorkflowCompletion | Self::WorkflowHandoff | Self::WorkflowTaskVerdict)
             }
             _ => Err(DomainModelError::InvalidSessionHostCapabilities(
                 value.to_string(),

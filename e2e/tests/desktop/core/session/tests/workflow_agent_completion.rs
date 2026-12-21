@@ -21,6 +21,7 @@ use std::path::Path;
 
 mod direct_evidence;
 mod handoff;
+mod interactive_task_verdict;
 mod io_evidence;
 mod remaining_evidence;
 mod task_verdict;

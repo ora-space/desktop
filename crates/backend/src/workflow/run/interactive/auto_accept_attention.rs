@@ -186,4 +186,72 @@ mod tests {
             );
         });
     }
+
+    /// Verdict-blocked turns have separate identity-only facts even when an ordinary abnormal
+    /// blocker is present and automatic acceptance deferred their publication.
+    #[test]
+    fn verdict_attention_is_keyed_per_turn_and_deferred_without_report_text() {
+        use ora_contracts::{AttentionFact, AttentionKind, AttentionTarget};
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, AGENT_GRAPH);
+            let agent = node_runs
+                .iter()
+                .find(|node| node.node_id == "agent")
+                .unwrap();
+            let (transitions, recording) = attention_transitions(&pool);
+            let park = |ended_seq: u64, status: &str| {
+                transitions.park_node_run(&run_id, &agent.id, &serde_json::json!({
+                    "completion": {
+                        "turnKey": {"userSeq":ended_seq - 1,"endedSeq":ended_seq},
+                        "parkKind": "abnormal",
+                        "blockers": [{"kind":"structured_invalid"}],
+                        "taskVerdict": {"status":status,"reason":"private report","unmetCriteria":["private criterion"]}
+                    }
+                }), ParkAttention::Defer).unwrap().deferred.unwrap()
+            };
+            let first = park(2, "failed");
+            assert!(
+                announce_after_auto_accept(
+                    &transitions,
+                    Some(&first),
+                    &Ok::<_, &str>(AutoAcceptOutcome::Failed)
+                )
+                .unwrap()
+            );
+            transitions
+                .transition_node_run_status(
+                    &agent.id,
+                    WorkflowNodeStatus::Pending,
+                    WorkflowNodeStatus::Running,
+                )
+                .unwrap();
+            let second = park(4, "missing");
+            assert!(
+                !announce_after_auto_accept(
+                    &transitions,
+                    Some(&first),
+                    &Ok::<_, &str>(AutoAcceptOutcome::Failed)
+                )
+                .unwrap()
+            );
+            assert!(
+                announce_after_auto_accept(
+                    &transitions,
+                    Some(&second),
+                    &Ok::<_, &str>(AutoAcceptOutcome::Failed)
+                )
+                .unwrap()
+            );
+            let expected = [2, 4].map(|ended_seq| AttentionFact {
+                key: format!("node:{}:task_blocked:turn{ended_seq}", agent.id),
+                target: AttentionTarget::WorkflowNode {
+                    run_id: run_id.to_string(),
+                    node_id: agent.node_id.clone(),
+                },
+                kind: AttentionKind::NodeTaskBlocked,
+            });
+            assert_eq!(recording.published.lock().unwrap().as_slice(), &expected);
+        });
+    }
 }

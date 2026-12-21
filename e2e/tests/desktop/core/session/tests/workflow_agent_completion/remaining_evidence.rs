@@ -277,7 +277,7 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
 }
 
 /// Extracts the host-only capability from one actually delivered physical prompt.
-fn physical_token(entry: &Value) -> Result<&str, &'static str> {
+pub(super) fn physical_token(entry: &Value) -> Result<&str, &'static str> {
     entry["prompt"]
         .as_str()
         .ok_or("missing prompt journal text")?
@@ -290,21 +290,27 @@ fn physical_token(entry: &Value) -> Result<&str, &'static str> {
 }
 /// Sends a valid report over the host's actual loopback MCP wire endpoint.
 async fn late_verdict(endpoint: &str, token: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    // The host bounds its request handling window. Retry transport failures only, so a busy
-    // Windows runner cannot turn an aborted socket into a false verdict rejection or failure.
+    probe_mcp(endpoint, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ora_report_task_verdict","arguments":{"attemptToken":token,"passed":true,"reason":"late report","unmetCriteria":[]}}})).await
+}
+
+/// Reads a real host MCP response, retrying only transport failures.
+pub(super) async fn probe_mcp(
+    endpoint: &str,
+    message: &Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
     for _ in 0..2 {
-        match late_verdict_once(endpoint, token).await {
+        match probe_mcp_once(endpoint, message).await {
             Ok(response) => return Ok(response),
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
         }
     }
-    late_verdict_once(endpoint, token).await
+    probe_mcp_once(endpoint, message).await
 }
 
-/// Reads one complete HTTP response to the host verdict tool request.
-async fn late_verdict_once(
+/// Reads one complete HTTP response from a host-owned loopback endpoint.
+async fn probe_mcp_once(
     endpoint: &str,
-    token: &str,
+    message: &Value,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let (authority, path) = endpoint
@@ -315,7 +321,7 @@ async fn late_verdict_once(
     let address: std::net::SocketAddr = authority.parse()?;
     assert!(address.ip().is_loopback());
     let mut stream = tokio::net::TcpStream::connect(address).await?;
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ora_report_task_verdict","arguments":{"attemptToken":token,"passed":true,"reason":"late report","unmetCriteria":[]}}}).to_string();
+    let body = message.to_string();
     let request = format!(
         "POST /{path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()

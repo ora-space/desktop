@@ -2,7 +2,10 @@
 
 mod agent_signal;
 mod task_verdict;
-pub(crate) use task_verdict::{TaskVerdictAttempt, Verdict};
+pub(crate) use task_verdict::{
+    InteractiveVerdictPark, TaskVerdictAttempt, completion_payload_with_task_verdict,
+    task_verdict_snapshot,
+};
 mod auto_accept_attention;
 mod blocked_completion;
 #[cfg(test)]

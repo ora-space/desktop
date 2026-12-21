@@ -178,8 +178,8 @@ impl AgentSignalStore {
         })
     }
 
-    /// Drops one attempt's token and pending request when the prompt ends without parking.
-    pub(crate) fn revoke_attempt(&self, node_run_id: &str, attempt_id: &str) {
+    /// Freezes the accepted completion request while revoking its physical token.
+    pub(crate) fn retire_attempt_token(&self, node_run_id: &str, attempt_id: &str) {
         let revoked = {
             let mut tokens = self
                 .tokens
@@ -198,6 +198,11 @@ impl AgentSignalStore {
             revoked
         };
         self.mark_revoked(revoked, SignalError::StaleAttempt);
+    }
+
+    /// Drops one attempt's token and pending request when the prompt ends without parking.
+    pub(crate) fn revoke_attempt(&self, node_run_id: &str, attempt_id: &str) {
+        self.retire_attempt_token(node_run_id, attempt_id);
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -1358,7 +1358,10 @@ fn cancellation_retires_task_verdict_after_successful_transaction() {
                 .find_node_run_by_id(&node.id)?
                 .is_some_and(|row| row.status == PersistedNodeStatus::Running))
         };
-        let attempt = store.begin(node.id.as_ref(), is_running).unwrap().unwrap();
+        let attempt = store
+            .begin(node.id.as_ref(), "attempt", is_running)
+            .unwrap()
+            .unwrap();
         let instruction = attempt.instruction("checks pass".into());
         let token_from = |instruction: &ora_agent_runtime::AttemptInstruction| {
             let ContentBlock::Text(content) = instruction() else {
@@ -1416,7 +1419,12 @@ fn cancellation_retires_task_verdict_after_successful_transaction() {
             store.accept_test_report(token_from(&instruction)),
             Err("stale_attempt")
         );
-        assert!(store.begin(node.id.as_ref(), is_running).unwrap().is_none());
+        assert!(
+            store
+                .begin(node.id.as_ref(), "attempt", is_running)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(attempt.seal(), None);
         db.execute_batch("DROP TRIGGER reject_cancel_response;")
             .unwrap();

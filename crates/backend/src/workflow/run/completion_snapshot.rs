@@ -105,12 +105,25 @@ pub(crate) enum CompletionBlockerKind {
     AgentSignalPending,
     /// The current turn has an accepted signal, but no human has confirmed it yet.
     AgentConfirmationPending,
+    TaskVerdictFailed,
+    TaskVerdictMissing,
+    TaskVerdictExpired,
     StructuredInvalid,
     OutputMissing,
     /// No existing workspace file matched a declared `completion.files` entry.
     FileMissing,
     /// A `mustChange` declaration has existing matches but none differ from the node baseline.
     FileUnchanged,
+}
+
+impl CompletionBlockerKind {
+    /// Whether a blocker comes from the optional interactive task-verdict gate.
+    pub(crate) fn is_task_verdict(self) -> bool {
+        matches!(
+            self,
+            Self::TaskVerdictFailed | Self::TaskVerdictMissing | Self::TaskVerdictExpired
+        )
+    }
 }
 
 /// One blocker, with params carrying implementation detail the UI can localize.
@@ -443,6 +456,8 @@ fn park_kind(
             CompletionBlockerKind::TurnUnconfirmed
                 | CompletionBlockerKind::AgentSignalPending
                 | CompletionBlockerKind::AgentConfirmationPending
+                | CompletionBlockerKind::TaskVerdictFailed
+                | CompletionBlockerKind::TaskVerdictMissing
         )
     });
     if participation_only {

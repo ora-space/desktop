@@ -303,6 +303,7 @@ pub enum WorkflowNodeCompletionBlockerKind {
     AgentConfirmationPending,
     TaskVerdictFailed,
     TaskVerdictMissing,
+    TaskVerdictExpired,
     StructuredInvalid,
     OutputMissing,
     /// No existing workspace file matched a declared `completion.files` entry.

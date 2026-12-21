@@ -154,15 +154,25 @@ export function workflowAgentFailureBlockIssue(
     schemaVersion?: unknown;
     failureBlock?: unknown;
     interactive?: unknown;
+    completionSignal?: unknown;
   },
   inContainer: boolean,
 ): string | null {
   const block = config.failureBlock;
   if (block == null) return null;
-  if (config.schemaVersion !== 5 && config.schemaVersion !== 6)
+  if (inContainer)
+    return "agentConfig.failureBlock is only available outside containers";
+  if (config.interactive === true) {
+    if (config.schemaVersion !== 7)
+      return "agentConfig.failureBlock requires agentConfig.schemaVersion 7";
+    if (config.completionSignal !== "agent")
+      return "agentConfig.failureBlock on an interactive Agent requires completionSignal agent";
+  } else if (
+    config.schemaVersion !== 5 &&
+    config.schemaVersion !== 6 &&
+    config.schemaVersion !== 7
+  ) {
     return "agentConfig.failureBlock requires agentConfig.schemaVersion 5";
-  if (config.interactive === true || inContainer) {
-    return "agentConfig.failureBlock is only available for automatic Agents outside containers";
   }
   if (
     typeof block !== "object" ||
@@ -198,8 +208,10 @@ export function workflowAgentConfigVersion(
     | "autoAcceptAgentCompletion"
     | "failureBlock"
     | "handoff"
+    | "interactive"
   >,
 ): WorkflowAgentConfig["schemaVersion"] {
+  if (config.interactive === true && config.failureBlock != null) return 7;
   // Any present `handoff` key requires version 6, including an explicit `false` or `null`:
   // the graph gate rejects a `handoff` key below version 6, so downgrading a node that keeps the
   // key would produce a definition the backend refuses.
@@ -221,10 +233,12 @@ function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
     (config.schemaVersion === 3 ||
       config.schemaVersion === 4 ||
       config.schemaVersion === 5 ||
-      config.schemaVersion === 6) &&
+      config.schemaVersion === 6 ||
+      config.schemaVersion === 7) &&
     // Any present `handoff` key requires version 6 and a boolean value.
     (!hasHandoff ||
-      (config.schemaVersion === 6 && typeof handoffValue === "boolean")) &&
+      ((config.schemaVersion === 6 || config.schemaVersion === 7) &&
+        typeof handoffValue === "boolean")) &&
     // Version 3 forbids every field that belongs to the version-4 shape.
     (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion !== 3) &&
     (config.completionSignal === undefined ||

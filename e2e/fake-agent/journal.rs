@@ -67,12 +67,21 @@ pub(super) fn record_setup_call(
 
 /// Records only server identities so integration assertions never journal MCP credentials.
 pub(super) fn record_mcp_call(method: &str, session_id: &str, servers: &[McpServer]) {
-    // Only the host's ephemeral loopback verdict URL is recorded for late-token probes.
+    // Only the host's ephemeral loopback URLs are recorded for late-token probes.
     for server in servers {
-        if let McpServer::Http(server) = server
-            && server.name == "ora-workflow-task-verdict"
-        {
-            let _ = std::fs::write("verdict_endpoint.txt", &server.url);
+        if let McpServer::Http(server) = server {
+            match server.name.as_str() {
+                "ora-workflow-task-verdict" => {
+                    let _ = std::fs::write("verdict_endpoint.txt", &server.url);
+                }
+                "ora-workflow-completion" => {
+                    let _ = std::fs::write("completion_endpoint.txt", &server.url);
+                }
+                "ora-workflow-handoff" => {
+                    let _ = std::fs::write("handoff_endpoint.txt", &server.url);
+                }
+                _ => {}
+            }
         }
     }
     let names: Vec<_> = servers

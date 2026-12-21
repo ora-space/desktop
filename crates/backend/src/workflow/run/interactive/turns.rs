@@ -8,16 +8,17 @@ use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
 use super::auto_accept_attention::{announce_after_auto_accept, auto_accept_park};
 use super::session::{HumanTurnAdmission, restore_human_turn};
+use super::task_verdict::InteractiveVerdictPark;
 use crate::agent_runtime::{AgentRuntimeManager, SessionEventStream};
 use crate::error::BackendError;
 use crate::git_cleanup::KeyedResourceLocks;
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_agent_runtime::PromptEndReport;
-use ora_application::HandoffRecord;
+use ora_application::{ApplicationError, HandoffRecord, WorkflowRunEngineRepository};
 use ora_contracts::{PromptSessionEvent, PromptSessionRequest};
-use ora_db::RepositoryPool;
-use ora_domain::{PromptInactivityPolicy, WorkflowNodeRunId};
+use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
+use ora_domain::{PromptInactivityPolicy, WorkflowNodeRunId, WorkflowNodeStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -179,8 +180,100 @@ impl WorkflowSessionTurns {
             .await?;
             return Err(error);
         }
-        let instruction =
-            crate::workflow::run::executor::compose_attempt_instructions(instructions);
+        let verdict_attempt = match &admission {
+            HumanTurnAdmission::Workflow {
+                node_run_id,
+                node_id,
+                verdict_config: Some((criteria, workspace_id)),
+                ..
+            } => {
+                let pool = self.pool.clone();
+                let store = self.agent_signals.task_verdicts.clone();
+                let id = node_run_id.clone();
+                let Some(verdict_attempt_id) = attempt_id.clone() else {
+                    restore_admitted_turn(
+                        &self.transitions,
+                        &admission,
+                        attempt_id.as_deref(),
+                        &self.agent_signals,
+                        handoff_handle.as_ref(),
+                    )
+                    .await?;
+                    return Err(BackendError::internal(
+                        "could not register task verdict attempt",
+                        std::io::Error::other("interactive verdict requires agent completion"),
+                    ));
+                };
+                let registered = tokio::task::spawn_blocking(move || {
+                    let repository = SqliteWorkflowRunEngineRepository::new(pool);
+                    store.begin(id.as_ref(), &verdict_attempt_id, || {
+                        Ok(repository
+                            .find_node_run_by_id(&id)?
+                            .is_some_and(|row| row.status == WorkflowNodeStatus::Running))
+                    })
+                })
+                .await;
+                let attempt = match registered {
+                    Ok(Ok(Some(attempt))) => attempt,
+                    Ok(Ok(None)) => {
+                        restore_admitted_turn(
+                            &self.transitions,
+                            &admission,
+                            attempt_id.as_deref(),
+                            &self.agent_signals,
+                            handoff_handle.as_ref(),
+                        )
+                        .await?;
+                        return Err(ApplicationError::WorkflowNodeNotAwaitingInput {
+                            node_id: node_id.clone(),
+                        }
+                        .into());
+                    }
+                    Ok(Err(error)) => {
+                        restore_admitted_turn(
+                            &self.transitions,
+                            &admission,
+                            attempt_id.as_deref(),
+                            &self.agent_signals,
+                            handoff_handle.as_ref(),
+                        )
+                        .await?;
+                        return Err(BackendError::internal(
+                            "could not register task verdict attempt",
+                            error,
+                        ));
+                    }
+                    Err(error) => {
+                        restore_admitted_turn(
+                            &self.transitions,
+                            &admission,
+                            attempt_id.as_deref(),
+                            &self.agent_signals,
+                            handoff_handle.as_ref(),
+                        )
+                        .await?;
+                        return Err(BackendError::internal(
+                            "could not register task verdict attempt",
+                            error,
+                        ));
+                    }
+                };
+                instructions.push(attempt.instruction(criteria.clone()));
+                let workspace_root = agent_runtime.workspace_cwd(workspace_id).ok();
+                Some((attempt, criteria.clone(), workspace_root))
+            }
+            _ => None,
+        };
+        let instruction = crate::workflow::run::executor::compose_attempt_instructions(
+            instructions,
+        )
+        .map(|instruction| {
+            if let Some((attempt, _, _)) = verdict_attempt.as_ref() {
+                attempt.guard_instruction(instruction)
+            } else {
+                instruction
+            }
+        });
         let request = with_step_boundary(request, step_boundary);
         let stream = match agent_runtime
             .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
@@ -212,9 +305,24 @@ impl WorkflowSessionTurns {
         let agent_signals = self.agent_signals.clone();
         let auto_completer = self.auto_completer.clone();
         Ok(stream.attach_cleanup(move || async move {
-            // Seal only when the turn actually ends: an attempt token minted for this physical
-            // send must stay callable while the agent is still working on the turn.
-            let handoff_submission = handoff_handle.as_ref().and_then(HandoffAttempt::seal);
+            let (verdict, handoff_submission) =
+                agent_signals.task_verdicts.serialize_host_attempt(|| {
+                    if let Some(attempt) = attempt_id.as_deref() {
+                        agent_signals.retire_attempt_token(node_run_id.as_ref(), attempt);
+                    }
+                    let verdict = verdict_attempt.map(|(attempt, criteria, workspace_root)| {
+                        InteractiveVerdictPark {
+                            criteria,
+                            verdict: attempt.seal(),
+                            workspace_root,
+                            evaluated_at: ora_logging::clock::now_millis(),
+                        }
+                    });
+                    (
+                        verdict,
+                        handoff_handle.as_ref().and_then(HandoffAttempt::seal),
+                    )
+                });
             let handoff_record =
                 handoff_meta
                     .as_ref()
@@ -251,6 +359,7 @@ impl WorkflowSessionTurns {
                 Some(agent_signals),
                 attempt_id,
                 handoff_record,
+                verdict,
                 attention,
             )
             .await?;
@@ -324,6 +433,7 @@ pub(super) async fn park_ended_turn(
     auto_accept: bool,
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
+    verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
     park_ended_turn_with_handoff(
@@ -338,6 +448,7 @@ pub(super) async fn park_ended_turn(
         agent_signals,
         attempt_id,
         None,
+        verdict,
         attention,
     )
     .await
@@ -357,6 +468,7 @@ pub(super) async fn park_ended_turn_with_handoff(
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
     handoff: Option<HandoffRecord>,
+    verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
     let stop_cause = StopCause::of_prompt_end(end_report.and_then(|report| report.recorded()));
@@ -372,6 +484,7 @@ pub(super) async fn park_ended_turn_with_handoff(
         agent_signals,
         attempt_id,
         handoff,
+        verdict,
         attention,
     )
     .await

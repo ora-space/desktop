@@ -223,7 +223,7 @@ export interface WorkflowAgentCompletion {
 /** Transport-neutral execution contract for an Agent node. */
 export interface WorkflowAgentConfig {
   /** Shape version; declaring `completion` or `completionSignal` requires version 4. */
-  schemaVersion: 3 | 4 | 5 | 6;
+  schemaVersion: 3 | 4 | 5 | 6 | 7;
   failureBlock?: { criteria: string } | null;
   executor: {
     agentCli: string;
@@ -443,6 +443,7 @@ export type WorkflowNodeCompletionBlockerKind =
   | "agent_confirmation_pending"
   | "task_verdict_failed"
   | "task_verdict_missing"
+  | "task_verdict_expired"
   | "structured_invalid"
   | "output_missing"
   | "file_missing"

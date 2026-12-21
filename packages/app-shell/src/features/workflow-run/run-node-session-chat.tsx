@@ -32,6 +32,7 @@ import type {
   WorkflowNodeCompletionBlocker,
   WorkflowNodeCompletionBlockerKind,
   WorkflowNodeStopCause,
+  GraphWorkflowNodeState,
 } from "@ora/workflow-runtime";
 import type { WorkflowNodeIncompleteParams } from "@ora/contracts";
 import { useChatStore } from "../../chat-store-context";
@@ -69,6 +70,7 @@ interface RunNodeSessionInteraction {
   nodeId: string;
   /** Persisted completion preview of the parked turn; absent on older node runs. */
   completion?: WorkflowNodeCompletion;
+  taskVerdict?: GraphWorkflowNodeState["taskVerdict"];
   /** Direct successor titles; empty means this is the last step. */
   nextNodeTitles?: string[];
   /** Downstream graph references this node's handoff while it is not yet submitted. */
@@ -191,15 +193,55 @@ export function RunNodeSessionChat({
     completionAgentConfirmation ||
     completionAwaitingAgentSignal ||
     completionUserStopped;
-  /** A ready snapshot, an accepted agent signal, or the legacy snapshot-less entry is actionable. */
-  const completionActionable =
-    completionReady || completionAgentConfirmation || !hasCompletionSnapshot;
-
   // A new turn or another node makes the previous rejection stale; keep it while the same turn
   // is polled again so a ready snapshot still explains why the last click was refused.
   const completionTurnIdentity = `${interaction?.nodeRunId ?? ""}:${completion.turnKey?.userSeq ?? ""}:${completion.turnKey?.endedSeq ?? ""}`;
   const rejectionBlockers =
     rejection.identity === completionTurnIdentity ? rejection.blockers : [];
+  const taskVerdictBlocker = [
+    ...completion.blockers,
+    ...rejectionBlockers,
+  ].find((blocker) =>
+    [
+      "task_verdict_failed",
+      "task_verdict_missing",
+      "task_verdict_expired",
+    ].includes(blocker.kind),
+  );
+  // Keep the verdict visible first, alongside the independent gates that force would bypass.
+  const otherVerdictBlockers = taskVerdictBlocker
+    ? [...completion.blockers, ...rejectionBlockers].filter(
+        (blocker, index, blockers) =>
+          ![
+            "turn_unconfirmed",
+            "agent_confirmation_pending",
+            "agent_signal_pending",
+            "task_verdict_failed",
+            "task_verdict_missing",
+            "task_verdict_expired",
+          ].includes(blocker.kind) &&
+          blockers.findIndex(
+            (other) =>
+              other.kind === blocker.kind &&
+              other.params?.path === blocker.params?.path,
+          ) === index,
+      )
+    : [];
+  const verdictForceLosesStructuredOutput = otherVerdictBlockers.some(
+    (blocker) => blocker.kind === "structured_invalid",
+  );
+  const otherRejectionBlockers = rejectionBlockers.filter(
+    (blocker) =>
+      blocker.kind !== taskVerdictBlocker?.kind &&
+      !otherVerdictBlockers.some(
+        (other) =>
+          other.kind === blocker.kind &&
+          other.params?.path === blocker.params?.path,
+      ),
+  );
+  const completionActionable =
+    !taskVerdictBlocker &&
+    (completionReady || completionAgentConfirmation || !hasCompletionSnapshot);
 
   useEffect(() => {
     const existing = chatStore.getState().conversations[sessionId];
@@ -264,7 +306,10 @@ export function RunNodeSessionChat({
     status === "running" &&
     ((conversation?.isLoading ?? true) || !isResponding);
   const active =
-    interactive && (status === "awaiting_input" || status === "running");
+    interactive &&
+    (status === "awaiting_input" ||
+      status === "task_blocked" ||
+      status === "running");
   const composerDisabled = !active || firstTurnInProgress;
   const completeEnabled =
     interactive &&
@@ -409,6 +454,22 @@ export function RunNodeSessionChat({
       {
         onSuccess: () => onNodeCompleted?.(interaction.nodeId),
         onError: (error) => {
+          if (
+            error instanceof RemoteContractError &&
+            error.code === "workflow_node_incomplete"
+          ) {
+            const params = error.payload.params as WorkflowNodeIncompleteParams;
+            setRejection({
+              identity: completionTurnIdentity,
+              blockers: params.blockers.map((blocker) => ({
+                kind: blocker.kind,
+                params:
+                  blocker.params?.path === undefined
+                    ? {}
+                    : { path: blocker.params.path },
+              })),
+            });
+          }
           showContractError(error);
         },
       },
@@ -419,10 +480,14 @@ export function RunNodeSessionChat({
     onNodeCompleted,
     showContractError,
     openingTurnUnconfirmed,
+    completionTurnIdentity,
   ]);
 
   const stepCard = (() => {
-    if (!interactive || status !== "awaiting_input") {
+    if (
+      !interactive ||
+      (status !== "awaiting_input" && status !== "task_blocked")
+    ) {
       return undefined;
     }
     const nextNodeTitles = interaction?.nextNodeTitles ?? [];
@@ -496,7 +561,57 @@ export function RunNodeSessionChat({
             {t("workflowRun.stepCard.handoffPending")}
           </p>
         )}
-        {completionReady ? (
+        {taskVerdictBlocker ? (
+          <div className="mt-1.5 space-y-1 text-xs">
+            <p className="font-medium">
+              {t(completionBlockerReasonKey(taskVerdictBlocker.kind))}
+            </p>
+            {interaction?.taskVerdict?.reason && (
+              <p className="break-words text-muted-foreground">
+                {interaction.taskVerdict.reason}
+              </p>
+            )}
+            {!!interaction?.taskVerdict?.unmetCriteria.length && (
+              <ul className="list-disc space-y-0.5 break-words ps-4 text-muted-foreground">
+                {interaction.taskVerdict.unmetCriteria.map(
+                  (criterion, index) => (
+                    <li key={index}>{criterion}</li>
+                  ),
+                )}
+              </ul>
+            )}
+            {interaction?.taskVerdict?.criteria && (
+              <p className="break-words text-muted-foreground">
+                {interaction.taskVerdict.criteria}
+              </p>
+            )}
+            {otherVerdictBlockers.length > 0 && (
+              <ul className="space-y-0.5">
+                {otherVerdictBlockers.map((blocker, index) => (
+                  <li
+                    key={`${blocker.kind}:${index}`}
+                    className="flex items-start gap-1.5 text-xs text-muted-foreground"
+                  >
+                    <IconAlertTriangle
+                      className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {t(completionBlockerReasonKey(blocker.kind), {
+                        path: blocker.params?.path ?? "",
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {verdictForceLosesStructuredOutput && (
+              <p className="text-muted-foreground">
+                {t("workflowRun.stepCard.verdictForceStructuredOutputMissing")}
+              </p>
+            )}
+          </div>
+        ) : completionReady ? (
           <p className="mt-1.5 text-xs text-muted-foreground">
             {t("workflowRun.stepCard.readyHint")}
           </p>
@@ -621,13 +736,13 @@ export function RunNodeSessionChat({
             ))}
           </ul>
         )}
-        {rejectionBlockers.length > 0 && (
+        {otherRejectionBlockers.length > 0 && (
           <div className="mt-1.5">
             <p className="text-xs font-medium">
               {t("workflowRun.stepCard.completionRejectedTitle")}
             </p>
             <ul className="mt-1 space-y-0.5">
-              {rejectionBlockers.map((blocker, index) => (
+              {otherRejectionBlockers.map((blocker, index) => (
                 <li
                   key={`${blocker.kind}:${index}`}
                   className="flex items-start gap-1.5 text-xs text-muted-foreground"
@@ -650,7 +765,29 @@ export function RunNodeSessionChat({
           </div>
         )}
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          {completionReady ? (
+          {taskVerdictBlocker ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="continue-current-step"
+                disabled={actionDisabled}
+                onClick={() => void handleContinue(false)}
+              >
+                {t("workflowRun.stepCard.continueStep")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="force-complete-node"
+                disabled={actionDisabled}
+                onClick={() => setForceOpen(true)}
+              >
+                {t("workflowRun.stepCard.forceAction")}
+              </Button>
+            </>
+          ) : completionReady ? (
             <>
               <Button
                 type="button"
@@ -1000,11 +1137,22 @@ export function RunNodeSessionChat({
                 {t("workflowRun.stepCard.forceTitle")}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {openingTurnUnconfirmed
-                  ? t("workflowRun.stepCard.forceDescriptionUnconfirmed")
-                  : completionUserStopped
-                    ? t("workflowRun.stepCard.forceDescriptionUserStopped")
-                    : t("workflowRun.stepCard.forceDescription")}
+                {taskVerdictBlocker
+                  ? t(
+                      `workflowRun.stepCard.forceDescriptionVerdict.${taskVerdictBlocker.kind}`,
+                    )
+                  : openingTurnUnconfirmed
+                    ? t("workflowRun.stepCard.forceDescriptionUnconfirmed")
+                    : completionUserStopped
+                      ? t("workflowRun.stepCard.forceDescriptionUserStopped")
+                      : t("workflowRun.stepCard.forceDescription")}
+                {verdictForceLosesStructuredOutput && (
+                  <span className="mt-2 block">
+                    {t(
+                      "workflowRun.stepCard.verdictForceStructuredOutputMissing",
+                    )}
+                  </span>
+                )}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -1036,7 +1184,16 @@ export function RunNodeSessionChat({
 function completionBlockerReasonKey(
   kind: WorkflowNodeCompletionBlockerKind,
 ): string {
-  return `workflowRun.stepCard.blocker.${kind}`;
+  switch (kind) {
+    case "task_verdict_failed":
+      return "workflowRun.taskVerdict.failed";
+    case "task_verdict_missing":
+      return "workflowRun.taskVerdict.missing";
+    case "task_verdict_expired":
+      return "workflowRun.taskVerdict.expired";
+    default:
+      return `workflowRun.stepCard.blocker.${kind}`;
+  }
 }
 
 /** Maps known non-blocking warning codes; unknown backend details stay visible as data. */
@@ -1106,6 +1263,7 @@ const ABNORMAL_BLOCKER_REASON_KEYS: Record<
     "workflowRun.stepCard.abnormalReason.agent_confirmation_pending",
   task_verdict_failed: "workflowRun.taskVerdict.failed",
   task_verdict_missing: "workflowRun.taskVerdict.missing",
+  task_verdict_expired: "workflowRun.taskVerdict.expired",
   structured_invalid: "workflowRun.stepCard.abnormalReason.structured_invalid",
   output_missing: "workflowRun.stepCard.abnormalReason.output_missing",
   file_missing: "workflowRun.stepCard.abnormalReason.file_missing",

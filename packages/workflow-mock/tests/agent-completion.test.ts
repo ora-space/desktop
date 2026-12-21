@@ -201,6 +201,37 @@ describe("agent completion declarations", () => {
     ).toBe(false);
   });
 
+  it("requires v7 and an explicit agent signal for interactive task verdicts", () => {
+    const base = {
+      ...firstAgentConfig(),
+      interactive: true,
+      failureBlock: { criteria: "All checks pass" },
+      handoff: true,
+    };
+    for (const schemaVersion of [3, 4, 5, 6, 7]) {
+      expect(
+        isDemoWorkflow(
+          workflowWithAgentConfig({
+            ...base,
+            schemaVersion,
+            completionSignal: "agent",
+          }),
+        ),
+      ).toBe(schemaVersion === 7);
+    }
+    for (const completionSignal of ["end_turn", undefined]) {
+      expect(
+        isDemoWorkflow(
+          workflowWithAgentConfig({
+            ...base,
+            schemaVersion: 7,
+            completionSignal,
+          }),
+        ),
+      ).toBe(false);
+    }
+  });
+
   it("normalizes completion explicitly and keeps the declared version", () => {
     const config: WorkflowAgentConfig = {
       ...firstAgentConfig(),

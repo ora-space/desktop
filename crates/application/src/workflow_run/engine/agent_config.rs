@@ -317,16 +317,17 @@ impl WireAgentConfig {
         let failure_block_criteria = self
             .failure_block
             .map(|value| {
-                if schema_version.unwrap_or_default() < 5 {
+                let required_version = if self.interactive == Some(true) { 7 } else { 5 };
+                if schema_version.unwrap_or_default() < required_version {
                     return Err(GraphError::InvalidNode {
                         reason: format!(
-                            "node {node_id} failureBlock requires agentConfig.schemaVersion 5"
+                            "node {node_id} failureBlock requires agentConfig.schemaVersion {required_version}"
                         ),
                     });
                 }
-                if self.interactive == Some(true) {
+                if self.interactive == Some(true) && self.completion_signal.as_deref() != Some("agent") {
                     return Err(GraphError::InvalidNode {
-                        reason: format!("node {node_id} failureBlock requires an automatic Agent"),
+                        reason: format!("node {node_id} failureBlock on an interactive Agent requires completionSignal agent"),
                     });
                 }
                 parse_failure_block(node_id, value)
@@ -440,13 +441,13 @@ fn parse_schema_version(
     })?;
     let version = u32::try_from(version).map_err(|_| GraphError::InvalidNode {
         reason: format!(
-            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 6"
+            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 7"
         ),
     })?;
-    if !(3..=6).contains(&version) {
+    if !(3..=7).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
-                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 6"
+                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 7"
             ),
         });
     }
@@ -852,6 +853,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn interactive_verdict_requires_v7_and_agent_signal() {
+        for version in [3, 4, 5, 6] {
+            assert!(parse_config(json!({"schemaVersion": version, "interactive": true, "completionSignal": "agent", "failureBlock":{"criteria":"checks"}})).is_err());
+        }
+        for signal in [json!(null), json!("end_turn")] {
+            assert!(parse_config(json!({"schemaVersion":7,"interactive":true,"completionSignal":signal,"failureBlock":{"criteria":"checks"}})).is_err());
+        }
+        let graph = parse_config(json!({"schemaVersion":7, "interactive":true, "completionSignal":"agent", "handoff":true, "failureBlock":{"criteria":" checks "}})).unwrap();
+        let config = graph.node("agent").unwrap().agent_config.as_ref().unwrap();
+        assert!(config.handoff);
+        assert_eq!(config.failure_block_criteria.as_deref(), Some("checks"));
+    }
+
     /// Versions this Desktop does not implement are refused even without a completion declaration.
     #[test]
     fn rejects_unsupported_agent_config_versions() {
@@ -859,7 +874,7 @@ mod tests {
             json!(0),
             json!(1),
             json!(2),
-            json!(7),
+            json!(8),
             json!(99),
             json!("3"),
         ] {
@@ -1018,7 +1033,7 @@ mod tests {
                 "{error}"
             );
         }
-        assert!(parse_config(json!({ "schemaVersion": 7 })).is_err());
+        assert!(parse_config(json!({ "schemaVersion": 8 })).is_err());
     }
 
     /// Only handoff-enabled Agent nodes declare `{node}.handoff` with the 1500-character bound.

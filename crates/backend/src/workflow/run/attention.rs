@@ -124,16 +124,28 @@ pub(crate) fn parked_node_attention(
         .get("completion")
         .and_then(|snapshot| serde_json::from_value::<ParkView>(snapshot.clone()).ok())
         .unwrap_or_default();
-    let kind = match view.park_kind {
-        Some(ParkKind::Abnormal) => AttentionKind::NodeParkedAbnormally,
-        Some(ParkKind::AwaitingUser) | None => AttentionKind::NodeAwaitingInput,
+    let blocked = matches!(
+        completion["completion"]["taskVerdict"]["status"].as_str(),
+        Some("failed" | "missing")
+    );
+    let kind = if blocked {
+        AttentionKind::NodeTaskBlocked
+    } else {
+        match view.park_kind {
+            Some(ParkKind::Abnormal) => AttentionKind::NodeParkedAbnormally,
+            Some(ParkKind::AwaitingUser) | None => AttentionKind::NodeAwaitingInput,
+        }
     };
     let park = match view.turn_key {
         Some(turn_key) => format!("turn{}", turn_key.ended_seq),
         None => format!("at{}", node_run.audit_fields.updated_at),
     };
     AttentionFact {
-        key: format!("node:{}:{park}", node_run.id),
+        key: if blocked {
+            format!("node:{}:task_blocked:{park}", node_run.id)
+        } else {
+            format!("node:{}:{park}", node_run.id)
+        },
         target: AttentionTarget::WorkflowNode {
             run_id: node_run.run_id.to_string(),
             node_id: node_run.node_id.clone(),

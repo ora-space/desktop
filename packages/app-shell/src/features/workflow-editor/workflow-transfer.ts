@@ -142,12 +142,13 @@ function agentConfigImportIssue(
     version !== 3 &&
     version !== 4 &&
     version !== 5 &&
-    version !== 6
+    version !== 6 &&
+    version !== 7
   ) {
-    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 6`;
+    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 7`;
   }
   if (workflowAgentConfigHasHandoffKey(config)) {
-    if (version !== 6) {
+    if (version !== 6 && version !== 7) {
       return "agentConfig.handoff requires agentConfig.schemaVersion 6";
     }
     if (typeof config.handoff !== "boolean") {
@@ -162,7 +163,8 @@ function agentConfigImportIssue(
     config.completion != null &&
     version !== 4 &&
     version !== 5 &&
-    version !== 6
+    version !== 6 &&
+    version !== 7
   ) {
     return "agentConfig.completion requires agentConfig.schemaVersion 4";
   }

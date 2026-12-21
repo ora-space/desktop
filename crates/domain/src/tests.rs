@@ -421,7 +421,7 @@ fn session_host_capabilities_compose_and_round_trip() {
         | SessionHostCapabilities::RuntimeOnly;
     assert_eq!(automatic.database_value(), "none");
     let runtime_only = SessionHostCapabilities::None | SessionHostCapabilities::WorkflowTaskVerdict;
-    assert_eq!(runtime_only.database_value(), "none");
+    assert_eq!(runtime_only.database_value(), "workflow_task_verdict");
     // Interactive sessions keep their durable completion + handoff combination.
     assert_eq!(
         both.database_value(),
@@ -432,6 +432,10 @@ fn session_host_capabilities_compose_and_round_trip() {
         "workflow_completion",
         "workflow_handoff",
         "workflow_completion,workflow_handoff",
+        "workflow_task_verdict",
+        "workflow_completion,workflow_task_verdict",
+        "workflow_handoff,workflow_task_verdict",
+        "workflow_completion,workflow_handoff,workflow_task_verdict",
     ] {
         assert_eq!(
             SessionHostCapabilities::from_database_value(encoded)
@@ -442,7 +446,7 @@ fn session_host_capabilities_compose_and_round_trip() {
     }
     for unknown in [
         "",
-        "workflow_task_verdict",
+        "workflow_task_verdict,workflow_completion",
         "workflow_handoff,workflow_completion",
     ] {
         assert!(

@@ -879,9 +879,17 @@ function projectPersistedNodeState(
   const aiDiagnosis = parseAiDiagnosis(payload?.ai_diagnosis);
   const handoff = parseHandoff(payload?.handoff);
   const parsedRetryWait = parseRetryWait(payload?.retry_wait);
+  const interactiveVerdict =
+    payload?.completion != null &&
+    typeof payload.completion === "object" &&
+    "taskVerdict" in payload.completion
+      ? payload.completion.taskVerdict
+      : undefined;
   const taskVerdict =
     nodeKind === "agent"
-      ? parseTaskVerdict(payload?.taskVerdict, payload?.blockedOutcome)
+      ? interactiveVerdict !== undefined
+        ? parseTaskVerdict(interactiveVerdict, undefined, true)
+        : parseTaskVerdict(payload?.taskVerdict, payload?.blockedOutcome)
       : undefined;
   const status = projectPersistedNodeStatus(
     nodeRun,
@@ -1164,6 +1172,7 @@ function parseHandoff(value: unknown): WorkflowNodeHandoff | undefined {
 function parseTaskVerdict(
   value: unknown,
   outcome: unknown,
+  interactive = false,
 ): GraphWorkflowNodeState["taskVerdict"] {
   if (typeof value !== "object" || value === null) return undefined;
   const verdict = value as Record<string, unknown>;
@@ -1174,10 +1183,11 @@ function parseTaskVerdict(
   )
     return undefined;
   const candidateValid =
-    typeof outcome === "object" &&
-    outcome !== null &&
-    "outputContractSatisfied" in outcome &&
-    outcome.outputContractSatisfied === true;
+    interactive ||
+    (typeof outcome === "object" &&
+      outcome !== null &&
+      "outputContractSatisfied" in outcome &&
+      outcome.outputContractSatisfied === true);
   return {
     status,
     criteria: criteriaSnapshot,
@@ -1422,6 +1432,9 @@ function normalizeCompletionBlockerKind(
     case "turn_unconfirmed":
     case "agent_signal_pending":
     case "agent_confirmation_pending":
+    case "task_verdict_failed":
+    case "task_verdict_missing":
+    case "task_verdict_expired":
     case "structured_invalid":
     case "output_missing":
       return kind;

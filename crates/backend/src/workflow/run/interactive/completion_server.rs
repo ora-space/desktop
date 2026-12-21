@@ -284,7 +284,10 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value, tool: HostTool) ->
                     return rpc_error(id, -32602, "unknown tool");
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-                return match store.handoffs.accept(arguments) {
+                return match store
+                    .task_verdicts
+                    .serialize_host_attempt(|| store.handoffs.accept(arguments))
+                {
                     Ok(accepted) => {
                         let mut body = serde_json::json!({
                             "accepted": true,
@@ -310,7 +313,10 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value, tool: HostTool) ->
                 else {
                     return rpc_error(id, -32602, "invalid task verdict arguments");
                 };
-                return match store.task_verdicts.accept(report) {
+                return match store
+                    .task_verdicts
+                    .serialize_host_attempt(|| store.task_verdicts.accept(report))
+                {
                     Ok(verdict_id) => tool_response(
                         id,
                         &json!({ "accepted": true, "verdictId": verdict_id }).to_string(),
@@ -333,7 +339,10 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value, tool: HostTool) ->
                 .duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or_default();
-            match store.accept(token, now) {
+            match store
+                .task_verdicts
+                .serialize_host_attempt(|| store.accept(token, now))
+            {
                 Ok(signal_id) => json!({
                     "jsonrpc": "2.0",
                     "id": id,

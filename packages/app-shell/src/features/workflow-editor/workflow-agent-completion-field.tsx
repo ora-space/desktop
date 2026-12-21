@@ -41,7 +41,7 @@ export function WorkflowAgentCompletionField({
                 ...next,
                 schemaVersion: workflowAgentConfigVersion(next),
               });
-            } else if (completionSignal === "end_turn") {
+            } else if (completionSignal === "end_turn" && config.failureBlock == null) {
               const next = {
                 ...config,
                 completionSignal: "end_turn" as const,
@@ -64,7 +64,7 @@ export function WorkflowAgentCompletionField({
             </SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="end_turn">
+            <SelectItem value="end_turn" disabled={config.failureBlock != null}>
               {t("settings.workflow.completionSignal.end_turn")}
             </SelectItem>
             <SelectItem value="agent">
