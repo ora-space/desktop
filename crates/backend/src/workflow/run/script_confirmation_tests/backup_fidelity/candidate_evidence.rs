@@ -119,7 +119,7 @@ fn assert_unpublished_candidate_rejected(
         .lines()
         .find_map(|line| line.strip_suffix(&format!(" {old}")))
         .unwrap();
-    let previous_target = f.git(&["symbolic-ref", alias]);
+    let previous_target = f.git(&["symbolic-ref", "--no-recurse", alias]);
     let before = f.detail();
     let index = std::fs::read(f.root.join(".git/index")).unwrap();
     assert!(restore(f, candidate, confirmation.clone()).is_err());
@@ -129,7 +129,10 @@ fn assert_unpublished_candidate_rejected(
     assert!(preview(f, candidate).is_err());
     assert_eq!(f.detail(), before);
     assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
-    assert_eq!(f.git(&["symbolic-ref", alias]), previous_target);
+    assert_eq!(
+        f.git(&["symbolic-ref", "--no-recurse", alias]),
+        previous_target
+    );
 
     // The temporary alias is only a positive control after the actual unpublished-source
     // refusal. A valid token must not be confused with permission to restore from that source.
