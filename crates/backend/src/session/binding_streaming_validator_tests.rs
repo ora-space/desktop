@@ -510,10 +510,9 @@ fn oversized_validator_caps_are_exact_at_the_declared_boundaries() {
                 string_line(MAX_TOP_LEVEL_STRING_BYTES),
                 "top-level string exactly at the cap",
             ),
-            (
-                number_line(MAX_NUMBER_TOKEN_BYTES),
-                "number token exactly at the cap",
-            ),
+            // Pin the sample to the ADR-declared 1024-byte number token cap so a drift in the
+            // production constant cannot move both the input and the expected boundary together.
+            (number_line(1024), "number token exactly at the cap"),
         ] {
             let scan = scan_bytes(&line);
             assert_eq!(scan.state, BindingHistoryState::Readable, "{label}");
@@ -529,10 +528,7 @@ fn oversized_validator_caps_are_exact_at_the_declared_boundaries() {
                 string_line(MAX_TOP_LEVEL_STRING_BYTES + 1),
                 "top-level string one byte past the cap",
             ),
-            (
-                number_line(MAX_NUMBER_TOKEN_BYTES + 1),
-                "number token one byte past the cap",
-            ),
+            (number_line(1025), "number token one byte past the cap"),
             (
                 invalid_utf8_line([0xE0, 0x80, 0xAF]),
                 "overlong UTF-8 sequence in an ignored string",
