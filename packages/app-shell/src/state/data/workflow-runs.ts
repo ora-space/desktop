@@ -47,6 +47,7 @@ import {
 } from "./workflow-run-retry";
 import type {
   ContractsClient,
+  WorkflowRunCancelTeardown,
   GetWorkflowAssetImpactRequest,
   ConfirmWorkflowRunScriptsRequest,
   PreviewWorkflowRunScriptConfirmationRequest,
@@ -522,6 +523,7 @@ export async function fetchRealWorkflowRunDetail(
   return {
     run,
     workflowDeleted: detail.workflowDeleted,
+    cancelTeardown: detail.cancelTeardown,
     sessionExecutions: workflowSessionExecutions(detail),
     snapshotGraph: snapshot.graph,
     workspaceId: detail.workspaceId,
@@ -543,9 +545,10 @@ export function useRealWorkflowRun(runId: string | null | undefined) {
     queryKey: workflowRunKeys.detail(runId ?? ""),
     queryFn: () => fetchRealWorkflowRunDetail(client, queryClient, runId!),
     enabled: runId != null && runId !== "",
-    // Poll while the run is still executing so status, node states, and reasons stay live.
+    // Terminal runs with a cancel fence still need live stop evidence until it settles.
     refetchInterval: (query) =>
-      isTerminalRunStatus(query.state.data?.run?.status ?? "pending")
+      isTerminalRunStatus(query.state.data?.run?.status ?? "pending") &&
+      query.state.data?.cancelTeardown === undefined
         ? false
         : 1500,
   });
@@ -554,6 +557,7 @@ export function useRealWorkflowRun(runId: string | null | undefined) {
 /** Persisted run detail plus its direct Workspace identity. */
 export type RealWorkflowRunDetail = {
   workflowDeleted: boolean;
+  cancelTeardown?: WorkflowRunCancelTeardown;
   run: GraphWorkflowRun;
   sessionExecutions?: WorkflowSessionExecution[];
   /** Execution analysis must inspect the frozen source, never the repaired render projection. */

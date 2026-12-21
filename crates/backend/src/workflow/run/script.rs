@@ -8,7 +8,7 @@ mod dry_run_registry;
 mod tests;
 
 pub use adapter::{AdapterError, ResolvedInterpreter, probe_interpreter, resolve_workspace_file};
-pub(super) use attempt_registry::ScriptReservations;
+pub(super) use attempt_registry::{PinnedScriptAttempt, ScriptReservations, ScriptStopFailure};
 pub(crate) use attempt_registry::{ScriptAttemptGuard, ScriptAttemptRegistry};
 #[cfg(test)]
 pub use backend::RawProcessOutput;

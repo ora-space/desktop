@@ -798,6 +798,27 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
         .expect("cancel returns Cancelled while holding fence");
         driver.await.unwrap();
 
+        // The synthetic unknown stop has no physical lease left. The independent ordinary-cancel
+        // fence must still reject public operations, even when the worktree allows exclusivity.
+        let region = crate::worktree_admission::WorktreeRegion::resolve(
+            &temp.path().join("fixture-project"),
+        )
+        .unwrap();
+        let holder = crate::worktree_admission::Holder {
+            kind: "run",
+            id: "probe".into(),
+            name: "probe".into(),
+            status: "recovering",
+        };
+        let gate = runs.worktree_admission_for_test();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while gate.try_exclusive(region.clone(), holder.clone()).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worktree must no longer be occupied");
+
         let restart_err = runs
             .restart(RestartWorkflowRunRequest {
                 run_id: run2_id.clone(),

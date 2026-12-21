@@ -286,7 +286,7 @@ pub enum ApplicationError {
     )]
     WorkflowRunCancelTeardownPending { run_id: String },
     #[error(
-        "workflow run `{run_id}` cannot restart, resume, or debug because cancelled script teardown was not confirmed ({reason}); check for and end any leftover script processes, then restart Desktop"
+        "workflow run `{run_id}` cannot restart, resume, or debug because cancelled script teardown was not confirmed ({reason}); wait for confirmed exit and retry; if exit cannot be confirmed, check for and end any leftover script processes, then restart Desktop"
     )]
     WorkflowRunCancelTeardownUnconfirmed { run_id: String, reason: String },
     #[error("workflow run cannot be restarted while running")]

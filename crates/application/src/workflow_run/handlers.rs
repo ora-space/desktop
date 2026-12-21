@@ -323,6 +323,7 @@ where
             project_variable_pool(detail.run.payload.as_deref())?;
         Ok(GetWorkflowRunResponse {
             workflow_deleted: detail.workflow_deleted,
+            cancel_teardown: None,
             root_scope_id: Some(detail.root_scope_id.to_string()),
             run: map_run_awaiting(detail.run, has_awaiting_node),
             name: detail.name,

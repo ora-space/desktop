@@ -2290,6 +2290,66 @@ describe("WorkflowRunWorkspace", () => {
     },
   );
 
+  it("refreshes a terminal cancel fence and re-enables explicit actions", async ({
+    onTestFinished,
+  }) => {
+    const { environmentManager, focusManager } =
+      await import("@tanstack/react-query");
+    const server = vi
+      .spyOn(environmentManager, "isServer")
+      .mockReturnValue(false);
+    const focus = vi.spyOn(focusManager, "isFocused").mockReturnValue(true);
+    onTestFinished(() => {
+      server.mockRestore();
+      focus.mockRestore();
+    });
+    const state = seedRun();
+    state.workflowRuns[0].status = "cancelled";
+    state.workflowRuns[0].cancelTeardown = "stopUnconfirmed";
+    const handlers = createFixtureHandlers(state);
+    const client = createTestClient(handlers);
+    const runtime = createMemoryWorkflowRuntime();
+    const queryClient = createTestQueryClient();
+    const Wrapper = createHookWrapper(
+      client,
+      queryClient,
+      createChatStore(client.session),
+      runtime,
+    );
+    const view = render(
+      <PlatformProvider adapter={createStubPlatform()}>
+        <Wrapper>
+          <WorkflowRunWorkspace runId="run-1" />
+        </Wrapper>
+      </PlatformProvider>,
+    );
+    const message = appI18n.t(
+      "errors.workflow_run_cancel_teardown_unconfirmed",
+    );
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    const resume = screen.getByRole("button", {
+      name: /从失败处继续|Resume from failure/,
+    });
+    const restart = screen.getByRole("button", {
+      name: /从头重新运行|Run again from start/,
+    });
+    expect(resume).toBeDisabled();
+    expect(restart).toBeDisabled();
+
+    // Simulate the authoritative run-detail projection after confirmed process exit.
+    delete state.workflowRuns[0].cancelTeardown;
+    await waitFor(
+      () => {
+        expect(screen.queryByText(message)).not.toBeInTheDocument();
+        expect(resume).toBeEnabled();
+        expect(restart).toBeEnabled();
+      },
+      { timeout: 5000 },
+    );
+    view.unmount();
+    runtime.dispose();
+  });
+
   it("invokes resumeFromFailure once for a failed run and keeps the run selected", async () => {
     const state = seedRun();
     state.workflowRuns[0].status = "failed";

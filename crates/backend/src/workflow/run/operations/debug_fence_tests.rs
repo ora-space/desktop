@@ -215,13 +215,10 @@ async fn fenced_checkpoint_resume_preserves_files_and_admits_no_attempts() {
             "workflow_debug_operation_active"
         );
     }
-    fixture
-        .runs
-        .cancel_fences
-        .states
-        .lock()
-        .unwrap()
-        .insert(id.clone(), super::CancelFenceState::Stopping);
+    assert_eq!(detail(), before);
+    fixture.runs.cancel_fences.mark_stopping(&id);
+    let mut before = before;
+    before.cancel_teardown = Some(ora_contracts::WorkflowRunCancelTeardown::Stopping);
     for error in [
         fixture
             .runs

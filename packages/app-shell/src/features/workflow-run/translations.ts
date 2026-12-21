@@ -100,7 +100,7 @@ export const workflowRunTranslations = {
     "errors.workflow_run_cancel_teardown_pending":
       "上次取消的脚本进程仍在停止中，请等待清理完成后重试。",
     "errors.workflow_run_cancel_teardown_unconfirmed":
-      "无法确认上次取消的脚本进程树已全部退出，暂时无法重启、续跑或调试。请检查并结束残留脚本进程后重启 Desktop。",
+      "尚未确认上次取消的脚本进程树已全部退出，暂时无法重启、续跑或调试。确认停止后可重试；若始终无法确认，请检查残留进程并重启 Desktop。",
     "errors.workflow_run_not_restartable": "该工作流运行无法重新启动。",
     "errors.workflow_run_not_resumable": "该工作流运行当前无法从失败处继续。",
     "errors.workflow_snapshot_incompatible_with_resume":
@@ -912,7 +912,7 @@ export const workflowRunTranslations = {
     "errors.workflow_run_cancel_teardown_pending":
       "Cancelled script attempts are still stopping. Wait for teardown to finish and try again.",
     "errors.workflow_run_cancel_teardown_unconfirmed":
-      "Could not confirm that cancelled script processes exited, so restart, resume, and debug are blocked. Check for and end any leftover script processes, then restart Desktop.",
+      "Cancelled script processes have not been confirmed stopped, so restart, resume, and debug are blocked. Try again once they stop. If exit cannot be confirmed, check for leftover processes and restart Desktop.",
     "errors.workflow_run_not_restartable":
       "The workflow run cannot be restarted.",
     "errors.workflow_run_not_resumable":

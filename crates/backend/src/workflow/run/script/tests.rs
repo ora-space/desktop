@@ -1242,3 +1242,48 @@ fn private_javascript_package_shadows_conflicting_parent_mode() {
         serde_json::from_slice(&std::fs::read(private.join("package.json")).unwrap()).unwrap();
     assert_eq!(manifest, json!({"type":"commonjs"}));
 }
+
+/// A retired driver's unconfirmed fact remains pinnable, even across another registration.
+#[tokio::test]
+async fn ordinary_cancel_pins_retired_attempt_until_real_confirmation() {
+    let registry = Arc::new(ScriptAttemptRegistry::default());
+    let node_id = ora_domain::WorkflowNodeRunId::new("retired");
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut guard = registry.register(node_id.clone());
+    guard.retain_until_confirmed(Some(rx));
+    guard.finish(Err("initial timeout".into()));
+    assert!(registry.is_empty());
+    let pinned = registry.pin_for_cancel(&node_id);
+    assert_eq!(pinned.len(), 1);
+    let newer = registry.register(node_id.clone());
+    newer.finish(Ok(()));
+    let failure = pinned.into_iter().next().unwrap().stop().await.unwrap_err();
+    assert!(!failure.is_confirmed());
+    assert_eq!(registry.pin_for_cancel(&node_id).len(), 1);
+    tx.send_replace(true);
+    drop(tx);
+    failure.wait_for_confirmation().await;
+    assert!(registry.pin_for_cancel(&node_id).is_empty());
+}
+
+/// A driver that disappears without any exit proof remains an ordinary-cancel obligation.
+#[tokio::test]
+async fn ordinary_cancel_does_not_treat_dropped_driver_as_stopped() {
+    let registry = Arc::new(ScriptAttemptRegistry::default());
+    let node_id = ora_domain::WorkflowNodeRunId::new("unknown");
+    drop(registry.register(node_id.clone()));
+    assert!(registry.is_empty());
+    let failure = registry
+        .pin_for_cancel(&node_id)
+        .pop()
+        .unwrap()
+        .stop()
+        .await
+        .unwrap_err();
+    assert!(!failure.is_confirmed());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), failure.wait_for_confirmation())
+            .await
+            .is_err()
+    );
+}
