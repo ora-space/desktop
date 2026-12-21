@@ -83,13 +83,23 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"source":"start","target":"interrupted"}));
-            let (run, rows, engine) = started_run_with(
+            let (run, prior_rows, engine) = started_run_with(
                 &temp,
                 pool,
                 &graph.to_string(),
                 RecordingExecutor::default(),
             );
             let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+            // A real restart archives the original execution before producing the live candidates.
+            assert_eq!(
+                engine.cancel(&run).unwrap(),
+                ora_application::CancelWorkflowRunResult::Cancelled
+            );
+            assert_eq!(
+                engine.restart(&run).unwrap(),
+                ora_application::RestartWorkflowRunResult::Restarted
+            );
+            let rows = repository.list_node_runs(&run).unwrap();
             let blocked: Vec<_> = rows
                 .iter()
                 .filter(|row| row.node_id == "a" || row.node_id == "b")
@@ -153,6 +163,15 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
             // A previously confirmed restore must be rejected if only its ordering proof is lost.
             // The selected earliest checkpoint and worktree bytes remain identical in the staggered case.
             let db = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap();
+            let archived: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM workflow_node_runs WHERE run_id=?1 AND is_deleted=1",
+                    [run.as_ref()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!prior_rows.is_empty());
+            assert_eq!(usize::try_from(archived).unwrap(), prior_rows.len());
             let settled = repository.list_node_runs(&run).unwrap();
             let later_start = settled
                 .iter()
