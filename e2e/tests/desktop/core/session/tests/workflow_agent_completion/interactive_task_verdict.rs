@@ -436,6 +436,8 @@ fn interactive_verdict_replaces_declared_paths_and_clears_old_report() -> TestRe
             2
         );
         std::fs::remove_file(reports.join("b.txt"))?;
+        let expired = complete(&backend, &run_id, Some(true), false, Some(confirmation(&first)?)).await.err().ok_or("removing a matched path should expire the verdict")?;
+        assert!(matches!(expired.public_error(), PublicError::WorkflowNodeIncomplete(params) if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired)));
         say(&backend, session, "review remaining report").await?;
         let second = wait_for_node(&backend, &run_id, "agent", |node| {
             node.status == WorkflowNodeStatus::Pending
@@ -452,6 +454,9 @@ fn interactive_verdict_replaces_declared_paths_and_clears_old_report() -> TestRe
             .ok_or("missing expected array")?;
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0][0], "reports/a.txt");
+        std::fs::write(reports.join("c.txt"), "third")?;
+        let expired = complete(&backend, &run_id, None, false, Some(confirmation(&second)?)).await.err().ok_or("adding a matched path should expire the verdict")?;
+        assert!(matches!(expired.public_error(), PublicError::WorkflowNodeIncomplete(params) if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired)));
         say(&backend, session, "[fake-skip-verdict]").await?;
         let third = wait_for_node(&backend, &run_id, "agent", |node| {
             node.status == WorkflowNodeStatus::Pending
@@ -473,11 +478,70 @@ fn interactive_verdict_replaces_declared_paths_and_clears_old_report() -> TestRe
                 && payload(node)["completion"]["turnKey"] != third_payload["completion"]["turnKey"]
         })
         .await?;
+        std::fs::write(setup.root().join("workspace").join("undeclared.txt"), "outside the declared files")?;
         complete(&backend, &run_id, None, false, Some(confirmation(&fourth)?)).await?;
         assert_eq!(
             wait_for_run_end(&backend, &run_id).await?.run.status,
             WorkflowRunStatus::Succeeded
         );
+        Ok(())
+    })
+}
+
+/// Explicitly overriding an expired passed verdict preserves the original park fact and records
+/// the live expired blocker rather than claiming the agent approved the modified artifact.
+#[test]
+fn interactive_verdict_expired_force_records_live_blocker() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seeded_workspace(&setup, &backend)?;
+        let artifact = setup.root().join("workspace").join("artifact.txt");
+        std::fs::write(&artifact, "original")?;
+        let mut graph = interactive_verdict_graph("review artifact", false);
+        graph["nodes"][1]["data"]["agentConfig"]["completion"] =
+            json!({"files":[{"path":"artifact.txt","mustChange":false}]});
+        let run_id = start_run_graph(&backend, &workspace, graph)?;
+        let parked = wait_for_node(&backend, &run_id, "agent", |node| node.status == WorkflowNodeStatus::Pending).await?;
+        let original = payload(&parked)["completion"]["taskVerdict"].clone();
+        assert_eq!(original["status"], "passed");
+        std::fs::write(&artifact, "modified")?;
+        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&parked)?)).await.err().ok_or("expired verdict must require force")?;
+        assert!(matches!(rejected.public_error(), PublicError::WorkflowNodeIncomplete(params) if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired)));
+        complete(&backend, &run_id, Some(true), true, None).await?;
+        let finished = wait_for_run_end(&backend, &run_id).await?;
+        assert_eq!(finished.run.status, WorkflowRunStatus::Succeeded);
+        let node = finished.nodes.iter().find(|node| node.id == parked.id).ok_or("original node disappeared")?;
+        let audit = payload(node);
+        assert_eq!(audit["completion"]["taskVerdict"], original);
+        let blockers = audit["completion_forced"]["blockers"].as_array().ok_or("missing force audit")?;
+        assert!(blockers.iter().any(|blocker| blocker["kind"] == "task_verdict_expired"));
+        Ok(())
+    })
+}
+
+/// Passed task criteria still require the independent structured output and declared file gates.
+#[test]
+fn interactive_verdict_pass_does_not_override_output_or_file_gate() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seeded_workspace(&setup, &backend)?;
+        let mut graph = interactive_verdict_graph("review task", false);
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["completion"] = json!({"files":[{"path":"missing.txt","mustChange":false}]});
+        config["outputContract"] = json!({"type":"structured","schema":{"type":"object","properties":{"result":{"type":"string"}},"required":["result"]}});
+        let run_id = start_run_graph(&backend, &workspace, graph)?;
+        let parked = wait_for_node(&backend, &run_id, "agent", |node| node.status == WorkflowNodeStatus::Pending).await?;
+        assert_eq!(payload(&parked)["completion"]["taskVerdict"]["status"], "passed");
+        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&parked)?)).await.err().ok_or("passed verdict must not override output or file gates")?;
+        assert!(matches!(rejected.public_error(), PublicError::WorkflowNodeIncomplete(params)
+            if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::StructuredInvalid)
+                && params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::FileMissing)
+                && !params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired)));
+        assert_blocked(&backend, &run_id, &parked)?;
         Ok(())
     })
 }
