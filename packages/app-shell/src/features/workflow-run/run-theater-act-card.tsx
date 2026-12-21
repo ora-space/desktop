@@ -174,6 +174,9 @@ export function RunTheaterActCard({
           state.handoff?.status !== "submitted"
             ? { handoffPending: true }
             : {}),
+          ...(state.taskVerdict !== undefined
+            ? { taskVerdict: state.taskVerdict }
+            : {}),
         }
       : undefined;
   const hasHitl = interaction !== undefined;

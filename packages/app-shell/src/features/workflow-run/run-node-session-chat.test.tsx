@@ -1289,6 +1289,104 @@ describe("RunNodeSessionChat", () => {
     await waitFor(() => expect(onNodeCompleted).toHaveBeenCalledWith(nodeId));
   });
 
+  it("keeps the interactive verdict blocked turn in the same chat and requires explicit force", async () => {
+    const { client } = renderDock(
+      "task_blocked",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("task_verdict_failed", false, {
+        turnOrigin: "workflow",
+        parkKind: "awaiting_user",
+        completionPolicy: "agent",
+        agentSignal: {
+          signalId: "signal-1",
+          requestedAt: 1,
+          turnKey: { userSeq: 1, endedSeq: 2 },
+        },
+        blockers: [
+          { kind: "turn_unconfirmed", params: {} },
+          { kind: "agent_confirmation_pending", params: {} },
+          { kind: "task_verdict_failed", params: {} },
+        ],
+        requiresAgentConfirmation: true,
+      }),
+    );
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+    expect(screen.getByTestId("node-step-card")).toHaveTextContent(
+      "任务未达标",
+    );
+    expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
+    expect(screen.getByTestId("continue-current-step")).toBeEnabled();
+    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    expect(completeSpy).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    await userEvent.click(screen.getByTestId("confirm-force-complete"));
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: true,
+        confirmInitialTurn: true,
+      }),
+    );
+  });
+  it("switches a passed verdict to continue or audited force when live verification expires", async () => {
+    const { client, handlers } = renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("agent_confirmation_pending", false, {
+        turnOrigin: "human",
+        parkKind: "awaiting_user",
+        completionPolicy: "agent",
+        agentSignal: {
+          signalId: "signal-1",
+          requestedAt: 1,
+          turnKey: { userSeq: 1, endedSeq: 2 },
+        },
+        requiresAgentConfirmation: true,
+      }),
+    );
+    vi.spyOn(handlers, "completeWorkflowNode")
+      .mockRejectedValueOnce(
+        new RemoteContractError(
+          {
+            code: "workflow_node_incomplete",
+            params: { nodeId, blockers: [{ kind: "task_verdict_expired" }] },
+            requestId: "550e8400-e29b-41d4-a716-446655440002",
+          },
+          null,
+        ),
+      )
+      .mockResolvedValue(completedRunResponse());
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+    await userEvent.click(screen.getByTestId("confirm-agent-completion"));
+    await waitFor(() =>
+      expect(screen.getByTestId("node-step-card")).toHaveTextContent(
+        "产出物已变化或无法复核",
+      ),
+    );
+    expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
+    expect(screen.getByTestId("continue-current-step")).toBeEnabled();
+    expect(screen.getByTestId("complete-current-node")).toBeDisabled();
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    await userEvent.click(screen.getByTestId("confirm-force-complete"));
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenLastCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: true,
+      }),
+    );
+  });
   it("shows the abnormal exit instead of a confirmation for a precise stop with a signal", () => {
     const { client } = renderDock(
       "awaiting_input",

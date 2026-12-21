@@ -853,36 +853,24 @@ function AgentConfigurationFields({
               className="shrink-0 data-checked:bg-blue-600 hover:data-checked:bg-blue-700"
               checked={config.interactive ?? false}
               disabled={iterationMember}
-              onCheckedChange={(interactive) =>
-                onChange(
-                  interactive
-                    ? {
-                        ...config,
-                        interactive,
-                        failureBlock: undefined,
-                        schemaVersion: workflowAgentConfigVersion({
-                          ...config,
-                          failureBlock: undefined,
-                          completionSignal: config.completionSignal ?? "agent",
-                        }),
-                        // New interactive nodes start on the explicit signal; an explicit
-                        // `end_turn` choice already on the config stays as the user saved it.
-                        ...(config.completionSignal == null
-                          ? {
-                              completionSignal: "agent" as const,
-                            }
-                          : {}),
-                      }
-                    : {
-                        ...config,
-                        interactive,
-                        // The signal and auto-accept only exist for an interactive node; leaving
-                        // them behind would give a non-interactive prompt an unusable token.
-                        completionSignal: undefined,
-                        autoAcceptAgentCompletion: undefined,
-                      },
-                )
-              }
+              onCheckedChange={(interactive) => {
+                const next = {
+                  ...config,
+                  interactive,
+                  completionSignal: interactive
+                    ? config.failureBlock != null
+                      ? ("agent" as const)
+                      : (config.completionSignal ?? ("agent" as const))
+                    : undefined,
+                  autoAcceptAgentCompletion: interactive
+                    ? config.autoAcceptAgentCompletion
+                    : undefined,
+                };
+                onChange({
+                  ...next,
+                  schemaVersion: workflowAgentConfigVersion(next),
+                });
+              }}
             />
           </div>
           {iterationMember && config.interactive === true && (

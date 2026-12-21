@@ -563,7 +563,11 @@ function RunActInspectorPanel({
             {state.taskVerdict && (
               <RunTaskVerdict
                 key={state.nodeRunId}
-                runId={inspectedRunId ?? runId ?? undefined}
+                runId={
+                  agentConfig?.interactive
+                    ? undefined
+                    : (inspectedRunId ?? runId ?? undefined)
+                }
                 nodeId={nodeId}
                 nodeRunId={state.nodeRunId}
                 verdict={state.taskVerdict}

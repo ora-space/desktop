@@ -453,6 +453,55 @@ describe("buildDisplayRun", () => {
     });
   });
 
+  it("projects an interactive verdict from the settled completion snapshot", () => {
+    const display = buildDisplayRun(
+      {
+        ...detail,
+        nodes: [
+          {
+            nodeId: "explore",
+            status: "pending",
+            startedAt: 2n,
+            finishedAt: null,
+            error: null,
+            output: null,
+            payload: JSON.stringify({
+              completion: {
+                turnKey: { userSeq: 7, endedSeq: 8 },
+                stopReason: "end_turn",
+                parkKind: "awaiting_user",
+                blockers: [{ kind: "task_verdict_failed", params: {} }],
+                warnings: [],
+                provisional: false,
+                taskVerdict: {
+                  status: "failed",
+                  criteriaSnapshot: "checks pass",
+                  reason: "checks failed",
+                  unmetCriteria: ["test suite"],
+                },
+              },
+              completionPolicy: "agent",
+            }),
+          },
+        ],
+      },
+      GRAPH,
+    );
+    expect(display.nodeStates.explore).toMatchObject({
+      status: "task_blocked",
+      taskVerdict: {
+        status: "failed",
+        criteria: "checks pass",
+        reason: "checks failed",
+        unmetCriteria: ["test suite"],
+        candidateValid: true,
+      },
+      completion: {
+        ready: false,
+        blockers: [{ kind: "task_verdict_failed", params: {} }],
+      },
+    });
+  });
   it("does not offer an agent confirmation for an abnormal park with a signal", () => {
     const display = buildDisplayRun(
       {

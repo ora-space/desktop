@@ -721,10 +721,13 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.structured_output": "结构化输出不合格",
     "workflowRun.errorKind.task_verdict_failed": "任务未达标",
     "workflowRun.errorKind.task_verdict_missing": "未收到任务判定",
+    "workflowRun.errorKind.task_verdict_expired": "任务判定已过期",
     "workflowRun.status.task_blocked": "任务阻塞",
     "workflowRun.taskVerdict.passed": "判定已通过",
     "workflowRun.taskVerdict.failed": "任务未达标",
     "workflowRun.taskVerdict.missing": "Agent 未提交任务判定",
+    "workflowRun.taskVerdict.expired":
+      "产出物已变化或无法复核，请继续当前步骤重新判定",
     "workflowRun.taskVerdict.additionalPrompt": "补充提示词（可选）",
     "workflowRun.taskVerdict.retry": "重试节点",
     "workflowRun.taskVerdict.force": "强制放行",
@@ -1622,9 +1625,12 @@ export const workflowRunTranslations = {
     "workflowRun.errorKind.structured_output": "Structured output invalid",
     "workflowRun.errorKind.task_verdict_failed": "Task criteria not met",
     "workflowRun.errorKind.task_verdict_missing": "Task verdict missing",
+    "workflowRun.errorKind.task_verdict_expired": "Task verdict expired",
     "workflowRun.status.task_blocked": "Task blocked",
     "workflowRun.taskVerdict.passed": "Task criteria met",
     "workflowRun.taskVerdict.failed": "Task criteria not met",
+    "workflowRun.taskVerdict.expired":
+      "Deliverables changed or could not be verified. Continue this step to get a new verdict.",
     "workflowRun.taskVerdict.missing":
       "The Agent did not report a task verdict",
     "workflowRun.taskVerdict.additionalPrompt": "Additional prompt (optional)",

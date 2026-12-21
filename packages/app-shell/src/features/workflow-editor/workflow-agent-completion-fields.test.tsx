@@ -91,6 +91,43 @@ describe("Agent completion files", () => {
     expect(persistedConfig()).toMatchObject({ schemaVersion: 4, completion });
   });
 
+  it("enables interactive verdicts with an explicit agent signal and preserves handoff on removal", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({
+          interactive: true,
+          schemaVersion: 6,
+          completionSignal: "end_turn",
+          handoff: true,
+        })}
+      />,
+    );
+    const gate = screen.getByRole("switch", {
+      name: "Block the workflow if the task fails its criteria",
+    });
+    await user.click(gate);
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 7,
+      completionSignal: "agent",
+      handoff: true,
+      failureBlock: { criteria: "" },
+    });
+    expect(
+      screen.getByText(
+        "Completion strategy changed to Agent completion signal.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(gate);
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 6,
+      completionSignal: "agent",
+      handoff: true,
+    });
+    expect(persistedConfig()).not.toHaveProperty("failureBlock");
+  });
+
   it("adds paths and writes version 4 with the first declaration", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();

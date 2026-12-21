@@ -118,13 +118,17 @@ function normalizeWorkflowNodeData(data: WorkflowNodeData): WorkflowNodeData {
   if (
     cloned.kind === "agent" &&
     cloned.agentConfig?.interactive === true &&
-    cloned.agentConfig.completionSignal == null
+    cloned.agentConfig.completionSignal == null &&
+    cloned.agentConfig.failureBlock == null
   ) {
     return {
       ...cloned,
       agentConfig: {
         ...cloned.agentConfig,
-        schemaVersion: 4,
+        schemaVersion:
+          cloned.agentConfig.schemaVersion < 4
+            ? 4
+            : cloned.agentConfig.schemaVersion,
         completionSignal: "agent",
       },
     };

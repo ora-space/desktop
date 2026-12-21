@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Label, Switch, Textarea } from "@ora/ui";
 import {
@@ -19,13 +19,23 @@ export function WorkflowAgentFailureBlockField({
   const { t } = useTranslation();
   const id = useId();
   const block = config.failureBlock;
-  const unavailable = config.interactive === true || inContainer;
+  const unavailable = inContainer;
+  const [strategyChanged, setStrategyChanged] = useState(false);
   const invalid =
     block != null &&
     workflowAgentFailureBlockIssue(config, inContainer) !== null;
 
   function update(failureBlock: WorkflowAgentConfig["failureBlock"]) {
-    const next = { ...config, failureBlock };
+    const changeStrategy =
+      failureBlock != null &&
+      config.interactive === true &&
+      config.completionSignal !== "agent";
+    if (changeStrategy) setStrategyChanged(true);
+    const next = {
+      ...config,
+      failureBlock,
+      ...(changeStrategy ? { completionSignal: "agent" as const } : {}),
+    };
     onChange({ ...next, schemaVersion: workflowAgentConfigVersion(next) });
   }
 
@@ -44,6 +54,11 @@ export function WorkflowAgentFailureBlockField({
           }
         />
       </div>
+      {strategyChanged && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("settings.workflow.failureBlock.strategyChanged")}
+        </p>
+      )}
       {unavailable ? (
         <p className="text-xs text-muted-foreground">
           {t("settings.workflow.failureBlock.unavailable")}
