@@ -43,6 +43,16 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod completion_baseline_tests;
+#[cfg(test)]
+thread_local! {
+    static TEST_DISPATCH_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads and resets dispatch observations on the current-thread Backend test runtime.
+#[cfg(test)]
+pub(super) fn take_test_dispatch_count() -> usize {
+    TEST_DISPATCH_COUNT.with(|count| count.replace(0))
+}
 mod error;
 mod first_turn_park;
 pub use error::NodeExecutionError;
@@ -149,6 +159,8 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         scope_id: &ora_domain::WorkflowScopeId,
         variable_pool: &ora_application::WorkflowVariablePool,
     ) {
+        #[cfg(test)]
+        TEST_DISPATCH_COUNT.with(|count| count.set(count.get() + 1));
         let ticket = match self
             .admissions
             .reserve_context(&self.agent_runtime, context)
