@@ -59,6 +59,8 @@ mod rollback_content_tests;
 #[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
+mod rollback_tree_order_tests;
+#[cfg(test)]
 mod run_end_tests;
 pub(crate) mod script;
 #[cfg(test)]
