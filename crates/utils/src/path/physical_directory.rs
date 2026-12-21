@@ -20,6 +20,11 @@ struct DirectoryId {
 }
 
 impl PhysicalDirectory {
+    /// Identity material for binding a user confirmation to the directory object.
+    pub fn confirmation_identity(&self) -> (u64, [u8; 16]) {
+        (self.identity.volume, self.identity.file)
+    }
+
     /// Opens an existing directory, following aliases, and reads its physical identity.
     pub fn open(path: &Path) -> io::Result<Self> {
         let (handle, identity) = open_directory(path)?;

@@ -441,6 +441,10 @@ pub struct ResumeWorkflowRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub script_confirmation_fingerprint: Option<String>,
+    /// Exact current filesystem state and ordered paths shown in the destructive resume preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rollback_confirmation: Option<String>,
 }
 
 /// Returns the resumed and re-running run.
@@ -566,6 +570,12 @@ pub struct PreviewWorkflowRunResumeResponse {
     pub checkpoint_available: bool,
     /// `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"not_resumable"`.
     pub checkpoint_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node_files_confirmation: Option<PreviewRollbackRecoveryResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checkpoint_confirmation: Option<PreviewRollbackRecoveryResponse>,
     pub current_snapshot_id: String,
     pub current_snapshot_version: String,
     pub published_snapshot_id: Option<String>,
@@ -1302,6 +1312,8 @@ mod tests {
         assert_eq!(
             omitted,
             ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 script_confirmation_fingerprint: None,
 
                 run_id: "r".to_string(),
@@ -1314,6 +1326,8 @@ mod tests {
         assert_eq!(
             node_files,
             ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 script_confirmation_fingerprint: None,
 
                 run_id: "r".to_string(),

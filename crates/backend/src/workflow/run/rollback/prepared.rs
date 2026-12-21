@@ -2,8 +2,13 @@
 
 use super::{OpenGit, RollbackPlan, git_failure, not_resumable, open_git};
 use crate::error::BackendError;
+use gitlancer::git::checkpoint_confirmation::RestorePathState;
 use gitlancer::{ChangedSinceRequest, GitlancerError};
-use ora_contracts::ResumeRollbackMode;
+use ora_contracts::{
+    PreviewRollbackRecoveryResponse, ResumeRollbackMode, RollbackRecoveryChange,
+    RollbackRecoveryOperation,
+};
+use ora_domain::WorkflowRunId;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -15,10 +20,77 @@ pub(in crate::workflow::run) struct PreparedRollback {
     plan_fingerprint: String,
 }
 
+pub(super) struct FileConfirmation {
+    pub(super) preview: PreviewRollbackRecoveryResponse,
+    pub(super) paths: HashMap<String, RestorePathState>,
+}
+
 impl PreparedRollback {
     /// Identifies the ordered, resolved restore plan for confirmation and replay checks.
     pub(in crate::workflow::run) fn plan_fingerprint(&self) -> &str {
         &self.plan_fingerprint
+    }
+
+    /// Binds the exact rollback plan to the real checkout and the observed contents of every path.
+    pub(super) fn confirm_files(
+        &self,
+        run_id: &WorkflowRunId,
+        generation: &str,
+    ) -> Result<FileConfirmation, BackendError> {
+        let git = self.git.as_ref().ok_or_else(not_resumable)?;
+        let root = git.worktree.worktree_root().as_path();
+        let physical = ora_utils::path::PhysicalDirectory::open(root)
+            .map_err(|error| git_failure(error.to_string()))?;
+        let mut paths = HashMap::new();
+        let mut changes = Vec::new();
+        let mut fingerprint = Vec::new();
+        for (checkpoint, step) in &self.steps {
+            for path in step {
+                let state = capture_rollback_path(git, path)?;
+                let operation = if git
+                    .git
+                    .checkpoint_regular_file(&git.worktree, checkpoint, path)
+                    .map_err(|error| git_failure(error.to_string()))?
+                {
+                    RollbackRecoveryOperation::Restore
+                } else {
+                    RollbackRecoveryOperation::Delete
+                };
+                let bytes = match &state {
+                    RestorePathState::File { sha256, readonly } => {
+                        (Some(sha256.clone()), Some(*readonly))
+                    }
+                    RestorePathState::Missing => (None, None),
+                };
+                if let Some(previous) = paths.insert(path.clone(), state.clone())
+                    && previous != state
+                {
+                    return Err(not_resumable());
+                }
+                fingerprint.push((path.clone(), operation, bytes));
+                changes.push(RollbackRecoveryChange {
+                    path: path.clone(),
+                    operation,
+                });
+            }
+        }
+        let data = serde_json::to_vec(&(
+            run_id,
+            generation,
+            self.plan_fingerprint(),
+            physical.confirmation_identity(),
+            fingerprint,
+        ))
+        .map_err(|error| {
+            BackendError::internal("failed to encode rollback file confirmation", error)
+        })?;
+        Ok(FileConfirmation {
+            preview: PreviewRollbackRecoveryResponse {
+                changes,
+                confirmation: ora_utils::hash::sha256_hex(&data),
+            },
+            paths,
+        })
     }
 
     /// True when rollback changes an ancestor entry, such as a directory symlink.
@@ -152,4 +224,28 @@ pub(in crate::workflow::run) fn prepare_rollback(
         steps,
         plan_fingerprint,
     })
+}
+
+/// Captures the current path, refusing anything rooted in a newly nested checkout.
+pub(super) fn capture_rollback_path(
+    git: &OpenGit,
+    path: &str,
+) -> Result<RestorePathState, BackendError> {
+    let state = RestorePathState::capture(&git.worktree, path)
+        .map_err(|error| git_failure(error.to_string()))?;
+    let root = git.worktree.worktree_root().as_path();
+    let parent = root.join(path);
+    let directory = parent
+        .ancestors()
+        .skip(1)
+        .find(|path| path.is_dir())
+        .ok_or_else(not_resumable)?;
+    let root_region = crate::worktree_admission::WorktreeRegion::resolve(root)
+        .map_err(|error| git_failure(error.to_string()))?;
+    let target_region = crate::worktree_admission::WorktreeRegion::resolve(directory)
+        .map_err(|error| git_failure(error.to_string()))?;
+    if !root_region.same_checkout(&target_region) {
+        return Err(not_resumable());
+    }
+    Ok(state)
 }

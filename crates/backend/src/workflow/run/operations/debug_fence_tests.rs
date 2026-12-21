@@ -183,6 +183,8 @@ async fn fenced_checkpoint_resume_preserves_files_and_admits_no_attempts() {
     let err = fixture
         .runs
         .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: id.clone(),
             rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
             snapshot_id: None,

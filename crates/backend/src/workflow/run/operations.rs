@@ -766,8 +766,35 @@ impl WorkflowRuns {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.debug.ensure_no_fence(&request.run_id)?;
-        super::rollback::recovery::restore(&self.pool, &self.agent_runtime, request)
+        let reservation = self.run_admissions.reserve_recovery(
+            &self.pool,
+            &self.agent_runtime,
+            &ora_domain::WorkflowRunId::new(&request.run_id),
+        )?;
+        super::rollback::recovery::restore(&self.pool, &self.agent_runtime, request, &reservation)
     }
+    #[cfg(test)]
+    pub(super) fn confirm_resume_for_test(
+        &self,
+        run_id: &str,
+        mode: ResumeRollbackMode,
+    ) -> Option<String> {
+        let preview = self
+            .preview_resume(PreviewWorkflowRunResumeRequest {
+                run_id: run_id.to_string(),
+            })
+            .ok()?;
+        match mode {
+            ResumeRollbackMode::Keep => None,
+            ResumeRollbackMode::NodeFiles => preview
+                .node_files_confirmation
+                .map(|value| value.confirmation),
+            ResumeRollbackMode::Checkpoint => preview
+                .checkpoint_confirmation
+                .map(|value| value.confirmation),
+        }
+    }
+
     /// Reads rollback availability and live worktree diffs without mutating the run.
     pub fn preview_resume(
         &self,

@@ -106,6 +106,9 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             .unwrap();
         let partial = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: runs
+                    .confirm_resume_for_test(&run_id, ResumeRollbackMode::NodeFiles),
+
                 run_id: run_id.clone(),
                 rollback: Some(ResumeRollbackMode::NodeFiles),
                 snapshot_id: None,
@@ -407,6 +410,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                     rusqlite::params![run, marker],
                 ).unwrap(), 1);
             }, || runs.resume_from_failure(ResumeWorkflowRunRequest {
+rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode::Checkpoint),
+
                 run_id: run_id.clone(), rollback: Some(ResumeRollbackMode::Checkpoint),
                 snapshot_id: switch.then(|| published.snapshot.id.clone()), script_confirmation_fingerprint: None,
             })).unwrap_err();
@@ -585,6 +590,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         assert!(restore(&latest, original.confirmation).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "user edit\n");
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: Some(ResumeRollbackMode::Keep),
             snapshot_id: None,
@@ -625,6 +632,9 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             },
             || {
                 runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs
+                        .confirm_resume_for_test(&run_id, ResumeRollbackMode::Checkpoint),
+
                     run_id: run_id.clone(),
                     rollback: Some(ResumeRollbackMode::Checkpoint),
                     snapshot_id: None,

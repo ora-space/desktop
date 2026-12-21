@@ -809,6 +809,8 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
         );
         let resume_err = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run2_id.clone(),
                 rollback: None,
                 snapshot_id: None,
@@ -2093,6 +2095,8 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
 
         let stopping_resume = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run_id.clone(),
                 rollback: None,
                 snapshot_id: None,
@@ -2181,6 +2185,8 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
             (
                 "resume",
                 runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: None,
+
                     run_id: run_id.clone(),
                     rollback: None,
                     snapshot_id: None,
@@ -2678,8 +2684,13 @@ async function main() {{
         let before = detail(&first);
         let first_before = std::fs::read(root.join("first-entered")).unwrap();
         let second_before = std::fs::read(root.join("second-entered")).unwrap();
+        let stale_confirmation = runs
+            .confirm_resume_for_test(&first, ora_contracts::ResumeRollbackMode::Checkpoint)
+            .expect("live rollback preview");
         let blocked = runs
             .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                rollback_confirmation: Some(stale_confirmation.clone()),
+
                 run_id: first.clone(),
                 rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
                 snapshot_id: None,
@@ -2726,5 +2737,23 @@ async function main() {{
         })
         .await
         .expect("terminal and stopped runs did not release worktree eligibility");
+        let stale = runs
+            .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                run_id: first.clone(),
+                rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
+                rollback_confirmation: Some(stale_confirmation),
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert!(matches!(
+            stale.public_error(),
+            ora_contracts::PublicError::WorkflowRunNotResumable(_)
+        ));
+        assert_eq!(detail(&first), before);
+        assert_eq!(
+            std::fs::read_to_string(root.join("second-finished")).unwrap(),
+            second_pid
+        );
     });
 }

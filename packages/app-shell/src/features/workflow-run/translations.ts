@@ -225,6 +225,10 @@ export const workflowRunTranslations = {
     "workflowRun.recovery.failedSnapshot": "恢复前检查点：{{checkpoint}}",
     "workflowRun.recovery.reviewAgain":
       "文件或运行状态可能已变化，请重新预览。",
+    "workflowRun.resume.confirmedPaths": "确认将修改的文件",
+    "workflowRun.resume.refreshPreview": "重新预览",
+    "workflowRun.resume.reason.files_unconfirmed":
+      "当前文件范围或状态无法安全确认，请保留现有文件。",
     "workflowRun.resume.safetyNote": "回滚前会自动再存一个检查点，可以反悔。",
     "workflowRun.resume.loadingPreview": "正在读取改动…",
     "workflowRun.resume.previewFailed": "无法读取改动。",
@@ -1033,6 +1037,10 @@ export const workflowRunTranslations = {
       "Pre-restore checkpoint: {{checkpoint}}",
     "workflowRun.recovery.reviewAgain":
       "The files or run state may have changed. Preview again.",
+    "workflowRun.resume.confirmedPaths": "Files to change",
+    "workflowRun.resume.refreshPreview": "Refresh preview",
+    "workflowRun.resume.reason.files_unconfirmed":
+      "The current paths or contents could not be safely confirmed. Keep the existing files.",
     "workflowRun.resume.safetyNote":
       "A checkpoint is saved automatically before rollback, so you can undo.",
     "workflowRun.resume.loadingPreview": "Reading changes…",

@@ -121,6 +121,11 @@ export function ResumeRunDialog({
   }, [open, runId, previewMutate, previewReset]);
 
   const previewData = preview.data;
+  const fileConfirmation = rollback === "node_files"
+    ? previewData?.nodeFilesConfirmation
+    : rollback === "checkpoint"
+    ? previewData?.checkpointConfirmation
+    : undefined;
   const checkpointReason = rollbackUnavailableReasonText(
     previewData?.checkpointUnavailableReason,
     t,
@@ -147,6 +152,9 @@ export function ResumeRunDialog({
       await resume.mutateAsync({
         runId,
         rollback,
+        ...(fileConfirmation
+          ? { rollbackConfirmation: fileConfirmation.confirmation }
+          : {}),
         ...(scriptConfirmationFingerprint
           ? { scriptConfirmationFingerprint }
           : {}),
@@ -233,6 +241,14 @@ export function ResumeRunDialog({
         return;
       }
       setError(localizeContractError(cause, t));
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workflow_run_not_resumable" &&
+        rollback !== "keep"
+      ) {
+        setRollback("keep");
+        previewMutate({ runId });
+      }
     } finally {
       if (activeAttempt.current === controller) {
         activeAttempt.current = null;
@@ -453,6 +469,23 @@ export function ResumeRunDialog({
           </label>
         </RadioGroup>
 
+        {fileConfirmation && (
+          <ul
+            className="mt-2 max-h-32 overflow-y-auto space-y-1 text-xs"
+            aria-label={t("workflowRun.resume.confirmedPaths")}
+          >
+            {fileConfirmation.changes.map((change, index) => (
+              <li key={`${change.path}:${index}`}>
+                {t(
+                  change.operation === "restore"
+                    ? "workflowRun.recovery.restorePath"
+                    : "workflowRun.recovery.deletePath",
+                  { path: change.path },
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
         <p className="mt-2 text-xs text-muted-foreground">
           {t("workflowRun.resume.safetyNote")}
         </p>
@@ -493,6 +526,21 @@ export function ResumeRunDialog({
 
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          {error && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={preview.isPending || resume.isPending}
+              onClick={() => {
+                setError(null);
+                setBusyHolders([]);
+                setRollback("keep");
+                previewMutate({ runId });
+              }}
+            >
+              {t("workflowRun.resume.refreshPreview")}
+            </Button>
+          )}
           {editorNodeIds !== null && (
             <Button
               type="button"
@@ -512,6 +560,7 @@ export function ResumeRunDialog({
             disabled={preview.isPending ||
               preview.isError ||
               previewData === undefined ||
+              (rollback !== "keep" && !fileConfirmation) ||
               inspecting ||
               resume.isPending}
             onClick={() => void confirm()}
