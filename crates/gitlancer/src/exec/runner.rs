@@ -599,7 +599,7 @@ mod tests {
                 GitEnv::default(),
                 GitIntent::ReadOnly,
             ),
-            None,
+            /*limits*/ None,
             Some(std::time::Duration::from_millis(200)),
             super::StdoutFormat::LossyText,
         );
@@ -629,7 +629,7 @@ mod tests {
                 GitEnv::default(),
                 GitIntent::ReadOnly,
             ),
-            None,
+            /*limits*/ None,
             Some(std::time::Duration::from_secs(2)),
             super::StdoutFormat::LossyText,
         )
