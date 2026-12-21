@@ -6,7 +6,9 @@ use crate::workflow::run::{
 };
 use crate::{Backend, test_backend::backend_paths};
 use ora_application::{CancelWorkflowRunResult, WorkflowRunEngine, WorkflowRunEngineRepository};
-use ora_contracts::{PreviewWorkflowRunResumeRequest, ResumeRollbackMode};
+use ora_contracts::{
+    PreviewWorkflowRunResumeRequest, ResumeRollbackMode, ResumeWorkflowRunRequest,
+};
 use ora_db::SqliteWorkflowRunEngineRepository;
 use ora_domain::WorkflowNodeStatus;
 use pretty_assertions::assert_eq;
@@ -142,14 +144,47 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
             );
             times(owner, 60, 100);
             times(child, 61, 100);
-            if matches!(case, Case::MissingOwnerAmbiguous) {
-                times(sibling, 65, 90);
-            }
-            let plan = plan_rollback(pool, &run, Some(&root)).unwrap();
             let available = matches!(
                 case,
                 Case::OwnerEquivalent | Case::MissingOwnerStrictlyEarlierSibling
             );
+            // A terminal run can retain a parked Running composite. Keep the owner out of
+            // the failed candidates in the fallback case so the sibling alone causes refusal.
+            if matches!(case, Case::MissingOwnerAmbiguous) {
+                assert_eq!(
+                    db.execute(
+                        "UPDATE workflow_node_runs SET status=?2, finished_at=NULL WHERE id=?1",
+                        rusqlite::params![
+                            owner.id.as_ref(),
+                            WorkflowNodeStatus::Running.database_value()
+                        ],
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+            let confirmation = if available {
+                None
+            } else {
+                times(sibling, 101, 110);
+                let ordered = runs
+                    .preview_resume(PreviewWorkflowRunResumeRequest {
+                        run_id: run.to_string(),
+                    })
+                    .unwrap();
+                assert!(ordered.checkpoint_available, "{case:?}: {ordered:?}");
+                times(
+                    sibling,
+                    if matches!(case, Case::MissingOwnerAmbiguous) {
+                        100
+                    } else {
+                        65
+                    },
+                    110,
+                );
+                Some(ordered.checkpoint_confirmation.unwrap().confirmation)
+            };
+            let plan = plan_rollback(pool, &run, Some(&root)).unwrap();
             assert!(
                 plan.failed.iter().any(|row| row.node_id == "fix"
                     && row.resume_unit_node_id.as_deref() == Some("iter")),
@@ -204,6 +239,16 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
                     "{case:?}"
                 );
                 assert!(result.is_err());
+                let error = runs
+                    .resume_from_failure(ResumeWorkflowRunRequest {
+                        rollback_confirmation: confirmation,
+                        run_id: run.to_string(),
+                        rollback: Some(ResumeRollbackMode::Checkpoint),
+                        snapshot_id: None,
+                        script_confirmation_fingerprint: None,
+                    })
+                    .unwrap_err();
+                assert_eq!(error.public_error().code(), "workflow_run_not_resumable");
                 assert_eq!(
                     std::fs::read(root.join("README.md")).unwrap(),
                     b"final worktree\n"
