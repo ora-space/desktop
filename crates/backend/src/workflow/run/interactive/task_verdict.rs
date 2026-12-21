@@ -2,6 +2,7 @@
 
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_agent_runtime::AttemptInstruction;
+use ora_application::RepositoryError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,7 @@ pub(crate) struct Verdict {
 
 #[derive(Default)]
 struct Attempt {
+    node_run_id: String,
     token: Option<Uuid>,
     verdict: Option<Verdict>,
 }
@@ -48,16 +50,45 @@ pub(crate) struct TaskVerdictAttempt {
 
 impl TaskVerdictStore {
     /// Registers one executor-owned attempt, which is retired even if its task is dropped.
-    pub(crate) fn begin(self: &Arc<Self>) -> TaskVerdictAttempt {
+    pub(crate) fn begin(
+        self: &Arc<Self>,
+        node_run_id: &str,
+        is_running: impl FnOnce() -> Result<bool, RepositoryError>,
+    ) -> Result<Option<TaskVerdictAttempt>, RepositoryError> {
         let id = Uuid::new_v4();
-        self.attempts
+        let mut attempts = self
+            .attempts
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, Attempt::default());
-        TaskVerdictAttempt {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !is_running()? {
+            return Ok(None);
+        }
+        attempts.insert(
+            id,
+            Attempt {
+                node_run_id: node_run_id.to_owned(),
+                ..Attempt::default()
+            },
+        );
+        Ok(Some(TaskVerdictAttempt {
             store: self.clone(),
             id,
-        }
+        }))
+    }
+
+    /// Serializes durable cancellation with report acceptance and new attempt registration.
+    pub(crate) fn cancel_nodes<T, E>(
+        &self,
+        node_run_ids: &[&str],
+        cancel: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut attempts = self
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = cancel()?;
+        attempts.retain(|_, attempt| !node_run_ids.contains(&attempt.node_run_id.as_str()));
+        Ok(result)
     }
 
     /// Replaces the accepted verdict only after all fields and the live token are valid.
@@ -109,10 +140,8 @@ impl TaskVerdictAttempt {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get_mut(&id)
             {
-                *attempt = Attempt {
-                    token: Some(token),
-                    verdict: None,
-                };
+                attempt.token = Some(token);
+                attempt.verdict = None;
             }
             ContentBlock::Text(TextContent::new(format!(
                 "After completing the task, assess its result against these success criteria \
@@ -166,7 +195,7 @@ mod tests {
     #[test]
     fn seals_only_the_latest_valid_verdict_for_the_current_physical_send() {
         let store = Arc::new(TaskVerdictStore::default());
-        let attempt = store.begin();
+        let attempt = store.begin("node", || Ok(true)).unwrap().unwrap();
         let instruction = attempt.instruction("All checks pass".into());
         let initial = send(&instruction);
         let current = send(&instruction);
@@ -200,5 +229,49 @@ mod tests {
             store.accept(report(send(&instruction), true, "after seal")),
             Err("stale_attempt")
         );
+    }
+
+    /// A callback racing cancellation cannot report after the durable transition commits.
+    #[test]
+    fn cancellation_retires_only_the_pinned_node_and_blocks_late_registration() {
+        let store = Arc::new(TaskVerdictStore::default());
+        let attempt = store.begin("cancelled", || Ok(true)).unwrap().unwrap();
+        let other = store.begin("other", || Ok(true)).unwrap().unwrap();
+        let instruction = attempt.instruction("checks pass".into());
+        let token = send(&instruction);
+        let other_token = send(&other.instruction("checks pass".into()));
+        let report = |attempt_token| Report {
+            attempt_token,
+            passed: true,
+            reason: "checks pass".into(),
+            unmet_criteria: Vec::new(),
+        };
+        store.accept(report(token)).unwrap();
+        std::thread::scope(|scope| {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let report_store = &store;
+            let make_report = &report;
+            let late = store
+                .cancel_nodes(&["cancelled"], || {
+                    let late = scope.spawn(move || {
+                        started_tx.send(()).unwrap();
+                        report_store.accept(make_report(token))
+                    });
+                    started_rx.recv().unwrap();
+                    Ok::<_, ()>(late)
+                })
+                .unwrap();
+            assert_eq!(late.join().unwrap(), Err("stale_attempt"));
+        });
+        assert!(store.begin("cancelled", || Ok(false)).unwrap().is_none());
+        assert_eq!(
+            store.accept(report(send(&instruction))),
+            Err("stale_attempt")
+        );
+        assert_eq!(attempt.seal(), None);
+        store
+            .cancel_nodes(&["cancelled"], || Ok::<_, ()>(()))
+            .unwrap();
+        assert!(store.accept(report(other_token)).is_ok());
     }
 }

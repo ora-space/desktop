@@ -325,6 +325,7 @@ impl WorkflowRuns {
         let run_locks = self.run_locks.clone();
         let pool = self.pool.clone();
         let cancel_fences = self.cancel_fences.clone();
+        let task_verdicts = self.agent_signals.task_verdicts.clone();
         let (response, pinned_nodes) = spawn_repository_work(move || {
             // Serialize the `Cancelled` transition against every other mutation for the run, pin
             // the attempts to stop, and raise the cancel teardown fence while holding the gate so
@@ -349,7 +350,15 @@ impl WorkflowRuns {
             } else {
                 None
             };
-            let response = engine.cancel(request).map_err(BackendError::from)?;
+            let pinned_ids = pinned_nodes
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .map(|node| node.id.as_ref())
+                .collect::<Vec<_>>();
+            let response = task_verdicts.cancel_nodes(&pinned_ids, || {
+                engine.cancel(request).map_err(BackendError::from)
+            })?;
             if was_running {
                 states.insert(run_id_inner.to_string(), CancelFenceState::Stopping);
             }

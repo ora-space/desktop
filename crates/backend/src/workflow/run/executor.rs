@@ -493,11 +493,17 @@ async fn drive_agent_node(
         let instruction = completion_attempt.as_ref().map(|turn| {
             agent_signals.prompt_instruction(node_run_id.to_string(), turn.clone())
         });
-        let verdict_attempt = config.failure_block_criteria.as_ref().map(|criteria| {
-            let attempt = agent_signals.task_verdicts.begin();
+        let verdict_attempt = if let Some(criteria) = config.failure_block_criteria.as_ref() {
+            let attempt = agent_signals.task_verdicts.begin(node_run_id.as_ref(), || {
+                Ok(repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| {
+                    row.status == ora_domain::WorkflowNodeStatus::Running
+                }))
+            })?.ok_or(NodeExecutionError::SessionBindingRejected)?;
             let instruction = attempt.instruction(criteria.clone());
-            (attempt, instruction)
-        });
+            Some((attempt, instruction))
+        } else {
+            None
+        };
         let (verdict_attempt, instruction) = match verdict_attempt {
             Some((attempt, instruction)) => (Some(attempt), Some(instruction)),
             None => (None, instruction),
