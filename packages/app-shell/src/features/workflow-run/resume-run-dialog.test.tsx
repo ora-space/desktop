@@ -284,6 +284,64 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
+  it("explains a refused backup and lets the user choose Keep", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn().mockRejectedValueOnce(
+      new RemoteContractError({
+        requestId: "backup-failure",
+        code: "internal_error",
+        params: {
+          unbackedPath: "private.env",
+          unbackedReason: "transformed_bytes",
+        },
+      }, "resumeWorkflowRunFromFailure"),
+    ).mockResolvedValueOnce({ preRollbackCheckpoint: null });
+    const { onResumed, runtime } = renderDialog(PREVIEW, resume);
+    await screen.findByText(/节点 c：/);
+    await user.click(
+      screen.getByRole("radio", { name: /只回滚失败节点改过的文件/ }),
+    );
+    const dialog = screen.getByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "从失败处继续" }),
+    );
+    expect(
+      await screen.findByText(
+        /回滚前无法完整备份 private.env.*Git 过滤器.*保留现状续跑/,
+      ),
+    ).toBeInTheDocument();
+    expect(onResumed).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("radio", { name: /保留现状/ }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "从失败处继续" }),
+    );
+    await waitFor(() => expect(resume).toHaveBeenCalledTimes(2));
+    expect(resume.mock.calls[1]?.[0]).toEqual({
+      runId: "run-1",
+      rollback: "keep",
+    });
+    expect(onResumed).toHaveBeenCalledTimes(1);
+    runtime.dispose();
+  });
+
+  it("identifies an unsupported path in an unavailable rollback preview", async () => {
+    const { runtime } = renderDialog({
+      ...PREVIEW,
+      checkpointAvailable: false,
+      checkpointUnavailableReason: "files_unconfirmed",
+      checkpointUnbackedPath: "linked.txt",
+      checkpointConfirmation: undefined,
+    });
+    expect(
+      await screen.findByText(
+        /回滚前无法完整备份 linked.txt.*链接无法安全处理/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /保留现状/, checked: true })).not
+      .toHaveAttribute("aria-disabled", "true");
+    runtime.dispose();
+  });
+
   it("submits keep by default", async () => {
     const user = userEvent.setup();
     const { resumeFromFailure, runtime } = renderDialog(PREVIEW);

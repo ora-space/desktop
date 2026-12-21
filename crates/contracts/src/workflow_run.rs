@@ -563,6 +563,9 @@ pub struct PreviewWorkflowRunResumeResponse {
     /// `"no_file_changes"` when a failed node has no checkpoint / recorded changes;
     /// `"composite_region"` when the resume unit is a composite (Iteration or Loop).
     pub node_files_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub node_files_unbacked_path: Option<String>,
     /// Available when the run is resumable, the resume unit has a checkpoint, and no live node
     /// run outside that unit was still active after the unit's earliest start (`finished_at` is
     /// none or later than that instant, or `started_at` is later). Start/Condition/Output rows
@@ -570,6 +573,9 @@ pub struct PreviewWorkflowRunResumeResponse {
     pub checkpoint_available: bool,
     /// `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"not_resumable"`.
     pub checkpoint_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checkpoint_unbacked_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub node_files_confirmation: Option<PreviewRollbackRecoveryResponse>,

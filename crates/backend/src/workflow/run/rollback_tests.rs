@@ -308,7 +308,7 @@ fn resume_node_files_restores_recorded_paths_and_keeps_manual_edits() {
         let pre_refs = pre_rollback_refs(&fixture.workspace_root);
         assert_eq!(pre_refs.len(), 1);
         assert!(pre_refs[0].contains(&format!(
-            "pre-rollback-{}-{PRE_ROLLBACK_NOW}",
+            "pre-rollback-{}-v2-{PRE_ROLLBACK_NOW}",
             fixture.run_id
         )));
         let after = live_nodes(&fixture.pool, &fixture.run_id);

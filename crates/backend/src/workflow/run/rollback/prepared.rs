@@ -51,8 +51,13 @@ impl PreparedRollback {
                 let operation = if git
                     .git
                     .checkpoint_regular_file(&git.worktree, checkpoint, path)
-                    .map_err(|error| git_failure(error.to_string()))?
-                {
+                    .map_err(|error| {
+                        super::backup::unbacked(
+                            path,
+                            ora_contracts::RollbackBackupFailureReason::UnsupportedPath,
+                            error,
+                        )
+                    })? {
                     RollbackRecoveryOperation::Restore
                 } else {
                     RollbackRecoveryOperation::Delete
@@ -233,5 +238,11 @@ pub(super) fn capture_rollback_path(
     git: &OpenGit,
     path: &str,
 ) -> Result<RestorePathState, BackendError> {
-    RestorePathState::capture(&git.worktree, path).map_err(|error| git_failure(error.to_string()))
+    RestorePathState::capture(&git.worktree, path).map_err(|error| {
+        super::backup::unbacked(
+            path,
+            ora_contracts::RollbackBackupFailureReason::UnsupportedPath,
+            error,
+        )
+    })
 }

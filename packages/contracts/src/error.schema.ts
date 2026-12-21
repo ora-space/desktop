@@ -3,12 +3,6 @@ import { z } from "zod";
 
 export const requestIdSchema = z.string();
 
-export const recoveryCheckpointParamsSchema = z.object({
-    unbackedPath: z.string().optional(),
-    preRestoreCheckpoint: z.string().optional(),
-    preRollbackCheckpoint: z.string().optional()
-});
-
 export const emptyErrorParamsSchema = z.record(z.string(), z.never());
 
 export const selectedSkillUnavailableParamsSchema = z.object({
@@ -120,6 +114,8 @@ export const openLocationFailedParamsSchema = z.object({
     target: openLocationTargetSchema
 });
 
+export const rollbackBackupFailureReasonSchema = z.union([z.literal("unsupported_path"), z.literal("missing_from_checkpoint"), z.literal("transformed_bytes"), z.literal("attribute_context"), z.literal("verification_failed")]);
+
 export const workflowDebugReasonSchema = z.union([z.object({
         "code": z.literal("input_not_recorded")
     }), z.object({
@@ -218,6 +214,13 @@ export const worktreeHolderSchema = z.object({
     id: z.string(),
     name: z.string(),
     status: z.string()
+});
+
+export const recoveryCheckpointParamsSchema = z.object({
+    unbackedPath: z.string().optional(),
+    unbackedReason: rollbackBackupFailureReasonSchema.optional(),
+    preRestoreCheckpoint: z.string().optional(),
+    preRollbackCheckpoint: z.string().optional()
 });
 
 export const workspaceBusyParamsSchema = z.object({

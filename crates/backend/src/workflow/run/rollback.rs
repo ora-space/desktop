@@ -6,7 +6,7 @@ use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::{BackendError, ErrorClassification};
 use gitlancer::git::checkpoint_confirmation::ConfirmedRestorePath;
 use gitlancer::git::worktree::FindWorktreeRequest;
-use gitlancer::{CliGitRunner, Git, GitlancerError, RepoRoot, SnapshotWorktreeRequest};
+use gitlancer::{CliGitRunner, Git, GitlancerError, RepoRoot};
 use ora_application::{
     ApplicationError, BlockedTaskVerdict, FileChange, NodeType, WorkflowGraph,
     WorkflowRunEngineRepository, WorkflowRunRepository, resume_unit_member_ids,
@@ -26,6 +26,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
+mod backup;
 mod chain;
 mod ordering;
 mod prepared;
@@ -33,6 +34,7 @@ pub(super) mod recovery;
 pub(super) use prepared::{PreparedRollback, prepare_rollback};
 #[cfg(test)]
 thread_local! {
+    static AFTER_ROLLBACK_PATH_FOR_TEST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static AFTER_ROLLBACK_FOR_TEST: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -52,6 +54,19 @@ pub(super) fn with_after_rollback_for_test<T: std::fmt::Debug>(
             "resume never reached the post-rollback boundary: {result:?}"
         )
     });
+    result
+}
+
+/// Injects an external file change after the first completed and observed rollback path.
+#[cfg(test)]
+pub(super) fn with_after_rollback_path_for_test<T>(
+    hook: impl FnOnce() + 'static,
+    action: impl FnOnce() -> T,
+) -> T {
+    AFTER_ROLLBACK_PATH_FOR_TEST.with(|slot| assert!(slot.replace(Some(Box::new(hook))).is_none()));
+    let result = action();
+    AFTER_ROLLBACK_PATH_FOR_TEST
+        .with(|slot| assert!(slot.take().is_none(), "no rollback path was written"));
     result
 }
 
@@ -346,21 +361,29 @@ pub(super) fn preview(
             resume_unit_node_id: node.resume_unit_node_id.clone(),
         })
         .collect();
-    let confirmation = |mode| {
-        prepare_rollback(Some(workspace_root), &plan, mode)
-            .and_then(|prepared| prepared.confirm_files(run_id, &plan.recovery_generation))
-            .map(|confirmed| confirmed.preview)
-            .inspect_err(|error| ora_logging::ora_warn!(run_id = %run_id, error = %error, "rollback preview could not confirm worktree files"))
-            .ok()
+    let confirmation = |mode| match prepare_rollback(Some(workspace_root), &plan, mode)
+        .and_then(|prepared| prepared.confirm_files(run_id, &plan.recovery_generation))
+    {
+        Ok(confirmed) => (Some(confirmed.preview), None),
+        Err(error) => {
+            ora_logging::ora_warn!(run_id = %run_id, error = %error, "rollback preview could not confirm worktree files");
+            let path = match error.public_error() {
+                PublicError::InternalError(params) => params.unbacked_path.clone(),
+                _ => None,
+            };
+            (None, path)
+        }
     };
-    let node_files_confirmation = plan
-        .node_files_available()
-        .then(|| confirmation(ResumeRollbackMode::NodeFiles))
-        .flatten();
-    let checkpoint_confirmation = plan
-        .checkpoint_available
-        .then(|| confirmation(ResumeRollbackMode::Checkpoint))
-        .flatten();
+    let (node_files_confirmation, node_files_unbacked_path) = if plan.node_files_available() {
+        confirmation(ResumeRollbackMode::NodeFiles)
+    } else {
+        (None, None)
+    };
+    let (checkpoint_confirmation, checkpoint_unbacked_path) = if plan.checkpoint_available {
+        confirmation(ResumeRollbackMode::Checkpoint)
+    } else {
+        (None, None)
+    };
     Ok(PreviewWorkflowRunResumeResponse {
         resumable: plan.resumable(),
         failed_nodes,
@@ -380,6 +403,8 @@ pub(super) fn preview(
                     .then_some("files_unconfirmed")
             })
             .map(str::to_string),
+        node_files_unbacked_path,
+        checkpoint_unbacked_path,
         node_files_confirmation,
         checkpoint_confirmation,
         current_snapshot_id: String::new(),
@@ -407,7 +432,6 @@ pub(super) fn apply_rollback(
         Some(prepared.confirm_files(run_id, &plan.recovery_generation)?)
     };
     apply_prepared_rollback(
-        workspace_root,
         &prepared,
         run_id,
         &plan.recovery_generation,
@@ -418,7 +442,6 @@ pub(super) fn apply_rollback(
 
 /// Applies exactly the validated restore steps. The recovery ref is written only after admission.
 fn apply_prepared_rollback(
-    workspace_root: &Path,
     prepared: &PreparedRollback,
     run_id: &WorkflowRunId,
     generation: &str,
@@ -429,13 +452,16 @@ fn apply_prepared_rollback(
         return Ok(None);
     };
     let confirmation = confirmation.ok_or_else(not_resumable)?;
-    let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, generation, now)?;
-    let after_snapshot = prepared
-        .confirm_files(run_id, generation)
-        .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?;
-    if after_snapshot.preview.confirmation != confirmation.preview.confirmation {
-        return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+    if confirmation.paths.is_empty() {
+        return Ok(None);
     }
+    let (candidate, pre_rollback) =
+        backup::candidate(git, run_id, now, &prepared.steps, &confirmation.paths)?;
+    let after_snapshot = prepared.confirm_files(run_id, generation)?;
+    if after_snapshot.preview.confirmation != confirmation.preview.confirmation {
+        return Err(not_resumable());
+    }
+    let mut published = None;
     let mut states = confirmation.paths;
     let mut restored = 0usize;
     let mut deleted = 0usize;
@@ -445,17 +471,33 @@ fn apply_prepared_rollback(
                 ora_utils::path::PhysicalDirectory::open(git.worktree.worktree_root().as_path())
                     .map_err(|error| {
                         git_failure(error.to_string())
-                            .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                            .with_pre_rollback_checkpoint(published.clone())
                     })?;
             if current != confirmation.physical {
-                return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+                return Err(not_resumable().with_pre_rollback_checkpoint(published));
             }
             let state = states.get(path).ok_or_else(not_resumable)?.clone();
             if prepared::capture_rollback_path(git, path)
-                .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?
+                .map_err(|error| error.with_pre_rollback_checkpoint(published.clone()))?
                 != state
             {
-                return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+                return Err(not_resumable().with_pre_rollback_checkpoint(published));
+            }
+            if published.is_none() {
+                // All paths and the first write have been revalidated. Publish the immutable
+                // checkpoint and its scope atomically at the last pre-write boundary.
+                git.git
+                    .set_checkpoint_alias(
+                        &git.worktree,
+                        &latest_recovery_ref(git, run_id, generation)?,
+                        &candidate,
+                    )
+                    .map_err(|error| {
+                        git_failure(format!(
+                            "failed to publish verified rollback checkpoint: {error}"
+                        ))
+                    })?;
+                published = Some(pre_rollback.clone());
             }
             let response = git
                 .git
@@ -471,16 +513,20 @@ fn apply_prepared_rollback(
                     git_failure(format!(
                         "failed to restore checkpoint files for run {run_id}: {error}"
                     ))
-                    .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                    .with_pre_rollback_checkpoint(published.clone())
                 })?;
             restored += response.restored.len();
             deleted += response.deleted.len();
             states.insert(
                 path.clone(),
-                prepared::capture_rollback_path(git, path).map_err(|error| {
-                    error.with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
-                })?,
+                prepared::capture_rollback_path(git, path)
+                    .map_err(|error| error.with_pre_rollback_checkpoint(published.clone()))?,
             );
+
+            #[cfg(test)]
+            if let Some(hook) = AFTER_ROLLBACK_PATH_FOR_TEST.with(std::cell::RefCell::take) {
+                hook();
+            }
         }
     }
     ora_info!(
@@ -490,7 +536,7 @@ fn apply_prepared_rollback(
         deleted,
         "applied workflow resume rollback"
     );
-    Ok(Some(pre_rollback))
+    Ok(published)
 }
 /// Plans and applies rollback, then optionally switches snapshot, then resumes through the engine.
 ///
@@ -555,9 +601,8 @@ pub(super) fn resume_from_failure(
     };
     let pre_rollback_checkpoint = workspace_root
         .as_deref()
-        .map(|root| {
+        .map(|_| {
             apply_prepared_rollback(
-                root,
                 &rollback,
                 &run_id,
                 &plan.recovery_generation,
@@ -786,48 +831,6 @@ fn discover_git(workspace_root: &Path) -> Result<OpenGit, GitlancerError> {
         candidate_path: workspace_root,
     })?;
     Ok(OpenGit { git, worktree })
-}
-
-fn snapshot_pre_rollback(
-    workspace_root: &Path,
-    run_id: &WorkflowRunId,
-    generation: &str,
-    now: i64,
-) -> Result<String, BackendError> {
-    let git = open_git(workspace_root)?;
-    let attempt = uuid::Uuid::new_v4();
-    let name = format!("pre-rollback-{run_id}-{now}-{attempt}");
-    let message = format!("ora pre-rollback checkpoint: run {run_id}, attempt {attempt}");
-    // Publish the new attempt identity before creating its checkpoint. If snapshot creation
-    // fails, the dangling alias rejects recovery instead of falsely authorizing an older attempt.
-    git.git
-        .set_checkpoint_alias(
-            &git.worktree,
-            &latest_recovery_ref(&git, run_id, generation)?,
-            &name,
-        )
-        .map_err(|error| {
-            git_failure(format!(
-                "failed to record latest rollback checkpoint: {error}"
-            ))
-        })?;
-    #[cfg(test)]
-    recovery::notify_snapshot_hook(&name, false);
-    let response = git
-        .git
-        .snapshot_worktree(SnapshotWorktreeRequest {
-            worktree: &git.worktree,
-            name: &name,
-            message: &message,
-        })
-        .map_err(|error| {
-            git_failure(format!(
-                "failed to write pre-rollback checkpoint for run {run_id}: {error}"
-            ))
-        })?;
-    #[cfg(test)]
-    recovery::notify_snapshot_hook(&name, true);
-    Ok(response.commit_oid)
 }
 
 fn latest_recovery_ref(

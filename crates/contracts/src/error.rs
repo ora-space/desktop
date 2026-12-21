@@ -1,3 +1,5 @@
+mod recovery;
+pub use recovery::{RecoveryCheckpointParams, RollbackBackupFailureReason};
 mod workflow_debug_reason;
 pub use workflow_debug_reason::WorkflowDebugReason;
 
@@ -59,22 +61,6 @@ pub struct WorktreeHolder {
 #[ts(export_to = "error.ts")]
 pub struct WorkspaceBusyParams {
     pub holders: Vec<WorktreeHolder>,
-}
-
-/// Errors that may expose a saved checkpoint from an interrupted run recovery.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "error.ts")]
-pub struct RecoveryCheckpointParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub unbacked_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub pre_restore_checkpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub pre_rollback_checkpoint: Option<String>,
 }
 
 /// Lists the finite Desktop targets that can fail to open.
