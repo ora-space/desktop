@@ -146,6 +146,43 @@ pub(crate) enum DerivedDeclarationError {
 }
 
 impl WorkflowVariablePool {
+    /// Proves that the user-global namespace still contains its immutable graph declarations
+    /// and initial values. A node owning that namespace makes the proof ambiguous.
+    pub fn has_stable_user_globals(&self, graph: &WorkflowGraph) -> bool {
+        if graph
+            .nodes()
+            .any(|node| node.id == "global" || node.id.starts_with("global."))
+        {
+            return false;
+        }
+        let globals = graph
+            .global_variables()
+            .iter()
+            .filter(|v| v.name.starts_with("global."));
+        let mut count = 0;
+        for global in globals {
+            count += 1;
+            if self.catalog.get(&global.name).is_none_or(|definition| {
+                definition.writer != "global"
+                    || definition.value_type != global.value_type
+                    || definition.max_length.is_some()
+            }) || global.value.is_none()
+                || self.values.get(&global.name) != global.value.as_ref()
+            {
+                return false;
+            }
+        }
+        count > 0
+            && count
+                == self
+                    .catalog
+                    .iter()
+                    .filter(|(key, definition)| {
+                        key.starts_with("global.") || definition.writer == "global"
+                    })
+                    .count()
+    }
+
     /// Creates declarations for explicit Start inputs and node outputs in the current graph.
     ///
     /// Composite (iteration) nodes are declared in a second pass: their exposed types derive
