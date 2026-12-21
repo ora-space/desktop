@@ -626,14 +626,11 @@ fn scan_window(
             _ => {}
         }
     };
-    // Charge a conservative upper bound of the bytes the scan could have consumed, re-statted at
-    // exit so concurrent growth is never undercharged and the budget caps the charge.
-    let len_exit = fs::symlink_metadata(path)
-        .map_err(|source| SessionStoreError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .len();
+    // Charge a conservative upper bound of the bytes the scan could have consumed, re-read from
+    // the open handle at exit so concurrent growth is never undercharged, an external agent
+    // deleting or renaming the file mid-scan cannot fail the scan with a path lookup error, and
+    // the budget caps the charge (circus#2309).
+    let len_exit = file.metadata_len(path)?;
     Ok((bytes.max(byte_budget.min(len_exit)), reached_eof))
 }
 
@@ -687,6 +684,27 @@ pub fn list_sessions_with_budget(
     root: &Path,
     total_budget: u64,
 ) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget_inner(root, total_budget, |_| {})
+}
+
+/// Runs the list scan with `after_open` invoked once each session file's read window is open
+/// and before its scan finishes, so tests can race an external removal or rename against the
+/// scan (circus#2309).
+#[cfg(test)]
+fn list_sessions_with_budget_and_hook(
+    root: &Path,
+    total_budget: u64,
+    after_open: impl FnMut(&Path),
+) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget_inner(root, total_budget, after_open)
+}
+
+/// Scans files newest-mtime first, calling `after_open` once each file's read window is open.
+fn list_sessions_with_budget_inner<F: FnMut(&Path)>(
+    root: &Path,
+    total_budget: u64,
+    mut after_open: F,
+) -> Result<SessionListRead, SessionStoreError> {
     let mut files = session_files(root)?;
     crate::sort_by_mtime_desc(&mut files);
     let mut summaries = Vec::new();
@@ -700,7 +718,22 @@ pub fn list_sessions_with_budget(
             truncated = true;
             break;
         }
-        let (summary, consumed) = summarize(&path, total_budget.saturating_sub(spent))?;
+        let (summary, consumed) =
+            match summarize_with_budget(&path, total_budget.saturating_sub(spent), || {
+                after_open(&path)
+            }) {
+                Ok(result) => result,
+                // A session the external agent removed after enumeration is simply gone: skip it
+                // but still charge its admission estimate so budget accounting stays conservative
+                // (circus#2309). Other I/O errors remain fatal.
+                Err(SessionStoreError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    spent = spent.saturating_add(charge);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
         spent = spent.saturating_add(consumed);
         if let Some(summary) = summary {
             summaries.push(summary);
@@ -817,7 +850,8 @@ mod tests {
         sessions_dir, summarize_with_hook,
     };
     use crate::{
-        HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, NativePart, NativeSessionSummary, NativeUsage,
+        HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, NativePart,
+        NativeSessionSummary, NativeUsage,
     };
     use pretty_assertions::assert_eq;
 
@@ -1387,6 +1421,121 @@ mod tests {
         assert_eq!(summary.usage.input_tokens, 7);
         assert_eq!(summary.message_count, 2);
         assert_eq!(summary.branch_count, 1);
+    }
+
+    /// Removing or renaming a Pi session file while its scan is running must not fail the
+    /// list: the exit size check reads the open handle, and the rest of the sessions still show.
+    #[test]
+    fn list_survives_session_files_deleted_or_renamed_mid_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        let deleted = project.join("2026-01-01T00-00-00-000Z_deleted.jsonl");
+        let renamed = project.join("2026-01-01T00-00-00-001Z_renamed.jsonl");
+        let survivor = project.join("2026-01-01T00-00-00-002Z_survivor.jsonl");
+        let paths = [
+            (&deleted, "deleted"),
+            (&renamed, "renamed"),
+            (&survivor, "survivor"),
+        ];
+        for (path, id) in paths {
+            let body = format!(
+                concat!(
+                    "{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"C:\\\\repo\"}}\n",
+                    "{{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{id} question\"}}]}}}}\n",
+                ),
+                id = id
+            );
+            std::fs::write(path, body).unwrap();
+        }
+        let moved = project.join("renamed.moved");
+        let deleted_hook = deleted.clone();
+        let renamed_hook = renamed.clone();
+        let moved_hook = moved.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            dir.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == deleted_hook.as_path() {
+                    std::fs::remove_file(path).unwrap();
+                } else if path == renamed_hook.as_path() {
+                    std::fs::rename(path, &moved_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["deleted", "renamed", "survivor"]);
+        for (_, id) in paths {
+            let summary = read
+                .sessions
+                .iter()
+                .find(|summary| summary.native_session_id == id)
+                .unwrap();
+            let prompt = format!("{id} question");
+            assert_eq!(summary.first_prompt.as_deref(), Some(prompt.as_str()));
+            assert_eq!(summary.cwd, "C:\\repo");
+            assert_eq!(summary.message_count, 1);
+        }
+        assert!(!deleted.exists());
+        assert!(!renamed.exists());
+        assert!(moved.exists());
+        assert!(survivor.exists());
+    }
+
+    /// A session deleted after enumeration but before its turn is skipped instead of failing
+    /// the whole list, and the other sessions still show (circus#2309).
+    #[test]
+    fn list_skips_session_deleted_before_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        let pending = project.join("2026-01-01T00-00-00-002Z_pending.jsonl");
+        let survivor = project.join("2026-01-01T00-00-00-001Z_survivor.jsonl");
+        let trigger = project.join("2026-01-01T00-00-00-000Z_trigger.jsonl");
+        for (path, id) in [
+            (&pending, "pending"),
+            (&survivor, "survivor"),
+            (&trigger, "trigger"),
+        ] {
+            let body = format!(
+                concat!(
+                    "{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\"C:\\\\repo\"}}\n",
+                    "{{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{id} question\"}}]}}}}\n",
+                ),
+                id = id
+            );
+            std::fs::write(path, body).unwrap();
+        }
+        let pending_hook = pending.clone();
+        let trigger_hook = trigger.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            dir.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == trigger_hook.as_path() {
+                    std::fs::remove_file(&pending_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["survivor", "trigger"]);
+        assert!(!pending.exists());
+        assert!(survivor.exists());
+        assert!(trigger.exists());
     }
 
     /// Directories named `*.jsonl` under the Pi root or project folders are safely skipped.

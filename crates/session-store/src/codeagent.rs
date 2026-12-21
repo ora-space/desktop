@@ -382,14 +382,11 @@ fn scan_window(
         }
     };
     // Charge a conservative upper bound of what the scan could have consumed: bytes returned
-    // plus everything skipped or budget-exhausted without a return. The file is re-statted at
-    // exit so growth during the scan (concurrent appends) is covered, never undercharged.
-    let len_exit = fs::symlink_metadata(path)
-        .map_err(|source| SessionStoreError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .len();
+    // plus everything skipped or budget-exhausted without a return. The length is re-read from
+    // the open handle at exit so growth during the scan (concurrent appends) is covered, an
+    // external agent deleting or renaming the file mid-scan cannot fail the scan with a path
+    // lookup error, and the budget caps the charge (circus#2309).
+    let len_exit = file.metadata_len(path)?;
     Ok((bytes.max(policy.byte_budget.min(len_exit)), reached_eof))
 }
 
@@ -455,6 +452,27 @@ pub fn list_sessions_with_budget(
     root: &Path,
     total_budget: u64,
 ) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget_inner(root, total_budget, |_| {})
+}
+
+/// Runs the list scan with `after_open` invoked once each session file's read window is open
+/// and before its scan finishes, so tests can race an external removal or rename against the
+/// scan (circus#2309).
+#[cfg(test)]
+fn list_sessions_with_budget_and_hook(
+    root: &Path,
+    total_budget: u64,
+    after_open: impl FnMut(&Path),
+) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget_inner(root, total_budget, after_open)
+}
+
+/// Scans files newest-mtime first, calling `after_open` once each file's read window is open.
+fn list_sessions_with_budget_inner<F: FnMut(&Path)>(
+    root: &Path,
+    total_budget: u64,
+    mut after_open: F,
+) -> Result<SessionListRead, SessionStoreError> {
     let mut files = session_files(root)?;
     crate::sort_by_mtime_desc(&mut files);
     let mut summaries = Vec::new();
@@ -470,7 +488,23 @@ pub fn list_sessions_with_budget(
         }
         // Charge the bytes actually consumed, not the admission estimate: a file that grows
         // between the estimate and the scan can never push the total past the budget.
-        let (summary, consumed) = summarize(&path, total_budget.saturating_sub(spent))?;
+        let (summary, consumed) =
+            match summarize_inner(&path, total_budget.saturating_sub(spent), || {
+                after_open(&path)
+            }) {
+                Ok(result) => result,
+                // A session the external agent removed after enumeration (or between a
+                // windowed file's head open and its tail reopen) is simply gone: skip it but
+                // still charge its admission estimate so budget accounting stays conservative
+                // (circus#2309). Other I/O errors remain fatal.
+                Err(SessionStoreError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    spent = spent.saturating_add(charge);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
         spent = spent.saturating_add(consumed);
         if let Some(summary) = summary {
             summaries.push(summary);
@@ -588,7 +622,9 @@ mod tests {
     use super::{
         config_dir, list_sessions, read_transcript, session_summary, summarize, summarize_with_hook,
     };
-    use crate::{MAX_LIST_SCAN_FILE_BYTES, NativePart, SessionStoreError};
+    use crate::{
+        MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, NativePart, SessionStoreError,
+    };
     use pretty_assertions::assert_eq;
     use std::ffi::OsString;
     use std::path::Path;
@@ -1716,6 +1752,155 @@ mod tests {
         let summary = summary.unwrap();
         assert!(summary.stats_truncated);
         assert_eq!(summary.message_count, 3);
+    }
+
+    /// Removing or renaming a session file while its scan is running must not fail the list:
+    /// the exit size check reads the open handle, and the rest of the sessions still show.
+    #[test]
+    fn list_survives_session_files_deleted_or_renamed_mid_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let deleted = project.join("deleted.jsonl");
+        let renamed = project.join("renamed.jsonl");
+        let survivor = project.join("survivor.jsonl");
+        let paths = [
+            (&deleted, "deleted"),
+            (&renamed, "renamed"),
+            (&survivor, "survivor"),
+        ];
+        for (path, id) in paths {
+            let line = format!(
+                r#"{{"type":"user","uuid":"u1","cwd":"C:\\Users\\dev","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{{"role":"user","content":"{id} question"}}}}"#
+            );
+            write(path, &[&line]);
+        }
+        let moved = project.join("renamed.moved");
+        let deleted_hook = deleted.clone();
+        let renamed_hook = renamed.clone();
+        let moved_hook = moved.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            root.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == deleted_hook.as_path() {
+                    std::fs::remove_file(path).unwrap();
+                } else if path == renamed_hook.as_path() {
+                    std::fs::rename(path, &moved_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["deleted", "renamed", "survivor"]);
+        for (_, id) in paths {
+            let summary = read
+                .sessions
+                .iter()
+                .find(|summary| summary.native_session_id == id)
+                .unwrap();
+            let prompt = format!("{id} question");
+            assert_eq!(summary.first_prompt.as_deref(), Some(prompt.as_str()));
+            assert_eq!(summary.cwd, "C:\\Users\\dev");
+            assert_eq!(summary.message_count, 1);
+        }
+        assert!(!deleted.exists());
+        assert!(!renamed.exists());
+        assert!(moved.exists());
+        assert!(survivor.exists());
+    }
+
+    /// A session deleted after enumeration but before its turn is skipped instead of failing
+    /// the whole list, and the other sessions still show (circus#2309).
+    #[test]
+    fn list_skips_session_deleted_before_its_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let pending = project.join("z_pending.jsonl");
+        let survivor = project.join("m_survivor.jsonl");
+        let trigger = project.join("a_trigger.jsonl");
+        for (path, id) in [
+            (&pending, "pending"),
+            (&survivor, "survivor"),
+            (&trigger, "trigger"),
+        ] {
+            let line = format!(
+                r#"{{"type":"user","uuid":"u1","cwd":"C:\\Users\\dev","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{{"role":"user","content":"{id} question"}}}}"#
+            );
+            write(path, &[&line]);
+        }
+        let pending_hook = pending.clone();
+        let trigger_hook = trigger.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            root.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == trigger_hook.as_path() {
+                    std::fs::remove_file(&pending_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["a_trigger", "m_survivor"]);
+        assert!(!pending.exists());
+        assert!(survivor.exists());
+        assert!(trigger.exists());
+    }
+
+    /// A windowed session deleted after its head window opens is skipped instead of failing
+    /// the list: the tail reopen sees NotFound and the remaining sessions still show
+    /// (circus#2309).
+    #[test]
+    fn list_skips_windowed_session_deleted_after_head_open() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        let survivor = project.join("survivor.jsonl");
+        let large = project.join("large.jsonl");
+        let prompt = |id: &str| {
+            format!(
+                r#"{{"type":"user","uuid":"u1","cwd":"C:\\Users\\dev","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{{"role":"user","content":"{id} question"}}}}"#
+            )
+        };
+        write(&survivor, &[&prompt("survivor")]);
+        let mut body = prompt("large");
+        body.push('\n');
+        body.push_str(r#"{"type":"progress","text":""#);
+        body.push_str(&"x".repeat((MAX_LIST_SCAN_FILE_BYTES as usize) + 1024));
+        body.push_str("\"}\n");
+        assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+        std::fs::write(&large, body).unwrap();
+        let large_hook = large.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            root.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == large_hook.as_path() {
+                    std::fs::remove_file(path).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        assert_eq!(read.sessions.len(), 1);
+        assert_eq!(read.sessions[0].native_session_id, "survivor");
+        assert_eq!(
+            read.sessions[0].first_prompt.as_deref(),
+            Some("survivor question")
+        );
+        assert!(!large.exists());
+        assert!(survivor.exists());
     }
 
     /// A budget exhausted exactly at the file's end is conservatively a budget stop: the
