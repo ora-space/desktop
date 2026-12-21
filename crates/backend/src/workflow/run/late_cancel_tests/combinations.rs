@@ -2,7 +2,8 @@
 
 use super::*;
 use ora_contracts::{
-    PreviewWorkflowDebugRequest, WorkflowDebugPatch, WorkflowDebugSelection, WorkflowRunStatus,
+    CommitWorkflowDebugRequest, PreviewWorkflowDebugRequest, WorkflowDebugPatch,
+    WorkflowDebugPhase, WorkflowDebugSelection, WorkflowRunStatus,
 };
 
 type LateExit = (oneshot::Sender<()>, watch::Receiver<bool>);
@@ -133,6 +134,55 @@ fn single_stop_failed_then_real_exit_allows_public_resume_recovery_restart_and_d
         .unwrap();
         wait_succeeded(&runs, &restart).await;
         wait_succeeded(&runs, &resume).await;
+    });
+}
+
+/// A valid debug commit must check the ordinary cancel fence and admit a new dispatch after exit.
+#[test]
+fn public_debug_commit_is_rejected_until_late_script_exit() {
+    run_test(async {
+        let mut fixture = Fixture::new(1);
+        let (run, mut controls) = fixture.start(1).await;
+        let runs = fixture.backend.workflow_runs();
+        let preview = runs
+            .debug_preview(script_debug_request(&runs, &run))
+            .unwrap();
+        let commit = CommitWorkflowDebugRequest {
+            run_id: run.clone(),
+            preview_id: preview.preview_id,
+            request_id: "late-cancel-debug".into(),
+        };
+        let stopped = cancel_unconfirmed(&runs, &run, controls.pop().unwrap()).await;
+        assert_eq!(
+            runs.debug_commit(commit.clone())
+                .await
+                .unwrap_err()
+                .public_error()
+                .code(),
+            "workflow_run_cancel_teardown_unconfirmed"
+        );
+        terminate(stopped).await;
+        wait_open(&runs, &run).await;
+        runs.script_attempts_for_test().set_backend_override(None);
+        // Cancelling the running attempt changes its preview basis. The old request is now
+        // rejected by the normal stale-preview check instead of the cancellation fence.
+        assert!(matches!(
+            runs.debug_commit(commit).await.unwrap_err().public_error(),
+            PublicError::WorkflowDebugStalePreview(_)
+        ));
+        let fresh = runs
+            .debug_preview(script_debug_request(&runs, &run))
+            .unwrap();
+        let applied = runs
+            .debug_commit(CommitWorkflowDebugRequest {
+                run_id: run.clone(),
+                preview_id: fresh.preview_id,
+                request_id: "late-cancel-debug-fresh".into(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(applied.phase, WorkflowDebugPhase::Applied { .. }));
+        wait_succeeded(&runs, &run).await;
     });
 }
 

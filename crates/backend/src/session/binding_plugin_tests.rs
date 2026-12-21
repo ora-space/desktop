@@ -655,7 +655,7 @@ fn late_script_fence_opens_while_same_checkout_agent_holds_exclusive_recovery() 
                     panic!("{rejected:?}");
                 };
                 assert!(params.holders.iter().any(|h| h.id == agent));
-                if !params.holders.iter().any(|h| h.id == script) {
+                if params.holders.iter().all(|h| h.id == agent) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
