@@ -31,6 +31,9 @@ pub(super) fn possible_dispatch_nodes(
                     projection.state(target),
                     ProjectedNodeState::Ready | ProjectedNodeState::Running
                 ) && top_graph.input_producers(node).iter().all(|producer| {
+                    if producer == "global" && top_graph.execution_node(producer).is_none() {
+                        return payload.variable_pool.has_stable_user_globals(top_graph);
+                    }
                     top_graph.region_owner(producer).is_none()
                         && top_graph.loop_owner(producer).is_none()
                         && projection.state(producer) == ProjectedNodeState::Succeeded
@@ -99,4 +102,61 @@ pub(super) fn live_debug_condition_predictions(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ora_application::WorkflowVariablePool;
+    use serde_json::json;
+
+    /// A matching global Condition receipt may prune the wave only with an intact global proof.
+    #[test]
+    fn run_wave_revalidates_candidate_user_globals() {
+        let graph = WorkflowGraph::parse(
+            &json!({
+                "globalVariables":[{"name":"global.flag","valueType":"boolean","value":true},
+                    {"name":"global.other","valueType":"number","value":1}],
+                "nodes":[{"id":"start","data":{"kind":"start"}},
+                    {"id":"check","data":{"kind":"condition","cases":[{
+                        "id":"yes","logic":"and","conditions":[{
+                            "variableSelector":["global","flag"],"operator":"is","value":false
+                        }]
+                    }]}},
+                    {"id":"old","data":{"kind":"agent","agentConfig":{
+                        "executor":{"agentCli":"c","modelId":"m"},"prompt":"old"}}},
+                    {"id":"new","data":{"kind":"agent","agentConfig":{
+                        "executor":{"agentCli":"c","modelId":"m"},"prompt":"new"}}}],
+                "edges":[{"source":"start","target":"check"},
+                    {"source":"check","sourceHandle":"yes","target":"old"},
+                    {"source":"check","sourceHandle":"else","target":"new"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut payload = WorkflowRunPayload {
+            variable_pool: WorkflowVariablePool::from_graph(&graph),
+            ..Default::default()
+        };
+        let scope = |payload: &WorkflowRunPayload| {
+            possible_dispatch_nodes(
+                &graph,
+                vec![("start".into(), WorkflowNodeStatus::Succeeded)],
+                payload,
+                vec![("check".into(), "else".into())],
+            )
+        };
+        let proven = scope(&payload);
+        assert!(proven.contains("new"));
+        assert!(!proven.contains("old"));
+        // The Condition would still evaluate to the same branch. An invalid declaration/value
+        // witness independently invalidates the accepted prediction.
+        payload
+            .variable_pool
+            .values
+            .insert("global.other".into(), json!(2));
+        let conservative = scope(&payload);
+        assert!(conservative.contains("new"));
+        assert!(conservative.contains("old"));
+    }
 }

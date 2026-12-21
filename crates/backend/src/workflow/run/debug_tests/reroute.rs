@@ -325,3 +325,133 @@ fn changed_independent_producer_keeps_both_condition_routes_in_confirmation() {
         assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
     });
 }
+
+/// Immutable globals can prove a root reroute without freezing a discarded route's Skill.
+#[test]
+fn stable_global_condition_reroutes_without_discarded_skill() {
+    run_test(async {
+        let graph = json!({
+            "globalVariables":[{"name":"global.flag","valueType":"boolean","value":true}],
+            "nodes":[
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"check","data":{"kind":"condition","cases":[{
+                    "id":"yes","logic":"and","conditions":[{
+                        "variableSelector":["global","flag"],"operator":"is","value":true
+                    }]
+                }]}},
+                {"id":"old","data":{"kind":"agent","agentConfig":{
+                    "executor":{"agentCli":"c","modelId":"m"},"prompt":"old",
+                    "skills":[{"skillId":"local:unavailable","enabled":true}]}}},
+                {"id":"new","data":{"kind":"agent","agentConfig":{
+                    "executor":{"agentCli":"c","modelId":"m"},"prompt":"new"}}}
+            ],
+            "edges":[{"source":"start","target":"check"},
+                {"source":"check","sourceHandle":"yes","target":"old"},
+                {"source":"check","sourceHandle":"else","target":"new"}]
+        });
+        let f = Fixture::with_graph(Arc::new(NoSessions), &graph.to_string());
+        f.engine
+            .complete_node(
+                &f.run_id,
+                &f.row("old").id,
+                Some("old".into()),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        let preview = || {
+            f.coordinator
+                .preview(serde_json::from_value(json!({
+                    "runId":f.run_id,"nodeRunId":f.row("check").id,"baseRevision":0,
+                    "patch":[{"op":"replace","path":"/cases/0/conditions/0/value","value":false}]
+                })).unwrap()).unwrap()
+        };
+        let original_preview = preview();
+        assert_eq!(
+            original_preview.impact.predicted_branch.as_deref(),
+            Some("else")
+        );
+        // Simulate a legacy inconsistent payload; public APIs do not edit a user global
+        // in place. The historical Condition evidence must not authorize pruning.
+        let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT payload FROM workflow_runs WHERE id=?1",
+                [f.run_id.as_ref()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut inconsistent: WorkflowRunPayload = serde_json::from_str(&raw).unwrap();
+        inconsistent
+            .variable_pool
+            .values
+            .insert("global.flag".into(), json!(false));
+        db.execute(
+            "UPDATE workflow_runs SET payload=?1 WHERE id=?2",
+            (
+                serde_json::to_string(&inconsistent).unwrap(),
+                f.run_id.as_ref(),
+            ),
+        )
+        .unwrap();
+        let stale = f
+            .coordinator
+            .commit(f.commit_request(&original_preview, "changed-after-preview"))
+            .await
+            .unwrap_err();
+        assert!(error_chain(&stale).contains("stale_preview"), "{stale}");
+        assert!(f.store.history(f.run_id.as_ref()).unwrap().is_empty());
+        let conservative = preview();
+        assert_eq!(conservative.impact.predicted_branch, None);
+        let rejected = f.commit_request(&conservative, "inconsistent-global");
+        assert_eq!(
+            f.store
+                .effective_claim_dependencies(&rejected)
+                .unwrap()
+                .node_ids,
+            std::collections::BTreeSet::from(["check".into(), "new".into(), "old".into()])
+        );
+        assert_eq!(
+            f.coordinator
+                .commit(rejected)
+                .await
+                .unwrap_err()
+                .public_error()
+                .code(),
+            "workflow_skill_not_found"
+        );
+        db.execute(
+            "UPDATE workflow_runs SET payload=?1 WHERE id=?2",
+            (&raw, f.run_id.as_ref()),
+        )
+        .unwrap();
+        drop(db);
+        let preview = preview();
+        assert_eq!(preview.impact.predicted_branch.as_deref(), Some("else"));
+        let request = f.commit_request(&preview, "global-reroute");
+        assert_eq!(
+            f.store
+                .effective_claim_dependencies(&request)
+                .unwrap()
+                .node_ids,
+            std::collections::BTreeSet::from(["check".into(), "new".into()])
+        );
+        let operation = f.coordinator.commit(request).await.unwrap();
+        assert_eq!(operation.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        f.engine
+            .complete_node(
+                &f.run_id,
+                &f.row("new").id,
+                Some("new".into()),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(f.run_status(), WorkflowRunStatus::Succeeded);
+        assert_eq!(dispatched(&f.executor, "old"), 1);
+        assert_eq!(dispatched(&f.executor, "new"), 1);
+    });
+}
