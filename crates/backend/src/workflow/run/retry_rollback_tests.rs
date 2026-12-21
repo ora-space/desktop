@@ -172,6 +172,85 @@ fn orphan_restart_preserves_blocked_agent_candidate_files_for_rollback() {
     );
 }
 
+/// Equal dispatch timestamps cannot order asynchronously captured checkpoints for a shared path.
+#[test]
+fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
+    for overlap in [true, false] {
+        let config =
+            serde_json::json!({"schemaVersion": 5, "failureBlock": {"criteria": "checks pass"}});
+        let mut graph: serde_json::Value =
+            serde_json::from_str(&siblings(config.clone(), config)).unwrap();
+        let mut interrupted = graph["nodes"][1].clone();
+        interrupted["id"] = serde_json::json!("interrupted");
+        interrupted["data"]["agentConfig"]
+            .as_object_mut()
+            .unwrap()
+            .remove("failureBlock");
+        graph["nodes"].as_array_mut().unwrap().push(interrupted);
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"source": "start", "target": "interrupted"}));
+        let h = Harness::start(&graph.to_string());
+        let root = seeded_workspace(&h);
+        let repository = h.repository();
+        let rows = repository.list_node_runs(&h.run_id).unwrap();
+        let blocked: Vec<_> = rows
+            .iter()
+            .filter(|row| row.node_id == "a" || row.node_id == "b")
+            .collect();
+        assert_eq!(blocked.len(), 2);
+        assert_eq!(blocked[0].started_at, blocked[1].started_at);
+        checkpoint(&h, &root, &h.running("interrupted"));
+        // Capture in reverse persisted-row order so an arbitrary timestamp tie break would
+        // leave the intermediate bytes rather than the original file.
+        let earliest = checkpoint(&h, &root, blocked[1]);
+        write(&root, "f1.txt", "intermediate\n");
+        let later = checkpoint(&h, &root, blocked[0]);
+        assert_ne!(earliest, later);
+        let later_path = if overlap { "f1.txt" } else { "f2.txt" };
+        write(&root, later_path, "final\n");
+        for (row, path) in [(blocked[1], "f1.txt"), (blocked[0], later_path)] {
+            repository.park_node_run(&row.id, &serde_json::json!({
+                "taskVerdict": {"status": "failed"},
+                "blockedOutcome": {"outputContractSatisfied": true, "stopReason": "end_turn",
+                    "fileChanges": [{"path": path, "additions": 1, "deletions": 1}]}
+            }), 50).unwrap();
+        }
+        super::recovery::sweep_one_run(&repository, &h.run_id, 60).unwrap();
+        let before_rows = repository.list_node_runs(&h.run_id).unwrap();
+        let before_run = h.run();
+        let before_dispatches = h.dispatches();
+        let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+        let preview = preview(&h.pool, &root, &h.run_id).unwrap();
+        assert_eq!(plan.node_files_available(), !overlap);
+        assert_eq!(preview.node_files_available, !overlap);
+        let result = apply_rollback(
+            &root,
+            &plan,
+            ResumeRollbackMode::NodeFiles,
+            &h.run_id,
+            PRE_ROLLBACK_NOW,
+        );
+        if overlap {
+            assert_eq!(
+                preview.node_files_unavailable_reason.as_deref(),
+                Some("ambiguous_parallel_file_changes")
+            );
+            assert!(result.is_err());
+            assert_eq!(read(&root, "f1.txt"), "final\n");
+            assert_eq!(read(&root, "f2.txt"), "f2 orig\n");
+        } else {
+            result.unwrap();
+            assert_eq!(read(&root, "f1.txt"), "f1 orig\n");
+            assert_eq!(read(&root, "f2.txt"), "f2 orig\n");
+        }
+        assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), before_rows);
+        assert_eq!(h.run(), before_run);
+        assert_eq!(h.dispatches(), before_dispatches);
+    }
+}
+
 /// A run with only a parked task is still user-owned after restart; no false failure is created.
 #[test]
 fn orphan_restart_keeps_blocked_agent_without_interrupted_work() {

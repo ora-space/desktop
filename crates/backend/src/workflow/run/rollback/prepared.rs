@@ -138,7 +138,7 @@ impl PreparedRollback {
 }
 
 /// Normalizes portable relative paths for lookup against Git's slash-separated paths.
-fn rollback_script_path(path: &str) -> String {
+pub(super) fn rollback_script_path(path: &str) -> String {
     let normalized = Path::new(path)
         .components()
         .filter_map(|component| match component {
