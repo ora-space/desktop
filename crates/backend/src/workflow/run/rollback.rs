@@ -28,6 +28,7 @@ use std::path::Path;
 
 mod backup;
 mod chain;
+mod ordering;
 mod prepared;
 pub(super) mod recovery;
 pub(super) use prepared::{PreparedRollback, prepare_rollback};
@@ -255,7 +256,11 @@ pub(super) fn plan_rollback(
         None
     } else if composite_unit {
         Some("composite_region")
-    } else if blocked_agent_rollback && (siblings_ran_after || another_run_ran_after) {
+    } else if blocked_agent_rollback
+        && (siblings_ran_after
+            || another_run_ran_after
+            || ordering::ambiguous_blocked_checkpoint_order(&failed, &node_runs))
+    {
         // The blocked candidate is a shared-worktree diff. A successfully completed sibling
         // can have contributed paths to it, and resume will not rerun that sibling.
         Some("ambiguous_parallel_file_changes")
