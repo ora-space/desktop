@@ -130,7 +130,7 @@ impl<C: HistoryClock> HistoryWriter<C> {
             buffer.push(b'\n');
             lines.push(line);
         }
-        let mut file = self.open_for_append()?;
+        let (mut file, tail_inspectable) = self.open_for_append()?;
         let append_error = |source| HistoryError::Append {
             path: self.path.clone(),
             source,
@@ -138,21 +138,28 @@ impl<C: HistoryClock> HistoryWriter<C> {
         let file_len = file.seek(SeekFrom::End(0)).map_err(append_error)?;
         // A crash can leave the previous line unterminated. Repair the tail first so this batch
         // starts on its own line instead of merging with bytes the reader would have discarded.
-        let durable_before_batch = match inspect_tail(&mut file, file_len).map_err(append_error)? {
-            FileTail::Aligned => file_len,
-            FileTail::MissingNewline => {
-                // The reader accepts a complete trailing record without its newline, so keep it
-                // and only terminate it. The cursor already sits at end of file.
-                file.write_all(b"\n").map_err(append_error)?;
-                file_len + 1
+        // A write-only file cannot be inspected; appends still work there, matching the behaviour
+        // before tail repair existed, and the reader cannot see that tail until read permission
+        // returns anyway.
+        let durable_before_batch = if tail_inspectable {
+            match inspect_tail(&mut file, file_len).map_err(append_error)? {
+                FileTail::Aligned => file_len,
+                FileTail::MissingNewline => {
+                    // The reader accepts a complete trailing record without its newline, so keep
+                    // it and only terminate it. The cursor already sits at end of file.
+                    file.write_all(b"\n").map_err(append_error)?;
+                    file_len + 1
+                }
+                FileTail::Torn { boundary } => {
+                    // The reader ignores a torn tail as an interrupted write; drop those bytes so
+                    // the new record is never spliced onto them.
+                    file.set_len(boundary).map_err(append_error)?;
+                    file.seek(SeekFrom::End(0)).map_err(append_error)?;
+                    boundary
+                }
             }
-            FileTail::Torn { boundary } => {
-                // The reader ignores a torn tail as an interrupted write; drop those bytes so the
-                // new record is never spliced onto them.
-                file.set_len(boundary).map_err(append_error)?;
-                file.seek(SeekFrom::End(0)).map_err(append_error)?;
-                boundary
-            }
+        } else {
+            file_len
         };
         file.write_all(&buffer).map_err(append_error)?;
         file.flush().map_err(append_error)?;
@@ -165,15 +172,32 @@ impl<C: HistoryClock> HistoryWriter<C> {
         Ok(lines)
     }
 
-    /// Opens the file, creating its shard directories only if they are missing.
+    /// Opens the file for appending, creating its shard directories only if they are missing.
+    ///
+    /// Returns whether the handle can also read the tail for repair. The normal read-write
+    /// handle can; a write-only history file (for example Unix mode `0o200`) denies that open,
+    /// and falls back to an append-only handle so writes keep succeeding. On Unix opening a
+    /// write-only file for read and write fails with `PermissionDenied`; opening it for append
+    /// succeeds because writing is allowed.
     ///
     /// Trying first and recovering costs one syscall in the common case, where
     /// every append after the first finds the directory already there.
-    fn open_for_append(&self) -> Result<File, HistoryError> {
+    fn open_for_append(&self) -> Result<(File, bool), HistoryError> {
         let mut options = OpenOptions::new();
         let options = options.create(true).read(true).write(true);
         match options.open(&self.path) {
-            Ok(file) => Ok(file),
+            Ok(file) => Ok((file, true)),
+            Err(source) if source.kind() == std::io::ErrorKind::PermissionDenied => {
+                let mut append = OpenOptions::new();
+                let append = append.create(true).append(true);
+                append
+                    .open(&self.path)
+                    .map(|file| (file, false))
+                    .map_err(|source| HistoryError::Open {
+                        path: self.path.clone(),
+                        source,
+                    })
+            }
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
                 let parent = self.path.parent().unwrap_or(Path::new("."));
                 std::fs::create_dir_all(parent).map_err(|source| {
@@ -184,6 +208,7 @@ impl<C: HistoryClock> HistoryWriter<C> {
                 })?;
                 options
                     .open(&self.path)
+                    .map(|file| (file, true))
                     .map_err(|source| HistoryError::Open {
                         path: self.path.clone(),
                         source,
