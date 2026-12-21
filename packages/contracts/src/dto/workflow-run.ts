@@ -404,7 +404,7 @@ export type PreviewWorkflowRunResumeResponse = {
    */
   checkpointAvailable: boolean;
   /**
-   * `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"not_resumable"`.
+   * `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"ambiguous_checkpoint_order"` | `"not_resumable"`.
    */
   checkpointUnavailableReason: string | null;
   checkpointUnbackedPath?: string;

@@ -275,6 +275,11 @@ pub(super) fn plan_rollback(
         (false, Some("no_checkpoint"))
     } else if siblings_ran_after || another_run_ran_after {
         (false, Some("siblings_ran_after_checkpoint"))
+    } else if unit_checkpoint
+        .as_deref()
+        .is_some_and(|oid| ordering::ambiguous_whole_checkpoint_order(&failed, &node_runs, oid))
+    {
+        (false, Some("ambiguous_checkpoint_order"))
     } else {
         (true, None)
     };

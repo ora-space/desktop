@@ -1,6 +1,6 @@
-//! Rejects ambiguous checkpoint order for overlapping blocked candidates.
+//! Checks whether failed candidates establish a safe checkpoint order.
 
-use super::{FailedNodeCheckpoint, prepared::rollback_script_path};
+use super::{FailedNodeCheckpoint, parse_node_payload, prepared::rollback_script_path};
 use ora_domain::WorkflowNodeRun;
 use std::collections::HashSet;
 
@@ -41,6 +41,40 @@ pub(super) fn ambiguous_blocked_checkpoint_order(
                     .zip(left.started_at)
                     .is_some_and(|(end, start)| end < start);
                 !left_before_right && !right_before_left
+            })
+    })
+}
+
+/// A whole-worktree restore must use a snapshot known to precede every distinct candidate.
+/// Composite members use their owner's snapshot and execution bounds when present.
+pub(super) fn ambiguous_whole_checkpoint_order(
+    failed: &[FailedNodeCheckpoint],
+    rows: &[WorkflowNodeRun],
+    selected: &str,
+) -> bool {
+    let candidates = failed
+        .iter()
+        .filter_map(|node| {
+            if let Some(owner) = node.resume_unit_node_id.as_deref()
+                && let Some(row) = rows
+                    .iter()
+                    .find(|row| row.node_id == owner && row.iteration.is_none())
+                && let Some(oid) = parse_node_payload(row.payload.as_deref()).checkpoint
+            {
+                return Some((oid, row.started_at, row.finished_at));
+            }
+            let end = rows
+                .iter()
+                .find(|row| row.id.as_ref() == node.node_run_id)
+                .and_then(|row| row.finished_at);
+            Some((node.checkpoint.clone()?, node.started_at, end))
+        })
+        .collect::<Vec<_>>();
+
+    candidates.iter().any(|(oid, start, _)| {
+        oid != selected
+            && !candidates.iter().any(|(baseline, _, end)| {
+                baseline == selected && end.zip(*start).is_some_and(|(end, start)| end < start)
             })
     })
 }

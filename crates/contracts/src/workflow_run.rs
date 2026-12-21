@@ -494,7 +494,7 @@ pub struct PreviewWorkflowRunResumeResponse {
     /// none or later than that instant, or `started_at` is later). Start/Condition/Output rows
     /// that finished before the unit started do not count.
     pub checkpoint_available: bool,
-    /// `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"not_resumable"`.
+    /// `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"ambiguous_checkpoint_order"` | `"not_resumable"`.
     pub checkpoint_unavailable_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

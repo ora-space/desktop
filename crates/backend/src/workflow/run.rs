@@ -77,6 +77,8 @@ pub(crate) mod test_fixture;
 mod transitions;
 #[cfg(test)]
 mod unused_tests;
+#[cfg(test)]
+mod whole_checkpoint_order_tests;
 mod worktree;
 
 pub(crate) use admission::RunAdmissions;

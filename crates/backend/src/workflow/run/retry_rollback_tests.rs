@@ -175,7 +175,7 @@ fn orphan_restart_preserves_blocked_agent_candidate_files_for_rollback() {
 /// Equal dispatch timestamps cannot order asynchronously captured checkpoints for a shared path.
 #[test]
 fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
-    for overlap in [true, false] {
+    for (overlap, distinct_start) in [(true, false), (false, false), (true, true)] {
         let config =
             serde_json::json!({"schemaVersion": 5, "failureBlock": {"criteria": "checks pass"}});
         let mut graph: serde_json::Value =
@@ -218,6 +218,16 @@ fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
             }), 50).unwrap();
         }
         super::recovery::sweep_one_run(&repository, &h.run_id, 60).unwrap();
+        if distinct_start {
+            let connection =
+                rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+            connection
+                .execute(
+                    "UPDATE workflow_node_runs SET started_at = 45 WHERE id = ?1",
+                    [blocked[1].id.as_ref()],
+                )
+                .unwrap();
+        }
         let before_rows = repository.list_node_runs(&h.run_id).unwrap();
         let before_run = h.run();
         let before_dispatches = h.dispatches();
@@ -225,6 +235,39 @@ fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
         let preview = preview(&h.pool, &root, &h.run_id).unwrap();
         assert_eq!(plan.node_files_available(), !overlap);
         assert_eq!(preview.node_files_available, !overlap);
+        let git_state = || {
+            [vec!["show-ref"], vec!["ls-files", "--stage"]].map(|args| {
+                let output = Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                output.stdout
+            })
+        };
+        let before_git = git_state();
+        let before_files = (read(&root, "f1.txt"), read(&root, "f2.txt"));
+        assert_eq!(
+            preview.checkpoint_unavailable_reason.as_deref(),
+            Some("ambiguous_checkpoint_order")
+        );
+        assert!(!preview.checkpoint_available);
+        assert!(
+            apply_rollback(
+                &root,
+                &plan,
+                ResumeRollbackMode::Checkpoint,
+                &h.run_id,
+                PRE_ROLLBACK_NOW
+            )
+            .is_err()
+        );
+        assert_eq!((read(&root, "f1.txt"), read(&root, "f2.txt")), before_files);
+        assert_eq!(git_state(), before_git);
+        assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), before_rows);
+        assert_eq!(h.run(), before_run);
+        assert_eq!(h.dispatches(), before_dispatches);
         let result = apply_rollback(
             &root,
             &plan,
@@ -248,6 +291,80 @@ fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
         assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), before_rows);
         assert_eq!(h.run(), before_run);
         assert_eq!(h.dispatches(), before_dispatches);
+    }
+}
+
+/// A shared snapshot or a strictly preceding snapshot remains a valid whole-worktree baseline.
+#[test]
+fn whole_checkpoint_accepts_shared_or_provably_earliest_snapshot() {
+    for shared in [true, false] {
+        let config =
+            serde_json::json!({"schemaVersion":5,"failureBlock":{"criteria":"checks pass"}});
+        let h = Harness::start(&siblings(config.clone(), config));
+        let root = seeded_workspace(&h);
+        let a = h.running("a");
+        let b = h.running("b");
+        let original = checkpoint(&h, &root, &a);
+        write(&root, "f1.txt", "intermediate\n");
+        if shared {
+            h.engine
+                .record_node_checkpoint(
+                    &b.id,
+                    "snapshot-1",
+                    Some(&original),
+                    /*checkpoint_error*/ None,
+                )
+                .unwrap();
+        } else {
+            let later = checkpoint(&h, &root, &b);
+            assert_ne!(original, later);
+        }
+        write(&root, "f1.txt", "final\n");
+        for row in [&a, &b] {
+            h.repository()
+                .park_node_run(
+                    &row.id,
+                    &serde_json::json!({
+                        "taskVerdict":{"status":"failed"},
+                        "blockedOutcome":{"outputContractSatisfied":true,"stopReason":"end_turn",
+                            "fileChanges":[{"path":"f1.txt","additions":1,"deletions":1}]}
+                    }),
+                    50,
+                )
+                .unwrap();
+        }
+        h.set_now(60);
+        assert_eq!(
+            h.engine.cancel(&h.run_id).unwrap(),
+            ora_application::CancelWorkflowRunResult::Cancelled
+        );
+        if !shared {
+            let connection =
+                rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+            connection
+                .execute(
+                    "UPDATE workflow_node_runs SET started_at = 80, finished_at = 90 WHERE id = ?1",
+                    [b.id.as_ref()],
+                )
+                .unwrap();
+        }
+        let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+        assert_eq!(plan.failed.len(), 2);
+        assert_eq!(plan.checkpoint_oid.as_deref(), Some(original.as_str()));
+        assert!(
+            preview(&h.pool, &root, &h.run_id)
+                .unwrap()
+                .checkpoint_available
+        );
+        apply_rollback(
+            &root,
+            &plan,
+            ResumeRollbackMode::Checkpoint,
+            &h.run_id,
+            PRE_ROLLBACK_NOW,
+        )
+        .unwrap();
+        assert_eq!(read(&root, "f1.txt"), "f1 orig\n");
     }
 }
 
