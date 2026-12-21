@@ -4,7 +4,7 @@ use super::direct_evidence::start_blocked;
 use super::*;
 use pretty_assertions::assert_eq;
 
-/// Ordinary human prompts and stale force requests cannot advance an automatic blocked attempt.
+/// Ordinary human prompts and stale retry or force requests cannot advance an automatic blocked attempt.
 #[test]
 fn blocked_task_rejects_human_prompt_and_replaced_force_identity() -> TestResult {
     current_thread_runtime()?.block_on(async {
@@ -67,6 +67,26 @@ fn blocked_task_rejects_human_prompt_and_replaced_force_identity() -> TestResult
         let replacement_view = backend.workflow_runs().get(GetWorkflowRunRequest {
             run_id: run_id.clone(),
         })?;
+        let error = backend
+            .workflow_runs()
+            .retry_blocked_node(RetryBlockedWorkflowNodeRequest {
+                run_id: run_id.clone(),
+                node_run_id: old.id.clone(),
+                additional_prompt: None,
+            })
+            .await
+            .err()
+            .ok_or("stale retry advanced replacement")?;
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkflowNodeNotAwaitingInput(EmptyErrorParams {})
+        );
+        assert_eq!(
+            backend.workflow_runs().get(GetWorkflowRunRequest {
+                run_id: run_id.clone()
+            })?,
+            replacement_view
+        );
         let error = backend
             .workflow_runs()
             .complete_node(force(old.id))
