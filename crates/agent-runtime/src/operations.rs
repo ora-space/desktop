@@ -32,6 +32,14 @@ impl<H: AgentRuntimeHost> AgentRuntime<H> {
         self.manager.skill_revision()
     }
 
+    /// Observes provider discovery attempts even when they fail before reaching the plugin.
+    #[cfg(feature = "test-support")]
+    pub fn discovery_attempt_count(&self) -> u64 {
+        self.manager
+            .inner
+            .discovery_attempt_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
     /// Reports whether each application-scoped CLI runtime is ready, starting, or unavailable.
     pub fn status(
         &self,

@@ -152,6 +152,9 @@ struct ManagerInner<H: AgentRuntimeHost> {
     unpublished_workflow_sessions: RwLock<HashSet<SessionId>>,
     lifecycle: tokio::sync::Mutex<()>,
     next_operation_id: AtomicU64,
+    /// Counts model discovery attempts before workspace or provider I/O can fail.
+    #[cfg(feature = "test-support")]
+    discovery_attempt_count: AtomicU64,
     connections: ConnectionSupervisors<H>,
     sessions_root: PathBuf,
     session_mcp: H::Setup,
@@ -271,6 +274,10 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         &self,
         request: ora_contracts::DiscoverAgentRequest,
     ) -> Result<ora_contracts::DiscoverAgentResponse, RuntimeError> {
+        #[cfg(feature = "test-support")]
+        self.inner
+            .discovery_attempt_count
+            .fetch_add(1, Ordering::Relaxed);
         let workspace_id = WorkspaceId::new(request.workspace_id);
         let cwd = self.workspace_cwd(&workspace_id)?;
         let agent_ref = domain_agent_ref(request.agent_ref)?;
