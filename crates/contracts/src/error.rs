@@ -42,6 +42,25 @@ impl fmt::Display for RequestId {
 #[ts(export_to = "error.ts")]
 pub struct EmptyErrorParams {}
 
+/// A current holder of a conflicting physical worktree reservation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorktreeHolder {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub status: String,
+}
+
+/// The operation can be retried after these holders release their reservations.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct WorkspaceBusyParams {
+    pub holders: Vec<WorktreeHolder>,
+}
+
 /// Lists the finite Desktop targets that can fail to open.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -450,6 +469,7 @@ pub enum PublicError {
     WorkspaceDiffCommitMessageBlank(EmptyErrorParams),
     WorkspaceDiffTooLarge(EmptyErrorParams),
     WorkspaceNotGitRepository(EmptyErrorParams),
+    WorkspaceBusy(WorkspaceBusyParams),
     SessionNotFound(EmptyErrorParams),
     AgentNotInstalled(EmptyErrorParams),
     AgentRuntimeUnavailable(EmptyErrorParams),
@@ -634,6 +654,7 @@ impl PublicError {
             Self::WorkspaceDiffCommitMessageBlank(_) => "workspace_diff_commit_message_blank",
             Self::WorkspaceDiffTooLarge(_) => "workspace_diff_too_large",
             Self::WorkspaceNotGitRepository(_) => "workspace_not_git_repository",
+            Self::WorkspaceBusy(_) => "workspace_busy",
             Self::SessionNotFound(_) => "session_not_found",
             Self::AgentNotInstalled(_) => "agent_not_installed",
             Self::AgentRuntimeUnavailable(_) => "agent_runtime_unavailable",
@@ -771,6 +792,7 @@ pub struct ContractError {
 pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     RequestId::export_all(config)?;
     EmptyErrorParams::export_all(config)?;
+    WorkspaceBusyParams::export_all(config)?;
     OpenLocationTarget::export_all(config)?;
     OpenLocationFailedParams::export_all(config)?;
     SkillFolderConflictParams::export_all(config)?;
@@ -808,6 +830,7 @@ mod tests {
         WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
         WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
         WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
+        WorkspaceBusyParams,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -925,6 +948,9 @@ mod tests {
             PublicError::WorkspaceDiffCommitMessageBlank(empty),
             PublicError::WorkspaceDiffTooLarge(empty),
             PublicError::WorkspaceNotGitRepository(empty),
+            PublicError::WorkspaceBusy(WorkspaceBusyParams {
+                holders: Vec::new(),
+            }),
             PublicError::SessionNotFound(empty),
             PublicError::AgentNotInstalled(empty),
             PublicError::AgentRuntimeUnavailable(empty),
@@ -1163,6 +1189,7 @@ mod tests {
                 | PublicError::WorkspaceDiffCommitMessageBlank(_)
                 | PublicError::WorkspaceDiffTooLarge(_)
                 | PublicError::WorkspaceNotGitRepository(_)
+                | PublicError::WorkspaceBusy(_)
                 | PublicError::SessionNotFound(_)
                 | PublicError::AgentNotInstalled(_)
                 | PublicError::AgentRuntimeUnavailable(_)

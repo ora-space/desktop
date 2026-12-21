@@ -261,6 +261,7 @@ impl WorkspaceApi {
         // Shared use lease: see get_diff; commits must not lose the checkout mid-write.
         let _worktree_use = self.git_cleanup.shared_worktree_use(workspace_id.as_ref());
         let (repository_root, worktree_path) = self.worktree_context(&workspace, &workspace_id)?;
+        let _admission = self.admit_git_write(&worktree_path, &workspace_id, "commit")?;
         CommitWorkspaceChangesHandler::new(
             SqliteWorktreeRepository::new(self.pool.clone()),
             GitWorkspaceGitWriter::new(repository_root),
@@ -327,6 +328,7 @@ impl WorkspaceApi {
         // Shared use lease: see get_diff; staging mutates the checkout's index.
         let _worktree_use = self.git_cleanup.shared_worktree_use(workspace_id.as_ref());
         let (repository_root, worktree_path) = self.worktree_context(&workspace, &workspace_id)?;
+        let _admission = self.admit_git_write(&worktree_path, &workspace_id, "stage")?;
         StageWorkspaceChangesHandler::new(
             SqliteWorktreeRepository::new(self.pool.clone()),
             GitWorkspaceGitWriter::new(repository_root),
@@ -347,6 +349,7 @@ impl WorkspaceApi {
         // Shared use lease: see get_diff; unstaging mutates the checkout's index.
         let _worktree_use = self.git_cleanup.shared_worktree_use(workspace_id.as_ref());
         let (repository_root, worktree_path) = self.worktree_context(&workspace, &workspace_id)?;
+        let _admission = self.admit_git_write(&worktree_path, &workspace_id, "unstage")?;
         UnstageWorkspaceChangesHandler::new(
             SqliteWorktreeRepository::new(self.pool.clone()),
             GitWorkspaceGitWriter::new(repository_root),
@@ -354,6 +357,32 @@ impl WorkspaceApi {
         )
         .handle(request)
         .map_err(BackendError::from)
+    }
+
+    /// Reserves the physical checkout before any index or commit mutation.
+    fn admit_git_write(
+        &self,
+        path: &Path,
+        workspace: &WorkspaceId,
+        operation: &str,
+    ) -> Result<crate::worktree_admission::SharedTicket, BackendError> {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+
+        let region = WorktreeRegion::resolve(path).map_err(|error| {
+            BackendError::internal("cannot verify Git checkout identity", error)
+        })?;
+        self.git_cleanup
+            .admission()
+            .try_shared(
+                region,
+                Holder {
+                    kind: "git",
+                    id: workspace.to_string(),
+                    name: operation.to_owned(),
+                    status: "running",
+                },
+            )
+            .map_err(BackendError::from)
     }
 
     /// Loads one visible workspace while keeping storage diagnostics behind the backend contract.

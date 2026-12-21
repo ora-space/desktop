@@ -33,6 +33,7 @@ mod test_backend;
 mod test_clock;
 mod workflow;
 mod workspace;
+mod worktree_admission;
 
 pub use agent::AgentApi;
 pub use agent_runtime::{AgentRuntime, SessionEventStream};

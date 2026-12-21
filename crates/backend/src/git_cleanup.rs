@@ -80,9 +80,15 @@ impl WakeSignal {
 pub(crate) struct GitCleanupHandle {
     wake: Arc<WakeSignal>,
     worktree_use: Arc<KeyedResourceLocks>,
+    admission: crate::worktree_admission::WorktreeAdmission,
 }
 
 impl GitCleanupHandle {
+    /// Shares the physical worktree coordinator with every filesystem-facing use case.
+    pub(crate) fn admission(&self) -> &crate::worktree_admission::WorktreeAdmission {
+        &self.admission
+    }
+
     /// Wakes the worker after a deletion committed cleanup jobs.
     pub(crate) fn notify(&self) {
         self.wake.notify();
@@ -132,6 +138,7 @@ pub(crate) struct GitCleanupWorker<Cleaner> {
     wake: Arc<WakeSignal>,
     worktree_use: Arc<KeyedResourceLocks>,
     repository_gates: Arc<KeyedResourceLocks>,
+    admission: crate::worktree_admission::WorktreeAdmission,
 }
 
 impl GitCleanupWorker<GitTaskResourceCleaner> {
@@ -164,6 +171,7 @@ where
             wake: Arc::new(WakeSignal::default()),
             worktree_use: KeyedResourceLocks::new(),
             repository_gates: KeyedResourceLocks::new(),
+            admission: crate::worktree_admission::WorktreeAdmission::default(),
         }
     }
 
@@ -172,6 +180,7 @@ where
         GitCleanupHandle {
             wake: Arc::clone(&self.wake),
             worktree_use: Arc::clone(&self.worktree_use),
+            admission: self.admission.clone(),
         }
     }
 

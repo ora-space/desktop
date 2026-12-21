@@ -104,6 +104,7 @@ export type ContractError =
     }
     | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
     | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+    | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
     | { "code": "session_not_found"; "params": EmptyErrorParams }
     | { "code": "agent_not_installed"; "params": EmptyErrorParams }
     | { "code": "agent_runtime_unavailable"; "params": EmptyErrorParams }
@@ -448,6 +449,7 @@ export type PublicError =
   }
   | { "code": "workspace_diff_too_large"; "params": EmptyErrorParams }
   | { "code": "workspace_not_git_repository"; "params": EmptyErrorParams }
+  | { "code": "workspace_busy"; "params": WorkspaceBusyParams }
   | { "code": "session_not_found"; "params": EmptyErrorParams }
   | { "code": "agent_not_installed"; "params": EmptyErrorParams }
   | { "code": "agent_runtime_unavailable"; "params": EmptyErrorParams }
@@ -918,3 +920,18 @@ export type WorkflowSkillNotFoundParams = {
  * Explains why a published snapshot cannot take over an existing run on resume.
  */
 export type WorkflowSnapshotIncompatibleWithResumeParams = { reason: string };
+
+/**
+ * The operation can be retried after these holders release their reservations.
+ */
+export type WorkspaceBusyParams = { holders: Array<WorktreeHolder> };
+
+/**
+ * A current holder of a conflicting physical worktree reservation.
+ */
+export type WorktreeHolder = {
+  kind: string;
+  id: string;
+  name: string;
+  status: string;
+};

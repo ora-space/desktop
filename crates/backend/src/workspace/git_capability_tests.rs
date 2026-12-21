@@ -194,6 +194,85 @@ fn folder_nested_in_a_checkout_reports_git_like_the_operations_behave() {
     assert!(patch.contains("docs/guide.md"));
 }
 
+/// Public staging, unstaging and committing reject an exclusive reservation on the same actual
+/// checkout even when the workspace was opened through a child directory. The index and HEAD
+/// remain unchanged, and staging succeeds after the reservation is released.
+#[test]
+fn actual_worktree_admission_blocks_git_mutation_through_alias() {
+    use crate::worktree_admission::{Holder, WorktreeRegion};
+
+    let temporary = TempDir::new().unwrap();
+    let scaffold = seeded_scaffold("backend-git-admission");
+    let root = scaffold.repo_path();
+    let child = root.join("docs");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join("guide.md"), b"new content").unwrap();
+    let backend = open_backend(&temporary);
+    let project_id = create_project(&backend, &child);
+    let workspace = main_workspace(&backend, &project_id);
+    let api = backend.workspaces();
+    let exclusive = api
+        .git_cleanup
+        .admission()
+        .try_exclusive(
+            WorktreeRegion::resolve(root).unwrap(),
+            Holder {
+                kind: "run",
+                id: "recovery".into(),
+                name: "Recovery".into(),
+                status: "running",
+            },
+        )
+        .unwrap();
+    let index_before = fs::read(root.join(".git").join("index")).unwrap();
+    let head_before = scaffold.run_git(["rev-parse", "HEAD"]).unwrap();
+    let results = [
+        api.stage_changes(StageWorkspaceChangesRequest {
+            workspace_id: workspace.id.clone(),
+            paths: vec!["docs/guide.md".into()],
+        })
+        .map(drop),
+        api.unstage_changes(UnstageWorkspaceChangesRequest {
+            workspace_id: workspace.id.clone(),
+            paths: vec!["docs/guide.md".into()],
+        })
+        .map(drop),
+        api.commit_changes(CommitWorkspaceChangesRequest {
+            workspace_id: workspace.id.clone(),
+            message: "should be refused".into(),
+        })
+        .map(drop),
+    ];
+    for result in results {
+        let error = result.unwrap_err();
+        let PublicError::WorkspaceBusy(params) = error.public_error() else {
+            panic!("expected workspace busy, got {error:?}");
+        };
+        assert_eq!(
+            params
+                .holders
+                .iter()
+                .map(|holder| holder.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["recovery"]
+        );
+    }
+    assert_eq!(
+        fs::read(root.join(".git").join("index")).unwrap(),
+        index_before
+    );
+    assert_eq!(
+        scaffold.run_git(["rev-parse", "HEAD"]).unwrap(),
+        head_before
+    );
+    drop(exclusive);
+    api.stage_changes(StageWorkspaceChangesRequest {
+        workspace_id: workspace.id,
+        paths: vec!["docs/guide.md".into()],
+    })
+    .unwrap();
+}
+
 /// Verifies a repository Git refuses for a reason other than "no repository here" (here a `.git`
 /// link to a vanished repository) reports `Unknown`, and the review operations are not refused
 /// as a plain folder, so nobody is told to `git init` a damaged checkout.
