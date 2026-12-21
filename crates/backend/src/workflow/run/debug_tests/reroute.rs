@@ -331,7 +331,8 @@ fn changed_independent_producer_keeps_both_condition_routes_in_confirmation() {
 fn stable_global_condition_reroutes_without_discarded_skill() {
     run_test(async {
         let graph = json!({
-            "globalVariables":[{"name":"global.flag","valueType":"boolean","value":true}],
+            "globalVariables":[{"name":"global.flag","valueType":"boolean","value":true},
+                {"name":"global.other","valueType":"number","value":1}],
             "nodes":[
                 {"id":"start","data":{"kind":"start"}},
                 {"id":"check","data":{"kind":"condition","cases":[{
@@ -387,7 +388,7 @@ fn stable_global_condition_reroutes_without_discarded_skill() {
         inconsistent
             .variable_pool
             .values
-            .insert("global.flag".into(), json!(false));
+            .insert("global.other".into(), json!(2));
         db.execute(
             "UPDATE workflow_runs SET payload=?1 WHERE id=?2",
             (

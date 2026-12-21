@@ -187,7 +187,7 @@ fn proven_root_branch(input: &DebugPlanningInput, affected: &[String]) -> Option
     }
     let producers = graph.input_producers(target);
     for producer in producers {
-        if producer == "global" && graph.execution_node(&producer).is_none() {
+        if producer == "global" && graph.node(&producer).is_none() {
             if !input.pool.has_stable_user_globals(graph)
                 || !payload.variable_pool.has_stable_user_globals(graph)
             {

@@ -31,7 +31,7 @@ pub(super) fn possible_dispatch_nodes(
                     projection.state(target),
                     ProjectedNodeState::Ready | ProjectedNodeState::Running
                 ) && top_graph.input_producers(node).iter().all(|producer| {
-                    if producer == "global" && top_graph.execution_node(producer).is_none() {
+                    if producer == "global" && top_graph.node(producer).is_none() {
                         return payload.variable_pool.has_stable_user_globals(top_graph);
                     }
                     top_graph.region_owner(producer).is_none()
@@ -181,5 +181,33 @@ mod tests {
             .variable_pool
             .declare("global.legacy.output", "string", "global.legacy");
         assert!(scope(&graph, &ambiguous_payload).contains("old"));
+
+        // The same ID inside a separate Loop round does not own any root-pool keys.
+        let nodes = document["nodes"].as_array_mut().unwrap();
+        nodes.last_mut().unwrap()["data"]["containerId"] = json!("loop");
+        nodes.extend([
+            json!({"id":"loop","data":{"kind":"loop","loopConfig":{
+                "maxIterations":5,"variables":[{"name":"draft","valueType":"string",
+                    "initial":{"kind":"constant","value":""},"feedback":["global.lookup","output"]}],
+                "until":{"logic":"and","conditions":[{"variableSelector":["global.lookup","output"],
+                    "operator":"equals","value":"done"}]},
+                "outputs":[{"name":"result","variableSelector":["global.lookup","output"]}]
+            }}}),
+            json!({"id":"entry","data":{"kind":"start","containerId":"loop"}}),
+        ]);
+        let edges = document["edges"].as_array_mut().unwrap();
+        edges.pop();
+        edges.extend([
+            json!({"source":"start","target":"loop"}),
+            json!({"source":"entry","target":"global.lookup"}),
+        ]);
+        document["schemaVersion"] = json!(2);
+        let isolated = WorkflowGraph::parse(&document.to_string()).unwrap();
+        let isolated_payload = WorkflowRunPayload {
+            variable_pool: WorkflowVariablePool::from_graph(&isolated),
+            ..Default::default()
+        };
+        assert!(scope(&isolated, &isolated_payload).contains("new"));
+        assert!(!scope(&isolated, &isolated_payload).contains("old"));
     }
 }
