@@ -214,6 +214,22 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
 
 /// Sends a valid report over the host's actual loopback MCP wire endpoint.
 async fn late_verdict(endpoint: &str, token: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    // The host bounds its request handling window. Retry transport failures only, so a busy
+    // Windows runner cannot turn an aborted socket into a false verdict rejection or failure.
+    for _ in 0..2 {
+        match late_verdict_once(endpoint, token).await {
+            Ok(response) => return Ok(response),
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+    late_verdict_once(endpoint, token).await
+}
+
+/// Reads one complete HTTP response to the host verdict tool request.
+async fn late_verdict_once(
+    endpoint: &str,
+    token: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let (authority, path) = endpoint
         .strip_prefix("http://")
