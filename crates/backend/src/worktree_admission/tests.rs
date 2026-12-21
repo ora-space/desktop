@@ -423,3 +423,142 @@ fn stalled_repository_discovery_obeys_identity_deadline() {
     ));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// Uses lowercase variable names on Windows so the regression proves the isolation is
+/// case-insensitive wherever the operating system treats environment names that way.
+fn decoy_env_name(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Ambient repository overrides must not change worktree identity: a real checkout still resolves
+/// to its own repository, and a plain folder stays a plain directory without launching Git.
+#[test]
+fn decoy_git_environment_does_not_redirect_worktree_identity() {
+    const CHILD_MARKER: &str = "ORA_TEST_WORKTREE_ADMISSION_DECOY_CHILD";
+    const TEST_NAME: &str = "decoy_git_environment_does_not_redirect_worktree_identity";
+
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("ORA_TEST_WORKTREE_ADMISSION_ROOT").expect("fixture root"),
+        );
+        let repo = root.join("repo");
+        let plain = root.join("plain");
+        let decoy = root.join("decoy");
+
+        let region = WorktreeRegion::resolve(&repo).expect("resolve real repository");
+        assert_eq!(
+            region.root,
+            PhysicalDirectory::open(&canonicalize(&repo).unwrap()).unwrap()
+        );
+        assert_eq!(
+            region.repository,
+            Some(PhysicalDirectory::open(&canonicalize(&repo).unwrap()).unwrap()),
+            "real checkout must resolve to its own repository, not the decoy {:?}",
+            decoy
+        );
+
+        let plain_region = WorktreeRegion::resolve(&plain).expect("resolve plain folder");
+        assert_eq!(
+            plain_region.root,
+            PhysicalDirectory::open(&canonicalize(&plain).unwrap()).unwrap()
+        );
+        assert!(
+            plain_region.repository.is_none(),
+            "plain folder must not inherit the decoy repository identity"
+        );
+        let plain_without_git = WorktreeRegion::resolve_with_git(&plain, |_| {
+            panic!("ambient GIT_* overrides must not launch Git for a plain folder")
+        })
+        .expect("plain folder identity");
+        assert!(plain_without_git.repository.is_none());
+        return;
+    }
+
+    let temp = plain_tempdir();
+    let root = temp.path().to_path_buf();
+    let repo = root.join("repo");
+    let plain = root.join("plain");
+    let decoy = root.join("decoy");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::create_dir_all(&decoy).unwrap();
+    git(&repo, &["init", "--quiet"]);
+    git(&decoy, &["init", "--quiet"]);
+    let commit = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "initial",
+    ];
+    git(&repo, &commit);
+    git(&decoy, &commit);
+    let decoy_objects = root.join("decoy-objects");
+    let decoy_common = root.join("decoy-common");
+    std::fs::create_dir_all(&decoy_objects).unwrap();
+    std::fs::create_dir_all(&decoy_common).unwrap();
+    let decoy_index = root.join("decoy-index");
+    let decoy_config = root.join("decoy-config");
+    std::fs::write(&decoy_config, "[ora]\n\tdecoyfile = 1\n").unwrap();
+    let decoy_refs_before = Command::new("git")
+        .args(["for-each-ref", "--format=%(refname) %(objectname)"])
+        .current_dir(&decoy)
+        .output()
+        .unwrap();
+    assert!(decoy_refs_before.status.success());
+
+    let test_name = format!("{}::{TEST_NAME}", module_path!());
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            test_name.split_once("::").unwrap().1,
+            "--nocapture",
+        ])
+        .env(CHILD_MARKER, "1")
+        .env("ORA_TEST_WORKTREE_ADMISSION_ROOT", &root)
+        .env(decoy_env_name("GIT_DIR"), decoy.join(".git"))
+        .env(decoy_env_name("GIT_WORK_TREE"), &decoy)
+        .env(decoy_env_name("GIT_COMMON_DIR"), &decoy_common)
+        .env(decoy_env_name("GIT_INDEX_FILE"), &decoy_index)
+        .env(decoy_env_name("GIT_OBJECT_DIRECTORY"), &decoy_objects)
+        .env(decoy_env_name("GIT_CONFIG"), &decoy_config)
+        .env(
+            decoy_env_name("GIT_CONFIG_PARAMETERS"),
+            "'ora.decoyparameters'='1'",
+        )
+        .env(decoy_env_name("GIT_CONFIG_COUNT"), "1")
+        .env(decoy_env_name("GIT_CONFIG_KEY_0"), "ora.decoycount")
+        .env(decoy_env_name("GIT_CONFIG_VALUE_0"), "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    let decoy_refs_after = Command::new("git")
+        .args(["for-each-ref", "--format=%(refname) %(objectname)"])
+        .current_dir(&decoy)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&decoy_refs_after.stdout),
+        String::from_utf8_lossy(&decoy_refs_before.stdout)
+    );
+    assert!(!decoy_index.exists());
+    assert_eq!(std::fs::read_dir(&decoy_objects).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&decoy_common).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&decoy_config).unwrap(),
+        "[ora]\n\tdecoyfile = 1\n"
+    );
+}

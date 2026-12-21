@@ -168,6 +168,9 @@ fn run_cli(
     process.current_dir(&command.cwd);
     process.args(&command.args);
     ora_utils::process::hide_console_window(&mut process);
+    // Drop host repository overrides before the command's own variables are applied, so ambient
+    // GIT_* values cannot redirect this command while intentional command-scoped ones still work.
+    crate::exec::env::clear_repository_overrides(&mut process);
 
     // The execution contract disables prompts and paging so agent-driven flows stay deterministic.
     process.env(

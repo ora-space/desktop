@@ -69,10 +69,10 @@ impl WorktreeRegion {
         resolve_git: impl FnOnce(&Path) -> Result<Self, gitlancer::GitlancerError>,
     ) -> Result<Self, gitlancer::GitlancerError> {
         let path = canonicalize(directory)?;
-        // Ordinary folders need no Git executable. A repository marker (including a bare
-        // repository or Git environment override) requires actual Git identity verification.
-        let mut has_git_metadata =
-            std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some();
+        // Ordinary folders need no Git executable. Only an on-disk repository marker (including
+        // a bare repository) requires actual Git identity verification; ambient GIT_* overrides
+        // are ignored because every production Git command is isolated from them.
+        let mut has_git_metadata = false;
         for ancestor in path.ancestors() {
             match std::fs::symlink_metadata(ancestor.join(".git")) {
                 Ok(_) => {
