@@ -356,12 +356,18 @@ impl WorkflowRuns {
                 .flatten()
                 .map(|node| node.id.as_ref())
                 .collect::<Vec<_>>();
-            let response = task_verdicts.cancel_nodes(&pinned_ids, || {
-                engine.cancel(request).map_err(BackendError::from)
+            task_verdicts.cancel_nodes(&pinned_ids, || {
+                engine
+                    .cancel_transition(&run_id_inner)
+                    .map_err(BackendError::from)
             })?;
             if was_running {
                 states.insert(run_id_inner.to_string(), CancelFenceState::Stopping);
             }
+            // Keep teardown armed even if the committed run cannot be read for the response.
+            let response = engine
+                .cancel_response(&run_id_inner)
+                .map_err(BackendError::from);
             Ok((response, pinned_nodes))
         })
         .await?;
@@ -369,7 +375,7 @@ impl WorkflowRuns {
             self.stop_pinned_workflow_run_attempts(&run_id, node_runs)
                 .await;
         }
-        Ok(response)
+        response
     }
 
     /// Stops every agent session and script process tree pinned during the cancel transaction,

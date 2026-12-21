@@ -49,6 +49,17 @@ pub(crate) struct TaskVerdictAttempt {
 }
 
 impl TaskVerdictStore {
+    #[cfg(test)]
+    /// Reports a legal verdict through the same acceptance path as the host MCP tool.
+    pub(crate) fn accept_test_report(&self, attempt_token: Uuid) -> Result<Uuid, &'static str> {
+        self.accept(Report {
+            attempt_token,
+            passed: true,
+            reason: "checks pass".into(),
+            unmet_criteria: Vec::new(),
+        })
+    }
+
     /// Registers one executor-owned attempt, which is retired even if its task is dropped.
     pub(crate) fn begin(
         self: &Arc<Self>,
