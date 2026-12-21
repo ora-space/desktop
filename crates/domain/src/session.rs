@@ -96,6 +96,7 @@ impl SessionHostCapabilities {
     const COMPLETION: u8 = 1;
     const HANDOFF: u8 = 2;
     const TASK_VERDICT: u8 = 4;
+    const RUNTIME_ONLY: u8 = 8;
 
     /// No host-only MCP server is injected.
     pub const None: Self = Self(0);
@@ -105,6 +106,8 @@ impl SessionHostCapabilities {
     pub const WorkflowHandoff: Self = Self(Self::HANDOFF);
     /// Task verdict delivery is scoped to the lifetime of an automatic workflow turn.
     pub const WorkflowTaskVerdict: Self = Self(Self::TASK_VERDICT);
+    /// Marks every member of this set as runtime-only; automatic workflow sessions persist `none`.
+    pub const RuntimeOnly: Self = Self(Self::RUNTIME_ONLY);
 
     /// Reports whether every capability in `other` is present.
     pub const fn contains(self, other: Self) -> bool {
@@ -122,8 +125,15 @@ impl SessionHostCapabilities {
     }
 
     /// The durable members of this set, which are the only ones written to storage.
+    ///
+    /// A set carrying the runtime-only marker never persists any capability, matching automatic
+    /// workflow sessions whose handoff and task-verdict tools live only for that attempt.
     const fn persisted(self) -> u8 {
-        self.0 & (Self::COMPLETION | Self::HANDOFF)
+        if (self.0 & Self::RUNTIME_ONLY) != 0 {
+            0
+        } else {
+            self.0 & (Self::COMPLETION | Self::HANDOFF)
+        }
     }
 
     /// Returns the canonical text stored in the sessions table.
@@ -166,6 +176,9 @@ impl SessionHostCapabilities {
         if self.contains(Self::WorkflowTaskVerdict) {
             parts.push("workflow_task_verdict");
         }
+        if (self.0 & Self::RUNTIME_ONLY) != 0 {
+            parts.push("runtime_only");
+        }
         if parts.is_empty() {
             "none".to_string()
         } else {
@@ -184,6 +197,7 @@ impl SessionHostCapabilities {
                 "workflow_completion" => set.union(Self::WorkflowCompletion),
                 "workflow_handoff" => set.union(Self::WorkflowHandoff),
                 "workflow_task_verdict" => set.union(Self::WorkflowTaskVerdict),
+                "runtime_only" => set.union(Self::RuntimeOnly),
                 other => return Err(other.to_string()),
             };
         }

@@ -221,6 +221,11 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         }
     }
 
+    /// Reports whether one host-only capability's MCP route is actually configured.
+    fn has_host_capability(&self, _capability: SessionHostCapabilities) -> bool {
+        !self.host_mcp_servers().is_empty()
+    }
+
     /// The selection this view resolves.
     fn selection(&self) -> &SessionMcpSelection;
 

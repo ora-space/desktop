@@ -415,12 +415,18 @@ fn session_host_capabilities_compose_and_round_trip() {
         !SessionHostCapabilities::WorkflowTaskVerdict
             .contains(SessionHostCapabilities::WorkflowHandoff)
     );
-    // Runtime-only task verdict capability never reaches the persisted column.
-    let automatic =
-        SessionHostCapabilities::WorkflowTaskVerdict | SessionHostCapabilities::WorkflowHandoff;
-    assert_eq!(automatic.database_value(), "workflow_handoff");
+    // Automatic-session runtime capabilities never reach the persisted column.
+    let automatic = SessionHostCapabilities::WorkflowTaskVerdict
+        | SessionHostCapabilities::WorkflowHandoff
+        | SessionHostCapabilities::RuntimeOnly;
+    assert_eq!(automatic.database_value(), "none");
     let runtime_only = SessionHostCapabilities::None | SessionHostCapabilities::WorkflowTaskVerdict;
     assert_eq!(runtime_only.database_value(), "none");
+    // Interactive sessions keep their durable completion + handoff combination.
+    assert_eq!(
+        both.database_value(),
+        "workflow_completion,workflow_handoff"
+    );
     for encoded in [
         "none",
         "workflow_completion",

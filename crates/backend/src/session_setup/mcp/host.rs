@@ -111,6 +111,22 @@ impl SessionMcpHost {
         self.host_servers.clone()
     }
 
+    /// Reports whether the configured host routes cover one capability.
+    pub(crate) fn supports_capability(
+        &self,
+        capability: ora_domain::SessionHostCapabilities,
+    ) -> bool {
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowCompletion) {
+            !self.host_servers.is_empty()
+        } else if capability.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict) {
+            self.task_verdict_server.is_some()
+        } else if capability.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
+            self.handoff_server.is_some()
+        } else {
+            true
+        }
+    }
+
     /// Translates a Session's persisted agent identity into the plugin that owns its barrier.
     ///
     /// The identity is derived from each package the same way the runtime derives the one it

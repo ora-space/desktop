@@ -126,10 +126,19 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             .session_mcp
             .view_for_session(selection, host_capabilities);
         if host_capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict)
-            && session_mcp.host_mcp_servers().is_empty()
+            && !session_mcp
+                .has_host_capability(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict)
         {
             return Err(crate::support::runtime_unavailable_because(
                 "workflow task verdict MCP server is unavailable",
+            ));
+        }
+        if host_capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff)
+            && !session_mcp
+                .has_host_capability(ora_domain::SessionHostCapabilities::WorkflowHandoff)
+        {
+            return Err(crate::support::runtime_unavailable_because(
+                "workflow handoff MCP server is unavailable",
             ));
         }
         self.start_session_with_visibility(

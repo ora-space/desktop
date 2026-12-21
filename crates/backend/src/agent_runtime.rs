@@ -335,6 +335,10 @@ impl SessionSetup for SessionMcpHost {
         SessionMcpHost::host_mcp_servers(self)
     }
 
+    fn has_host_capability(&self, capability: ora_domain::SessionHostCapabilities) -> bool {
+        SessionMcpHost::supports_capability(self, capability)
+    }
+
     fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {
         resolve_session_mcp_revision(self, self, &self.selection).map_err(mcp_runtime_error)
     }
