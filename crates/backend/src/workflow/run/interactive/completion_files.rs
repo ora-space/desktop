@@ -8,8 +8,8 @@ use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, FILE_CHECK_UNAVAILABLE,
 };
 use super::super::worktree::{
-    WorktreeFile, capture_worktree_snapshot, load_worktree_baseline,
-    observe_declared_worktree_files,
+    WorktreeFile, capture_declared_worktree_files, capture_worktree_snapshot,
+    load_worktree_baseline, observe_declared_worktree_files,
 };
 use ora_application::{AgentCompletion, FileChange};
 use ora_domain::WorkflowNodeRunId;
@@ -103,11 +103,16 @@ pub(crate) fn declared_file_blockers(
     let current = (!bind_task_verdict)
         .then(|| capture_worktree_snapshot(worktree_root))
         .flatten();
-    let observation = observe_declared_worktree_files(worktree_root, completion);
-    let declared_file_digests = bind_task_verdict
-        .then(|| observation.content_digests())
-        .flatten();
-    let declared_current = observation.files;
+    let (declared_current, declared_file_digests) = if bind_task_verdict {
+        let observation = observe_declared_worktree_files(worktree_root, completion);
+        let digests = observation.content_digests();
+        (observation.files, digests)
+    } else {
+        (
+            capture_declared_worktree_files(worktree_root, completion),
+            None,
+        )
+    };
     let baseline = load_worktree_baseline(baselines_root, node_run_id);
     let contained = ContainedFiles::new(worktree_root);
     let mut blockers = Vec::new();

@@ -239,7 +239,13 @@ pub(crate) fn capture_declared_worktree_files(
     worktree_root: &Path,
     completion: &AgentCompletion,
 ) -> BTreeMap<String, Option<WorktreeFile>> {
-    observe_declared_worktree_files(worktree_root, completion).files
+    observe_declared_worktree_files_with_budget(
+        worktree_root,
+        completion,
+        MAX_INLINE_DECLARED_BYTES,
+        false,
+    )
+    .files
 }
 
 /// Captures a targeted observation, distinguishing actual absence from an incomplete scan.
@@ -251,6 +257,7 @@ pub(crate) fn observe_declared_worktree_files(
         worktree_root,
         completion,
         MAX_INLINE_DECLARED_BYTES,
+        true,
     )
 }
 
@@ -259,11 +266,12 @@ fn observe_declared_worktree_files_with_budget(
     worktree_root: &Path,
     completion: &AgentCompletion,
     inline_budget: u64,
+    strict_listing: bool,
 ) -> DeclaredFileObservation {
     let Ok(root) = CanonicalPathRoot::new(worktree_root) else {
         return DeclaredFileObservation::default();
     };
-    let (paths, mut complete) = declared_candidate_files(worktree_root);
+    let (paths, mut complete) = declared_candidate_files(worktree_root, strict_listing);
     let mut files = BTreeMap::new();
     let mut inline_bytes = 0_u64;
     for path in paths {
@@ -271,8 +279,13 @@ fn observe_declared_worktree_files_with_budget(
             continue;
         }
         let Ok(relative) = PortableRelativePath::parse(&path) else {
+            complete = false;
             continue;
         };
+        if strict_listing && relative.as_str() != path {
+            complete = false;
+            continue;
+        }
         let resolved = match root.resolve_existing(&relative) {
             Ok(resolved) => resolved,
             Err(
@@ -303,22 +316,35 @@ fn observe_declared_worktree_files_with_budget(
 
 /// Lists tracked, untracked and ignored paths Git can see in the workspace.
 /// A failing command, warning, or unrepresentable filename makes the observation incomplete.
-fn declared_candidate_files(worktree_root: &Path) -> (BTreeSet<String>, bool) {
+fn declared_candidate_files(
+    worktree_root: &Path,
+    strict_listing: bool,
+) -> (BTreeSet<String>, bool) {
     let mut paths = BTreeSet::new();
     let mut complete = true;
     for args in [
         &["ls-files", "-co", "--exclude-standard", "-z"][..],
         &["ls-files", "-o", "-i", "--exclude-standard", "-z"][..],
     ] {
-        let command = git_path_listing_command(worktree_root, args);
-        let Ok(output) =
-            CliGitRunner.run_strict_utf8_bounded(&command, MAX_BASELINE_BYTES as usize, 64 * 1024)
-        else {
-            complete = false;
-            continue;
+        let listing = if strict_listing {
+            let command = git_path_listing_command(worktree_root, args);
+            let Ok(output) = CliGitRunner.run_strict_utf8_bounded(
+                &command,
+                MAX_BASELINE_BYTES as usize,
+                64 * 1024,
+            ) else {
+                complete = false;
+                continue;
+            };
+            complete &= output.stderr.is_empty();
+            output.stdout
+        } else {
+            let Some(output) = git_path_listing(worktree_root, args) else {
+                continue;
+            };
+            output
         };
-        complete &= output.stderr.is_empty();
-        for path in output.stdout.split('\0').filter(|entry| !entry.is_empty()) {
+        for path in listing.split('\0').filter(|entry| !entry.is_empty()) {
             paths.insert(path.to_string());
         }
     }
@@ -957,7 +983,7 @@ mod tests {
         }
         let completion = declared_completion("docs/*.txt");
         // Each fixture is six bytes; ten bytes keep the first file inline and digest the rest.
-        let observation = observe_declared_worktree_files_with_budget(root, &completion, 10);
+        let observation = observe_declared_worktree_files_with_budget(root, &completion, 10, true);
         assert!(observation.complete);
         let captured = observation.files;
         assert_eq!(captured.len(), 3);
@@ -1004,6 +1030,56 @@ mod tests {
         assert!(unavailable.files.is_empty());
     }
 
+    /// A literal backslash in a Unix filename cannot identify a different normalized path.
+    #[cfg(unix)]
+    #[test]
+    fn verdict_observation_rejects_a_nonportable_matched_filename() {
+        let scaffold = ora_test_support::GitTestScaffold::new("backend-verdict-portable-path")
+            .expect("create Git test scaffold");
+        let root = scaffold.repo_path();
+        std::fs::create_dir_all(root.join("reports/a")).expect("create nested report path");
+        std::fs::write(root.join(r"reports/a\b.txt"), "actual matched file")
+            .expect("write nonportable file");
+        std::fs::write(root.join("reports/a/b.txt"), "different file")
+            .expect("write normalized path");
+        let observation =
+            observe_declared_worktree_files(root, &declared_completion("reports/*.txt"));
+        assert!(!observation.complete);
+        assert!(observation.content_digests().is_none());
+    }
+
+    /// A non-UTF-8 sibling invalidates the verdict observation, but the existing completion
+    /// file gate still captures its valid ignored deliverable.
+    #[cfg(unix)]
+    #[test]
+    fn legacy_declared_capture_keeps_valid_ignored_files_beside_non_utf8_paths() {
+        use std::os::unix::ffi::OsStringExt;
+        let scaffold = ora_test_support::GitTestScaffold::new("backend-verdict-non-utf8")
+            .expect("create Git test scaffold");
+        let root = scaffold.repo_path();
+        std::fs::write(root.join(".gitignore"), "ignored/\n").expect("ignore generated reports");
+        std::fs::create_dir_all(root.join("ignored")).expect("create ignored directory");
+        std::fs::write(root.join("ignored/report.txt"), "valid report")
+            .expect("write ignored report");
+        std::fs::write(
+            root.join("ignored")
+                .join(std::ffi::OsString::from_vec(vec![0xff])),
+            "unrepresentable sibling",
+        )
+        .expect("write non-UTF-8 sibling");
+        let completion = declared_completion("ignored/report.txt");
+        let legacy = capture_declared_worktree_files(root, &completion);
+        assert_eq!(
+            legacy.get("ignored/report.txt"),
+            Some(&text("valid report"))
+        );
+        assert!(
+            observe_declared_worktree_files(root, &completion)
+                .content_digests()
+                .is_none()
+        );
+    }
+
     /// A reliable file binding changes for matching additions, deletions and content changes,
     /// while undeclared files and representation changes have no effect.
     #[test]
@@ -1025,7 +1101,8 @@ mod tests {
         );
         std::fs::write(root.join("unrelated.txt"), "other").expect("write undeclared file");
         assert_eq!(
-            observe_declared_worktree_files_with_budget(root, &completion, 0).content_digests(),
+            observe_declared_worktree_files_with_budget(root, &completion, 0, true)
+                .content_digests(),
             observed
         );
         std::fs::write(docs.join("a.txt"), "changed").expect("change matched bytes");

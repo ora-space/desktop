@@ -17,7 +17,7 @@ use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
 use super::completion_files::declared_file_blockers;
-use super::task_verdict::interactive_verdict_blocker;
+use super::task_verdict::{interactive_verdict_blocker, is_interactive_verdict_turn};
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
@@ -529,8 +529,7 @@ pub(crate) fn prepare_completion(
 
     if requires_verdict {
         effective_blockers.retain(|blocker| !blocker.kind.is_task_verdict());
-        if signal_matches
-            && snapshot.stop_reason.as_deref() == Some("end_turn")
+        if is_interactive_verdict_turn(&snapshot, signal_matches)
             && let Some(kind) = interactive_verdict_blocker(
                 node_run.payload.as_deref(),
                 &snapshot,

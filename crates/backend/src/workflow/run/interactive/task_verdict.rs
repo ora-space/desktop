@@ -49,6 +49,21 @@ pub(crate) fn task_verdict_snapshot(
     }
 }
 
+/// Both park and prepare consume only a normal, fully identified, explicitly signaled turn.
+pub(super) fn is_interactive_verdict_turn(
+    snapshot: &CompletionSnapshot,
+    signal_matches: bool,
+) -> bool {
+    signal_matches
+        && snapshot.turn_key.is_some()
+        && snapshot.stop_reason.as_deref() == Some("end_turn")
+        && !snapshot.provisional
+        && !snapshot
+            .blockers
+            .iter()
+            .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnknown)
+}
+
 /// Materializes the current turn's verdict and blockers before the guarded park commits.
 /// Unsignaled or abnormal turns discard their report and explicitly clear any previous turn.
 pub(crate) fn completion_payload_with_task_verdict(
@@ -66,10 +81,7 @@ pub(crate) fn completion_payload_with_task_verdict(
             .agent_signal
             .as_ref()
             .is_some_and(|signal| Some(signal.turn_key) == snapshot.turn_key);
-    if !signal_matches
-        || snapshot.stop_reason.as_deref() != Some("end_turn")
-        || snapshot.provisional
-    {
+    if !is_interactive_verdict_turn(&snapshot, signal_matches) {
         let mut payload = completion_payload_with_meta(&snapshot, meta);
         payload["completion"]["taskVerdict"] = serde_json::Value::Null;
         return payload;
@@ -471,6 +483,21 @@ mod tests {
         assert_eq!(
             payload["completion"]["blockers"],
             json!([{ "kind": "turn_truncated" }])
+        );
+        let mut corrupted = snapshot.clone();
+        corrupted.blockers = vec![CompletionBlocker::new(CompletionBlockerKind::TurnUnknown)];
+        corrupted.park_kind = Some(ParkKind::Abnormal);
+        assert!(!is_interactive_verdict_turn(&corrupted, true));
+        let payload = completion_payload_with_task_verdict(
+            corrupted,
+            &meta,
+            Some(&make_park(Some(false))),
+            None,
+        );
+        assert!(payload["completion"]["taskVerdict"].is_null());
+        assert_eq!(
+            payload["completion"]["blockers"],
+            json!([{ "kind": "turn_unknown" }])
         );
         snapshot.blockers = vec![CompletionBlocker::new(
             CompletionBlockerKind::StructuredInvalid,
