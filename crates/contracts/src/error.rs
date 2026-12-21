@@ -835,16 +835,16 @@ mod tests {
         ContractError, EmptyErrorParams, MarketplaceArtifactRetrievalFieldInvalidParams,
         OpenLocationFailedParams, OpenLocationTarget, PackMemberParams,
         PluginConfigurationValidationParams, PluginLogLevelsFileParams, PluginPackageInvalidParams,
-        PublicError, RequestId, SelectedSkillUnavailableParams, SessionMcpSetupFailedParams,
-        SkillFolderConflictParams, TaskBaseBranchNotFoundParams, WorkflowDebugPatchInvalidParams,
-        WorkflowDebugTargetRejectedParams, WorkflowMcpNotFoundParams,
-        WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
-        WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
-        WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
-        WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
-        WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
-        WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
-        WorkspaceBusyParams, WorktreeHolder,
+        PublicError, RecoveryGitUnsupportedParams, RequestId, SelectedSkillUnavailableParams,
+        SessionMcpSetupFailedParams, SkillFolderConflictParams, TaskBaseBranchNotFoundParams,
+        WorkflowDebugPatchInvalidParams, WorkflowDebugTargetRejectedParams,
+        WorkflowMcpNotFoundParams, WorkflowNodeCompletionBlocker,
+        WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
+        WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
+        WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey, WorkflowRunInputInvalidParams,
+        WorkflowRunWorkflowDeletedParams, WorkflowScriptInterpreterNotFoundParams,
+        WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
+        WorkflowSnapshotIncompatibleWithResumeParams, WorkspaceBusyParams, WorktreeHolder,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -1341,7 +1341,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 163);
+        assert_eq!(samples.len(), 164);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();
