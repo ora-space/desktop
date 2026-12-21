@@ -21,6 +21,9 @@ use url::Url;
 /// Selects the fake-server behavior when this test binary is respawned as a child process.
 const FAKE_SERVER_ENV: &str = "ORA_UTILS_MCP_FAKE_SERVER";
 
+/// Names the file where the launcher records the PID of its silent stderr holder.
+const DESCENDANT_PID_FILE_ENV: &str = "ORA_UTILS_MCP_DESCENDANT_PID_FILE";
+
 /// Spawns this test binary as a fake MCP stdio server in the given mode.
 ///
 /// The harness noise the child prints (`running 1 test`, …) is not JSON, and the probe reader
@@ -98,6 +101,42 @@ fn fake_mcp_stdio_server() {
             close_stdout();
             std::thread::sleep(Duration::from_secs(10));
             std::process::exit(0);
+        }
+        "stderr-descendant-linger" => {
+            // Wait for initialize before spawning the descendant: the probe finishes Windows Job
+            // Object enrollment synchronously before writing that request, so the descendant is
+            // created after enrollment instead of racing a fixed sleep.
+            let request = read_message().expect("initialize");
+            assert_eq!(request["method"], "initialize");
+            close_stdin();
+            close_stdout();
+            let descendant =
+                std::process::Command::new(std::env::current_exe().expect("test binary path"))
+                    .args([
+                        "--exact",
+                        "mcp::tests::fake_mcp_stdio_server",
+                        "--nocapture",
+                    ])
+                    .env(FAKE_SERVER_ENV, "stderr-holder-silent")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .expect("spawn silent stderr descendant");
+            if let Ok(path) = std::env::var(DESCENDANT_PID_FILE_ENV) {
+                std::fs::write(path, descendant.id().to_string()).expect("record descendant pid");
+            }
+            // Exit without answering initialize; the inherited stderr write end stays open.
+            std::process::exit(1);
+        }
+        "stderr-holder-silent" => {
+            // Hold the inherited stderr write end without reading or writing anything for longer
+            // than every leak-check round so an unreclaimed descendant stays observable.
+            std::thread::sleep(Duration::from_secs(15));
+        }
+        #[cfg(windows)]
+        "windows-stderr-leak-runner" => {
+            run_windows_stderr_leak_check();
         }
         "stderr-flood-hang" => {
             let line = format!("{}\n", "E".repeat(1023));
@@ -234,6 +273,26 @@ async fn stdio_probe_maps_hang_to_timeout_and_reaps_promptly() {
         "timeout probe must kill and reap instead of lingering: {:?}",
         started.elapsed()
     );
+}
+
+/// Closes this test child's OS stdin handle/fd so a later spawn does not inherit it.
+fn close_stdin() {
+    #[cfg(unix)]
+    unsafe {
+        libc::close(0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+        unsafe extern "system" {
+            fn GetStdHandle(n_std_handle: u32) -> *mut core::ffi::c_void;
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        if !handle.is_null() {
+            CloseHandle(handle);
+        }
+    }
 }
 
 /// Closes this test child's OS stdout handle/fd while keeping the process alive.
@@ -378,6 +437,208 @@ async fn stdio_probe_diagnostics_bound_flooding_stderr_without_deadlock() {
         "ring buffer must retain the trailing marker: len={}",
         tail.len()
     );
+}
+
+/// On Windows, repeated probes with a silent descendant holding stderr must not accumulate
+/// blocking reader threads or pipe handles, and must still reclaim the descendant process tree.
+#[cfg(windows)]
+#[test]
+fn stdio_probe_releases_windows_stderr_reader_and_handles_for_silent_descendants() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary path"))
+        .args([
+            "--exact",
+            "mcp::tests::fake_mcp_stdio_server",
+            "--nocapture",
+        ])
+        .env(FAKE_SERVER_ENV, "windows-stderr-leak-runner")
+        .output()
+        .expect("run leak-check child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "leak-check runner failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("WINDOWS_STDERR_LEAK_WARMUP_AND_CHECK_OK"),
+        "leak-check marker missing\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+/// Runs repeated descendant-holding probes in a dedicated process so thread and handle counts
+/// are not disturbed by other tests running in parallel in the main test binary.
+#[cfg(windows)]
+fn run_windows_stderr_leak_check() {
+    const ROUNDS: usize = 6;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+    runtime.block_on(async {
+        // Warm up the runtime blocking pool so the baseline includes its idle stderr reader
+        // thread; with the fix every later probe reuses it instead of adding a stuck thread.
+        let warmup = probe_with_diagnostics(
+            fake_server_transport("stderr-descendant-linger"),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("launcher exit with silent stderr descendant must fail");
+        assert_eq!(warmup.error, ProbeError::ExitedPrematurely);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let before = ProbeResourceCounts::capture();
+
+        for round in 0..ROUNDS {
+            let pid_dir = tempfile::tempdir().expect("tempdir");
+            let pid_path = pid_dir.path().join("descendant.pid");
+            let ProbeTransport::Stdio {
+                command,
+                args,
+                mut env,
+                cwd,
+            } = fake_server_transport("stderr-descendant-linger")
+            else {
+                unreachable!("fake server transport is stdio");
+            };
+            env.push((
+                DESCENDANT_PID_FILE_ENV.to_string(),
+                pid_path.to_string_lossy().into_owned(),
+            ));
+            let failure = probe_with_diagnostics(
+                ProbeTransport::Stdio {
+                    command,
+                    args,
+                    env,
+                    cwd,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("silent stderr descendant must keep the probe failing as before");
+            assert_eq!(failure.error, ProbeError::ExitedPrematurely);
+            let diagnostics = failure.diagnostics.expect("stdio diagnostics");
+            assert_eq!(diagnostics.phase, Some(ProbePhase::Initialize));
+            assert_eq!(diagnostics.exit_code, Some(1));
+            assert_eq!(diagnostics.killed_by_host, Some(false));
+            assert!(diagnostics.process_exited.is_some());
+
+            let pid: u32 = std::fs::read_to_string(&pid_path)
+                .expect("launcher must record descendant pid")
+                .trim()
+                .parse()
+                .expect("descendant pid");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while process_alive(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                !process_alive(pid),
+                "round {round}: silent stderr descendant {pid} survived probe teardown"
+            );
+        }
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let after = ProbeResourceCounts::capture();
+        println!(
+            "WINDOWS_STDERR_LEAK_COUNTS before_threads={} after_threads={} before_handles={} after_handles={}",
+            before.threads, after.threads, before.handles, after.handles
+        );
+        assert!(
+            after.threads <= before.threads + 1,
+            "blocking stderr reader threads grew across {ROUNDS} probes: before={} after={}",
+            before.threads,
+            after.threads
+        );
+        assert!(
+            after.handles <= before.handles + 1,
+            "probe pipe handles grew across {ROUNDS} probes: before={} after={}",
+            before.handles,
+            after.handles
+        );
+        println!("WINDOWS_STDERR_LEAK_WARMUP_AND_CHECK_OK");
+    });
+}
+
+/// Thread and handle counts of the current process used by the Windows leak-check runner.
+#[cfg(windows)]
+struct ProbeResourceCounts {
+    threads: u32,
+    handles: u32,
+}
+
+#[cfg(windows)]
+impl ProbeResourceCounts {
+    /// Captures the current process's OS thread and handle counts.
+    fn capture() -> Self {
+        Self {
+            threads: count_own_threads(),
+            handles: count_own_handles(),
+        }
+    }
+}
+
+/// Counts every OS thread owned by the current process via a ToolHelp snapshot.
+#[cfg(windows)]
+fn count_own_threads() -> u32 {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    assert!(
+        !snapshot.is_null() && snapshot != INVALID_HANDLE_VALUE,
+        "CreateToolhelp32Snapshot failed: {}",
+        std::io::Error::last_os_error()
+    );
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    let mut count = 0u32;
+    let mut ok = unsafe { Thread32First(snapshot, &mut entry) };
+    while ok != 0 {
+        if entry.th32OwnerProcessID == own_pid {
+            count += 1;
+        }
+        ok = unsafe { Thread32Next(snapshot, &mut entry) };
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+    count
+}
+
+/// Counts open kernel handles in the current process.
+#[cfg(windows)]
+fn count_own_handles() -> u32 {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    let mut count = 0u32;
+    let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
+    assert!(
+        ok != 0,
+        "GetProcessHandleCount failed: {}",
+        std::io::Error::last_os_error()
+    );
+    count
+}
+
+/// Reports whether `pid` still names a running process.
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code = 0u32;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    let _ = unsafe { CloseHandle(handle) };
+    ok != 0 && exit_code == STILL_ACTIVE as u32
 }
 
 /// Spawn failures record the spawn phase and OS error kind without leaving stderr diagnostics.
