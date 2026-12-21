@@ -243,6 +243,49 @@ fn edit(value: &str, revision: u32) -> PreviewWorkflowDebugRequest {
     .unwrap()
 }
 
+/// A legacy pending preview cannot be confirmed; accepted requests still replay their receipt.
+#[test]
+fn legacy_preview_requires_refresh_but_accepted_claim_remains_idempotent() {
+    let (_temp, _location, store) = fixture();
+    store
+        .record_agent_dispatch(
+            "F",
+            "t3",
+            &json!({"variablePool": WorkflowVariablePool::default()}),
+        )
+        .unwrap();
+    let old = store.preview(&edit("old", 0), impact).unwrap();
+    let commit = |preview: &WorkflowDebugPreview, key: &str| CommitWorkflowDebugRequest {
+        run_id: "F".into(),
+        preview_id: preview.preview_id.clone(),
+        request_id: key.into(),
+    };
+    let remove_scope = |preview: &WorkflowDebugPreview| {
+        store.pool.with_connection(|db| {
+            db.execute(
+                "UPDATE workflow_debug_previews SET plan=json_remove(plan,'$.potentialDispatchNodes') WHERE id=?1",
+                [&preview.preview_id],
+            )?;
+            Ok(())
+        }).unwrap();
+    };
+    remove_scope(&old);
+    assert!(matches!(
+        store.claim(&commit(&old, "legacy")),
+        Err(DatabaseError::WorkflowDebug(DebugRejection::StalePreview))
+    ));
+    let refreshed = store.preview(&edit("new", 0), impact).unwrap();
+    let request = commit(&refreshed, "new");
+    assert!(matches!(
+        store.claim(&request).unwrap(),
+        DebugClaim::Claimed(_)
+    ));
+    remove_scope(&refreshed);
+    assert!(matches!(
+        store.claim(&request).unwrap(),
+        DebugClaim::Existing(_)
+    ));
+}
 /// A retired attempt and a live row from an earlier root are independently ineligible.
 #[test]
 fn editor_and_preview_reject_historical_targets() {

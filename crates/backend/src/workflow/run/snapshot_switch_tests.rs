@@ -308,6 +308,7 @@ fn resume_rejects_a_snapshot_that_removed_a_succeeded_node() {
             PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
                     reason: "node_missing:b".to_string(),
+                    pre_rollback_checkpoint: None,
                 }
             )
         );
@@ -630,6 +631,7 @@ fn incompatible_snapshot_switch_does_not_touch_rows_files_or_pre_rollback_ref() 
             &PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
                     reason: "node_missing:b".to_string(),
+                    pre_rollback_checkpoint: None,
                 }
             )
         );
@@ -713,12 +715,19 @@ fn snapshot_resume_rejects_stale_payload_after_rollback_and_keeps_recovery_check
             let before = find_run(&fixture.pool, &fixture.run_id);
             let rows = live_nodes(&fixture.pool, &fixture.run_id);
             let dispatches = dispatch_counts(&fixture.executor);
-            let error = prepared.apply(&fixture.pool, 100).unwrap_err();
+            let error = super::rollback::apply_resume_after_rollback(
+                prepared,
+                &fixture.pool,
+                100,
+                &Some(recover.clone()),
+            )
+            .unwrap_err();
             assert_eq!(
                 error.public_error(),
                 &PublicError::WorkflowSnapshotIncompatibleWithResume(
                     WorkflowSnapshotIncompatibleWithResumeParams {
-                        reason: "snapshot_resume_changed".into()
+                        reason: "snapshot_resume_changed".into(),
+                        pre_rollback_checkpoint: Some(recover.clone()),
                     }
                 )
             );

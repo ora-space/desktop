@@ -11,7 +11,10 @@ export const notificationTranslations = {
     "notification.nodeParkedAbnormally": "节点「{{node}}」需要处理",
     "notification.nodeAwaitingInputUnnamed": "有节点等待参与",
     "notification.nodeParkedAbnormallyUnnamed": "有节点需要处理",
-    "notification.nodeTaskBlocked": "有节点的任务未通过判定，工作流已阻塞",
+    "notification.nodeTaskBlocked":
+      "节点「{{node}}」的任务未通过判定，工作流已阻塞",
+    "notification.nodeTaskBlockedUnnamed":
+      "有节点的任务未通过判定，工作流已阻塞",
     "notification.runSucceeded": "运行已完成",
     "notification.runFailedAtNode": "节点「{{node}}」出错，运行已停止",
     "notification.runFailedAtNodeUnnamed": "有节点出错，运行已停止",
@@ -29,7 +32,10 @@ export const notificationTranslations = {
     "notification.nodeParkedAbnormally": "Node “{{node}}” needs attention",
     "notification.nodeAwaitingInputUnnamed": "A node is waiting for you",
     "notification.nodeParkedAbnormallyUnnamed": "A node needs attention",
-    "notification.nodeTaskBlocked": "A task verdict blocked the workflow",
+    "notification.nodeTaskBlocked":
+      "Node “{{node}}” did not pass its task verdict, blocking the workflow",
+    "notification.nodeTaskBlockedUnnamed":
+      "A task verdict blocked the workflow",
     "notification.runSucceeded": "The run finished",
     "notification.runFailedAtNode":
       "Node “{{node}}” failed and the run stopped",

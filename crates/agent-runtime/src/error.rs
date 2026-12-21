@@ -1,4 +1,4 @@
-use ora_contracts::{EmptyErrorParams, PublicError};
+use ora_contracts::PublicError;
 use ora_history::TurnFailure;
 use std::error::Error;
 use std::fmt;
@@ -123,7 +123,7 @@ impl RuntimeError {
     pub fn internal(context: &'static str, source: impl Error + Send + Sync + 'static) -> Self {
         Self::with_source(
             ErrorClassification::Internal,
-            PublicError::InternalError(EmptyErrorParams {}),
+            PublicError::InternalError(Box::default()),
             context,
             source,
         )

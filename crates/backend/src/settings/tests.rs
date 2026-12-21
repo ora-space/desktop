@@ -4,7 +4,7 @@ use ora_application::{
     DeveloperMode, NetworkProxyMode, NetworkProxyPreferences, NetworkProxySettings,
     NotificationPreferences,
 };
-use ora_contracts::{ContractError, EmptyErrorParams, PublicError, RequestId};
+use ora_contracts::{ContractError, PublicError, RequestId};
 use ora_db::{DatabaseBootstrapper, DatabaseLocation, RepositoryPool, default_migration_catalog};
 use ora_logging::{LogLevel, with_trace_logging};
 use ora_runtime_settings::PreferredLogLevelStore;
@@ -43,7 +43,7 @@ fn assert_storage_failure(error: BackendError) {
         error.contract_error(request_id),
         ContractError {
             request_id,
-            error: PublicError::InternalError(EmptyErrorParams {}),
+            error: PublicError::InternalError(Box::default()),
         }
     );
     assert!(std::error::Error::source(&error).is_some());

@@ -15,6 +15,7 @@ import {
   latestMemberRoundId,
   locateNodeRun,
   memberLoopId,
+  workflowGraphRecord,
 } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { sessionKeys } from "../data/sessions";
@@ -321,10 +322,36 @@ function nodeTitle(
   detail: RealWorkflowRunDetail | null,
   nodeId: string,
 ): string | undefined {
-  const title = detail?.run.definitionSnapshot.nodes
-    .find((node) => node.id === nodeId)
-    ?.data.title.trim();
-  return title === "" ? undefined : title;
+  if (detail === null) return undefined;
+  try {
+    // The display projection repairs missing titles with internal IDs. Only a configured title
+    // from the frozen source is suitable for the notification body.
+    const source: unknown = JSON.parse(detail.snapshotGraph);
+    if (typeof source !== "object" || source === null || Array.isArray(source))
+      return undefined;
+    const graph = workflowGraphRecord(source as Record<string, unknown>);
+    if (!Array.isArray(graph?.nodes)) return undefined;
+    const node: unknown = graph.nodes.find(
+      (entry: unknown) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        "id" in entry &&
+        entry.id === nodeId,
+    );
+    if (typeof node !== "object" || node === null || !("data" in node))
+      return undefined;
+    const data = node.data;
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      !("title" in data) ||
+      typeof data.title !== "string"
+    )
+      return undefined;
+    return data.title.trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A node reminder names the run and the node; both are written by the user. */
@@ -346,20 +373,23 @@ async function nodeReminder(
     : latestMemberRoundId(detail.run, nodeId);
   const title = nodeTitle(detail, nodeId);
   const awaiting = kind === "node_awaiting_input";
-  const body = kind === "node_task_blocked"
-    ? t("notification.nodeTaskBlocked")
-    : title === undefined
-    ? t(
-      awaiting
-        ? "notification.nodeAwaitingInputUnnamed"
-        : "notification.nodeParkedAbnormallyUnnamed",
-    )
-    : t(
-      awaiting
-        ? "notification.nodeAwaitingInput"
-        : "notification.nodeParkedAbnormally",
-      { node: title },
-    );
+  const body =
+    kind === "node_task_blocked"
+      ? title === undefined
+        ? t("notification.nodeTaskBlockedUnnamed")
+        : t("notification.nodeTaskBlocked", { node: title })
+      : title === undefined
+        ? t(
+            awaiting
+              ? "notification.nodeAwaitingInputUnnamed"
+              : "notification.nodeParkedAbnormallyUnnamed",
+          )
+        : t(
+            awaiting
+              ? "notification.nodeAwaitingInput"
+              : "notification.nodeParkedAbnormally",
+            { node: title },
+          );
   return {
     key: fact.key,
     target: `node:${runId}:${nodeId}`,
