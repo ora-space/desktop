@@ -1,0 +1,202 @@
+//! Observes actual repository, provider and (on Linux) workspace accesses around GetWorkflowRun.
+
+use super::direct_evidence::start_blocked;
+use super::*;
+use ora_db::RepositoryPool;
+use std::fs;
+
+/// A genuine SQLite authorizer allows run storage reads and detects attempted catalog access.
+fn unexpected_reads(reads: &[(String, String)]) -> Vec<&(String, String)> {
+    reads
+        .iter()
+        .filter(|(table, column)| match table.as_str() {
+            "workspaces" => !matches!(column.as_str(), "id" | "project_id"),
+            "workflow_runs"
+            | "workflows"
+            | "workflow_node_runs"
+            | "workflow_execution_scopes"
+            | "workflow_run_root_scopes" => false,
+            _ => true,
+        })
+        .collect()
+}
+
+/// Delimits the synchronous entry point with file markers visible to the external syscall tracer.
+fn mark(root: &Path, name: &str) -> io::Result<()> {
+    fs::write(root.join(name), [])
+}
+
+/// Reads each provider journal without masking unexpected I/O failures.
+fn journal(package: &Path, name: &str) -> io::Result<Vec<u8>> {
+    match fs::read(package.join(name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        result => result,
+    }
+}
+
+/// Exercises the actual parked and completed run through the same public entry point.
+fn exercise_get_io() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seeded_workspace(&setup, &backend)?;
+        let run_id = start_blocked(&backend, &workspace)?;
+        let parked = wait_for_node(&backend, &run_id, "agent", |node| {
+            node.status == WorkflowNodeStatus::Pending
+        })
+        .await?;
+        assert_eq!(payload(&parked)["taskVerdict"]["status"], "failed");
+        let get = || {
+            backend.workflow_runs().get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+        };
+        let journals = || -> io::Result<_> {
+            Ok((
+                journal(&package, "list_models_calls.txt")?,
+                journal(&package, "acp_calls.txt")?,
+            ))
+        };
+        let before = get()?;
+        let before_calls = journals()?;
+        mark(setup.root(), "ora-probe-blocked-begin")?;
+        let (observed, reads) = RepositoryPool::observe_reads(get);
+        mark(setup.root(), "ora-probe-blocked-end")?;
+        assert_eq!(observed?, before);
+        assert!(
+            !reads.is_empty(),
+            "the genuine repository read must be observable"
+        );
+        assert_eq!(unexpected_reads(&reads), Vec::new());
+        assert_eq!(journals()?, before_calls);
+
+        // Positive control: insert ignored catalog and filesystem lookups beside the same get.
+        // Its result is identical, while both observers must detect those attempted accesses.
+        mark(setup.root(), "ora-probe-injected-begin")?;
+        let (injected, injected_reads) = RepositoryPool::observe_reads(|| {
+            let _ = backend.agents().get(GetAgentRequest {
+                agent_id: "absent-probe-agent".into(),
+            });
+            let _ = fs::read(setup.root().join("workspace").join("absent-probe-file"));
+            let _ = fs::read_dir(setup.root().join("workspace"));
+            get()
+        });
+        mark(setup.root(), "ora-probe-injected-end")?;
+        assert_eq!(injected?, before);
+        assert!(
+            unexpected_reads(&injected_reads)
+                .iter()
+                .any(|(table, _)| table == "agents")
+        );
+
+        // Model discovery is a real provider RPC, independently journalled beside ACP calls.
+        let discovered = backend
+            .agent_runtime()
+            .discover(DiscoverAgentRequest {
+                agent_ref: AGENT_CLI.into(),
+                workspace_id: workspace,
+                include_commands: false,
+            })
+            .await?;
+        assert!(!discovered.models.is_empty());
+        assert!(journal(&package, "list_models_calls.txt")?.len() > before_calls.0.len());
+        backend
+            .workflow_runs()
+            .complete_node(CompleteWorkflowNodeRequest {
+                run_id: run_id.clone(),
+                node_id: "agent".into(),
+                node_run_id: Some(parked.id),
+                force: true,
+                confirm_initial_turn: None,
+                confirm_agent_completion: None,
+                requester: None,
+            })
+            .await?;
+        let completed = wait_for_run_end(&backend, &run_id).await?;
+        assert_eq!(completed.run.status, WorkflowRunStatus::Succeeded);
+        let completed_calls = journals()?;
+        mark(setup.root(), "ora-probe-completed-begin")?;
+        let (observed, reads) = RepositoryPool::observe_reads(get);
+        mark(setup.root(), "ora-probe-completed-end")?;
+        assert_eq!(observed?, completed);
+        assert!(!reads.is_empty());
+        assert_eq!(unexpected_reads(&reads), Vec::new());
+        assert_eq!(journals()?, completed_calls);
+        Ok(())
+    })
+}
+
+/// Runs the public API inside a fresh process traced at the OS boundary on Linux.
+#[test]
+fn blocked_task_get_reads_only_run_storage() -> TestResult {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("ORA_GET_RUN_IO_TRACE_CHILD").is_none() {
+        let trace = tempfile::NamedTempFile::new()?;
+        let status = std::process::Command::new("strace")
+            .args([
+                "-f",
+                "-yy",
+                "-s",
+                "4096",
+                "-e",
+                "trace=%file,read,getdents64",
+                "-o",
+            ])
+            .arg(trace.path())
+            .arg(std::env::current_exe()?)
+            .args(["blocked_task_get_reads_only_run_storage", "--nocapture"])
+            .env("ORA_GET_RUN_IO_TRACE_CHILD", "1")
+            .status()?;
+        assert!(status.success(), "traced GetWorkflowRun fixture failed");
+        let log = fs::read_to_string(trace.path())?;
+        assert_eq!(workspace_accesses(&log, "blocked")?, Vec::<&str>::new());
+        assert_eq!(workspace_accesses(&log, "completed")?, Vec::<&str>::new());
+        let injected = workspace_accesses(&log, "injected")?;
+        assert!(
+            injected
+                .iter()
+                .any(|line| line.contains("absent-probe-file") && line.contains("ENOENT")),
+            "ignored failed read was not observed: {injected:?}"
+        );
+        assert!(
+            injected
+                .iter()
+                .any(|line| line.contains("openat") && line.contains("O_DIRECTORY")),
+            "directory read was not observed: {injected:?}"
+        );
+        return Ok(());
+    }
+    exercise_get_io()
+}
+
+/// Selects all recorded file/descriptor accesses to this fixture's repository in the marked window.
+#[cfg(target_os = "linux")]
+fn workspace_accesses<'a>(
+    log: &'a str,
+    window: &str,
+) -> Result<Vec<&'a str>, Box<dyn std::error::Error>> {
+    let begin = format!("/ora-probe-{window}-begin\"");
+    let end = format!("/ora-probe-{window}-end\"");
+    let mut lines = log.lines();
+    let marker = lines
+        .find(|line| line.contains(&begin))
+        .ok_or("missing syscall begin marker")?;
+    let root = marker
+        .split('"')
+        .nth(1)
+        .and_then(|path| path.split_once(&format!("/ora-probe-{window}-begin")))
+        .ok_or("missing fixture root in syscall marker")?
+        .0;
+    let workspace = format!("{root}/workspace");
+    let mut accesses = Vec::new();
+    for line in lines {
+        if line.contains(&end) {
+            return Ok(accesses);
+        }
+        if line.contains(&workspace) {
+            accesses.push(line);
+        }
+    }
+    Err("missing syscall end marker".into())
+}

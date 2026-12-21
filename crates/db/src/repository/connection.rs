@@ -38,6 +38,20 @@ impl RepositoryPool {
         self.with_connection(|_connection| Ok(operation()))
     }
 
+    /// Records attempted table/column reads on this thread while a synchronous test operation runs.
+    #[cfg(feature = "test-support")]
+    pub fn observe_reads<T>(operation: impl FnOnce() -> T) -> (T, Vec<(String, String)>) {
+        READ_ATTEMPTS.with(|attempts| {
+            assert!(attempts.borrow().is_none(), "nested SQL read observation");
+            *attempts.borrow_mut() = Some(Vec::new());
+        });
+        let guard = ReadObservation;
+        let output = operation();
+        let reads = READ_ATTEMPTS.with(|attempts| attempts.borrow_mut().take().unwrap_or_default());
+        drop(guard);
+        (output, reads)
+    }
+
     /// Runs one repository operation with a configured pooled SQLite connection.
     pub(crate) fn with_connection<T>(
         &self,
@@ -45,7 +59,14 @@ impl RepositoryPool {
     ) -> Result<T, DatabaseError> {
         let connection = self.inner.get()?;
 
-        operation(&connection)
+        #[cfg(feature = "test-support")]
+        let observing = install_read_authorizer(&connection)?;
+        let result = operation(&connection);
+        #[cfg(feature = "test-support")]
+        if observing {
+            clear_read_authorizer(&connection)?;
+        }
+        result
     }
 
     /// Runs one repository operation that requires exclusive access to a pooled connection.
@@ -58,8 +79,63 @@ impl RepositoryPool {
     ) -> Result<T, DatabaseError> {
         let mut connection = self.inner.get()?;
 
-        operation(&mut connection)
+        #[cfg(feature = "test-support")]
+        let observing = install_read_authorizer(&connection)?;
+        let result = operation(&mut connection);
+        #[cfg(feature = "test-support")]
+        if observing {
+            clear_read_authorizer(&connection)?;
+        }
+        result
     }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static READ_ATTEMPTS: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "test-support")]
+struct ReadObservation;
+
+#[cfg(feature = "test-support")]
+impl Drop for ReadObservation {
+    fn drop(&mut self) {
+        READ_ATTEMPTS.with(|attempts| {
+            attempts.borrow_mut().take();
+        });
+    }
+}
+
+/// Reauthorize prepared statements on every observed checkout, including cached statements.
+#[cfg(feature = "test-support")]
+fn install_read_authorizer(connection: &Connection) -> rusqlite::Result<bool> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let observing = READ_ATTEMPTS.with(|attempts| attempts.borrow().is_some());
+    if observing {
+        connection.authorizer(Some(|context: AuthContext<'_>| {
+            if let AuthAction::Read {
+                table_name,
+                column_name,
+            } = context.action
+            {
+                READ_ATTEMPTS.with(|attempts| {
+                    if let Some(reads) = attempts.borrow_mut().as_mut() {
+                        reads.push((table_name.to_owned(), column_name.to_owned()));
+                    }
+                });
+            }
+            Authorization::Allow
+        }))?;
+    }
+    Ok(observing)
+}
+
+/// Removes the observer before returning the connection to the shared pool.
+#[cfg(feature = "test-support")]
+fn clear_read_authorizer(connection: &Connection) -> rusqlite::Result<()> {
+    connection
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
 }
 
 /// Opens and validates SQLite connections for the repository pool.
