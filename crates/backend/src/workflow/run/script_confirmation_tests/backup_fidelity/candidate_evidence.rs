@@ -138,9 +138,11 @@ fn partial_rollback_replaces_previous_recovery_source() {
         let earlier = f.root.join("AAA.bin");
         std::fs::write(&file, b"first source\n").unwrap();
         let old = reject_after_rollback(&f, ResumeRollbackMode::Checkpoint);
+        // Match the state left by partial rollback so the old confirmation remains current.
+        std::fs::write(&file, b"external save\n").unwrap();
+        let old_confirmation = preview(&f, &old).unwrap().confirmation;
         std::fs::write(&file, b"second source\n").unwrap();
         std::fs::write(&earlier, [1, 0, 255]).unwrap();
-        let old_confirmation = preview(&f, &old).unwrap().confirmation;
         let before = f.detail();
         let index = std::fs::read(f.root.join(".git/index")).unwrap();
         let changed = file.clone();
