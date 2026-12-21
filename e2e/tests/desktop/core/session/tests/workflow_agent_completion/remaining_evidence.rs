@@ -112,14 +112,20 @@ fn force_publishes_candidate_variables_status_and_audit_atomically() -> TestResu
             run_id: run_id.clone(), node_id: "agent".into(), node_run_id: Some(parked.id.clone()),
             force: true, confirm_initial_turn: None, confirm_agent_completion: None, requester: None,
         };
-        // Abort the durable variable write; a prior committed node mutation would survive this.
-        db.execute_batch("CREATE TRIGGER abort_force_variables BEFORE UPDATE OF payload ON workflow_runs
-            WHEN NEW.payload <> OLD.payload BEGIN SELECT RAISE(ABORT, 'injected force variable failure'); END;")?;
-        let failed = backend.workflow_runs().complete_node(request()).await;
-        db.execute_batch("DROP TRIGGER abort_force_variables;")?;
-        let error = failed.err().ok_or("force ignored failed variable write")?;
-        assert!(format!("{error:?}").contains("injected force variable failure"), "{error:?}");
-        assert_eq!(backend.workflow_runs().get(GetWorkflowRunRequest { run_id: run_id.clone() })?, before);
+        // Abort each of the two durable writes independently. A split commit in either order
+        // would leave a partially published node or variable pool after one of these failures.
+        for (trigger, condition) in [
+            ("workflow_runs", "NEW.payload <> OLD.payload"),
+            ("workflow_node_runs", "NEW.status <> OLD.status"),
+        ] {
+            db.execute_batch(&format!("CREATE TRIGGER abort_force_write BEFORE UPDATE ON {trigger}
+                WHEN {condition} BEGIN SELECT RAISE(ABORT, 'injected force write failure'); END;"))?;
+            let failed = backend.workflow_runs().complete_node(request()).await;
+            db.execute_batch("DROP TRIGGER abort_force_write;")?;
+            let error = failed.err().ok_or("force ignored failed durable write")?;
+            assert!(format!("{error:?}").contains("injected force write failure"), "{error:?}");
+            assert_eq!(backend.workflow_runs().get(GetWorkflowRunRequest { run_id: run_id.clone() })?, before);
+        }
 
         let read = |connection: &rusqlite::Connection| -> rusqlite::Result<(i64, Option<String>, String, Option<String>)> {
             connection.query_row(
@@ -138,7 +144,8 @@ fn force_publishes_candidate_variables_status_and_audit_atomically() -> TestResu
         assert_eq!(read(&snapshot)?, before_commit);
         snapshot.commit()?;
         let committed = read(&db)?;
-        assert_ne!(committed.0, before_commit.0);
+        assert_eq!(before_commit.0, ora_domain::WorkflowNodeStatus::Pending.database_value());
+        assert_eq!(committed.0, ora_domain::WorkflowNodeStatus::Succeeded.database_value());
         assert_eq!(committed.1.as_deref(), Some(candidate.as_str()));
         assert_eq!(committed.3.as_deref(), Some(candidate.as_str()));
         assert_eq!(serde_json::from_str::<Value>(&committed.2)?["completion_forced"]["output_source"], "blocked_outcome");
