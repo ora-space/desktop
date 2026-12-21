@@ -14,7 +14,53 @@
 use super::InstallError;
 use ora_domain::PluginNamespace;
 use ora_logging::ora_warn;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+// Sweep only while the profile has no transfers in flight. Even an empty namespace
+// directory may be needed by a downloader that has yet to open its temporary file.
+static ACTIVE_INSTALLS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+pub(super) struct CacheGuard {
+    data_dir: PathBuf,
+    archive_path: PathBuf,
+}
+
+impl CacheGuard {
+    /// Reserves the cache for a transfer, sweeping stale archives before the first one starts.
+    pub(super) fn begin(data_dir: &Path, archive_path: PathBuf) -> Result<Self, InstallError> {
+        let mut active = ACTIVE_INSTALLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !active.contains_key(data_dir) {
+            sweep_leftovers(data_dir)?;
+        }
+        *active.entry(data_dir.to_path_buf()).or_default() += 1;
+        Ok(Self {
+            data_dir: data_dir.to_path_buf(),
+            archive_path,
+        })
+    }
+}
+
+impl Drop for CacheGuard {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_INSTALLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        remove_archive_file(&self.archive_path);
+        if let Some(count) = active.get_mut(&self.data_dir) {
+            *count -= 1;
+            if *count == 0 {
+                active.remove(&self.data_dir);
+                if let Err(error) = sweep_leftovers(&self.data_dir) {
+                    ora_warn!(%error, "failed to sweep idle plugin cache");
+                }
+            }
+        }
+    }
+}
 
 /// Sub-directory of a plugin data directory that holds downloaded release archives.
 const CACHE_ROOT: &str = "cache";
@@ -57,13 +103,13 @@ pub(super) fn release_archive_path(
 /// Deletes every leftover release archive before a new transfer starts.
 ///
 /// The sweep is the crash-recovery half of the cache contract: a process that dies between its
-/// download and its cleanup leaves an archive nothing will ever read, so each install starts from
-/// a cache that holds only the derived registry index. Both the namespace directories written by
+/// download and its cleanup leaves an archive nothing will ever read, so an idle profile's cache
+/// is swept before the next transfer begins. Both the namespace directories written by
 /// the current layout and archives written directly into the cache root by the pre-namespace
 /// layout are covered, so an upgraded installation cleans up its old residue instead of keeping it
 /// forever. An archive that cannot be removed is reported and skipped: it is stale by definition,
 /// and refusing an install over it would trade a hygiene failure for a usability failure.
-pub(super) fn sweep_leftovers(data_dir: &Path) -> Result<(), InstallError> {
+fn sweep_leftovers(data_dir: &Path) -> Result<(), InstallError> {
     let cache_dir = cache_root(data_dir);
     let entries = match std::fs::read_dir(&cache_dir) {
         Ok(entries) => entries,
@@ -107,18 +153,6 @@ fn sweep_namespace_directory(namespace_dir: &Path) {
     remove_empty_directory(namespace_dir);
 }
 
-/// Deletes one downloaded archive together with the cache namespace directory it leaves empty.
-///
-/// Both halves belong to the same promise — the cache holds only the derived marketplace index
-/// once an install ends — and keeping them in one call site means no exit path can do one without
-/// the other.
-pub(super) fn discard_downloaded_archive(archive_path: &Path) {
-    remove_archive_file(archive_path);
-    if let Some(namespace_dir) = archive_path.parent() {
-        remove_empty_directory(namespace_dir);
-    }
-}
-
 /// Removes one plugin directory an install emptied, leaving it in place when anything remains.
 ///
 /// Callers pass either a cache namespace directory produced by [`release_archive_path`] or the
@@ -145,7 +179,7 @@ pub(super) fn remove_empty_directory(directory: &Path) {
 
 /// Removes one downloaded archive file, reporting a failure without failing the install.
 ///
-/// Unlike [`discard_downloaded_archive`], this leaves the containing directory alone. The bytes
+/// This leaves the containing directory alone. The bytes
 /// have already served their purpose whether the install committed or failed, so an unremovable
 /// file is a hygiene problem to surface in logs rather than a reason to tell a user whose package
 /// is installed and working that the install failed.

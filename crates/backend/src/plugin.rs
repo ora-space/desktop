@@ -610,13 +610,11 @@ impl PluginApi {
             .map_err(|error| BackendError::internal("failed to remove plugin Skills", error))
     }
 
-    /// Imports a local `.orax` release archive: verifies and extracts it, refreshes the installed
-    /// snapshot so the plugin is immediately usable without a restart, and returns the workflow
-    /// documents it carries for the caller to turn into workflows.
-    pub(crate) async fn import(
+    /// Prepares a local `.orax` release and exposes its verified identity before it can be committed.
+    pub(super) async fn prepare_import(
         &self,
-        request: ImportPluginRequest,
-    ) -> Result<ImportedPlugin, BackendError> {
+        request: &ImportPluginRequest,
+    ) -> Result<ora_plugin_manager::PreparedLocalInstall, BackendError> {
         let archive_path = PathBuf::from(&request.path);
         ora_info!(path = %request.path, "importing plugin release from local archive");
         // Extracting and verifying the archive is CPU/IO bound, so it runs on the blocking
@@ -625,8 +623,8 @@ impl PluginApi {
         let installer = self.installer.clone();
         let home_directory = self.home_directory.clone();
         let host_target = ora_plugin_registry::current_host_target();
-        let (package, receipt) = tokio::task::spawn_blocking(move || {
-            installer.install_local_with_outcome(
+        tokio::task::spawn_blocking(move || {
+            installer.prepare_local_install(
                 &archive_path,
                 &home_directory,
                 ora_plugin_manager::HostTarget::from_option(host_target.as_ref()),
@@ -637,9 +635,17 @@ impl PluginApi {
         // The same mapping a marketplace install uses: a local archive is refused for the same
         // reasons, so both entry points report host incompatibility and invalid package content
         // through the same public errors instead of diverging on which one is user-actionable.
-        .map_err(|error| {
-            marketplace::map_install_error("failed to import plugin archive", error)
-        })?;
+        .map_err(|error| marketplace::map_install_error("failed to import plugin archive", error))
+    }
+
+    /// Finalizes the staged local import while the outer operation holds its identity.
+    pub(super) async fn finalize_import(
+        &self,
+        (package, receipt): (
+            ora_plugin_manager::InstalledPackage,
+            Option<ora_plugin_manager::CommittedPluginVersion>,
+        ),
+    ) -> Result<ImportedPlugin, BackendError> {
         let plugin_id = package.id.canonical();
         let outcome = InstallOutcome::Installed;
         // Read the documents before publishing the committed snapshot, so failure can retract
