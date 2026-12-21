@@ -46,6 +46,40 @@ pub(super) fn candidate(
     steps: &[(String, Vec<String>)],
     states: &HashMap<String, RestorePathState>,
 ) -> Result<(String, String), BackendError> {
+    let mut attributes = Vec::new();
+    let mut contexts = Vec::new();
+    for (target, paths) in steps {
+        let mut step_attributes = Vec::new();
+        for path in paths {
+            if is_recovery_attribute_path(path)
+                .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?
+            {
+                if path.rsplit('/').next() != Some(".gitattributes")
+                    || attributes.contains(&path.as_str())
+                {
+                    return Err(unbacked(
+                        path,
+                        Reason::AttributeContext,
+                        "attribute path aliases or is rewritten in multiple rollback steps",
+                    ));
+                }
+                attributes.push(path.as_str());
+                step_attributes.push(path.as_str());
+            }
+        }
+        if !step_attributes.is_empty() {
+            contexts.push((target.as_str(), step_attributes));
+        }
+    }
+    let targets = contexts
+        .iter()
+        .map(|(target, attributes)| (*target, attributes.as_slice()))
+        .collect::<Vec<_>>();
+    // Even a currently absent attribute file can require a future recovery to remove the
+    // newly-created rule. Do not take a destructive plan on a Git that cannot prove that context.
+    if let Some((target, [attribute, ..])) = targets.first() {
+        require_attribute_source(git, target, attribute)?;
+    }
     let ordered = states.iter().collect::<BTreeMap<_, _>>();
     let scope = ordered
         .iter()
@@ -84,40 +118,6 @@ pub(super) fn candidate(
     #[cfg(test)]
     super::recovery::notify_snapshot_hook(&name, true);
 
-    let mut attributes = Vec::new();
-    let mut contexts = Vec::new();
-    for (target, paths) in steps {
-        let mut step_attributes = Vec::new();
-        for path in paths {
-            if is_recovery_attribute_path(path)
-                .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?
-            {
-                if path.rsplit('/').next() != Some(".gitattributes")
-                    || attributes.contains(&path.as_str())
-                {
-                    return Err(unbacked(
-                        path,
-                        Reason::AttributeContext,
-                        "attribute path aliases or is rewritten in multiple rollback steps",
-                    ));
-                }
-                attributes.push(path.as_str());
-                step_attributes.push(path.as_str());
-            }
-        }
-        if !step_attributes.is_empty() {
-            contexts.push((target.as_str(), step_attributes));
-        }
-    }
-    let targets = contexts
-        .iter()
-        .map(|(target, attributes)| (*target, attributes.as_slice()))
-        .collect::<Vec<_>>();
-    // Even a currently absent attribute file can require a future recovery to remove the
-    // newly-created rule. Do not take a destructive plan on a Git that cannot prove that context.
-    if let Some(attribute) = attributes.first() {
-        require_attribute_source(git, &oid, attribute)?;
-    }
     for (path, state) in ordered {
         verify_path(git, &oid, &targets, path, state)?;
     }
@@ -127,8 +127,10 @@ pub(super) fn candidate(
             "checkpoint recovery scope could not be verified".into(),
         ));
     }
-    git.git
+    let observed_oid = git
+        .git
         .verify_checkpoint_alias(&git.worktree, &name)
+        .and_then(|()| git.git.read_checkpoint_ref(&git.worktree, &name))
         .map_err(|error| {
             recovery_capability_error(&error, None).unwrap_or_else(|| {
                 git_failure(format!(
@@ -136,6 +138,11 @@ pub(super) fn candidate(
                 ))
             })
         })?;
+    if observed_oid != oid {
+        return Err(git_failure(
+            "recovery source no longer points to the verified checkpoint".into(),
+        ));
+    }
     Ok((name, oid))
 }
 

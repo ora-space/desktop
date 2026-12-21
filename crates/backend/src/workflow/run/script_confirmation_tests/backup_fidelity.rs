@@ -147,14 +147,14 @@ impl Fixture {
         let files = capture();
         let index = std::fs::read(self.root.join(".git/index")).unwrap();
         let before = self.detail();
-        let latest = || {
+        let refs = || {
             self.git(&[
                 "for-each-ref",
                 "--format=%(refname) %(objectname)",
-                "refs/ora/checkpoints/rollback-recovery-latest-*",
+                "refs/ora/checkpoints/",
             ])
         };
-        let previous = latest();
+        let previous = refs();
         let version = self.git(&["--version"]);
         let error = self.resume(mode).unwrap_err();
         assert_eq!(
@@ -170,7 +170,7 @@ impl Fixture {
         assert_eq!(capture(), files);
         assert_eq!(std::fs::read(self.root.join(".git/index")).unwrap(), index);
         assert_eq!(self.detail(), before);
-        assert_eq!(latest(), previous);
+        assert_eq!(refs(), previous);
     }
 
     /// Submits the public confirmation for the chosen rollback mode.
@@ -718,6 +718,38 @@ fn candidate_creation_and_publication_failures_preserve_latest_source() {
             std::fs::read(f.root.join("README.md")).unwrap(),
             b"new reversible bytes\n"
         );
+        // The candidate commit may still exist as a Git object even if another process changes
+        // or deletes its ref. A readable symbolic alias alone is insufficient in either case.
+        for replacement in [None, Some(f.origin.clone())] {
+            let root = f.root.clone();
+            let failure = rollback::recovery::with_snapshot_hook(
+                move |name, after| {
+                    if after {
+                        let reference = format!("refs/ora/checkpoints/{name}");
+                        let mut command = std::process::Command::new("git");
+                        command.current_dir(&root).arg("update-ref");
+                        if let Some(oid) = &replacement {
+                            command.args([&reference, oid]);
+                        } else {
+                            command.args(["-d", &reference]);
+                        }
+                        assert!(command.status().unwrap().success());
+                    }
+                },
+                || f.resume(ResumeRollbackMode::Checkpoint),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(failure.public_error(),PublicError::InternalError(params) if params.pre_rollback_checkpoint.is_none())
+            );
+            assert!(preview().is_ok());
+            assert_eq!(f.detail(), before);
+            assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+            assert_eq!(
+                std::fs::read(f.root.join("README.md")).unwrap(),
+                b"new reversible bytes\n"
+            );
+        }
         let alias_lock = f.root.join(".git").join(format!("{name}.lock"));
         std::fs::write(&alias_lock, b"locked").unwrap();
         let failure = f.resume(ResumeRollbackMode::Checkpoint).unwrap_err();
