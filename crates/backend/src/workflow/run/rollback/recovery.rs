@@ -232,6 +232,30 @@ pub(in crate::workflow::run) fn restore(
                 .ok()
                 .and_then(|index| scope.get(index))
                 .ok_or_else(not_resumable)?;
+            // A missing current file needs no backup bytes, but a file we will create still
+            // needs proof under the attributes that will govern it after recovery.
+            let restores_missing_file =
+                matches!(&item.state, RestorePathState::Missing) && entry.sha256.is_some();
+            let changes_context = if restores_missing_file {
+                plan.git
+                    .git
+                    .verify_recovery_attributes(
+                        &plan.git.worktree,
+                        &request.checkpoint,
+                        &checkpoint,
+                        &item.path,
+                        &changed_attributes,
+                    )
+                    .map_err(|error| {
+                        super::backup::unbacked(
+                            &item.path,
+                            ora_contracts::RollbackBackupFailureReason::AttributeContext,
+                            error,
+                        )
+                    })?
+            } else {
+                changes_context
+            };
             let mut sources = vec![None];
             if changes_context {
                 sources.extend([Some(request.checkpoint.as_str()), Some(checkpoint.as_str())]);

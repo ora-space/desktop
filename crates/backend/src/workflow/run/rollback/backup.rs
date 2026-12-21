@@ -18,6 +18,14 @@ pub(super) struct VerifiedPath {
     pub(super) sha256: Option<String>,
 }
 
+/// Binds a recovery commit to one unique attempt, even when its file tree, timestamp and scope
+/// match another attempt exactly.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ScopeMetadata {
+    attempt: String,
+    paths: Vec<VerifiedPath>,
+}
+
 impl VerifiedPath {
     /// Compares raw file bytes and existence; permissions are deliberately outside this promise.
     pub(super) fn matches(&self, state: &RestorePathState) -> bool {
@@ -51,9 +59,13 @@ pub(super) fn candidate(
     // A versioned name prevents a missing or malformed scope from falling back to legacy behavior.
     let attempt = uuid::Uuid::new_v4();
     let name = format!("pre-rollback-{run_id}-v2-{now}-{attempt}");
+    let metadata = ScopeMetadata {
+        attempt: attempt.to_string(),
+        paths: scope,
+    };
     let message = format!(
         "{SCOPE_MESSAGE}{}",
-        serde_json::to_string(&scope)
+        serde_json::to_string(&metadata)
             .map_err(|error| BackendError::internal("encode rollback recovery scope", error))?
     );
     #[cfg(test)]
@@ -99,7 +111,7 @@ pub(super) fn candidate(
         verify_path(git, &oid, &targets, path, state, &attributes)?;
     }
     // Prove the metadata is readable from the actual commit before publishing its alias.
-    if read_scope(git, run_id, &name, &oid)?.as_ref() != Some(&scope) {
+    if read_scope(git, run_id, &name, &oid)?.as_ref() != Some(&metadata.paths) {
         return Err(git_failure(
             "checkpoint recovery scope could not be verified".into(),
         ));
@@ -193,10 +205,17 @@ pub(super) fn read_scope(
     let encoded = message
         .strip_prefix(SCOPE_MESSAGE)
         .ok_or_else(not_resumable)?;
-    let scope = serde_json::from_str::<Vec<VerifiedPath>>(encoded).map_err(|_| not_resumable())?;
-    if scope.windows(2).any(|pair| pair[0].path >= pair[1].path) {
+    let metadata = serde_json::from_str::<ScopeMetadata>(encoded).map_err(|_| not_resumable())?;
+    if uuid::Uuid::parse_str(&metadata.attempt).is_err()
+        || !source.ends_with(&format!("-{}", metadata.attempt))
+        || metadata
+            .paths
+            .windows(2)
+            .any(|pair| pair[0].path >= pair[1].path)
+    {
         return Err(not_resumable());
     }
+    let scope = metadata.paths;
     Ok(Some(scope))
 }
 

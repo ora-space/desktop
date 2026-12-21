@@ -665,3 +665,69 @@ fn initial_rollback_rejects_unverified_future_attribute_context() {
         );
     });
 }
+
+/// Recovery may create an originally present file after restoring its governing attributes.
+/// Check that future context even when the current file is absent and needs no backup bytes.
+#[test]
+fn recovery_checks_future_attributes_before_recreating_a_missing_file() {
+    run_test(async {
+        let f = Fixture::new().await;
+        let attrs = f.root.join(".gitattributes");
+        let file = f.root.join("sample.txt");
+        f.git(&["config", "filter.scope.clean", "cat"]);
+        f.git(&["config", "filter.scope.smudge", "cat"]);
+        f.git(&["config", "filter.scope.required", "true"]);
+        std::fs::write(&attrs, b"sample.txt filter=scope\n").unwrap();
+        std::fs::write(&file, b"original\n").unwrap();
+        let db = f.temp.path().join("ora.sqlite3");
+        let id = f.id.clone();
+        let error=rollback::with_after_rollback_for_test(move || {
+            rusqlite::Connection::open(db).unwrap().execute(
+                "UPDATE workflow_runs SET payload=json_set(COALESCE(payload,'{}'),'$.fidelityRace',1) WHERE id=?1",[&id],
+            ).unwrap();
+        },||f.resume(ResumeRollbackMode::Checkpoint)).unwrap_err();
+        let PublicError::WorkflowSnapshotIncompatibleWithResume(params) = error.public_error()
+        else {
+            panic!("{error:?}")
+        };
+        let saved = params.pre_rollback_checkpoint.clone().unwrap();
+        assert!(!attrs.exists());
+        assert!(!file.exists());
+        f.git(&["config", "filter.scope.smudge", "sed 's/original/changed/'"]);
+        let runs = f.backend.workflow_runs();
+        let preview = || {
+            runs.preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: f.id.clone(),
+                checkpoint: saved.clone(),
+            })
+            .unwrap()
+        };
+        let confirmed = preview();
+        let error = runs
+            .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: f.id.clone(),
+                checkpoint: saved.clone(),
+                confirmation: confirmed.confirmation,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error.public_error(),PublicError::InternalError(params)
+            if params.unbacked_path.as_deref()==Some("sample.txt")
+            && params.unbacked_reason==Some(RollbackBackupFailureReason::TransformedBytes)
+            && params.pre_restore_checkpoint.is_none()),
+            "{error:?}"
+        );
+        assert!(!attrs.exists());
+        assert!(!file.exists());
+        f.git(&["config", "filter.scope.smudge", "cat"]);
+        let confirmed = preview();
+        runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+            run_id: f.id.clone(),
+            checkpoint: saved,
+            confirmation: confirmed.confirmation,
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&attrs).unwrap(), b"sample.txt filter=scope\n");
+        assert_eq!(std::fs::read(&file).unwrap(), b"original\n");
+    });
+}
