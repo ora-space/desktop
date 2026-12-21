@@ -51,6 +51,15 @@ impl Eq for PhysicalDirectory {}
 fn open_directory(path: &Path) -> io::Result<(File, DirectoryId)> {
     use std::os::unix::fs::MetadataExt;
 
+    // Linux O_PATH pins the object and supports fstat without requiring directory read access.
+    // An ancestor may permit traversal while denying enumeration.
+    #[cfg(target_os = "linux")]
+    let file = File::from(rustix::fs::open(
+        path,
+        rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?);
+    #[cfg(not(target_os = "linux"))]
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     Ok((
@@ -112,6 +121,33 @@ fn open_directory(_path: &Path) -> io::Result<(File, DirectoryId)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An execute-only ancestor has a stable physical identity without read access.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn physical_directory_identity_supports_search_only_ancestors() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir()?;
+        let ancestor = temp.path().join("ancestor");
+        let child = ancestor.join("child");
+        std::fs::create_dir_all(&child)?;
+        let original = PhysicalDirectory::open(&ancestor)?;
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o311))?;
+        let read_open = File::open(&ancestor);
+        let actual = PhysicalDirectory::open(&ancestor);
+        let child_identity = PhysicalDirectory::open(&child);
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o700))?;
+        if !rustix::process::geteuid().is_root() {
+            assert_eq!(
+                read_open.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        assert_eq!(original, actual?);
+        assert_eq!(PhysicalDirectory::open(&child)?, child_identity?);
+        Ok(())
+    }
 
     /// Real directory identity is stable across spelling aliases and rejects replacements.
     #[test]

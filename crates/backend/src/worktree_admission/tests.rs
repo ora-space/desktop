@@ -282,3 +282,91 @@ fn damaged_git_metadata_allows_shared_but_blocks_destructive_admission() {
     assert!(admission.try_shared(uncertain, holder("damaged")).is_err());
     drop(exclusive);
 }
+
+/// Every identity query, including discovery and checkout root, inherits the same deadline.
+#[test]
+fn real_git_identity_queries_are_all_bounded() {
+    #[derive(Default)]
+    struct ObservedGit {
+        commands: std::cell::RefCell<Vec<GitCommand>>,
+    }
+
+    impl GitRunner for ObservedGit {
+        fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
+            self.commands.borrow_mut().push(command.clone());
+            CliGitRunner.run_within(command, command.time_limit.unwrap())
+        }
+    }
+
+    let temp = plain_tempdir();
+    git(temp.path(), &["init"]);
+    let git = Git::new(IdentityGitRunner {
+        runner: ObservedGit::default(),
+        deadline: Instant::now() + GIT_IDENTITY_BUDGET,
+    });
+    assert!(WorktreeRegion::resolve_git_identity(temp.path(), &git).is_ok());
+    let commands = git.runner().runner.commands.borrow();
+    assert_eq!(
+        commands
+            .iter()
+            .map(|command| command.args.join(" "))
+            .collect::<Vec<_>>(),
+        [
+            "rev-parse --is-inside-work-tree",
+            "worktree list --porcelain",
+            "rev-parse --show-toplevel"
+        ]
+    );
+    let limits = commands
+        .iter()
+        .map(|command| command.time_limit.unwrap())
+        .collect::<Vec<_>>();
+    assert!(limits[0] <= GIT_IDENTITY_BUDGET);
+    assert!(limits.windows(2).all(|pair| pair[1] <= pair[0]));
+}
+
+/// An exhausted identity budget cannot start another Git query or be accepted as a plain root.
+#[test]
+fn expired_git_identity_budget_rejects_resolution() {
+    let git = Git::new(IdentityGitRunner {
+        runner: gitlancer::RecordingGitRunner,
+        deadline: Instant::now(),
+    });
+    let temp = plain_tempdir();
+    assert!(matches!(
+        WorktreeRegion::resolve_git_identity(temp.path(), &git),
+        Err(gitlancer::GitlancerError::Exec(GitExecError::OutputReadFailed { source, .. }))
+            if source.kind() == io::ErrorKind::TimedOut
+    ));
+}
+
+/// A real Git process stalled in a later identity query also returns a timeout.
+#[test]
+fn stalled_repository_discovery_obeys_identity_deadline() {
+    struct StallDiscovery;
+
+    impl GitRunner for StallDiscovery {
+        fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
+            let mut command = command.clone();
+            if command.args.first().is_some_and(|arg| arg == "worktree") {
+                // Git's shell alias starts a real child and inherits the output pipes.
+                command.args = vec!["-c".into(), "alias.stall=!sleep 10".into(), "stall".into()];
+            }
+            CliGitRunner.run_within(&command, command.time_limit.unwrap())
+        }
+    }
+
+    let temp = plain_tempdir();
+    git(temp.path(), &["init"]);
+    let started = Instant::now();
+    let git = Git::new(IdentityGitRunner {
+        runner: StallDiscovery,
+        deadline: started + Duration::from_secs(1),
+    });
+    assert!(matches!(
+        WorktreeRegion::resolve_git_identity(temp.path(), &git),
+        Err(gitlancer::GitlancerError::Exec(GitExecError::OutputReadFailed { source, .. }))
+            if source.kind() == io::ErrorKind::TimedOut
+    ));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
