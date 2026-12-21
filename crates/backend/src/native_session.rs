@@ -1376,6 +1376,10 @@ mod tests {
                 ErrorClassification::InvalidRequest,
                 "{id}"
             );
+            assert_eq!(
+                error.public_error(),
+                &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+            );
         }
         assert!(!is_safe_token("a b") && !is_safe_token("$(x)") && is_safe_token("a.b_c-1"));
 
@@ -1390,6 +1394,10 @@ mod tests {
             unknown.classification(),
             ErrorClassification::InvalidRequest
         );
+        assert_eq!(
+            unknown.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
     }
 
     /// An empty id is an invalid request; a session whose record carries no usable directory
@@ -1402,6 +1410,10 @@ mod tests {
             .resume(resume_request("opencode", "  ", NativeResumeShell::Posix))
             .expect_err("must reject");
         assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
 
         fixture.write_claude_session("no-cwd", "");
         fixture.write_claude_session("bell-cwd", "D:/work\u{7}");
@@ -1426,6 +1438,10 @@ mod tests {
                     ErrorClassification::InvalidRequest,
                     "{id}"
                 );
+                assert_eq!(
+                    error.public_error(),
+                    &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+                );
             }
         }
         // Cover every Unicode bidi range directly.
@@ -1436,6 +1452,10 @@ mod tests {
             let error = super::resume_directory(&format!("/tmp/a{bidi}b"))
                 .expect_err("bidi character must be rejected");
             assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+            assert_eq!(
+                error.public_error(),
+                &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+            );
         }
     }
 
@@ -1452,6 +1472,10 @@ mod tests {
             ))
             .expect_err("no Claude store yet");
         assert_eq!(missing.classification(), ErrorClassification::NotFound);
+        assert_eq!(
+            missing.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
 
         fixture.write_claude_session("present", "/tmp");
         let present = fixture
@@ -1470,12 +1494,20 @@ mod tests {
             ))
             .expect_err("store holds no such session");
         assert_eq!(other_id.classification(), ErrorClassification::NotFound);
+        assert_eq!(
+            other_id.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
         let other_harness = fixture
             .resume(resume_request("pi", "present", NativeResumeShell::Posix))
             .expect_err("no Pi store");
         assert_eq!(
             other_harness.classification(),
             ErrorClassification::NotFound
+        );
+        assert_eq!(
+            other_harness.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
         );
     }
 
