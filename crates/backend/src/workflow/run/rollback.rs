@@ -140,7 +140,8 @@ pub(super) fn plan_rollback(
         })
         .collect();
     let blocked_agent_rollback = failed_rows.iter().any(|row| {
-        row.node_type == "agent" && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
+        row.node_type == "agent"
+            && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
     });
     let earlier_attempts = load_earlier_attempts(pool, run_id, &failed_rows)?;
     let mut failed: Vec<FailedNodeCheckpoint> = failed_rows
