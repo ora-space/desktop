@@ -6,6 +6,7 @@
 //! missing snapshot from being read as an empty worktree in which every file is new.
 
 use super::executor::NodeExecutionError;
+use gitlancer::{CliGitRunner, GitCommand, GitEnv, GitExecError, GitIntent, GitRunner};
 use ora_application::{AgentCompletion, FileChange};
 use ora_domain::WorkflowNodeRunId;
 use ora_utils::hash::sha256_hex;
@@ -15,7 +16,6 @@ use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
-use std::process::Command;
 
 /// Total bytes of tracked-file content a worktree baseline may hold before capture aborts.
 ///
@@ -134,20 +134,13 @@ pub(crate) fn capture_worktree_snapshot(
     worktree_root: &Path,
 ) -> Option<BTreeMap<String, Option<WorktreeFile>>> {
     let root = CanonicalPathRoot::new(worktree_root).ok()?;
-    let mut command = Command::new("git");
-    command
-        .args(["ls-files", "-co", "--exclude-standard", "-z"])
-        .current_dir(worktree_root);
-    ora_utils::process::hide_console_window(&mut command);
-    let Ok(output) = command.output() else {
-        return None;
-    };
+    let listing = git_path_listing(
+        worktree_root,
+        &["ls-files", "-co", "--exclude-standard", "-z"],
+    )?;
     let mut snapshot = BTreeMap::new();
     let mut total_bytes: u64 = 0;
-    for path in String::from_utf8_lossy(&output.stdout)
-        .split('\0')
-        .filter(|entry| !entry.is_empty())
-    {
+    for path in listing.split('\0').filter(|entry| !entry.is_empty()) {
         match capture_entry(&root, path, &mut total_bytes) {
             Ok(Some(entry)) => {
                 snapshot.insert(path.to_string(), entry);
@@ -266,20 +259,32 @@ fn declared_candidate_files(worktree_root: &Path) -> BTreeSet<String> {
         &["ls-files", "-co", "--exclude-standard", "-z"][..],
         &["ls-files", "-o", "-i", "--exclude-standard", "-z"][..],
     ] {
-        let mut command = Command::new("git");
-        command.args(args).current_dir(worktree_root);
-        ora_utils::process::hide_console_window(&mut command);
-        let Ok(output) = command.output() else {
+        let Some(listing) = git_path_listing(worktree_root, args) else {
             continue;
         };
-        for path in String::from_utf8_lossy(&output.stdout)
-            .split('\0')
-            .filter(|entry| !entry.is_empty())
-        {
+        for path in listing.split('\0').filter(|entry| !entry.is_empty()) {
             paths.insert(path.to_string());
         }
     }
     paths
+}
+
+/// Runs one read-only path-listing Git query in the workspace through the shared isolated runner.
+///
+/// Non-zero exits keep Git's stdout as an empty or partial listing, matching the previous direct
+/// spawn; only a spawn or output failure yields `None`.
+fn git_path_listing(worktree_root: &Path, args: &[&str]) -> Option<String> {
+    let command = GitCommand::new(
+        worktree_root.to_path_buf(),
+        args.iter().map(|arg| (*arg).to_owned()).collect(),
+        GitEnv::default(),
+        GitIntent::ReadOnly,
+    );
+    match CliGitRunner.run(&command) {
+        Ok(output) => Some(output.stdout),
+        Err(GitExecError::NonZeroExit { stdout, .. }) => Some(stdout),
+        Err(_) => None,
+    }
 }
 
 /// Reads one declared file within the remaining inline budget, falling back to a streaming digest.

@@ -3,6 +3,30 @@ use std::collections::BTreeMap;
 /// Variable Git reads to learn how many command-scoped config entries the environment carries.
 const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
 
+/// Host environment variables that redirect Git to another repository, index, object store, or
+/// injected configuration instead of the working directory chosen by the caller.
+const REPOSITORY_OVERRIDE_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+];
+
+/// Removes every inherited repository override before a command applies its own environment.
+///
+/// `Command::env_remove` matches variable names case-insensitively on Windows, so a host that
+/// exports `git_dir` is isolated the same way as one exporting `GIT_DIR`. Normal variables such as
+/// `PATH` and `HOME` stay inherited.
+pub fn clear_repository_overrides(command: &mut std::process::Command) {
+    for variable in REPOSITORY_OVERRIDE_VARIABLES {
+        command.env_remove(variable);
+    }
+}
+
 /// Holds the stable environment contract used for automated Git invocations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitEnv {
@@ -67,6 +91,25 @@ impl Default for GitEnv {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// Verifies the isolation list covers every repository, index, object store, and config
+    /// override that can redirect a host process's Git command.
+    #[test]
+    fn repository_override_list_covers_host_git_redirects() {
+        assert_eq!(
+            REPOSITORY_OVERRIDE_VARIABLES,
+            [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_CONFIG",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_COUNT",
+            ]
+        );
+    }
 
     /// Verifies successive config entries take consecutive indices alongside plain variables.
     #[test]
