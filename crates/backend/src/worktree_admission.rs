@@ -1,12 +1,37 @@
 //! Process-local compatibility gate for filesystem work, independent of a workspace record.
 
 use gitlancer::git::work_tree_probe::WorkTreeProbe;
-use gitlancer::{CliGitRunner, Git, RepoRoot};
+use gitlancer::{CliGitRunner, Git, GitCommand, GitExecError, GitOutput, GitRunner, RepoRoot};
 use ora_utils::path::{PhysicalDirectory, canonicalize};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const GIT_IDENTITY_BUDGET: Duration = Duration::from_secs(5);
+
+/// Shares one deadline across every Git query needed to establish an admission identity.
+struct IdentityGitRunner<R> {
+    runner: R,
+    deadline: Instant,
+}
+
+impl<R: GitRunner> GitRunner for IdentityGitRunner<R> {
+    /// Never starts a new Git query after the identity budget has expired.
+    fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(GitExecError::OutputReadFailed {
+                stream: "process status",
+                source: io::Error::new(io::ErrorKind::TimedOut, "Git identity deadline expired"),
+            });
+        }
+        let limit = command
+            .time_limit
+            .map_or(remaining, |limit| limit.min(remaining));
+        self.runner.run_within(command, limit)
+    }
+}
 
 /// Physical root and ancestors are resolved before taking the coordinator mutex. An ordinary
 /// checkout operation excludes nested independent checkouts; a directory move/removal does not.
@@ -72,8 +97,19 @@ impl WorktreeRegion {
     }
 
     fn resolve_git(path: &Path) -> Result<Self, gitlancer::GitlancerError> {
-        let git = Git::new(CliGitRunner);
-        match git.probe_work_tree(path, Duration::from_secs(5))? {
+        let git = Git::new(IdentityGitRunner {
+            runner: CliGitRunner,
+            deadline: Instant::now() + GIT_IDENTITY_BUDGET,
+        });
+        Self::resolve_git_identity(path, &git)
+    }
+
+    /// Probes the checkout, its repository and physical root under the caller's Git budget.
+    fn resolve_git_identity(
+        path: &Path,
+        git: &Git<impl GitRunner>,
+    ) -> Result<Self, gitlancer::GitlancerError> {
+        match git.probe_work_tree(path, GIT_IDENTITY_BUDGET)? {
             WorkTreeProbe::InsideWorkTree => {
                 let repository = git.discover_repository(RepoRoot::new(path))?;
                 let ancestry = Self::directory(path)?;
