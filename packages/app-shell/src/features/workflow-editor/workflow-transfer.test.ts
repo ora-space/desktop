@@ -305,8 +305,19 @@ describe("completion declaration transfer", () => {
     },
     {
       name: "an unsupported version",
-      config: { schemaVersion: 6 },
-      detail: "unsupported agentConfig.schemaVersion 6",
+      config: { schemaVersion: 7 },
+      detail:
+        "unsupported agentConfig.schemaVersion 7; supported versions are 3 through 6",
+    },
+    {
+      name: "handoff without version 6",
+      config: { schemaVersion: 5, handoff: true },
+      detail: "agentConfig.handoff requires agentConfig.schemaVersion 6",
+    },
+    {
+      name: "a non-boolean handoff",
+      config: { schemaVersion: 6, handoff: null },
+      detail: "agentConfig.handoff must be a boolean",
     },
     {
       name: "an unsupported completion field",

@@ -51,7 +51,9 @@ export function isDemoWorkflow(value: unknown): value is DemoWorkflow {
             workflowAgentFailureBlockIssue(
               node.data.agentConfig,
               node.parentId != null || node.data.containerId != null,
-            ) === null)),
+            ) === null)) &&
+        (node.data.kind === "agent" ||
+          !workflowAgentConfigHasHandoffKey(node.data.agentConfig)),
     ) &&
     candidate.edges.every(
       (edge) =>
@@ -157,7 +159,7 @@ export function workflowAgentFailureBlockIssue(
 ): string | null {
   const block = config.failureBlock;
   if (block == null) return null;
-  if (config.schemaVersion !== 5)
+  if (config.schemaVersion !== 5 && config.schemaVersion !== 6)
     return "agentConfig.failureBlock requires agentConfig.schemaVersion 5";
   if (config.interactive === true || inContainer) {
     return "agentConfig.failureBlock is only available for automatic Agents outside containers";
@@ -176,6 +178,17 @@ export function workflowAgentFailureBlockIssue(
   return null;
 }
 
+/** Reports whether a raw config carries a `handoff` key, including an explicit null or false. */
+export function workflowAgentConfigHasHandoffKey(config: unknown): boolean {
+  return (
+    typeof config === "object" &&
+    config !== null &&
+    !Array.isArray(config) &&
+    Object.prototype.hasOwnProperty.call(config, "handoff") &&
+    (config as { handoff?: unknown }).handoff !== undefined
+  );
+}
+
 /** Chooses the lowest supported schema that preserves the editor's declared behavior. */
 export function workflowAgentConfigVersion(
   config: Pick<
@@ -184,8 +197,10 @@ export function workflowAgentConfigVersion(
     | "completionSignal"
     | "autoAcceptAgentCompletion"
     | "failureBlock"
+    | "handoff"
   >,
 ): WorkflowAgentConfig["schemaVersion"] {
+  if (config.handoff === true) return 6;
   if (config.failureBlock != null) return 5;
   return agentConfigNeedsSchemaVersion4(config) ? 4 : 3;
 }
@@ -197,10 +212,16 @@ function isWorkflowAgentConfig(value: unknown): value is WorkflowAgentConfig {
   }
   const config = value as Partial<WorkflowAgentConfig>;
   const completionIssues = workflowAgentCompletionIssues(config.completion);
+  const hasHandoff = workflowAgentConfigHasHandoffKey(config);
+  const handoffValue = (config as { handoff?: unknown }).handoff;
   return (
     (config.schemaVersion === 3 ||
       config.schemaVersion === 4 ||
-      config.schemaVersion === 5) &&
+      config.schemaVersion === 5 ||
+      config.schemaVersion === 6) &&
+    // Any present `handoff` key requires version 6 and a boolean value.
+    (!hasHandoff ||
+      (config.schemaVersion === 6 && typeof handoffValue === "boolean")) &&
     // Version 3 forbids every field that belongs to the version-4 shape.
     (!agentConfigNeedsSchemaVersion4(config) || config.schemaVersion !== 3) &&
     (config.completionSignal === undefined ||

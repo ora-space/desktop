@@ -166,7 +166,7 @@ describe("agent completion declarations", () => {
     ).toBe(false);
     expect(
       isDemoWorkflow(workflowWithAgentConfig({ ...base, schemaVersion: 6 })),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("requires v5 and an automatic Agent for a task verdict", () => {

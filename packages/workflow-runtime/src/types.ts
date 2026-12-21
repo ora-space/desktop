@@ -223,7 +223,7 @@ export interface WorkflowAgentCompletion {
 /** Transport-neutral execution contract for an Agent node. */
 export interface WorkflowAgentConfig {
   /** Shape version; declaring `completion` or `completionSignal` requires version 4. */
-  schemaVersion: 3 | 4 | 5;
+  schemaVersion: 3 | 4 | 5 | 6;
   failureBlock?: { criteria: string } | null;
   executor: {
     agentCli: string;
@@ -250,6 +250,8 @@ export interface WorkflowAgentConfig {
   outputContract?: WorkflowAgentOutputContract;
   /** Optional deliverables checked when the node completes; requires schemaVersion 4. */
   completion?: WorkflowAgentCompletion;
+  /** Opt into host-submitted node handoff; its presence requires schemaVersion 6. */
+  handoff?: boolean;
   /** Automatic retry after retryable failures; absent means the default policy. */
   retry?: WorkflowAgentRetryPolicy;
 }

@@ -324,6 +324,7 @@ fn parses_agent_config_into_the_model() {
             prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
             completion: None,
             failure_block_criteria: None,
+            handoff: false,
         }),
         condition_config: None,
         aggregator_config: None,

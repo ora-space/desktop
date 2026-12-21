@@ -214,6 +214,9 @@ export function deriveWorkflowVariableCatalog(
           entries.push(nodeVariable(node, "structured_output", "object"));
           appendStructuredProperties(entries, node, contract.schema, []);
         }
+        if (node.data.agentConfig?.handoff === true) {
+          entries.push(nodeVariable(node, "handoff", "string"));
+        }
         break;
       }
       case "script": {

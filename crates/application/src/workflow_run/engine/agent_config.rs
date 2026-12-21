@@ -79,6 +79,8 @@ pub struct AgentConfig {
     pub completion: Option<AgentCompletion>,
     /// Frozen success criteria for an automatic Agent's task verdict.
     pub failure_block_criteria: Option<String>,
+    /// Whether the node opts into host-submitted node handoff (`{node}.handoff`).
+    pub handoff: bool,
 }
 
 /// One node's declared completion deliverables, frozen with the graph.
@@ -189,6 +191,21 @@ pub(super) struct WireAgentConfig {
     /// Preserve invalid author input until it can be reported with the owning node and field.
     #[serde(default)]
     prompt_inactivity: Option<serde_json::Value>,
+    /// Kept raw so any present key (including explicit `false`, `null` or a non-boolean) is
+    /// judged against the version-6 gate and reported with the owning node.
+    #[serde(default, deserialize_with = "deserialize_optional_json_value")]
+    handoff: Option<serde_json::Value>,
+}
+
+/// Deserializes a present JSON value as `Some`, so an explicit `null` stays distinguishable
+/// from an omitted field at the version gate.
+fn deserialize_optional_json_value<'de, D>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,8 +258,43 @@ struct WireAgentSkill {
 
 impl WireAgentConfig {
     /// Decodes the executable agent contract while rejecting invalid execution policies.
-    pub(super) fn into_model(self, node_id: &str) -> Result<AgentConfig, GraphError> {
+    pub(super) fn into_model(
+        self,
+        node_id: &str,
+        is_agent: bool,
+    ) -> Result<AgentConfig, GraphError> {
         let schema_version = parse_schema_version(node_id, self.schema_version.as_ref())?;
+        let handoff = match self.handoff {
+            None => false,
+            Some(value) => {
+                if schema_version.unwrap_or_default() < 6 {
+                    return Err(GraphError::InvalidNode {
+                        reason: format!(
+                            "node {node_id} declares agentConfig.handoff, which requires agentConfig.schemaVersion 6 (found {})",
+                            schema_version.map_or_else(
+                                || "no version".to_string(),
+                                |version| version.to_string()
+                            )
+                        ),
+                    });
+                }
+                if !is_agent {
+                    return Err(GraphError::InvalidNode {
+                        reason: format!(
+                            "node {node_id} agentConfig.handoff is only supported on Agent nodes"
+                        ),
+                    });
+                }
+                match value {
+                    serde_json::Value::Bool(enabled) => enabled,
+                    _ => {
+                        return Err(GraphError::InvalidNode {
+                            reason: format!("node {node_id} agentConfig.handoff must be a boolean"),
+                        });
+                    }
+                }
+            }
+        };
         let completion = self
             .completion
             .as_ref()
@@ -334,6 +386,7 @@ impl WireAgentConfig {
             prompt_inactivity,
             completion,
             failure_block_criteria,
+            handoff,
         })
     }
 }
@@ -387,10 +440,10 @@ fn parse_schema_version(
     })?;
     let version = u32::try_from(version).map_err(|_| GraphError::InvalidNode {
         reason: format!(
-            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 5"
+            "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 6"
         ),
     })?;
-    if !(3..=5).contains(&version) {
+    if !(3..=6).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
                 "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 5"
@@ -806,7 +859,7 @@ mod tests {
             json!(0),
             json!(1),
             json!(2),
-            json!(6),
+            json!(7),
             json!(99),
             json!("3"),
         ] {
@@ -819,6 +872,7 @@ mod tests {
         // The current version keeps parsing without rewriting legacy graphs.
         assert!(parse_config(json!({ "schemaVersion": 3 })).is_ok());
         assert!(parse_config(json!({ "schemaVersion": 4 })).is_ok());
+        assert!(parse_config(json!({ "schemaVersion": 6 })).is_ok());
         assert!(parse_config(json!({})).is_ok());
     }
 
@@ -877,5 +931,129 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Node handoff is a strict version-6 Agent-only boolean field.
+    #[test]
+    fn handoff_requires_version_6_and_belongs_to_agent_nodes() {
+        for handoff in [true, false] {
+            let graph = parse_config(json!({ "schemaVersion": 6, "handoff": handoff })).unwrap();
+            assert_eq!(
+                graph
+                    .node("agent")
+                    .unwrap()
+                    .agent_config
+                    .as_ref()
+                    .unwrap()
+                    .handoff,
+                handoff
+            );
+        }
+        let legacy = parse_config(json!({})).unwrap();
+        assert!(
+            !legacy
+                .node("agent")
+                .unwrap()
+                .agent_config
+                .as_ref()
+                .unwrap()
+                .handoff
+        );
+        for version in [json!(3), json!(4), json!(5), json!(null)] {
+            for handoff in [json!(true), json!(false), json!(null), json!("yes")] {
+                let error = parse_config(json!({ "schemaVersion": version, "handoff": handoff }))
+                    .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("requires agentConfig.schemaVersion 6"),
+                    "{version} {handoff}: {error}"
+                );
+            }
+        }
+        let missing_version = parse_config(json!({ "handoff": true })).unwrap_err();
+        assert!(
+            missing_version
+                .to_string()
+                .contains("requires agentConfig.schemaVersion 6")
+        );
+        for handoff in [json!(null), json!("true"), json!(1), json!({})] {
+            let error =
+                parse_config(json!({ "schemaVersion": 6, "handoff": handoff })).unwrap_err();
+            assert!(error.to_string().contains("must be a boolean"), "{error}");
+        }
+        // Version 6 stays a superset of v4/v5 fields, including failureBlock.
+        let graph = parse_config(json!({
+            "schemaVersion": 6,
+            "handoff": true,
+            "interactive": false,
+            "completionSignal": "agent",
+            "autoAcceptAgentCompletion": true,
+            "completion": { "files": [{ "path": "report.md" }] },
+            "failureBlock": { "criteria": "checks pass" }
+        }))
+        .unwrap();
+        let config = graph.node("agent").unwrap().agent_config.as_ref().unwrap();
+        assert!(config.handoff);
+        assert_eq!(
+            config.failure_block_criteria.as_deref(),
+            Some("checks pass")
+        );
+
+        // Non-Agent nodes must reject any handoff key.
+        for handoff in [json!(true), json!(false), json!(null)] {
+            let graph = json!({
+                "nodes": [{
+                    "id": "start",
+                    "data": {
+                        "kind": "start",
+                        "agentConfig": { "schemaVersion": 6, "handoff": handoff }
+                    }
+                }],
+                "edges": []
+            });
+            let error = WorkflowGraph::parse(&graph.to_string()).unwrap_err();
+            assert!(
+                error.to_string().contains("only supported on Agent nodes"),
+                "{error}"
+            );
+        }
+        assert!(parse_config(json!({ "schemaVersion": 7 })).is_err());
+    }
+
+    /// Only handoff-enabled Agent nodes declare `{node}.handoff` with the 1500-character bound.
+    #[test]
+    fn handoff_declares_a_bounded_string_variable_only_when_enabled() {
+        use crate::workflow_run::engine::variable_pool::WorkflowVariablePool;
+        let enabled = parse_config(json!({ "schemaVersion": 6, "handoff": true })).unwrap();
+        let pool = WorkflowVariablePool::from_graph(&enabled);
+        let definition = pool.catalog.get("agent.handoff").expect("handoff declared");
+        assert_eq!(definition.value_type, "string");
+        assert_eq!(definition.writer, "agent");
+        assert_eq!(definition.max_length, Some(1500));
+        assert_eq!(pool.get("agent.handoff").unwrap(), None);
+
+        for config in [
+            json!({ "schemaVersion": 6, "handoff": false }),
+            json!({ "schemaVersion": 5 }),
+        ] {
+            let graph = parse_config(config).unwrap();
+            let pool = WorkflowVariablePool::from_graph(&graph);
+            assert!(!pool.catalog.contains_key("agent.handoff"));
+            let error = crate::render_variable_template("{{#agent.handoff#}}", &pool).unwrap_err();
+            assert!(matches!(
+                error,
+                crate::VariableTemplateError::Undeclared { .. }
+            ));
+        }
+        let error = crate::render_variable_template(
+            "{{#agent.handoff#}}",
+            &WorkflowVariablePool::from_graph(&enabled),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::VariableTemplateError::UnsetVariable { .. }
+        ));
     }
 }
