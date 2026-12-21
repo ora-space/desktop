@@ -1335,6 +1335,103 @@ fn cancellation_commits_even_when_session_cleanup_fails() {
     });
 }
 
+/// Real SQLite cancellation retires the pinned verdict only after the durable transition.
+#[test]
+fn cancellation_retires_task_verdict_after_successful_transaction() {
+    run_test(async {
+        use agent_client_protocol_schema::v1::ContentBlock;
+        use ora_domain::WorkflowNodeStatus as PersistedNodeStatus;
+
+        let temporary = TempDir::new().expect("run fixture");
+        let backend = Backend::open(backend_paths(temporary.path(), temporary.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let mut graph: serde_json::Value = serde_json::from_str(AGENT_GRAPH).unwrap();
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["schemaVersion"] = serde_json::json!(5);
+        config["failureBlock"] = serde_json::json!({"criteria": "checks pass"});
+        let (run, nodes) = started_run(&temporary, &runs.pool, &graph.to_string());
+        let node = nodes.iter().find(|node| node.node_id == "agent").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(runs.pool.clone());
+        let store = &runs.agent_signals.task_verdicts;
+        let is_running = || {
+            Ok(repository
+                .find_node_run_by_id(&node.id)?
+                .is_some_and(|row| row.status == PersistedNodeStatus::Running))
+        };
+        let attempt = store.begin(node.id.as_ref(), is_running).unwrap().unwrap();
+        let instruction = attempt.instruction("checks pass".into());
+        let token_from = |instruction: &ora_agent_runtime::AttemptInstruction| {
+            let ContentBlock::Text(content) = instruction() else {
+                panic!("expected text instruction")
+            };
+            content
+                .text
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<uuid::Uuid>()
+                .unwrap()
+        };
+        let token = token_from(&instruction);
+        store.accept_test_report(token).unwrap();
+
+        let db = rusqlite::Connection::open(temporary.path().join("ora.sqlite3")).unwrap();
+        db.execute_batch("CREATE TRIGGER reject_cancellation BEFORE UPDATE OF status ON workflow_node_runs
+            WHEN OLD.node_id = 'agent' BEGIN SELECT RAISE(ABORT, 'injected cancellation failure'); END;").unwrap();
+        let request = || CancelWorkflowRunRequest {
+            run_id: run.to_string(),
+        };
+        assert!(runs.cancel(request()).await.is_err());
+        assert!(is_running().unwrap());
+        store.accept_test_report(token).unwrap();
+
+        db.execute_batch("DROP TRIGGER reject_cancellation;")
+            .unwrap();
+        // The write commits, but mapping the response's run name fails after the commit.
+        let name = db
+            .query_row(
+                "SELECT name FROM workflow_runs WHERE id = ?1",
+                [run.as_ref()],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_cancel_response AFTER UPDATE OF run_status ON workflow_runs
+            BEGIN UPDATE workflow_runs SET name = X'00' WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+        assert!(runs.cancel(request()).await.is_err());
+        assert!(!is_running().unwrap());
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&node.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            PersistedNodeStatus::Cancelled
+        );
+        runs.cancel_fences.ensure_open(run.as_ref()).unwrap();
+        assert_eq!(store.accept_test_report(token), Err("stale_attempt"));
+        assert_eq!(
+            store.accept_test_report(token_from(&instruction)),
+            Err("stale_attempt")
+        );
+        assert!(store.begin(node.id.as_ref(), is_running).unwrap().is_none());
+        assert_eq!(attempt.seal(), None);
+        db.execute_batch("DROP TRIGGER reject_cancel_response;")
+            .unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET name = ?1 WHERE id = ?2",
+            rusqlite::params![name, run.as_ref()],
+        )
+        .unwrap();
+        assert_eq!(
+            runs.cancel(request()).await.unwrap().run.status,
+            WorkflowRunStatus::Cancelled
+        );
+    });
+}
+
 /// Reopening the full composition preserves a genuine awaiting node and removes only orphaned
 /// baseline files; this exercises the actual startup path rather than a recovery predicate.
 #[test]

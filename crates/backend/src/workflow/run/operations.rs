@@ -325,6 +325,7 @@ impl WorkflowRuns {
         let run_locks = self.run_locks.clone();
         let pool = self.pool.clone();
         let cancel_fences = self.cancel_fences.clone();
+        let task_verdicts = self.agent_signals.task_verdicts.clone();
         let (response, pinned_nodes) = spawn_repository_work(move || {
             // Serialize the `Cancelled` transition against every other mutation for the run, pin
             // the attempts to stop, and raise the cancel teardown fence while holding the gate so
@@ -349,10 +350,24 @@ impl WorkflowRuns {
             } else {
                 None
             };
-            let response = engine.cancel(request).map_err(BackendError::from)?;
+            let pinned_ids = pinned_nodes
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .map(|node| node.id.as_ref())
+                .collect::<Vec<_>>();
+            task_verdicts.cancel_nodes(&pinned_ids, || {
+                engine
+                    .cancel_transition(&run_id_inner)
+                    .map_err(BackendError::from)
+            })?;
             if was_running {
                 states.insert(run_id_inner.to_string(), CancelFenceState::Stopping);
             }
+            // Keep teardown armed even if the committed run cannot be read for the response.
+            let response = engine
+                .cancel_response(&run_id_inner)
+                .map_err(BackendError::from);
             Ok((response, pinned_nodes))
         })
         .await?;
@@ -360,7 +375,7 @@ impl WorkflowRuns {
             self.stop_pinned_workflow_run_attempts(&run_id, node_runs)
                 .await;
         }
-        Ok(response)
+        response
     }
 
     /// Stops every agent session and script process tree pinned during the cancel transaction,
