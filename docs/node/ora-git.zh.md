@@ -40,9 +40,11 @@ socket 无法打开的会话以 `agent_failed{ora_git_unavailable}` 结束。
 - 请求属于它到达的 socket 所属的会话，而不是请求里声明的任何东西：请求不携带 execution、Workspace 或仓库。对端
   （`SO_PEERCRED`）必须是工作负载用户，否则回答 `forbidden`。
 - Node 正在停止、已接受 `EndSession`（在会话处理它之前）或会话已结束后，请求以 `no_session` 失败。
-- 每个会话同一时间只运行一个请求；并发的请求得到 `busy`。
-- 会话离开运行时时，socket 立即拒绝新请求，但会等待 Git 已在运行的请求，所以会话被记为结束、交付可能开始之后，它请求的
-  任何操作都不会再写它的 checkout 或 Git Server。随后删除 socket 文件。连接在得到回答之前关闭时，客户端报告 `no_session`。
+- 每个会话同一时间只运行一个请求；并发的请求得到 `busy`。请求的槽位在回复写出之前释放，所以读过回复的客户端再发下一个请求时不会得到
+  `busy`，除非此刻另一个请求持有槽位。
+- 会话离开运行时时，socket 立即拒绝新请求，但会等待 Git 已在运行的请求，以及已接受、回复尚未写完的连接，所以会话被记为结束、交付可能开始之后，它请求的
+  任何操作都不会再写它的 checkout 或 Git Server。随后删除 socket 文件。等待已接受回复的写出没有超时，因此停止读取的客户端会一直阻塞关闭直到其连接结束。
+  连接在得到回答之前关闭时，客户端报告 `no_session`。
 
 请求以会话执行的 `Ora-Execution-Id` 访问 Git Server；Git Server 根据 Cloud 当前状态判定该执行能读写什么，并以它为准。
 第一阶段只授权 IssueRun 的会话：WorkflowRun 的 Agent 会话中，凡是访问 Git Server 的动词都得到 `denied`。

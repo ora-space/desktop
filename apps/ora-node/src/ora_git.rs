@@ -5,8 +5,9 @@
 //! socket it arrived on, never to anything it declares; the peer must be the workload user, and
 //! the session must still be running. One request runs at a time per session; a request's slot is
 //! released before its reply is written, so a client that has read a reply never finds the session
-//! `busy` on its next connection. The socket is removed when the session leaves the runtime, and
-//! the Node removes the sockets a previous process left when it starts.
+//! `busy` on its next connection unless another request holds the slot by then. The socket is
+//! removed when the session leaves the runtime, and the Node removes the sockets a previous process
+//! left when it starts.
 
 mod availability;
 mod operations;
@@ -74,7 +75,9 @@ impl OraGitSocket {
     /// Git is already running is waited for, so nothing the session asked for still writes its
     /// checkout or the Git Server once the session is recorded as ended and delivery may start.
     /// Holding the slot also keeps replies already accepted being written even though their Git
-    /// has released the slot. That wait is bounded by the request's Git Server time limit.
+    /// has released the slot. The wait for a request's Git is bounded by the request's Git Server
+    /// time limit, but waiting for an accepted reply's write has no timeout: a peer that stops
+    /// reading holds `close` until its connection ends.
     pub(crate) async fn close(self) {
         self.running.store(false, Ordering::SeqCst);
         // Holding the slot keeps new requests out of Git while accepted replies drain.
@@ -297,8 +300,9 @@ where
         let mut line = serde_json::to_vec(&reply).map_err(io::Error::other)?;
         line.push(b'\n');
         // The slot is given back before the reply is written, so a client that has read a reply
-        // can send its next request without finding the session `busy`. The answering count stays
-        // raised until the write ends, so closing the socket still waits for an accepted answer.
+        // can send its next request without finding the session `busy` unless another request holds
+        // the slot by then. The answering count stays raised until the write ends, so closing the
+        // socket still waits for an accepted answer.
         drop(slot);
         let written = stream.write_all(&line).await;
         drop(answering);

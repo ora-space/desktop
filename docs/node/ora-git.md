@@ -50,11 +50,15 @@ be opened ends as `agent_failed{ora_git_unavailable}`.
   the answer is `forbidden`.
 - Requests fail as `no_session` once the Node is stopping, an `EndSession` was accepted (before the
   session acts on it), or the session has ended.
-- One request per session runs at a time; a concurrent one gets `busy`.
+- One request per session runs at a time; a concurrent one gets `busy`. A request's slot is released
+  before its reply is written, so a client that has read a reply can send its next request without
+  getting `busy`, unless another request holds the slot by then.
 - When the session leaves the runtime, the socket refuses new requests at once but waits for a request
-  whose Git is already running, so nothing the session asked for still writes its checkout or the Git
-  Server once the session is recorded as ended and delivery may start. The socket file is then removed.
-  A client whose connection closes without an answer reports `no_session`.
+  whose Git is already running and for replies already accepted to finish being written, so nothing
+  the session asked for still writes its checkout or the Git Server once the session is recorded as
+  ended and delivery may start. The socket file is then removed. Waiting for an accepted reply's write
+  has no timeout, so a client that stops reading holds the close open until its connection ends. A
+  client whose connection closes without an answer reports `no_session`.
 
 Requests reach the Git Server with the session execution's `Ora-Execution-Id`; the Git Server decides
 from Cloud's current state what that execution may read and write and stays authoritative. In this
