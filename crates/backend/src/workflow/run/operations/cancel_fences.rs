@@ -296,6 +296,72 @@ mod tests {
         );
     }
 
+    /// Once the old callback has all evidence and is blocked on the run gate, replacing its
+    /// generation must still prevent it from removing the newer fence.
+    #[tokio::test]
+    async fn confirmed_old_callback_waiting_on_run_gate_cannot_clear_replacement() {
+        let fences = RunCancelFences::default();
+        let locks = KeyedResourceLocks::new();
+        let gate = locks.acquire_exclusive("run");
+        fences.mark_stopping("run");
+        let old = generation(&fences, "run");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        fences.finish(
+            "run",
+            old,
+            vec![ScriptStopFailure::new("initial".into(), Some(rx))],
+            &locks,
+        );
+        tx.send_replace(true);
+        // The receiver disappearing proves confirmation was consumed. The callback now owns a
+        // strong map reference while waiting on our held gate; replacing the fence here cannot
+        // cancel that already-confirmed callback before its final identity check.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tx.closed().await;
+            while Arc::strong_count(&fences.states) == 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        fences.mark_stopping("run");
+        let replacement = generation(&fences, "run");
+        assert_ne!(replacement, old);
+        drop(gate);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while Arc::strong_count(&fences.states) != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(generation(&fences, "run"), replacement);
+        assert_eq!(
+            fences.projected_state("run"),
+            Some(ora_contracts::WorkflowRunCancelTeardown::Stopping)
+        );
+    }
+
+    /// Dropping the owning fence table ends unresolved background waiters.
+    #[tokio::test]
+    async fn unresolved_waiter_ends_with_fence_owner() {
+        let fences = RunCancelFences::default();
+        let locks = KeyedResourceLocks::new();
+        fences.mark_stopping("run");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        fences.finish(
+            "run",
+            generation(&fences, "run"),
+            vec![ScriptStopFailure::new("initial".into(), Some(rx))],
+            &locks,
+        );
+        assert_eq!(tx.receiver_count(), 1);
+        drop(fences);
+        tokio::time::timeout(std::time::Duration::from_secs(5), tx.closed())
+            .await
+            .unwrap();
+    }
+
     /// A closed false notification must leave StopFailed latched. A confirmed fact is reread.
     #[tokio::test]
     async fn closed_unconfirmed_signal_does_not_release_fence() {
