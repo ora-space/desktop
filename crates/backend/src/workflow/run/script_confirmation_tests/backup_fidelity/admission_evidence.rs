@@ -156,10 +156,14 @@ fn late_script_stop_evidence_releases_other_runs_public_rollback() {
         tokio::time::timeout(Duration::from_secs(5), stub.entered.notified())
             .await
             .unwrap();
-        runs.cancel(ora_contracts::CancelWorkflowRunRequest {
-            run_id: stopping.clone(),
-        })
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            runs.cancel(ora_contracts::CancelWorkflowRunRequest {
+                run_id: stopping.clone(),
+            }),
+        )
         .await
+        .expect("cancel did not return after the script reported pending termination")
         .unwrap();
         let refs = f.git(&["show-ref"]);
 
@@ -296,6 +300,19 @@ fn reopened_backend_preserves_old_reaper_generation_gate() {
             wait_for_run_terminal(&f.backend, &ordinary).await,
             WorkflowRunStatus::Failed
         );
+        let ordinary_detail = runs
+            .get(ora_contracts::GetWorkflowRunRequest {
+                run_id: ordinary.clone(),
+            })
+            .unwrap();
+        let script = ordinary_detail
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "s1")
+            .expect("ordinary run reached its script node");
+        let output: serde_json::Value =
+            serde_json::from_str(script.output.as_deref().expect("script process output")).unwrap();
+        assert_eq!(output["exitCode"], serde_json::json!(1));
         assert_eq!(
             std::fs::read(f.root.join("README.md")).unwrap(),
             b"pending recovery\n"
@@ -306,7 +323,25 @@ fn reopened_backend_preserves_old_reaper_generation_gate() {
         ));
 
         drop(old_reaper);
-        assert!(resume().unwrap().pre_rollback_checkpoint.is_some());
+        let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match resume() {
+                    Ok(resumed) => break resumed,
+                    Err(error) => {
+                        assert!(
+                            matches!(error.public_error(), PublicError::WorkspaceBusy(params)
+                            if matches!(params.holders.as_slice(), [holder]
+                                if holder.kind == "run" && holder.id == ordinary)),
+                            "unexpected rollback error after reaper lock release: {error:?}"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("ordinary run did not release its worktree reservation");
+        assert!(resumed.pre_rollback_checkpoint.is_some());
         assert_eq!(std::fs::read(f.root.join("README.md")).unwrap(), original);
         assert_eq!(
             wait_for_run_terminal(&f.backend, &f.id).await,
