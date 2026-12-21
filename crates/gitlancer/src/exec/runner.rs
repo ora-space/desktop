@@ -75,6 +75,7 @@ impl GitRunner for CliGitRunner {
     /// Spawns the Git CLI with stable automation defaults so upper layers can trust execution semantics.
     fn run(&self, command: &GitCommand) -> Result<GitOutput, GitExecError> {
         run_cli(
+            "git",
             command,
             /*limits*/ None,
             /*deadline*/ None,
@@ -89,6 +90,7 @@ impl GitRunner for CliGitRunner {
     /// Git that the OS cannot stop yet (an uninterruptible filesystem wait).
     fn run_within(&self, command: &GitCommand, limit: Duration) -> Result<GitOutput, GitExecError> {
         run_cli(
+            "git",
             command,
             /*limits*/ None,
             Some(limit),
@@ -104,6 +106,7 @@ impl GitRunner for CliGitRunner {
         max_stderr_bytes: usize,
     ) -> Result<GitOutput, GitExecError> {
         run_cli(
+            "git",
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
             /*deadline*/ None,
@@ -118,6 +121,7 @@ impl GitRunner for CliGitRunner {
         max_stderr_bytes: usize,
     ) -> Result<GitOutput, GitExecError> {
         run_cli(
+            "git",
             command,
             Some((max_stdout_bytes, max_stderr_bytes)),
             None,
@@ -127,6 +131,7 @@ impl GitRunner for CliGitRunner {
     /// Streams binary stdout through the shared SHA-256 reader.
     fn stdout_sha256(&self, command: &GitCommand) -> Result<String, GitExecError> {
         Ok(run_cli(
+            "git",
             command,
             /*limits*/ None,
             /*deadline*/ None,
@@ -145,6 +150,7 @@ enum StdoutFormat {
 
 /// Executes one CLI command with optional per-stream capture limits and an optional deadline.
 fn run_cli(
+    program: &str,
     command: &GitCommand,
     limits: Option<(usize, usize)>,
     deadline: Option<Duration>,
@@ -153,12 +159,12 @@ fn run_cli(
     let logger = logging::get();
     let started_at = Instant::now();
 
-    let full_command = format!("git {}", command.args.join(" "));
+    let full_command = format!("{program} {}", command.args.join(" "));
     if let Some(ref l) = logger {
         l.log_command(&command.cwd, &full_command);
     }
 
-    let mut process = Command::new("git");
+    let mut process = Command::new(program);
     process.current_dir(&command.cwd);
     process.args(&command.args);
     ora_utils::process::hide_console_window(&mut process);
@@ -244,7 +250,7 @@ fn run_cli(
         let state = state_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.output_exceeded || state.completed_readers == 2 {
+        if state.output_exceeded || (deadline.is_none() && state.completed_readers == 2) {
             drop(state);
             // Once either stream exceeds its budget, killing Git bounds CPU and I/O as well as memory.
             // Git can exit between `try_wait` and `kill`; waiting still reaps it and lets the
@@ -276,6 +282,13 @@ fn run_cli(
             // The readers are left to finish on their own: a grandchild Git started can still
             // hold the pipes open, and waiting for it would defeat the deadline.
             return Err(time_limit_exceeded(limit));
+        }
+        // EOF does not prove Git exited: a process can close both streams and continue running.
+        // With no more reader notifications, poll its exit status within the remaining budget.
+        if state.completed_readers == 2 {
+            drop(state);
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            continue;
         }
         let _wait = state_changed
             .wait_timeout(state, remaining)
@@ -571,6 +584,57 @@ mod tests {
             "{result:?}"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// A program that closes its output pipes before exiting still has to honor the deadline.
+    #[cfg(unix)]
+    #[test]
+    fn deadline_covers_process_exit_after_output_is_closed() {
+        let started = std::time::Instant::now();
+        let result = super::run_cli(
+            "/bin/sh",
+            &GitCommand::new(
+                std::env::temp_dir(),
+                vec!["-c".into(), "exec 1>&- 2>&-; exec sleep 2".into()],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ),
+            None,
+            Some(std::time::Duration::from_millis(200)),
+            super::StdoutFormat::LossyText,
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(crate::error::GitExecError::OutputReadFailed { source, .. })
+                    if source.kind() == std::io::ErrorKind::TimedOut
+            ),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// Closing both pipes does not discard the eventual successful output or exit status.
+    #[cfg(unix)]
+    #[test]
+    fn process_can_finish_within_deadline_after_output_is_closed() {
+        let output = super::run_cli(
+            "/bin/sh",
+            &GitCommand::new(
+                std::env::temp_dir(),
+                vec![
+                    "-c".into(),
+                    "printf ready; exec 1>&- 2>&-; sleep 0.05".into(),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ),
+            None,
+            Some(std::time::Duration::from_secs(2)),
+            super::StdoutFormat::LossyText,
+        )
+        .unwrap();
+        assert_eq!((output.code, output.stdout), (Some(0), "ready".to_owned()));
     }
 
     /// Verifies bounded readers drain input while retaining no bytes beyond the budget.
