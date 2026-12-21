@@ -8,6 +8,13 @@ import type { ActivityStep } from "./native-session-format";
 
 void appI18n;
 
+const { diffLinesMock } = vi.hoisted(() => ({ diffLinesMock: vi.fn() }));
+vi.mock("diff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("diff")>();
+  diffLinesMock.mockImplementation(actual.diffLines);
+  return { ...actual, diffLines: diffLinesMock };
+});
+
 function renderGroup(steps: readonly ActivityStep[]) {
   return render(
     <AppI18nProvider>
@@ -18,6 +25,7 @@ function renderGroup(steps: readonly ActivityStep[]) {
 
 describe("NativeActivityGroup diff and tool output bounds", () => {
   beforeEach(async () => {
+    diffLinesMock.mockClear();
     await act(() => appI18n.changeLanguage("en-US"));
   });
 
@@ -234,5 +242,157 @@ describe("NativeActivityGroup diff and tool output bounds", () => {
 
     await user.click(screen.getByRole("button", { name: /show full output/i }));
     expect(await screen.findByText(/output-line-600/)).toBeInTheDocument();
+  });
+
+  it("keeps a diff at the 100,000 character limit and skips diffLines above it", async () => {
+    const user = userEvent.setup();
+    const atLimitOld = "a".repeat(50_000);
+    const atLimitNew = "b".repeat(50_000);
+    const first = renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t-limit",
+          name: "Edit",
+          kind: "edit",
+          summary: "src/limit.ts",
+          input: {},
+          resultText: null,
+          isError: false,
+          diff: {
+            path: "src/limit.ts",
+            oldText: atLimitOld,
+            newText: atLimitNew,
+          },
+          shellCommand: null,
+        },
+      },
+    ]);
+    await user.click(screen.getByText(/1 step/i));
+    expect(await screen.findByText("+1")).toBeInTheDocument();
+    expect(diffLinesMock).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    diffLinesMock.mockClear();
+    const over = renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t-over",
+          name: "Edit",
+          kind: "edit",
+          summary: "src/over.ts",
+          input: {},
+          resultText: null,
+          isError: false,
+          diff: {
+            path: "src/over.ts",
+            oldText: atLimitOld,
+            newText: `${atLimitNew}!`,
+          },
+          shellCommand: null,
+        },
+      },
+    ]);
+    await user.click(screen.getByText(/1 step/i));
+    expect(
+      await screen.findByText(/Diff is too large \(2 lines\)/i),
+    ).toBeInTheDocument();
+    expect(diffLinesMock).not.toHaveBeenCalled();
+    over.unmount();
+  });
+
+  it("enforces the 64,000 character tool output limit", async () => {
+    const user = userEvent.setup();
+    const atLimit = "x".repeat(64_000);
+    const first = renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t-out-limit",
+          name: "Bash",
+          kind: "shell",
+          summary: "cat exact.log",
+          input: { command: "cat exact.log" },
+          resultText: atLimit,
+          isError: false,
+          diff: null,
+          shellCommand: "cat exact.log",
+        },
+      },
+    ]);
+    await user.click(screen.getByText(/1 step/i));
+    await user.click(await screen.findByText("Bash"));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    const exactPre = Array.from(first.container.querySelectorAll("pre")).find(
+      (pre) => pre.textContent === atLimit,
+    );
+    expect(exactPre).toBeDefined();
+    first.unmount();
+
+    const over = renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t-out-over",
+          name: "Bash",
+          kind: "shell",
+          summary: "cat over.log",
+          input: { command: "cat over.log" },
+          resultText: `${atLimit}!`,
+          isError: false,
+          diff: null,
+          shellCommand: "cat over.log",
+        },
+      },
+    ]);
+    await user.click(screen.getByText(/1 step/i));
+    await user.click(await screen.findByText("Bash"));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /Output truncated: showing first 1 of 1 lines/i,
+    );
+    const truncatedPre = Array.from(
+      over.container.querySelectorAll("pre"),
+    ).find((pre) => pre.textContent?.startsWith("x"));
+    expect(truncatedPre?.textContent).toHaveLength(64_000);
+    await user.click(screen.getByRole("button", { name: /show full output/i }));
+    expect(truncatedPre?.textContent).toHaveLength(64_001);
+    over.unmount();
+  });
+
+  it("bounds an ordinary tool's raw input by default and expands it on demand", async () => {
+    const user = userEvent.setup();
+    const longPayload = Array.from(
+      { length: 600 },
+      (_, i) => `raw-line-${i + 1}`,
+    );
+    renderGroup([
+      {
+        kind: "tool",
+        tool: {
+          id: "t-raw",
+          name: "CustomTool",
+          kind: "other",
+          summary: "inspect payload",
+          input: { items: longPayload },
+          resultText: null,
+          isError: false,
+          diff: null,
+          shellCommand: null,
+        },
+      },
+    ]);
+
+    await user.click(screen.getByText(/1 step/i));
+    await user.click(await screen.findByText("CustomTool"));
+    await user.click(await screen.findByText("Raw input"));
+    expect(
+      await screen.findByText(
+        /Output truncated: showing first 400 of \d+ lines/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/raw-line-600/)).not.toBeInTheDocument();
+    await user.click(screen.getByText("Show full output"));
+    expect(await screen.findByText(/raw-line-600/)).toBeInTheDocument();
   });
 });
