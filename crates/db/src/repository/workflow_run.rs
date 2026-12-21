@@ -529,6 +529,70 @@ pub(super) fn list_node_runs_in_scope(
     Ok(node_runs)
 }
 
+/// Lists every node instance in one scope including soft-deleted earlier attempts.
+pub(super) fn list_node_run_history_in_scope(
+    connection: &rusqlite::Connection,
+    scope_id: &ora_domain::WorkflowScopeId,
+) -> Result<Vec<WorkflowNodeRun>, crate::DatabaseError> {
+    let mut statement = connection.prepare(
+        "SELECT id, run_id, scope_id, node_id, node_type, session_id, status, input, output, error, payload, iteration,
+                started_at, finished_at, created_at, updated_at, is_deleted
+         FROM workflow_node_runs
+         WHERE scope_id = ?1
+         ORDER BY created_at, id",
+    )?;
+    let mut rows = statement.query(params![scope_id.as_ref()])?;
+    let mut node_runs = Vec::new();
+    while let Some(row) = rows.next()? {
+        node_runs.push(map_node_run_row(row)?);
+    }
+    Ok(node_runs)
+}
+
+/// Lists every node attempt that may share `run_id`'s worktree, including soft-deleted attempts.
+///
+/// A run executes in its workspace's working directory and worktree admission is shared rather
+/// than exclusive, so another live run of the same workspace can change files during this run's
+/// node windows. Every scope of `run_id` is returned (retry chains reference earlier attempts by
+/// id); other runs contribute only the Agent and Script attempts whose window overlaps `run_id`'s
+/// own window, which keeps the read bounded by concurrent work instead of workspace history.
+pub(super) fn list_shared_worktree_attempts(
+    connection: &rusqlite::Connection,
+    workspace_id: &str,
+    run_id: &WorkflowRunId,
+) -> Result<Vec<WorkflowNodeRun>, crate::DatabaseError> {
+    let mut statement = connection.prepare(
+        "SELECT n.id, n.run_id, n.scope_id, n.node_id, n.node_type, n.session_id, n.status, n.input,
+                n.output, n.error, n.payload, n.iteration, n.started_at, n.finished_at, n.created_at,
+                n.updated_at, n.is_deleted
+         FROM workflow_node_runs n
+         JOIN workflow_runs r ON r.id = n.run_id
+         WHERE r.workspace_id = ?1
+           AND r.is_deleted = 0
+           AND (
+                 n.run_id = ?2
+                 OR (
+                   n.node_type IN ('agent', 'script')
+                   AND n.started_at IS NOT NULL
+                   AND n.started_at < COALESCE(
+                         (SELECT finished_at FROM workflow_runs WHERE id = ?2), 9223372036854775807)
+                   AND (
+                     n.finished_at IS NULL
+                     OR n.finished_at > COALESCE(
+                           (SELECT started_at FROM workflow_runs WHERE id = ?2), 0)
+                   )
+                 )
+               )
+         ORDER BY n.created_at, n.id",
+    )?;
+    let mut rows = statement.query(params![workspace_id, run_id.as_ref()])?;
+    let mut node_runs = Vec::new();
+    while let Some(row) = rows.next()? {
+        node_runs.push(map_node_run_row(row)?);
+    }
+    Ok(node_runs)
+}
+
 /// Converts database failures into application-port errors.
 fn workflow_run_repository_error_from_database(error: crate::DatabaseError) -> RepositoryError {
     RepositoryError::new(error)

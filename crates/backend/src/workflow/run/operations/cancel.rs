@@ -119,9 +119,15 @@ impl WorkflowRuns {
         node_runs: Vec<(ora_domain::WorkflowNodeRun, Vec<PinnedScriptAttempt>)>,
     ) -> Vec<ScriptStopFailure> {
         let mut script_stop_failures = Vec::new();
-        for (node_run, attempts) in node_runs {
-            // The run is cancelled, so no token from any of its nodes may stay callable.
+        // Revoke every node's attempt tokens before stopping anything: a node whose stop is queued
+        // behind another must not keep a callable completion, verdict or handoff token meanwhile.
+        for (node_run, _) in &node_runs {
             self.agent_signals.revoke_node(node_run.id.as_ref());
+            self.agent_signals
+                .handoffs
+                .revoke_node(node_run.id.as_ref());
+        }
+        for (node_run, attempts) in node_runs {
             for attempt in attempts {
                 if let Err(failure) = attempt.stop().await {
                     ora_warn!(

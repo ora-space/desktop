@@ -20,6 +20,7 @@ import {
   WORKFLOW_NODE_KINDS,
   isWorkflowPromptInactivity,
   workflowAgentCompletionIssues,
+  workflowAgentConfigHasHandoffKey,
   workflowAgentFailureBlockIssue,
   type DemoWorkflow,
 } from "@ora/workflow-mock";
@@ -140,15 +141,29 @@ function agentConfigImportIssue(
     version !== undefined &&
     version !== 3 &&
     version !== 4 &&
-    version !== 5
+    version !== 5 &&
+    version !== 6
   ) {
-    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 5`;
+    return `unsupported agentConfig.schemaVersion ${String(version)}; supported versions are 3 through 6`;
+  }
+  if (workflowAgentConfigHasHandoffKey(config)) {
+    if (version !== 6) {
+      return "agentConfig.handoff requires agentConfig.schemaVersion 6";
+    }
+    if (typeof config.handoff !== "boolean") {
+      return "agentConfig.handoff must be a boolean";
+    }
   }
   const completionIssues = workflowAgentCompletionIssues(config.completion);
   if (completionIssues.length > 0) {
     return completionIssues[0]!;
   }
-  if (config.completion != null && version !== 4 && version !== 5) {
+  if (
+    config.completion != null &&
+    version !== 4 &&
+    version !== 5 &&
+    version !== 6
+  ) {
     return "agentConfig.completion requires agentConfig.schemaVersion 4";
   }
   return workflowAgentFailureBlockIssue(config, inContainer);

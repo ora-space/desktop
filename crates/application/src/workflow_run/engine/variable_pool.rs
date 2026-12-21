@@ -346,15 +346,24 @@ fn declare_base_node_variables(pool: &mut WorkflowVariablePool, node: &WorkflowG
             }
         }
         NodeType::Agent => {
-            if let Some(config) = node.agent_config.as_ref()
-                && let Some(AgentOutputContract::Structured { .. }) =
+            if let Some(config) = node.agent_config.as_ref() {
+                if let Some(AgentOutputContract::Structured { .. }) =
                     config.output_contract.as_ref()
-            {
-                pool.declare(
-                    &format!("{}.structured_output", node.id),
-                    "object",
-                    &node.id,
-                );
+                {
+                    pool.declare(
+                        &format!("{}.structured_output", node.id),
+                        "object",
+                        &node.id,
+                    );
+                }
+                if config.handoff {
+                    let selector = format!("{}.handoff", node.id);
+                    pool.declare(&selector, "string", &node.id);
+                    if let Some(definition) = pool.catalog.get_mut(&selector) {
+                        definition.max_length =
+                            Some(crate::workflow_run::engine::handoff::HANDOFF_VARIABLE_MAX_LENGTH);
+                    }
+                }
             }
         }
         NodeType::Script => {

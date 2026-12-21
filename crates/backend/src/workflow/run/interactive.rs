@@ -9,7 +9,7 @@ mod blocked_completion;
 mod cleanup_tests;
 mod completion;
 mod completion_files;
-pub(crate) use completion_files::completion_file_changes;
+pub(crate) use completion_files::completion_file_changes_with_status;
 mod completion_server;
 #[cfg(test)]
 mod completion_tests;

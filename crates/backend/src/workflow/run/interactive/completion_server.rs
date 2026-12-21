@@ -7,6 +7,7 @@
 
 use super::agent_signal::AgentSignalStore;
 use super::task_verdict::{Report, TOOL_NAME};
+use crate::workflow::run::handoff::HANDOFF_TOOL;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -62,6 +63,11 @@ impl CompletionMcpServer {
         format!("http://{}/mcp/verdict/{}", self.addr, self.token)
     }
 
+    /// Returns the isolated node-handoff endpoint for handoff-enabled Agent nodes.
+    pub(crate) fn handoff_endpoint(&self) -> String {
+        format!("http://{}/mcp/handoff/{}", self.addr, self.token)
+    }
+
     /// Returns the endpoint URL the session MCP snapshot should carry.
     pub(crate) fn endpoint(&self) -> String {
         format!("http://{}/mcp/{}", self.addr, self.token)
@@ -103,6 +109,8 @@ fn serve_connection(
         HostTool::Completion
     } else if path == format!("/mcp/verdict/{server_token}") {
         HostTool::Verdict
+    } else if path == format!("/mcp/handoff/{server_token}") {
+        HostTool::Handoff
     } else {
         return write_response(&mut stream, 401, None);
     };
@@ -194,6 +202,7 @@ fn write_response(
 enum HostTool {
     Completion,
     Verdict,
+    Handoff,
 }
 
 impl HostTool {
@@ -207,6 +216,22 @@ impl HostTool {
                     "type": "object",
                     "properties": { "attemptToken": { "type": "string" } },
                     "required": ["attemptToken"],
+                    "additionalProperties": false
+                }
+            }),
+            Self::Handoff => json!({
+                "name": HANDOFF_TOOL,
+                "description": "Submit this attempt's node handoff (decisions, verified facts, dead ends, unverified assumptions). The host stores the last accepted submission for the attempt. Do not include credentials, secrets, or tokens.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "attemptToken": { "type": "string" },
+                        "decisions": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                        "verified": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                        "deadEnds": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                        "assumptions": { "type": "string", "minLength": 1, "maxLength": 10000 }
+                    },
+                    "required": ["attemptToken", "decisions", "verified", "deadEnds", "assumptions"],
                     "additionalProperties": false
                 }
             }),
@@ -254,6 +279,29 @@ fn handle_rpc(store: &Arc<AgentSignalStore>, message: &Value, tool: HostTool) ->
         "tools/call" => {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if matches!(tool, HostTool::Handoff) {
+                if name != HANDOFF_TOOL {
+                    return rpc_error(id, -32602, "unknown tool");
+                }
+                let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                return match store.handoffs.accept(arguments) {
+                    Ok(accepted) => {
+                        let mut body = serde_json::json!({
+                            "accepted": true,
+                            "storage": accepted.storage,
+                        });
+                        if let Some(path) = accepted.path {
+                            body["path"] = json!(
+                                ora_utils::path::strip_verbatim_prefix(&path)
+                                    .display()
+                                    .to_string()
+                            );
+                        }
+                        tool_response(id, &body.to_string(), false)
+                    }
+                    Err(rejection) => tool_response(id, &rejection.message(), true),
+                };
+            }
             if matches!(tool, HostTool::Verdict) {
                 if name != TOOL_NAME {
                     return rpc_error(id, -32602, "unknown tool");
@@ -552,5 +600,85 @@ mod tests {
             response.starts_with("HTTP/1.1 413"),
             "unexpected response: {response:?}"
         );
+    }
+
+    /// The handoff endpoint exposes only its own tool, isolated from completion and verdict.
+    #[test]
+    fn handoff_endpoint_lists_only_the_handoff_tool_and_accepts_a_submission() {
+        use crate::workflow::run::handoff::HANDOFF_TOOL;
+        use ora_application::HandoffStorage;
+        let store = Arc::new(AgentSignalStore::new());
+        let attempt = store.handoffs.begin(
+            "run-1",
+            "node-1",
+            "attempt-1",
+            ora_contracts::WorkflowRunLocale::ZhCn,
+        );
+        let instruction = attempt.instruction();
+        let agent_client_protocol_schema::v1::ContentBlock::Text(text) = instruction() else {
+            panic!("expected text instruction");
+        };
+        let token = text
+            .text
+            .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+            .find_map(|word| uuid::Uuid::parse_str(word).ok())
+            .expect("token in instruction");
+        let server = CompletionMcpServer::start(store.clone()).expect("server");
+        let (status, list) = post(
+            &server.handoff_endpoint(),
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list["result"]["tools"][0]["name"], json!(HANDOFF_TOOL));
+        for endpoint in [server.endpoint(), server.verdict_endpoint()] {
+            let (status, wrong) = post(
+                &endpoint,
+                &json!({
+                    "jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name": HANDOFF_TOOL, "arguments": {}}
+                }),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(
+                wrong["error"],
+                json!({"code": -32602, "message": "unknown tool"})
+            );
+        }
+        let (status, accepted) = post(
+            &server.handoff_endpoint(),
+            &json!({
+                "jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{
+                    "name": HANDOFF_TOOL,
+                    "arguments":{
+                        "attemptToken": token.to_string(),
+                        "decisions": "选择方案 A",
+                        "verified": "测试通过",
+                        "deadEnds": "无",
+                        "assumptions": "无"
+                    }
+                }
+            }),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(accepted["result"]["isError"], json!(false));
+        let body: serde_json::Value =
+            serde_json::from_str(accepted["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(body["accepted"], json!(true));
+        assert_eq!(body["storage"], json!(HandoffStorage::Inline));
+        let sealed = attempt.seal().expect("sealed");
+        assert_eq!(sealed.sections.decisions, "选择方案 A");
+
+        let (status, rejected) = post(
+            &server.handoff_endpoint(),
+            &json!({
+                "jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name": HANDOFF_TOOL, "arguments": {"attemptToken": token.to_string()}}
+            }),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(rejected["result"]["isError"], json!(true));
     }
 }

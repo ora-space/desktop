@@ -67,6 +67,13 @@ pub(super) fn complete(
                     &transaction, &run_id, node_run_id.as_ref(), pool,
                 )?;
             }
+            let handoff_variable = patch
+                .as_ref()
+                .and_then(|value| value.get("handoff"))
+                .filter(|handoff| handoff.get("status").and_then(serde_json::Value::as_str) == Some("submitted"))
+                .and_then(|handoff| handoff.get("variableValue"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
             let payload = merge_complete_payload(
                 node_payload,
                 stop_reason,
@@ -82,6 +89,7 @@ pub(super) fn complete(
                     iteration,
                     output.as_deref(),
                     structured_output.as_ref(),
+                    handoff_variable.as_deref(),
                     run_payload.as_deref(),
                 )?;
             } else {
@@ -94,6 +102,7 @@ pub(super) fn complete(
                         node_type: &node_type,
                         output: output.as_deref(),
                         structured_output: structured_output.as_ref(),
+                        handoff: handoff_variable.as_deref(),
                     },
                     now,
                 )?;
@@ -345,6 +354,7 @@ struct ScopeNodeCompletion<'a> {
     node_type: &'a str,
     output: Option<&'a str>,
     structured_output: Option<&'a serde_json::Value>,
+    handoff: Option<&'a str>,
 }
 
 /// Commits child outputs and branch decisions to the owning round.
@@ -392,6 +402,14 @@ fn update_scope_execution_state(
                     &format!("{}.structured_output", completion.node_id),
                     completion.node_id,
                     structured.clone(),
+                )?;
+            }
+            if let Some(handoff) = completion.handoff {
+                changed |= write_pool_variable(
+                    &mut state.variable_pool,
+                    &format!("{}.handoff", completion.node_id),
+                    completion.node_id,
+                    serde_json::Value::String(handoff.to_string()),
                 )?;
             }
         }

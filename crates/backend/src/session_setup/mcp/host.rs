@@ -23,6 +23,7 @@ pub(crate) struct SessionMcpHost {
     /// Host-owned ACP servers injected beside the selected plugin servers.
     host_servers: Vec<McpServer>,
     task_verdict_server: Option<McpServer>,
+    handoff_server: Option<McpServer>,
 }
 
 impl SessionMcpHost {
@@ -32,6 +33,7 @@ impl SessionMcpHost {
             selection: SessionMcpSelection::Automatic,
             host_servers: Vec::new(),
             task_verdict_server: None,
+            handoff_server: None,
         }
     }
 
@@ -43,6 +45,7 @@ impl SessionMcpHost {
             // Ordinary sessions never receive workflow capabilities.
             host_servers: Vec::new(),
             task_verdict_server: None,
+            handoff_server: None,
         }
     }
 
@@ -53,6 +56,7 @@ impl SessionMcpHost {
             selection,
             host_servers: self.host_servers.clone(),
             task_verdict_server: None,
+            handoff_server: None,
         }
     }
 
@@ -61,9 +65,11 @@ impl SessionMcpHost {
         mut self,
         host_servers: Vec<McpServer>,
         task_verdict_server: Option<McpServer>,
+        handoff_server: Option<McpServer>,
     ) -> Self {
         self.host_servers = host_servers;
         self.task_verdict_server = task_verdict_server;
+        self.handoff_server = handoff_server;
         self
     }
 
@@ -71,12 +77,71 @@ impl SessionMcpHost {
     pub(crate) fn task_verdict_view(&self, selection: SessionMcpSelection) -> Self {
         let mut view = self.with_selection(selection);
         view.host_servers.extend(self.task_verdict_server.clone());
+        view.task_verdict_server = self.task_verdict_server.clone();
+        view
+    }
+
+    /// Isolates the node-handoff tool from the completion and verdict endpoints.
+    pub(crate) fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
+        let mut view = self.with_selection(selection);
+        view.host_servers.extend(self.handoff_server.clone());
+        view.handoff_server = self.handoff_server.clone();
+        view
+    }
+
+    /// Composes the host routes implied by a composable capability set.
+    pub(crate) fn for_capabilities(
+        &self,
+        selection: SessionMcpSelection,
+        capabilities: ora_domain::SessionHostCapabilities,
+    ) -> Self {
+        let mut view = self.with_selection(selection);
+        if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowCompletion) {
+            view.host_servers.extend(self.host_servers.clone());
+        }
+        if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict) {
+            view.host_servers.extend(self.task_verdict_server.clone());
+            view.task_verdict_server = self.task_verdict_server.clone();
+        }
+        if capabilities.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
+            view.host_servers.extend(self.handoff_server.clone());
+            view.handoff_server = self.handoff_server.clone();
+        }
         view
     }
 
     /// Host-owned servers delivered beside plugin MCP servers.
     pub(crate) fn host_mcp_servers(&self) -> Vec<McpServer> {
         self.host_servers.clone()
+    }
+
+    /// Reports whether the host route list already carries the named HTTP server.
+    fn has_named_http_server(&self, name: &str) -> bool {
+        self.host_servers
+            .iter()
+            .any(|server| matches!(server, McpServer::Http(http) if http.name == name))
+    }
+
+    /// Reports whether the configured host routes cover every requested capability member.
+    pub(crate) fn supports_capability(
+        &self,
+        capability: ora_domain::SessionHostCapabilities,
+    ) -> bool {
+        let mut supported = true;
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowCompletion) {
+            supported &= !self.host_servers.is_empty();
+        }
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowTaskVerdict) {
+            supported = supported
+                && (self.task_verdict_server.is_some()
+                    || self.has_named_http_server("ora-workflow-task-verdict"));
+        }
+        if capability.contains(ora_domain::SessionHostCapabilities::WorkflowHandoff) {
+            supported = supported
+                && (self.handoff_server.is_some()
+                    || self.has_named_http_server("ora-workflow-handoff"));
+        }
+        supported
     }
 
     /// Translates a Session's persisted agent identity into the plugin that owns its barrier.

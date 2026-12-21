@@ -1,5 +1,6 @@
 use ora_application::{
-    BlockedTaskOutcome, BlockedTaskVerdict, NodeFailure, NodeFailureDetail, NodeFailureKind,
+    BlockedTaskOutcome, BlockedTaskVerdict, HandoffStatus, NodeFailure, NodeFailureDetail,
+    NodeFailureKind,
 };
 use ora_domain::{
     SessionStatus, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus, WorkflowScopeStatus,
@@ -67,19 +68,37 @@ pub(super) fn persist_failed_node_run(
         )?;
     let attempt = deleted_attempt_count(transaction, run_id, node_id, iteration, &scope_id)?
         .saturating_add(1);
+    let submitted_handoff = failure.handoff.as_ref().is_some_and(|record| {
+        record.status == HandoffStatus::Submitted && record.sections.is_some()
+    }) || current_payload
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|payload| payload.get("handoff").cloned())
+        .is_some_and(|handoff| {
+            handoff.get("status").and_then(serde_json::Value::as_str) == Some("submitted")
+                && handoff
+                    .get("sections")
+                    .is_some_and(serde_json::Value::is_object)
+        });
     let detail = NodeFailureDetail {
         kind: failure.kind,
         message: failure.message.clone(),
         source_chain: failure.source_chain.clone(),
         attempt,
         resumable: failure.kind.resumable(),
-        injects_previous_failure: failure.kind.inject_into_prompt() && run_injects_failures,
+        injects_previous_failure: run_injects_failures
+            && (failure.kind.inject_into_prompt() || submitted_handoff),
         auto_retryable: Some(failure.kind.auto_retry()),
         recorded_at: now,
     };
     let mut keys = vec![("error_detail", serde_json::to_value(detail)?)];
     if !failure.file_changes.is_empty() {
         keys.push(("file_changes", file_changes_json(&failure.file_changes)));
+    }
+    if let Some(handoff) = &failure.handoff {
+        keys.push(("handoff", serde_json::to_value(handoff)?));
+    }
+    if let Some(status) = &failure.file_changes_status {
+        keys.push(("file_changes_status", serde_json::json!(status)));
     }
     if let Some(pool) = &failure.condition_input {
         crate::workflow_debug::record_condition_pool(

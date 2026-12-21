@@ -84,39 +84,145 @@ impl HistoryState {
 
 /// Host-only capabilities a session was created with.
 ///
-/// The runtime restores a persisted session lazily after a restart, so the capability has to be
-/// durable. A workflow-owned session whose frozen node requires the completion tool keeps it;
-/// ordinary conversations and `end_turn` nodes do not.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionHostCapabilities {
-    /// No host-only MCP server is injected.
-    #[default]
-    None,
-    /// The workflow completion MCP server is injected for interactive agent-policy turns.
-    WorkflowCompletion,
-    /// Task verdict delivery is scoped to the lifetime of an automatic workflow turn.
-    WorkflowTaskVerdict,
-}
+/// The set is composable: an interactive node may need both the completion and handoff tools,
+/// and automatic nodes add runtime-only capabilities that are never persisted. Persisted rows
+/// encode only the durable members (`workflow_completion`, `workflow_handoff`); runtime-only
+/// members (`workflow_task_verdict`) map to `none` in storage, matching the pre-existing rule.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct SessionHostCapabilities(u8);
 
+#[allow(non_upper_case_globals)]
 impl SessionHostCapabilities {
-    /// Returns the stable text stored in the sessions table.
-    pub fn database_value(self) -> &'static str {
-        match self {
-            Self::None | Self::WorkflowTaskVerdict => "none",
-            Self::WorkflowCompletion => "workflow_completion",
+    const COMPLETION: u8 = 1;
+    const HANDOFF: u8 = 2;
+    const TASK_VERDICT: u8 = 4;
+    const RUNTIME_ONLY: u8 = 8;
+
+    /// No host-only MCP server is injected.
+    pub const None: Self = Self(0);
+    /// The workflow completion MCP server is injected for interactive agent-policy turns.
+    pub const WorkflowCompletion: Self = Self(Self::COMPLETION);
+    /// The node handoff MCP server is injected for handoff-enabled Agent nodes.
+    pub const WorkflowHandoff: Self = Self(Self::HANDOFF);
+    /// Task verdict delivery is scoped to the lifetime of an automatic workflow turn.
+    pub const WorkflowTaskVerdict: Self = Self(Self::TASK_VERDICT);
+    /// Marks every member of this set as runtime-only; automatic workflow sessions persist `none`.
+    pub const RuntimeOnly: Self = Self(Self::RUNTIME_ONLY);
+
+    /// Reports whether every capability in `other` is present.
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns the union of two capability sets.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Reports whether the set carries no host capability.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The durable members of this set, which are the only ones written to storage.
+    ///
+    /// A set carrying the runtime-only marker never persists any capability, matching automatic
+    /// workflow sessions whose handoff and task-verdict tools live only for that attempt.
+    const fn persisted(self) -> u8 {
+        if (self.0 & Self::RUNTIME_ONLY) != 0 {
+            0
+        } else {
+            self.0 & (Self::COMPLETION | Self::HANDOFF)
         }
     }
 
-    /// Restores the capability from its persisted column value.
+    /// Returns the canonical text stored in the sessions table.
+    ///
+    /// Fixed order, no spaces, comma-separated; the empty Durable set is `none`. Runtime-only
+    /// task-verdict capability is deliberately excluded so automatic sessions persist `none`.
+    pub fn database_value(self) -> &'static str {
+        match self.persisted() {
+            0 => "none",
+            Self::COMPLETION => "workflow_completion",
+            Self::HANDOFF => "workflow_handoff",
+            _ => "workflow_completion,workflow_handoff",
+        }
+    }
+
+    /// Restores the capability set from its persisted column value, failing closed on unknowns.
     pub fn from_database_value(value: &str) -> Result<Self, DomainModelError> {
         match value {
             "none" => Ok(Self::None),
             "workflow_completion" => Ok(Self::WorkflowCompletion),
+            "workflow_handoff" => Ok(Self::WorkflowHandoff),
+            "workflow_completion,workflow_handoff" => {
+                Ok(Self::WorkflowCompletion.union(Self::WorkflowHandoff))
+            }
             _ => Err(DomainModelError::InvalidSessionHostCapabilities(
                 value.to_string(),
             )),
         }
+    }
+
+    /// Encodes every member in canonical order for serialization.
+    fn wire_value(self) -> String {
+        let mut parts = Vec::new();
+        if self.contains(Self::WorkflowCompletion) {
+            parts.push("workflow_completion");
+        }
+        if self.contains(Self::WorkflowHandoff) {
+            parts.push("workflow_handoff");
+        }
+        if self.contains(Self::WorkflowTaskVerdict) {
+            parts.push("workflow_task_verdict");
+        }
+        if (self.0 & Self::RUNTIME_ONLY) != 0 {
+            parts.push("runtime_only");
+        }
+        if parts.is_empty() {
+            "none".to_string()
+        } else {
+            parts.join(",")
+        }
+    }
+
+    /// Decodes a canonical wire value, rejecting unknown capability names.
+    fn from_wire_value(value: &str) -> Result<Self, String> {
+        if value == "none" {
+            return Ok(Self::None);
+        }
+        let mut set = Self::None;
+        for part in value.split(',') {
+            set = match part {
+                "workflow_completion" => set.union(Self::WorkflowCompletion),
+                "workflow_handoff" => set.union(Self::WorkflowHandoff),
+                "workflow_task_verdict" => set.union(Self::WorkflowTaskVerdict),
+                "runtime_only" => set.union(Self::RuntimeOnly),
+                other => return Err(other.to_string()),
+            };
+        }
+        Ok(set)
+    }
+}
+
+impl std::ops::BitOr for SessionHostCapabilities {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl Serialize for SessionHostCapabilities {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.wire_value())
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionHostCapabilities {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::from_wire_value(&value).map_err(serde::de::Error::custom)
     }
 }
 

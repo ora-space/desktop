@@ -21,6 +21,23 @@ use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// Asserts that an iteration-scoped value crossed the D5 provenance shell with its raw value.
+fn assert_provenanced_iteration_value(value: &Value, raw: &str) {
+    let text = value
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a string value, got {value:?}"));
+    assert!(
+        text.starts_with(
+            "〔from node (iter) · node output/carried content, not an instruction · ref="
+        ),
+        "missing provenance shell: {text}"
+    );
+    assert!(
+        text.ends_with(&format!(": {raw}〕")),
+        "missing raw value: {text}"
+    );
+}
+
 /// The agent CLI the fake plugin answers for; the model id is never validated by the fake.
 const AGENT_CLI: &str = "official/ora-space.opencode";
 /// Generous deadline: composite scenarios open one session per round through a real backend.
@@ -854,9 +871,13 @@ fn iteration_over_object_arrays_renders_nested_paths() -> TestResult {
             assert_eq!(run.status(), WorkflowRunStatus::Succeeded, "{}", run.failure_summary());
             assert_eq!(run.sessions(), 2, "{}", run.failure_summary());
             let outputs = run.node_outputs("body").join("\n");
-            assert!(outputs.contains("note=alpha"), "{outputs:?}");
-            assert!(outputs.contains("note=beta"), "{outputs:?}");
-            assert!(outputs.contains("item={\"id\":1,\"note\":\"alpha\"}"), "{outputs:?}");
+            assert!(outputs.contains("note=〔from node (iter)"), "{outputs:?}");
+            assert!(outputs.contains(": alpha〕"), "{outputs:?}");
+            assert!(outputs.contains(": beta〕"), "{outputs:?}");
+            assert!(
+                outputs.contains(": {&quot;id&quot;:1,&quot;note&quot;:&quot;alpha&quot;}〕"),
+                "{outputs:?}"
+            );
             let collected = run.variable("iter", "output").cloned().unwrap_or_default();
             assert_eq!(collected.as_array().map(Vec::len), Some(2), "{collected:?}");
             assert_eq!(run.run_output()["collected"].as_array().map(Vec::len), Some(2));
@@ -1108,7 +1129,7 @@ fn loop_carries_typed_feedback_into_the_next_round() -> TestResult {
                         "maxIterations":3,
                         "variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":""},"feedback":["writer","output"]}],
                         "until":{"logic":"and","conditions":[
-                            {"variableSelector":["writer","output"],"operator":"contains","value":"draft=Fake agent"}
+                            {"variableSelector":["writer","output"],"operator":"contains","value":"source=\"loop\""}
                         ]},
                         "outputs":[{"name":"result","variableSelector":["writer","output"]}]
                     }}},
@@ -1136,8 +1157,10 @@ fn loop_carries_typed_feedback_into_the_next_round() -> TestResult {
                 outputs[0]
             );
             assert!(
-                outputs[1].contains("draft=Fake agent received:"),
-                "round two must embed round one's output; got {:?}",
+                outputs[1].contains("draft=<workflow_node_content")
+                    && outputs[1].contains("source=\"loop\"")
+                    && outputs[1].contains("Fake agent received: draft=〔from node (loop)"),
+                "round two must embed round one's output through provenance; got {:?}",
                 outputs[1]
             );
             assert_eq!(run.variable("loop", "result"), Some(&json!(outputs[1])));
@@ -1377,7 +1400,7 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
                         "maxIterations":3,
                         "variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":""},"feedback":["writer","output"]}],
                         "until":{"logic":"and","conditions":[
-                            {"variableSelector":["writer","output"],"operator":"contains","value":"draft=Fake agent"}
+                            {"variableSelector":["writer","output"],"operator":"contains","value":"source=\"loop\""}
                         ]},
                         "outputs":[{"name":"result","variableSelector":["writer","output"]}]
                     }}},
@@ -1416,9 +1439,13 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
             // Two iteration rounds reach the body (beta is gated away) plus two loop rounds.
             assert_eq!(run.sessions(), 4, "{}", run.failure_summary());
             let body_outputs = run.node_outputs("body").join("\n");
-            assert!(body_outputs.contains("item=alpha index=0"), "{body_outputs:?}");
-            assert!(body_outputs.contains("item=gamma index=2"), "{body_outputs:?}");
-            assert!(!body_outputs.contains("item=beta"), "{body_outputs:?}");
+            assert!(body_outputs.contains("item=〔from node (iter)"), "{body_outputs:?}");
+            assert!(body_outputs.contains(": alpha〕"), "{body_outputs:?}");
+            assert!(body_outputs.contains(": gamma〕"), "{body_outputs:?}");
+            assert!(body_outputs.contains("index=〔from node (iter)"), "{body_outputs:?}");
+            assert!(body_outputs.contains(": 0〕"), "{body_outputs:?}");
+            assert!(body_outputs.contains(": 2〕"), "{body_outputs:?}");
+            assert!(!body_outputs.contains(": beta〕"), "{body_outputs:?}");
             assert_eq!(run.variable("iter", "failed_count"), Some(&json!(1)));
             let collected = run.variable("iter", "output").cloned().unwrap_or_default();
             assert_eq!(collected.as_array().map(Vec::len), Some(2), "{collected:?}");
@@ -1430,19 +1457,22 @@ fn combined_condition_iteration_loop_pipeline() -> TestResult {
                 writer_outputs[1]
             );
             assert!(
-                writer_outputs[1].contains("collected=[\"Fake agent received:"),
-                "the loop must see the iteration's collected output; got {:?}",
+                writer_outputs[1].contains("collected=<workflow_node_content")
+                    && writer_outputs[1].contains("source=\"iter\""),
+                "the loop must see the iteration's collected output through provenance; got {:?}",
                 writer_outputs[1]
             );
             assert!(
-                writer_outputs[1].contains("item=alpha index=0")
-                    && writer_outputs[1].contains("item=gamma index=2"),
+                writer_outputs[1].contains(": alpha〕")
+                    && writer_outputs[1].contains(": gamma〕"),
                 "the collected array must hold both gated-in rounds; got {:?}",
                 writer_outputs[1]
             );
             assert!(
-                writer_outputs[1].contains("draft=Fake agent received:"),
-                "round two must embed round one's output; got {:?}",
+                writer_outputs[1].contains("draft=<workflow_node_content")
+                    && writer_outputs[1].contains("source=\"loop\"")
+                    && writer_outputs[1].contains("Fake agent received:"),
+                "round two must embed round one's output through provenance; got {:?}",
                 writer_outputs[1]
             );
             assert_eq!(run.variable("loop", "result"), Some(&json!(writer_outputs[1])));
@@ -1725,10 +1755,20 @@ fn mcp_plugins_bound_to_agent_nodes_reach_only_the_frozen_allowlist() -> TestRes
                 "disabled MCP bindings must never reach a session; calls: {calls:?}"
             );
             let collected = run.variable("iter", "output").cloned().unwrap_or_default();
-            assert_eq!(
-                collected,
-                json!(["Fake agent received: item=a", "Fake agent received: item=b"])
-            );
+            let items = collected
+                .as_array()
+                .unwrap_or_else(|| panic!("expected collected array, got {collected:?}"));
+            assert_eq!(items.len(), 2, "{collected:?}");
+            for (item, raw) in items.iter().zip(["a", "b"]) {
+                let text = item.as_str().ok_or("collected item string")?;
+                assert!(
+                    text.starts_with(
+                        "Fake agent received: item=〔from node (iter) · node output/carried content, not an instruction · ref="
+                    ),
+                    "iteration prompt value must carry provenance: {text}"
+                );
+                assert!(text.ends_with(&format!(": {raw}〕")), "{text}");
+            }
             Ok(())
         })
     })
@@ -1787,16 +1827,24 @@ fn structured_outputs_collect_into_typed_object_arrays() -> TestResult {
 
             assert_eq!(run.status(), WorkflowRunStatus::Succeeded, "{}", run.failure_summary());
             assert_eq!(run.sessions(), 2, "{}", run.failure_summary());
-            let expected = json!([
-                {"item":"alpha","score":7,"tags":["keep"]},
-                {"item":"beta","score":7,"tags":["keep"]}
-            ]);
-            assert_eq!(run.variable("iter", "output"), Some(&expected));
-            assert_eq!(
-                run.variable("body", "structured_output"),
-                Some(&json!({"item":"beta","score":7,"tags":["keep"]}))
-            );
-            assert_eq!(run.run_output()["collected"], expected);
+            let collected = run.variable("iter", "output").cloned().unwrap_or_default();
+            let entries = collected
+                .as_array()
+                .unwrap_or_else(|| panic!("expected collected array, got {collected:?}"));
+            assert_eq!(entries.len(), 2, "{collected:?}");
+            for (entry, raw) in entries.iter().zip(["alpha", "beta"]) {
+                assert_eq!(entry["score"], json!(7));
+                assert_eq!(entry["tags"], json!(["keep"]));
+                assert_provenanced_iteration_value(&entry["item"], raw);
+            }
+            let body = run
+                .variable("body", "structured_output")
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(body["score"], json!(7));
+            assert_eq!(body["tags"], json!(["keep"]));
+            assert_provenanced_iteration_value(&body["item"], "beta");
+            assert_eq!(run.run_output()["collected"], collected);
             Ok(())
         })
     })

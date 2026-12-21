@@ -178,6 +178,7 @@ function renderDock(
   configOptions: acp.SessionConfigOption[] = [],
   completion?: WorkflowNodeCompletion,
   nextNodeTitles?: string[],
+  handoffPending?: boolean,
 ) {
   const clientHandlers: TestHandlers =
     createFixtureHandlers(createFixtureState());
@@ -198,6 +199,7 @@ function renderDock(
         nodeRunId: "shown-attempt",
         ...(completion !== undefined ? { completion } : {}),
         ...(nextNodeTitles !== undefined ? { nextNodeTitles } : {}),
+        ...(handoffPending === true ? { handoffPending: true } : {}),
       }}
       sessionActions={sessionActions}
       onNodeCompleted={onNodeCompleted}
@@ -1682,5 +1684,37 @@ describe("RunNodeSessionChat", () => {
     expect(
       screen.getByRole("button", { name: "返回阶段摘要" }),
     ).toBeInTheDocument();
+  });
+
+  it("shows the non-blocking handoff warning when downstream references are pending", () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      readyCompletion(),
+      ["Review changes"],
+      true,
+    );
+    expect(screen.getByTestId("handoff-pending-warning")).toHaveTextContent(
+      "下游引用了交接说明，本轮尚未提交",
+    );
+    // Completion remains available: the warning is not a blocker.
+    expect(screen.getByTestId("complete-ready-node")).toBeInTheDocument();
+  });
+
+  it("hides the handoff warning when no downstream reference is pending", () => {
+    renderDock(
+      "awaiting_input",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      readyCompletion(),
+    );
+    expect(screen.queryByTestId("handoff-pending-warning")).toBeNull();
   });
 });

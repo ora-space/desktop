@@ -496,6 +496,17 @@ pub trait WorkflowRunEngineRepository: WorkflowRetryRepository {
         scope_id: &WorkflowScopeId,
     ) -> Result<Vec<WorkflowNodeRun>, RepositoryError>;
 
+    /// Lists every node instance in one scope including soft-deleted earlier attempts.
+    ///
+    /// Retry chains reference earlier attempts by id; callers that aggregate chain facts need
+    /// those rows before they are hidden from live projections.
+    fn list_node_run_history_in_scope(
+        &self,
+        scope_id: &WorkflowScopeId,
+    ) -> Result<Vec<WorkflowNodeRun>, RepositoryError> {
+        self.list_node_runs_in_scope(scope_id)
+    }
+
     /// Publishes a node's prepared Ora session while the node run is still `Running`.
     ///
     /// Design rule D2: a run that is already `Failed` still accepts bindings for its in-flight

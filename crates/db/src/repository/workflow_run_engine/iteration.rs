@@ -214,6 +214,7 @@ pub(super) fn update_run_execution_state(
     iteration: Option<u32>,
     output: Option<&str>,
     structured_output: Option<&serde_json::Value>,
+    handoff: Option<&str>,
     serialized_payload: Option<&str>,
 ) -> Result<(), crate::DatabaseError> {
     let Some(serialized_payload) = serialized_payload else {
@@ -265,6 +266,14 @@ pub(super) fn update_run_execution_state(
                     &format!("{node_id}.structured_output"),
                     node_id,
                     structured.clone(),
+                )?;
+            }
+            if let Some(handoff) = handoff {
+                changed |= write_pool_variable(
+                    &mut payload.variable_pool,
+                    &format!("{node_id}.handoff"),
+                    node_id,
+                    serde_json::Value::String(handoff.to_string()),
                 )?;
             }
         }

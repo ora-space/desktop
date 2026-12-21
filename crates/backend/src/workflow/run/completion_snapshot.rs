@@ -140,6 +140,32 @@ impl CompletionBlocker {
     }
 }
 
+/// Marks a typed turn's handoff observation as excluded when the turn was cancelled or abnormal.
+pub(crate) fn exclude_non_sample_handoff(
+    mut record: ora_application::HandoffRecord,
+    snapshot: &CompletionSnapshot,
+) -> ora_application::HandoffRecord {
+    let reason = if let Some(cause) = snapshot.stop_cause {
+        Some(match cause {
+            StopCause::UserStopped => "user_stopped",
+            StopCause::PromptTimedOut => "prompt_timed_out",
+            StopCause::StreamDropped => "stream_dropped",
+            StopCause::SessionCrashed => "session_crashed",
+            StopCause::Unknown => "unknown_stop_cause",
+        })
+    } else if snapshot.provisional {
+        Some("turn_unknown")
+    } else if snapshot.stop_reason.as_deref() == Some("cancelled") {
+        Some("cancelled")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        record = record.with_excluded_reason(reason);
+    }
+    record
+}
+
 /// Warning written when a declared `mustChange` cannot be judged because its baseline is missing.
 pub(crate) const FILE_CHECK_UNAVAILABLE: &str = "file_check_unavailable";
 

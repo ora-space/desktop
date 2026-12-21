@@ -50,8 +50,17 @@ pub(super) fn take_checkpoint(
 
 /// Lists files changed since a checkpoint, or an empty vec when git cannot produce a diff.
 pub(super) fn changes_since_checkpoint(workspace_root: &Path, commit_oid: &str) -> Vec<FileChange> {
+    changes_since_checkpoint_with_status(workspace_root, commit_oid).0
+}
+
+/// Lists files changed since a checkpoint together with the recorded/unavailable status.
+pub(super) fn changes_since_checkpoint_with_status(
+    workspace_root: &Path,
+    commit_oid: &str,
+) -> (Vec<FileChange>, &'static str) {
+    use crate::workflow::run::objective_facts::{FILE_CHANGES_RECORDED, FILE_CHANGES_UNAVAILABLE};
     match changes_since_checkpoint_inner(workspace_root, commit_oid) {
-        Ok(changes) => changes,
+        Ok(changes) => (changes, FILE_CHANGES_RECORDED),
         Err(error) => {
             ora_warn!(
                 error = %error,
@@ -59,7 +68,7 @@ pub(super) fn changes_since_checkpoint(workspace_root: &Path, commit_oid: &str) 
                 commit_oid = commit_oid,
                 "failed to compute file changes since workflow node git checkpoint"
             );
-            Vec::new()
+            (Vec::new(), FILE_CHANGES_UNAVAILABLE)
         }
     }
 }
@@ -103,17 +112,29 @@ pub(super) fn enrich_failure_with_changes(
             return failure;
         }
     };
-    let Some(commit_oid) = checkpoint_oid_from_payload(node_run.payload.as_deref()) else {
+    // The executor may already have recorded a baseline-derived observation; keep that over a
+    // checkpoint approximation.
+    if failure.file_changes_status.is_some() {
         return failure;
+    }
+    let Some(commit_oid) = checkpoint_oid_from_payload(node_run.payload.as_deref()) else {
+        return failure.with_file_changes_status(
+            crate::workflow::run::objective_facts::FILE_CHANGES_UNAVAILABLE,
+        );
     };
     let Some(workspace_root) = workspace_root else {
         ora_warn!(
             node_run_id = %node_run_id,
             "failed to resolve workspace cwd while enriching node failure file changes"
         );
-        return failure;
+        return failure.with_file_changes_status(
+            crate::workflow::run::objective_facts::FILE_CHANGES_UNAVAILABLE,
+        );
     };
-    failure.with_file_changes(changes_since_checkpoint(workspace_root, &commit_oid))
+    let (changes, status) = changes_since_checkpoint_with_status(workspace_root, &commit_oid);
+    failure
+        .with_file_changes(changes)
+        .with_file_changes_status(status)
 }
 
 /// Reports a driven-node failure after attaching checkpoint-derived file changes on the blocking pool.

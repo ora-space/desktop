@@ -196,20 +196,54 @@ pub trait SessionSetup: Clone + Send + Sync + 'static {
         self.with_selection(selection)
     }
 
-    /// Creates the session view implied by the capabilities the session was created with.
+    /// Creates a workflow-owned view carrying the node-handoff capability.
+    fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
+        self.with_selection(selection)
+    }
+
+    /// Creates the session view implied by the capability set the session was created with.
     ///
-    /// The frozen node decides whether the completion tool is present, and the persisted session
-    /// carries that decision across a restart, so restore and creation share this one mapping.
+    /// The frozen node decides which host tools are present and the persisted session carries
+    /// the durable members across a restart, so restore and creation share this mapping.
     fn view_for_session(
         &self,
         selection: SessionMcpSelection,
         capabilities: SessionHostCapabilities,
     ) -> Self {
-        match capabilities {
-            SessionHostCapabilities::None => self.with_selection(selection),
-            SessionHostCapabilities::WorkflowCompletion => self.workflow_view(selection),
-            SessionHostCapabilities::WorkflowTaskVerdict => self.task_verdict_view(selection),
+        let requested = [
+            (SessionHostCapabilities::WorkflowCompletion, 0_u8),
+            (SessionHostCapabilities::WorkflowTaskVerdict, 1),
+            (SessionHostCapabilities::WorkflowHandoff, 2),
+        ];
+        let active: Vec<u8> = requested
+            .iter()
+            .filter(|(capability, _)| capabilities.contains(*capability))
+            .map(|(_, index)| *index)
+            .collect();
+        match active.as_slice() {
+            [] => self.with_selection(selection),
+            [0] => self.workflow_view(selection),
+            [1] => self.task_verdict_view(selection),
+            [2] => self.handoff_view(selection),
+            _ => self.composed_view(selection, capabilities),
         }
+    }
+
+    /// Creates a view carrying several host capabilities at once.
+    ///
+    /// The default fails explicitly instead of silently dropping members; composable hosts
+    /// (such as Desktop's SessionMcpHost) override `view_for_session` or this hook.
+    fn composed_view(
+        &self,
+        _selection: SessionMcpSelection,
+        _capabilities: SessionHostCapabilities,
+    ) -> Self {
+        panic!("host must override view_for_session to compose multiple host capabilities")
+    }
+
+    /// Reports whether one host-only capability's MCP route is actually configured.
+    fn has_host_capability(&self, _capability: SessionHostCapabilities) -> bool {
+        !self.host_mcp_servers().is_empty()
     }
 
     /// The selection this view resolves.

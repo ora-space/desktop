@@ -125,6 +125,8 @@ pub(crate) struct AgentRuntimeSetup {
     pub host_mcp_servers: Vec<agent_client_protocol_schema::v1::McpServer>,
     /// Ephemeral server reserved for automatic task-verdict sessions.
     pub task_verdict_server: Option<agent_client_protocol_schema::v1::McpServer>,
+    /// Ephemeral server reserved for node-handoff submissions.
+    pub handoff_server: Option<agent_client_protocol_schema::v1::McpServer>,
 }
 
 /// Builds the Desktop runtime, reconciling stale rows and starting one supervisor per agent.
@@ -145,13 +147,17 @@ pub(crate) fn open_agent_runtime(
         runtime_handle,
         host_mcp_servers,
         task_verdict_server,
+        handoff_server,
     } = setup;
     let skill_catalog =
         DesktopSkillCatalog::new(pool.clone(), skills_root, &home_directory, skill_revision);
     Ok(AgentRuntimeManager::new(
         ora_agent_runtime::AgentRuntimeSetup {
-            session_setup: SessionMcpHost::from_plugin_api(plugin_host.clone())
-                .with_host_servers(host_mcp_servers, task_verdict_server),
+            session_setup: SessionMcpHost::from_plugin_api(plugin_host.clone()).with_host_servers(
+                host_mcp_servers,
+                task_verdict_server,
+                handoff_server,
+            ),
             attach: plugin_host.clone(),
             redactions: plugin_host.lifecycle().redaction_registry(),
             store: DesktopSessionStore { pool: pool.clone() },
@@ -309,12 +315,28 @@ impl SessionSetup for SessionMcpHost {
         SessionMcpHost::task_verdict_view(self, selection)
     }
 
+    fn handoff_view(&self, selection: SessionMcpSelection) -> Self {
+        SessionMcpHost::handoff_view(self, selection)
+    }
+
+    fn view_for_session(
+        &self,
+        selection: SessionMcpSelection,
+        capabilities: ora_domain::SessionHostCapabilities,
+    ) -> Self {
+        SessionMcpHost::for_capabilities(self, selection, capabilities)
+    }
+
     fn selection(&self) -> &SessionMcpSelection {
         &self.selection
     }
 
     fn host_mcp_servers(&self) -> Vec<agent_client_protocol_schema::v1::McpServer> {
         SessionMcpHost::host_mcp_servers(self)
+    }
+
+    fn has_host_capability(&self, capability: ora_domain::SessionHostCapabilities) -> bool {
+        SessionMcpHost::supports_capability(self, capability)
     }
 
     fn desired_mcp_revision(&self) -> Result<SessionMcpRevision, RuntimeError> {

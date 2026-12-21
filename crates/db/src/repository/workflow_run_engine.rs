@@ -10,7 +10,7 @@ use ora_application::{
 use ora_domain::WorkflowSnapshotId;
 use ora_domain::{
     SessionId, SessionStatus, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus,
+    WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus, WorkspaceId,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -109,6 +109,56 @@ impl SqliteWorkflowRunEngineRepository {
                 Ok(id.map(WorkflowNodeRunId::new))
             })
             .map_err(RepositoryError::new)
+    }
+
+    /// Lists live-run payloads that may reference spilled handoff files.
+    ///
+    /// Handoff files stay while any non-deleted run's node or run payload still references them,
+    /// including soft-deleted node attempts kept for audit and retry provenance.
+    pub fn list_live_handoff_reference_payloads(&self) -> Result<Vec<String>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                let mut payloads = Vec::new();
+                for sql in [
+                    "SELECT nr.payload FROM workflow_node_runs nr
+                     JOIN workflow_runs r ON r.id = nr.run_id
+                     WHERE r.is_deleted = 0 AND nr.payload IS NOT NULL AND nr.payload != ''",
+                    "SELECT payload FROM workflow_runs
+                     WHERE is_deleted = 0 AND payload IS NOT NULL AND payload != ''",
+                ] {
+                    let mut statement = connection.prepare(sql)?;
+                    let mut rows = statement.query([])?;
+                    while let Some(row) = rows.next()? {
+                        if let Some(payload) = row.get::<_, Option<String>>(0)? {
+                            payloads.push(payload);
+                        }
+                    }
+                }
+                Ok(payloads)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    /// Lists every node attempt that may share this run's worktree.
+    ///
+    /// System-observed predecessor facts read this to decide whether another execution changed the
+    /// same files during a predecessor's window: a run works in its workspace's directory and
+    /// worktree admission is shared, so the answer spans every scope of this run and the Agent or
+    /// Script attempts of other live runs in the same workspace whose window overlaps this run's.
+    pub fn list_shared_worktree_attempts(
+        &self,
+        workspace_id: &WorkspaceId,
+        run_id: &WorkflowRunId,
+    ) -> Result<Vec<WorkflowNodeRun>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                super::workflow_run::list_shared_worktree_attempts(
+                    connection,
+                    workspace_id.as_ref(),
+                    run_id,
+                )
+            })
+            .map_err(engine_repository_error_from_database)
     }
 
     /// Repairs one awaiting node's payload without changing its status.
@@ -283,6 +333,17 @@ impl WorkflowRunEngineRepository for SqliteWorkflowRunEngineRepository {
         self.pool
             .with_connection(|connection| {
                 super::workflow_run::list_node_runs_in_scope(connection, scope_id)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    fn list_node_run_history_in_scope(
+        &self,
+        scope_id: &WorkflowScopeId,
+    ) -> Result<Vec<WorkflowNodeRun>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                super::workflow_run::list_node_run_history_in_scope(connection, scope_id)
             })
             .map_err(engine_repository_error_from_database)
     }

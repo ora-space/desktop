@@ -61,12 +61,40 @@ pub(super) fn report_outcome(
         stop_reason,
         file_changes,
         payload_patch,
+        handoff,
     } = outcome
     else {
         // An interactive node parked at `Pending` reports nothing; the human drives completion.
         return;
     };
+    let file_changes_status = payload_patch
+        .as_ref()
+        .and_then(|patch| patch.get("file_changes_status"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let attach_failure = |failure: NodeFailure| -> NodeFailure {
+        let mut failure = failure
+            .with_handoff(handoff.clone())
+            .with_file_changes(file_changes.clone());
+        if let Some(status) = file_changes_status.clone() {
+            failure = failure.with_file_changes_status(status);
+        }
+        failure
+    };
     if let Some(reason) = completion_stop_reason(stop_reason) {
+        let mut payload_patch = payload_patch;
+        if let Some(record) = &handoff {
+            let mut patch = payload_patch
+                .take()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let serde_json::Value::Object(map) = &mut patch {
+                map.insert(
+                    "handoff".to_string(),
+                    serde_json::to_value(record).unwrap_or(serde_json::Value::Null),
+                );
+            }
+            payload_patch = Some(patch);
+        }
         callback.complete_node(
             run_id,
             node_run_id,
@@ -82,8 +110,10 @@ pub(super) fn report_outcome(
         StopReason::Refusal => callback.fail_node(
             run_id,
             node_run_id,
-            NodeFailure::new(NodeFailureKind::AgentRefusal, "agent refused the request")
-                .with_output(output),
+            attach_failure(
+                NodeFailure::new(NodeFailureKind::AgentRefusal, "agent refused the request")
+                    .with_output(output),
+            ),
         ),
         StopReason::Cancelled => {
             // Non-interactive cancellation belongs to the run cancel flow; interactive turns
@@ -94,11 +124,13 @@ pub(super) fn report_outcome(
         _ => callback.fail_node(
             run_id,
             node_run_id,
-            NodeFailure::new(
-                NodeFailureKind::UnknownStopReason,
-                "agent stopped for a reason this Ora version does not recognize",
-            )
-            .with_output(output),
+            attach_failure(
+                NodeFailure::new(
+                    NodeFailureKind::UnknownStopReason,
+                    "agent stopped for a reason this Ora version does not recognize",
+                )
+                .with_output(output),
+            ),
         ),
     }
 }

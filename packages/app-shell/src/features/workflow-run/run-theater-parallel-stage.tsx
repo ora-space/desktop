@@ -47,6 +47,8 @@ interface ParallelAct {
   artifactCount: number;
   /** Direct successor titles for this act's parked step card. */
   nextNodeTitles?: string[];
+  /** Whether a transitive downstream node references this act's handoff. */
+  downstreamReferencesHandoff?: boolean;
   conversation: WorkflowNodeConversationItem[];
 }
 
@@ -388,6 +390,9 @@ export function RunTheaterParallelStage({
                       live={live}
                       artifactCount={act.artifactCount}
                       nextNodeTitles={act.nextNodeTitles}
+                      downstreamReferencesHandoff={
+                        act.downstreamReferencesHandoff
+                      }
                       conversation={act.conversation}
                       conversationEnabled={
                         act.nodeId === primaryId && act.data.kind === "agent"

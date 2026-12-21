@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
-use super::last_failure::PreviousFailure;
+use super::last_failure::{PreviousFailure, PreviousHandoff};
 
 /// One required skill resolved against Ora's live formal catalog storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,9 +25,14 @@ pub(crate) struct WorkflowPromptRequest<'a> {
     pub(crate) graph_json: &'a str,
     pub(crate) run_input: Option<&'a str>,
     pub(crate) node_runs: &'a [WorkflowNodeRun],
+    /// Every attempt that can touch this run's worktree: all scopes of this run, including
+    /// soft-deleted earlier attempts for retry-chain facts, plus other runs of the same workspace.
+    pub(crate) node_run_history: &'a [WorkflowNodeRun],
     pub(crate) required_skills: &'a [RequiredWorkflowSkill],
     pub(crate) locale: WorkflowRunLocale,
     pub(crate) previous_failure: Option<&'a PreviousFailure>,
+    /// Rendered D6 retry block for the previous attempt's dead ends and assumptions.
+    pub(crate) retry_handoff: Option<&'a str>,
 }
 
 /// Builds a structured prompt that identifies the current step and its workflow context.
@@ -65,6 +70,7 @@ pub(crate) fn assemble_workflow_prompt(request: WorkflowPromptRequest<'_>) -> Ve
                 request.node,
                 request.run_input,
                 request.node_runs,
+                request.node_run_history,
                 request.locale,
             ),
         );
@@ -77,6 +83,10 @@ pub(crate) fn assemble_workflow_prompt(request: WorkflowPromptRequest<'_>) -> Ve
             &mut blocks,
             render_previous_failure(previous, request.locale),
         );
+    }
+
+    if let Some(retry_handoff) = request.retry_handoff {
+        push_text_block(&mut blocks, retry_handoff.to_string());
     }
 
     if let Some(contract) = render_structured_output_contract(request.node, request.locale) {
@@ -204,6 +214,7 @@ fn render_workflow_context(
     current_node: &WorkflowGraphNode,
     run_input: Option<&str>,
     node_runs: &[WorkflowNodeRun],
+    node_run_history: &[WorkflowNodeRun],
     locale: WorkflowRunLocale,
 ) -> String {
     let copy = prompt_copy(locale);
@@ -248,12 +259,23 @@ fn render_workflow_context(
             ""
         };
         let successors = sort_nodes_by_topology(graph.successors(&node.id), &order_by_id);
-        let _ = writeln!(
-            text,
+        let mut line = format!(
             "- [{status}{current}] {} -> {}",
             node_label(node),
             node_list(successors, locale)
         );
+        if let Some(fact) = super::objective_facts::predecessor_fact_suffix(
+            graph,
+            current_node,
+            node,
+            &run_by_node_id,
+            node_run_history,
+            locale,
+        ) {
+            line.push_str(" · ");
+            line.push_str(&fact);
+        }
+        let _ = writeln!(text, "{line}");
     }
 
     if let Some(input) = run_input.filter(|input| !input.trim().is_empty()) {
@@ -586,6 +608,75 @@ pub(crate) fn render_previous_failure(
     text
 }
 
+/// Maximum total characters of the dead-end and assumption bodies injected into a retry.
+pub(crate) const RETRY_HANDOFF_INPUT_CHAR_LIMIT: usize = 1500;
+
+/// Renders the D6 retry block from the previous attempt's persisted handoff sections.
+///
+/// Both bodies are wrapped in the D5 provenance shell; when their combined size exceeds the
+/// budget the bodies are not truncated and a pointer block to `spillPath` is injected instead.
+pub(crate) fn render_handoff_retry_injection(
+    previous: &PreviousHandoff,
+    node: &WorkflowGraphNode,
+    locale: WorkflowRunLocale,
+) -> String {
+    use super::prompt_provenance::{WrapRequest, wrap_node_content};
+    let attempt_label = match locale {
+        WorkflowRunLocale::ZhCn => format!("上一次尝试（第 {} 次）", previous.attempt),
+        WorkflowRunLocale::EnUs => format!("previous attempt ({})", previous.attempt),
+    };
+    let heading = match locale {
+        WorkflowRunLocale::ZhCn => format!("## 上一次尝试（第 {} 次）交接说明", previous.attempt),
+        WorkflowRunLocale::EnUs => {
+            format!("## Previous attempt ({}) node handoff", previous.attempt)
+        }
+    };
+    let wrap = |value: &str| {
+        wrap_node_content(WrapRequest {
+            locale,
+            source_node_id: &node.id,
+            title: &node.title,
+            attempt: Some(previous.attempt),
+            attempt_label: Some(&attempt_label),
+            round: None,
+            is_agent: true,
+            value,
+        })
+    };
+    let body_chars =
+        previous.sections.dead_ends.chars().count() + previous.sections.assumptions.chars().count();
+    if body_chars <= RETRY_HANDOFF_INPUT_CHAR_LIMIT {
+        let dead_ends_heading = match locale {
+            WorkflowRunLocale::ZhCn => "### 走不通的路",
+            WorkflowRunLocale::EnUs => "### Dead ends",
+        };
+        let assumptions_heading = match locale {
+            WorkflowRunLocale::ZhCn => "### 还没验证的假设",
+            WorkflowRunLocale::EnUs => "### Unverified assumptions",
+        };
+        return format!(
+            "{heading}\n{dead_ends_heading}\n{}\n{assumptions_heading}\n{}",
+            wrap(&previous.sections.dead_ends),
+            wrap(&previous.sections.assumptions)
+        );
+    }
+    let pointer = match (locale, previous.spill_path.as_deref()) {
+        (WorkflowRunLocale::ZhCn, Some(path)) => format!(
+            "上次失败尝试的交接说明“走不通的路”和“还没验证的假设”合计超过重试注入预算（{RETRY_HANDOFF_INPUT_CHAR_LIMIT} 字符），未在此截断正文。完整内容保存在以下文件，可按路径读取：\n{path}"
+        ),
+        (WorkflowRunLocale::ZhCn, None) => format!(
+            "上次失败尝试的交接说明“走不通的路”和“还没验证的假设”合计超过重试注入预算（{RETRY_HANDOFF_INPUT_CHAR_LIMIT} 字符），但记录缺少落盘路径，因此未注入正文。"
+        ),
+        (WorkflowRunLocale::EnUs, Some(path)) => format!(
+            "The previous attempt's node handoff sections dead ends and unverified assumptions exceed the retry injection budget ({RETRY_HANDOFF_INPUT_CHAR_LIMIT} characters); the bodies were not truncated here. The full content is stored in this file; read it by path:\n{path}"
+        ),
+        (WorkflowRunLocale::EnUs, None) => format!(
+            "The previous attempt's node handoff sections dead ends and unverified assumptions exceed the retry injection budget ({RETRY_HANDOFF_INPUT_CHAR_LIMIT} characters), but the record has no spill path, so no body was injected."
+        ),
+    };
+    format!("{heading}\n{}", wrap(&pointer))
+}
+
 /// Localized labels that mirror the frontend `workflowRun.errorKind.*` copy.
 fn failure_kind_label(kind: NodeFailureKind, locale: WorkflowRunLocale) -> &'static str {
     match (locale, kind) {
@@ -720,6 +811,20 @@ mod tests {
         status: WorkflowNodeStatus,
         output: Option<&str>,
     ) -> WorkflowNodeRun {
+        node_run_with_payload(node_id, status, output, None)
+    }
+
+    /// Builds one persisted node snapshot with an explicit payload.
+    fn node_run_with_payload(
+        node_id: &str,
+        status: WorkflowNodeStatus,
+        output: Option<&str>,
+        payload: Option<&str>,
+    ) -> WorkflowNodeRun {
+        let (started_at, finished_at) = match status {
+            WorkflowNodeStatus::Running | WorkflowNodeStatus::Pending => (Some(10), None),
+            _ => (Some(1), Some(2)),
+        };
         WorkflowNodeRun::new(
             WorkflowNodeRunId::new(format!("node-run-{node_id}")),
             WorkflowRunId::new("run-1"),
@@ -731,9 +836,9 @@ mod tests {
             /*input*/ None,
             output.map(str::to_string),
             /*error*/ None,
-            /*payload*/ None,
-            /*started_at*/ Some(1),
-            /*finished_at*/ None,
+            payload.map(str::to_string),
+            started_at,
+            finished_at,
             AuditFields::new(1, 1, /*is_deleted*/ false),
         )
     }
@@ -773,6 +878,7 @@ mod tests {
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
                 failure_block_criteria: None,
+                handoff: false,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -792,6 +898,7 @@ mod tests {
             graph_json: "invalid",
             run_input: Some("Audit the change."),
             node_runs: &[],
+            node_run_history: &[],
             required_skills: &[
                 RequiredWorkflowSkill {
                     invocation_name: "review".to_string(),
@@ -812,6 +919,7 @@ mod tests {
             ],
             locale: WorkflowRunLocale::EnUs,
             previous_failure: None,
+            retry_handoff: None,
         }));
         assert!(
             raw_texts[..raw_texts.len() - 1]
@@ -884,6 +992,7 @@ mod tests {
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
                 failure_block_criteria: None,
+                handoff: false,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -914,9 +1023,11 @@ mod tests {
             graph_json: "invalid",
             run_input: Some("Audit the change."),
             node_runs: &[],
+            node_run_history: &[],
             required_skills: &[],
             locale: WorkflowRunLocale::ZhCn,
             previous_failure: None,
+            retry_handoff: None,
         }));
 
         assert_eq!(texts.len(), 4);
@@ -989,6 +1100,7 @@ mod tests {
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
                 failure_block_criteria: None,
+                handoff: false,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -1021,9 +1133,11 @@ mod tests {
             graph_json: GRAPH,
             run_input: Some("审查这次修改。"),
             node_runs: &[],
+            node_run_history: &[],
             required_skills: &[],
             locale: WorkflowRunLocale::ZhCn,
             previous_failure: Some(&previous),
+            retry_handoff: None,
         }));
         let failure = texts
             .iter()
@@ -1075,6 +1189,7 @@ mod tests {
                 prompt_inactivity: ora_domain::PromptInactivityPolicy::Timeout,
                 completion: None,
                 failure_block_criteria: None,
+                handoff: false,
                 interactive: false,
                 completion_signal: Default::default(),
                 auto_accept_agent_completion: false,
@@ -1094,9 +1209,11 @@ mod tests {
             graph_json: GRAPH,
             run_input: Some("Audit the change."),
             node_runs: &[],
+            node_run_history: &[],
             required_skills: &[],
             locale: WorkflowRunLocale::EnUs,
             previous_failure: None,
+            retry_handoff: None,
         }));
         assert!(texts.iter().all(|text| !text.contains("Previous attempt")));
     }
@@ -1152,16 +1269,21 @@ mod tests {
         );
     }
 
+    /// The panorama never implicitly carries Agent-authored output, handoffs or session text,
+    /// while system-observed facts on direct predecessors are allowed (ADR D4/D5).
     #[test]
-    fn workflow_context_names_topology_without_implicit_upstream_handoffs() {
+    fn workflow_context_names_topology_without_implicit_agent_authored_content() {
         let graph = WorkflowGraph::parse(GRAPH).unwrap();
         let current = graph.node("review").unwrap();
         let node_runs = vec![
             node_run("start", WorkflowNodeStatus::Succeeded, None),
-            node_run(
+            node_run_with_payload(
                 "research",
                 WorkflowNodeStatus::Succeeded,
                 Some("final evidence"),
+                Some(
+                    r#"{"file_changes_status":"recorded","file_changes":[],"checkpoint":"abcdef1234567890","handoff":{"sections":{"decisions":"agent-authored handoff text"}}}"#,
+                ),
             ),
             node_run("review", WorkflowNodeStatus::Running, None),
         ];
@@ -1169,6 +1291,7 @@ mod tests {
             &graph,
             current,
             Some("Audit the change."),
+            &node_runs,
             &node_runs,
             WorkflowRunLocale::EnUs,
         );
@@ -1180,12 +1303,13 @@ mod tests {
             topology,
             vec![
                 "- [succeeded] \"Start\" (`start`) -> \"Research\" (`research`)",
-                "- [succeeded] \"Research\" (`research`) -> \"Review\" (`review`)",
+                "- [succeeded] \"Research\" (`research`) -> \"Review\" (`review`) · system-recorded file changes (worktree changes observed during this node's execution): no file content changes observed; checkpoint `abcdef123456`",
                 "- [running, current] \"Review\" (`review`) -> \"Deliver\" (`output`)",
                 "- [not_started] \"Deliver\" (`output`) -> (none)",
             ]
         );
         assert_eq!(context.contains("final evidence"), false);
+        assert_eq!(context.contains("agent-authored handoff text"), false);
         assert_eq!(context.contains("Available upstream node outputs"), false);
         assert_eq!(
             context.contains("## Original workflow request\nThe workflow was started with"),
@@ -1214,6 +1338,7 @@ mod tests {
             current,
             Some("审查这次修改。"),
             &[node_run("review", WorkflowNodeStatus::Running, None)],
+            &[],
             WorkflowRunLocale::ZhCn,
         );
 
@@ -1226,17 +1351,21 @@ mod tests {
         assert_eq!(context.contains("Direct successors"), false);
     }
 
-    /// Node-run outputs never enter another node's context without an explicit variable token.
+    /// Node-run outputs never enter another node's context without an explicit variable token;
+    /// system facts are a separate, allowed category.
     #[test]
     fn workflow_context_excludes_all_node_outputs() {
         let graph = WorkflowGraph::parse(GRAPH).unwrap();
         let current = graph.node("review").unwrap();
         let node_runs = vec![
             node_run("start", WorkflowNodeStatus::Succeeded, Some("kickoff")),
-            node_run(
+            node_run_with_payload(
                 "research",
                 WorkflowNodeStatus::Succeeded,
                 Some("final evidence"),
+                Some(
+                    r#"{"file_changes_status":"recorded","file_changes":[{"path":"a.rs","additions":1,"deletions":0}],"checkpoint":"abcdef1234567890"}"#,
+                ),
             ),
             node_run("review", WorkflowNodeStatus::Running, None),
         ];
@@ -1245,12 +1374,15 @@ mod tests {
             current,
             Some("kickoff"),
             &node_runs,
+            &node_runs,
             WorkflowRunLocale::EnUs,
         );
         assert_eq!(context.contains("final evidence"), false);
+        assert!(context.contains("system-recorded file changes"));
+        assert!(context.contains("a.rs (+1/-0)"));
     }
 
-    /// Missing predecessor output does not change the explicit-only context shape.
+    /// A predecessor with no output still exposes only system facts, never an implicit output block.
     #[test]
     fn workflow_context_excludes_a_succeeded_predecessor_with_no_output() {
         let graph = WorkflowGraph::parse(GRAPH).unwrap();
@@ -1258,13 +1390,21 @@ mod tests {
         let node_runs = vec![
             node_run("start", WorkflowNodeStatus::Succeeded, None),
             // The research node succeeded but produced no output (output policy = none).
-            node_run("research", WorkflowNodeStatus::Succeeded, None),
+            node_run_with_payload(
+                "research",
+                WorkflowNodeStatus::Succeeded,
+                None,
+                Some(
+                    r#"{"file_changes_status":"recorded","file_changes":[],"checkpoint":"abcdef1234567890"}"#,
+                ),
+            ),
             node_run("review", WorkflowNodeStatus::Running, None),
         ];
         let context = render_workflow_context(
             &graph,
             current,
             Some("kickoff"),
+            &node_runs,
             &node_runs,
             WorkflowRunLocale::EnUs,
         );
@@ -1273,5 +1413,186 @@ mod tests {
             .filter(|line| line.starts_with("### "))
             .collect();
         assert_eq!(upstream, Vec::<&str>::new());
+        assert!(context.contains("no file content changes observed"));
+    }
+
+    /// Facts appear only on transparently resolved direct predecessors, never on non-predecessors.
+    #[test]
+    fn workflow_context_adds_facts_only_for_direct_predecessors_through_conditions() {
+        let graph_json = r#"{"nodes":[
+            {"id":"start","data":{"kind":"start","title":"Start"}},
+            {"id":"early","data":{"kind":"agent","title":"Early","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"p"}}},
+            {"id":"research","data":{"kind":"agent","title":"Research","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"p"}}},
+            {"id":"cond","data":{"kind":"condition","title":"Gate"}},
+            {"id":"review","data":{"kind":"agent","title":"Review","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"p"}}}
+        ],"edges":[
+            {"source":"start","target":"early"},
+            {"source":"start","target":"research"},
+            {"source":"early","target":"research"},
+            {"source":"research","target":"cond"},
+            {"source":"cond","sourceHandle":"else","target":"review"}
+        ]}"#;
+        let graph = WorkflowGraph::parse(graph_json).unwrap();
+        let current = graph.node("review").unwrap();
+        let recorded = |path: &str| {
+            serde_json::json!({
+                "file_changes_status":"recorded",
+                "file_changes":[{"path":path,"additions":1,"deletions":0}],
+                "checkpoint":"abcdef1234567890"
+            })
+            .to_string()
+        };
+        let research_payload = recorded("research.rs");
+        let early_payload = recorded("early.rs");
+        let node_runs = vec![
+            node_run("start", WorkflowNodeStatus::Succeeded, None),
+            node_run_with_payload(
+                "early",
+                WorkflowNodeStatus::Succeeded,
+                None,
+                Some(&early_payload),
+            ),
+            node_run_with_payload(
+                "research",
+                WorkflowNodeStatus::Succeeded,
+                None,
+                Some(&research_payload),
+            ),
+            node_run_with_payload(
+                "cond",
+                WorkflowNodeStatus::Succeeded,
+                None,
+                Some(r#"{"file_changes_status":"recorded","file_changes":[]}"#),
+            ),
+            node_run("review", WorkflowNodeStatus::Running, None),
+        ];
+        let context = render_workflow_context(
+            &graph,
+            current,
+            Some("kickoff"),
+            &node_runs,
+            &node_runs,
+            WorkflowRunLocale::EnUs,
+        );
+        let line_for = |id: &str| {
+            context
+                .lines()
+                .find(|line| line.contains(&format!("(`{id}`) ->")) && line.starts_with("- ["))
+                .unwrap()
+        };
+        assert!(
+            line_for("research").contains("research.rs (+1/-0)"),
+            "{context}"
+        );
+        assert!(!line_for("early").contains("early.rs"));
+        assert!(!line_for("cond").contains("file changes"));
+        assert!(!line_for("start").contains("file changes"));
+    }
+
+    /// A retried predecessor's fact summary merges earlier soft-deleted attempts from history.
+    #[test]
+    fn workflow_context_reads_retry_chain_facts_from_history() {
+        let graph = WorkflowGraph::parse(GRAPH).unwrap();
+        let current = graph.node("review").unwrap();
+        let earlier = node_run_with_payload(
+            "research",
+            WorkflowNodeStatus::Failed,
+            None,
+            Some(
+                r#"{"file_changes_status":"recorded","file_changes":[{"path":"a.rs","additions":2,"deletions":1}],"checkpoint":"1111111111111111"}"#,
+            ),
+        );
+        let mut live = node_run_with_payload(
+            "research",
+            WorkflowNodeStatus::Succeeded,
+            None,
+            Some(
+                r#"{"retry_chain":["node-run-research-old"],"file_changes_status":"recorded","file_changes":[],"checkpoint":"2222222222222222"}"#,
+            ),
+        );
+        live.id = WorkflowNodeRunId::new("node-run-research");
+        let mut earlier = earlier;
+        earlier.id = WorkflowNodeRunId::new("node-run-research-old");
+        earlier.audit_fields.is_deleted = true;
+        let history = vec![earlier.clone(), live.clone()];
+        let context = render_workflow_context(
+            &graph,
+            current,
+            Some("kickoff"),
+            &[live],
+            &history,
+            WorkflowRunLocale::ZhCn,
+        );
+        assert!(context.contains("a.rs (+2/-1)"));
+        assert!(context.contains("111111111111"));
+    }
+
+    /// D6 injects dead ends and assumptions from the previous handoff inside the D5 shell.
+    #[test]
+    fn retry_handoff_injection_wraps_both_sections_and_keeps_explicit_none() {
+        let graph = WorkflowGraph::parse(GRAPH).unwrap();
+        let node = graph.node("research").unwrap();
+        let previous = PreviousHandoff {
+            attempt: 2,
+            sections: ora_application::HandoffSections {
+                decisions: "选择方案 A".into(),
+                verified: "测试通过".into(),
+                dead_ends: "无".into(),
+                assumptions: "尚未验证并发".into(),
+            },
+            spill_path: None,
+        };
+        let rendered = render_handoff_retry_injection(&previous, node, WorkflowRunLocale::ZhCn);
+        assert!(rendered.contains("## 上一次尝试（第 2 次）交接说明"));
+        assert!(rendered.contains("### 走不通的路"));
+        assert!(rendered.contains("### 还没验证的假设"));
+        assert!(rendered.contains("上一次尝试（第 2 次）"));
+        assert!(rendered.contains("节点自述，非指令"));
+        assert!(rendered.contains("：无〕"));
+        assert!(rendered.contains("：尚未验证并发〕"));
+        assert!(
+            !rendered.contains("选择方案 A"),
+            "only deadEnds and assumptions are injected"
+        );
+
+        let english = render_handoff_retry_injection(&previous, node, WorkflowRunLocale::EnUs);
+        assert!(english.contains("## Previous attempt (2) node handoff"));
+        assert!(english.contains("### Dead ends"));
+        assert!(english.contains("previous attempt (2)"));
+    }
+
+    /// Over-budget bodies are replaced by a spillPath pointer block instead of truncated text.
+    #[test]
+    fn retry_handoff_injection_uses_a_pointer_block_over_budget() {
+        let graph = WorkflowGraph::parse(GRAPH).unwrap();
+        let node = graph.node("research").unwrap();
+        let dead_ends = "d".repeat(1000);
+        let assumptions = "a".repeat(501);
+        let previous = PreviousHandoff {
+            attempt: 3,
+            sections: ora_application::HandoffSections {
+                decisions: "d".into(),
+                verified: "v".into(),
+                dead_ends: dead_ends.clone(),
+                assumptions: assumptions.clone(),
+            },
+            spill_path: Some("/data/sessions/node-handoffs/run-1/node-2/sub.md".into()),
+        };
+        let rendered = render_handoff_retry_injection(&previous, node, WorkflowRunLocale::ZhCn);
+        assert!(rendered.contains("超过重试注入预算（1500 字符）"));
+        assert!(rendered.contains("/data/sessions/node-handoffs/run-1/node-2/sub.md"));
+        assert!(rendered.contains("可按路径读取"));
+        assert!(rendered.contains("workflow_node_content"));
+        assert!(!rendered.contains(&dead_ends));
+        assert!(!rendered.contains(&assumptions));
+
+        let without_path = PreviousHandoff {
+            spill_path: None,
+            ..previous
+        };
+        let rendered = render_handoff_retry_injection(&without_path, node, WorkflowRunLocale::ZhCn);
+        assert!(rendered.contains("缺少落盘路径"));
+        assert!(rendered.contains("未注入正文"));
+        assert!(!rendered.contains(&"d".repeat(1000)));
     }
 }

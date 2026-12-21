@@ -71,6 +71,8 @@ interface RunNodeSessionInteraction {
   completion?: WorkflowNodeCompletion;
   /** Direct successor titles; empty means this is the last step. */
   nextNodeTitles?: string[];
+  /** Downstream graph references this node's handoff while it is not yet submitted. */
+  handoffPending?: boolean;
 }
 
 interface RunNodeSessionChatProps {
@@ -485,6 +487,15 @@ export function RunNodeSessionChat({
             )}
           </Badge>
         </div>
+        {interaction?.handoffPending === true && (
+          <p
+            data-testid="handoff-pending-warning"
+            role="status"
+            className="mt-1.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+          >
+            {t("workflowRun.stepCard.handoffPending")}
+          </p>
+        )}
         {completionReady ? (
           <p className="mt-1.5 text-xs text-muted-foreground">
             {t("workflowRun.stepCard.readyHint")}

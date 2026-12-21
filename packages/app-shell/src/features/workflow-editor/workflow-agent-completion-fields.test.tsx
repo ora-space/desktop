@@ -212,6 +212,50 @@ describe("Agent completion files", () => {
     });
   });
 
+  it("keeps version 6 on a handoff node when the interactive completion policy changes", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({ schemaVersion: 6, handoff: true })}
+      />,
+    );
+
+    const toggle = document.getElementById(
+      "workflow-agent-auto-accept-completion",
+    );
+    expect(toggle).not.toBeNull();
+    await user.click(toggle as HTMLElement);
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 6,
+      handoff: true,
+      completionSignal: "agent",
+      autoAcceptAgentCompletion: true,
+    });
+  });
+
+  it("keeps version 6 on a node that still carries handoff: false", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    render(
+      <Harness
+        node={agentNode({ schemaVersion: 6, handoff: false })}
+      />,
+    );
+
+    const toggle = document.getElementById(
+      "workflow-agent-auto-accept-completion",
+    );
+    expect(toggle).not.toBeNull();
+    await user.click(toggle as HTMLElement);
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 6,
+      handoff: false,
+      completionSignal: "agent",
+      autoAcceptAgentCompletion: true,
+    });
+  });
+
   it("explains that files are checked on completion and shows declared count", async () => {
     await appI18n.changeLanguage("en-US");
     render(<Harness node={agentNode()} />);

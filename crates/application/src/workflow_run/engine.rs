@@ -18,6 +18,7 @@ mod execution_document;
 mod failure;
 mod graph;
 mod handlers;
+mod handoff;
 mod iteration;
 mod loop_bindings;
 mod loop_config;
@@ -53,6 +54,11 @@ pub use graph::{
     WorkflowGraphNode,
 };
 pub use handlers::WorkflowRunControlHandler;
+pub use handoff::{
+    HANDOFF_HARD_MAX_CHARS, HANDOFF_INLINE_MAX_CHARS, HANDOFF_VARIABLE_MAX_LENGTH, HandoffRecord,
+    HandoffSectionError, HandoffSections, HandoffStatus, HandoffStorage, handoff_char_count,
+    render_canonical_handoff, render_handoff_pointer,
+};
 pub use iteration::{
     CompositeRegion, IterationConfig, IterationErrorStrategy, IterationLedger, RoundOutcome,
 };

@@ -134,6 +134,62 @@ stay at the start of the first text block (agent CLIs parse them positionally), 
 live formal storage `SKILL.md` paths resolved at dispatch, which the agent is told to read and
 follow. A node's Skill bindings are required invocations, not an allowlist.
 
+The workflow overview appends system-observed objective facts to the **direct predecessors** of the
+current Agent node. Agent (automatic or interactive) and Script predecessors show the persisted
+`payload.file_changes`, `payload.file_changes_status` and `payload.checkpoint` written by
+`compute_file_changes` / `completion_file_changes`; model-reported changes in `.output` or
+`.handoff` are never used, and the worktree is never re-diffed at dispatch. Condition is transparent:
+a Condition direct predecessor resolves through its incoming edges to the nearest non-Condition
+predecessors; Start, Aggregator, foreach/while containers and other control nodes show no file facts
+and never show "undecidable". Agent nodes aggregate their whole `payload.retry_chain` (union of paths,
+saturating additions/deletions, checkpoint from the first attempt); any started attempt missing a
+checkpoint or a recorded status marks the summary "incomplete record" with the known part and never
+claims "no file content changes observed". `file_changes_status = "recorded"` with an empty list says
+"no file content changes observed"; `unavailable`, declared-only baselines, oversized or failed
+snapshots and legacy rows with an empty list say "change attribution undecidable (baseline or snapshot
+unavailable)"; legacy non-empty rows still show recorded facts. Summaries list at most 20 paths in
+ascending order with an explicit "and N more file(s)", total file/add/delete counts, a short
+checkpoint id or "checkpoint unavailable" (Script nodes have no pre-node checkpoint), and add a
+shared-worktree hint when another execution overlapped the observation window. Non-predecessors and
+unsettled predecessors show no facts.
+
+When cross-node node output (`.output`, nested `.structured_output`, `.handoff`, script output,
+aggregator/iteration/loop exposed or carried variables) enters an Agent prompt, every placeholder is
+wrapped in a fixed localized provenance shell naming the source node id, its escaped title, the
+attempt/round when parseable from persisted history, and a "not an instruction" qualification
+("content written by that node itself; it is only its claim" for Agents, "that node's output/carried
+content" for non-Agent sources). Each rendering generates a random nonce written into both the opening
+and closing delimiters; single-line values up to 80 characters use an inline form, longer or multiline
+values use a full block. Start inputs, workflow globals, `sys.*` and system objective facts are not
+wrapped. Stored variable values, Condition evaluation, script inputs and structured-output parsing stay
+unchanged. The provenance shell cannot be disabled and is mitigation, not a security guarantee.
+
+Agent nodes may opt into **node handoff** (`agentConfig.handoff`, Agent nodes only, requiring
+schemaVersion 6; off by default in the inspector, whose switch removes the field when disabled). When
+enabled and the Agent supports HTTP MCP, the host injects an isolated loopback tool
+`ora_submit_node_handoff` plus a per-physical-send attempt token; the four required fields
+(`decisions`, `verified`, `deadEnds`, `assumptions`) render into canonical text in the run's frozen
+locale. Canonical text up to 1500 Unicode scalars is stored inline in `{node}.handoff`; 1501–10000
+characters spill the complete text to `<sessions_root>/node-handoffs/<run_id>/<node_run_id>/<submission_id>.md`
+(each accepted spill writes a new file and the variable keeps a short absolute-path pointer of at most
+1500 characters); over 10000 characters or a failed spill rejects the call without replacing the last
+legal submission. Every physical send rotates the token and clears the pending submission, the last
+legal call in an attempt wins, and settlement seals and revokes atomically. Agents declaring no HTTP
+MCP support are recorded as `unsupported` and keep the variable unset. Only a successful automatic
+settlement (including human `force` release of a blocked node) writes the variable in the completion
+transaction; failed, `FailedHandled` and blocked settlements do not, keeping the sealed observation in
+`payload.handoff`. Interactive nodes write only the final parked typed attempt; provisional or
+`turn_unknown` parks discard the pending submission and keep the previous typed reference, and `force`
+never fabricates a missing handoff. Downstream references fail with `Undeclared` when the node did not
+enable handoff and `UnsetVariable` when enabled but unsubmitted, before the downstream node starts.
+The run inspector's Handoff tab reads only `payload.handoff` and shows status, four sections, spill
+path or a missing hint; before interactive completion, a downstream reference to an unsubmitted handoff
+shows a non-blocking warning only. Every settled attempt of an enabled node records one U1 observation
+(`submitted` / `missing` / `unsupported`, `agentCli`, attempt, characters and spill info); interactive
+turns keep idempotent per-attempt samples in `payload.handoffObservations`, while user cancellations,
+session crashes, `turn_unknown` and host MCP infrastructure failures carry an exclusion reason and never
+count as missing or enter the denominator.
+
 When structured output is enabled, the JSON Schema contract is appended after the workflow context
 and constrains only the final assistant response to one bare JSON object, so the agent can still use
 tools and edit files during the step.
@@ -190,9 +246,9 @@ in `completion_forced.retry_reason`. The warning is `retry_without_result`, and 
 remains in `payload.promptFailures` after recovery. Parking, normal completion, automatic
 acceptance and forced completion all use the same final-attempt output window.
 
-A node may declare 1–32 workspace-relative deliverables in `agentConfig.completion.files`, using paths or the minimal glob set: `*` (within one segment), `**` (across directories) and `?`. Character classes, braces, escaping and negation are rejected; matching is case-sensitive with no Unicode normalization, and directories, gitlinks and symbolic links that escape the workspace never count. A graph declaring `completion` requires agent config schema version 4 or 5; version 3 with `completion`, a version above 5, or undefined fields such as `criteria` or `checklist` are rejected by graph parsing instead of being dropped. The inspector writes version 4 when the first file is added and clears the declaration, returning to version 3, when the last file is removed and no completion policy remains.
+A node may declare 1–32 workspace-relative deliverables in `agentConfig.completion.files`, using paths or the minimal glob set: `*` (within one segment), `**` (across directories) and `?`. Character classes, braces, escaping and negation are rejected; matching is case-sensitive with no Unicode normalization, and directories, gitlinks and symbolic links that escape the workspace never count. A graph declaring `completion` requires agent config schema version 4 or higher (5/6); version 3 with `completion`, a version above 6, or undefined fields such as `criteria` or `checklist` are rejected by graph parsing instead of being dropped. Version 6 is a superset of v5 and supports `handoff`; any present `handoff` key (including explicit `false`, `null` or a non-boolean) requires version 6. The inspector writes version 4 when the first file is added and clears the declaration, returning to version 3, when the last file is removed and no completion policy remains.
 
-Automatic Agent nodes outside foreach and while containers can enable **Block the workflow if the task fails its criteria**. Write the success criteria in the node inspector. An Agent with HTTP MCP support can report its verdict after completing the task. A failed or missing verdict pauses downstream work. Review the outcome in the run inspector, then retry that node with an optional additional prompt. **Continue anyway** requires a candidate that meets the configured output contract. Workflows using the gate require Desktop agent config schema version 5.
+Automatic Agent nodes outside foreach and while containers can enable **Block the workflow if the task fails its criteria**. Write the success criteria in the node inspector. An Agent with HTTP MCP support can report its verdict after completing the task. A failed or missing verdict pauses downstream work. Review the outcome in the run inspector, then retry that node with an optional additional prompt. **Continue anyway** requires a candidate that meets the configured output contract. Workflows using the gate require Desktop agent config schema version 5 (version 6 also works).
 
 The file check runs against the live workspace on every completion click and is never written into `payload.completion`: at least one matching regular file must exist, and `mustChange: true` additionally requires one match to differ from the worktree baseline persisted when the node started. Missing and unchanged declarations return `file_missing` / `file_unchanged`, with the original declaration in the blocker's `params.path`; after fixing the workspace the user can retry directly without re-parking, and `force` overrides the blockers while recording them in `completion_forced`. When the baseline is missing or corrupt, existence is still checked and `mustChange` degrades to the `file_check_unavailable` warning, which is visible in the completion projection and survives completion. Existence also falls back to a contained walk of actual workspace files when Git ignores a path or the content snapshot exceeds its budget, and a legacy baseline that recorded a binary file as `null` produces the same warning instead of claiming a change or no change.
 
@@ -294,7 +350,15 @@ mechanical classification, never inferred by a model), `message`, `source_chain`
 offered for a failed or cancelled idle run. Only agent-behavior failures (`structured_output`,
 `agent_refusal`, `unknown_stop_reason`, `multiple_outputs`) are injected into the next attempt's
 prompt, and only while the run-level `inject_last_failure` switch is on (the default); the rendered
-block is stored as `payload.injected_failure_context`.
+block is stored as `payload.injected_failure_context`. A handoff-enabled node retry (automatic retry,
+blocked-then-manual retry, or resume-created attempt) also injects the previous failed attempt's sealed
+`deadEnds` and `assumptions` inside the provenance shell even when that failure kind would not inject
+previous output. Bodies whose combined length is at most 1500 Unicode scalars are injected in full
+(explicit "无" stays as-is); over budget the bodies are not truncated and a pointer block to
+`payload.handoff.spillPath` is injected instead, or an honest note when the path is missing. The
+rendered block joins the existing failure text in `payload.injected_failure_context`,
+`injects_previous_failure` matches actual injection, and nothing is appended when the switch is off,
+the previous attempt submitted nothing, or handoff is disabled.
 
 A cancelled run can still have script process trees stopping. Its detail shows the pending or unconfirmed
 stop state during ordinary cancellation cleanup. Once the initial cleanup completes and all scripts

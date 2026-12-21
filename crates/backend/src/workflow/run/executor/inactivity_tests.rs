@@ -125,6 +125,7 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
             runtime_handle: Default::default(),
             host_mcp_servers: Vec::new(),
             task_verdict_server: None,
+            handoff_server: None,
         })
         .unwrap();
         let (transitions, _recording) = recording_transitions(&pool);
@@ -159,6 +160,8 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
                 &context,
                 &node_run.scope_id,
                 &payload.variable_pool,
+                &mut None,
+                &mut None,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )

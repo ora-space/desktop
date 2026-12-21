@@ -442,7 +442,7 @@ impl WorkflowRuns {
         // Prepare the final output and diff outside the gate; on failure release the claim so the
         // node returns to its awaitable state. The worktree diff needs the runtime's workspace
         // directory, so it is resolved here on the same blocking worker as the prepare itself.
-        let (prepared, file_changes) = {
+        let (prepared, file_changes, file_changes_status) = {
             let pool = self.pool.clone();
             let sessions_root = self.sessions_root.clone();
             let baselines_root = self.baselines_root.clone();
@@ -476,15 +476,21 @@ impl WorkflowRuns {
                     (&node_id, &attempt),
                     approval,
                 )?;
-                let file_changes = prepared.parked_file_changes.clone().unwrap_or_else(|| {
-                    crate::workflow::run::interactive::completion_file_changes(
-                        &baselines_root,
-                        &prepared.node_run_id,
-                        &worktree_root,
-                        prepared.completion.as_ref(),
-                    )
-                });
-                Ok((prepared, file_changes))
+                let (file_changes, file_changes_status) = match prepared.parked_file_changes.clone()
+                {
+                    Some(file_changes) => (file_changes, None),
+                    None => {
+                        let (changes, status) =
+                            crate::workflow::run::interactive::completion_file_changes_with_status(
+                                &baselines_root,
+                                &prepared.node_run_id,
+                                &worktree_root,
+                                prepared.completion.as_ref(),
+                            );
+                        (changes, Some(status))
+                    }
+                };
+                Ok((prepared, file_changes, file_changes_status))
             })
             .await
             {
@@ -509,11 +515,22 @@ impl WorkflowRuns {
         let output = prepared.output.clone();
         let structured_output = prepared.structured_output.clone();
         let stop_reason = prepared.stop_reason.clone();
-        let payload_patch = merge_completion_patch(
+        let mut payload_patch = merge_completion_patch(
             prepared.payload_patch.clone(),
             prepared.confirmation.clone(),
             prepared.requester,
         );
+        if let Some(status) = file_changes_status {
+            let mut object = match payload_patch {
+                Some(serde_json::Value::Object(map)) => map,
+                _ => serde_json::Map::new(),
+            };
+            object.insert(
+                "file_changes_status".to_string(),
+                serde_json::Value::String(status.to_string()),
+            );
+            payload_patch = Some(serde_json::Value::Object(object));
+        }
         let response = spawn_repository_work(move || {
             let _gate = run_locks.acquire_exclusive(run_id.as_ref());
             let result = crate::workflow::run::interactive::revalidate_completion(
@@ -567,6 +584,9 @@ impl WorkflowRuns {
 
         // The node is terminal: no attempt token may remain callable for it.
         self.agent_signals
+            .revoke_node(prepared.node_run_id.as_ref());
+        self.agent_signals
+            .handoffs
             .revoke_node(prepared.node_run_id.as_ref());
 
         Ok(response)
@@ -733,7 +753,10 @@ impl WorkflowRuns {
     ) -> Result<DeleteWorkflowRunResponse, BackendError> {
         let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
         self.ensure_no_cancel_fence(&request.run_id)?;
-        self.records.delete(request).map_err(BackendError::from)
+        let run_id = request.run_id.clone();
+        let response = self.records.delete(request).map_err(BackendError::from)?;
+        super::cleanup_run_handoff_files(&self.sessions_root, &run_id);
+        Ok(response)
     }
 
     /// Renames one workflow run through its Workspace-owned display field.

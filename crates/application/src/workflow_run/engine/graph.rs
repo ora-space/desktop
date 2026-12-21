@@ -414,7 +414,7 @@ impl WorkflowGraph {
                     },
                     agent_config: data
                         .agent_config
-                        .map(|wire| wire.into_model(&id))
+                        .map(|wire| wire.into_model(&id, node_type == NodeType::Agent))
                         .transpose()?,
                     condition_config: match node_type {
                         NodeType::Condition => {

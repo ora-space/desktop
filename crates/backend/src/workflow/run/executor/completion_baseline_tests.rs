@@ -107,6 +107,7 @@ fn automatic_node_ignores_stale_completion_for_its_file_changes() {
             stop_reason: StopReason::EndTurn,
             file_changes,
             payload_patch: None,
+            handoff: None,
         },
     );
     assert_eq!(

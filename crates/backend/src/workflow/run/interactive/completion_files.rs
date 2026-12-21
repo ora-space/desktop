@@ -8,7 +8,7 @@ use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, FILE_CHECK_UNAVAILABLE,
 };
 use super::super::worktree::{
-    WorktreeFile, capture_declared_worktree_files, capture_worktree_snapshot, compute_file_changes,
+    WorktreeFile, capture_declared_worktree_files, capture_worktree_snapshot,
     load_worktree_baseline,
 };
 use ora_application::{AgentCompletion, FileChange};
@@ -24,12 +24,14 @@ use std::path::Path;
 ///
 /// A missing baseline means the node's changes cannot be attributed; reporting an empty diff is
 /// safer than claiming the whole tree changed (ADR D9/E5).
-pub(crate) fn completion_file_changes(
+/// Computes the interactive node's display diff and its persisted decidability status.
+pub(crate) fn completion_file_changes_with_status(
     baselines_root: &Path,
     node_run_id: &WorkflowNodeRunId,
     worktree_root: &Path,
     completion: Option<&ora_application::AgentCompletion>,
-) -> Vec<FileChange> {
+) -> (Vec<FileChange>, &'static str) {
+    use crate::workflow::run::objective_facts::FILE_CHANGES_UNAVAILABLE;
     match load_worktree_baseline(baselines_root, node_run_id) {
         Some(baseline) => {
             // New baselines recorded declared ignored files, so the current side must add them
@@ -52,14 +54,17 @@ pub(crate) fn completion_file_changes(
                     }
                     snapshot
                 });
-            compute_file_changes(Some(&baseline), current.as_ref())
+            crate::workflow::run::worktree::compute_file_changes_with_status(
+                Some(&baseline),
+                current.as_ref(),
+            )
         }
         None => {
             ora_warn!(
                 node_run_id = %node_run_id,
                 "completing interactive node without a persisted worktree baseline; reporting no file changes"
             );
-            Vec::new()
+            (Vec::new(), FILE_CHANGES_UNAVAILABLE)
         }
     }
 }

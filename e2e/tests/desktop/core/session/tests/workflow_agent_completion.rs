@@ -20,6 +20,7 @@ use std::io;
 use std::path::Path;
 
 mod direct_evidence;
+mod handoff;
 mod io_evidence;
 mod remaining_evidence;
 mod task_verdict;

@@ -2,6 +2,7 @@
 
 use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{CompletionPolicy, StopCause};
+use super::super::handoff::HandoffAttempt;
 use super::super::operations::WorkflowRuns;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
@@ -13,6 +14,7 @@ use crate::git_cleanup::KeyedResourceLocks;
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
 use ora_agent_runtime::PromptEndReport;
+use ora_application::HandoffRecord;
 use ora_contracts::{PromptSessionEvent, PromptSessionRequest};
 use ora_db::RepositoryPool;
 use ora_domain::{PromptInactivityPolicy, WorkflowNodeRunId};
@@ -104,16 +106,81 @@ impl WorkflowSessionTurns {
                 *auto_accept,
             ),
         };
-        let (attempt_id, instruction) = match (&admission, completion_policy) {
-            (HumanTurnAdmission::Workflow { node_run_id, .. }, CompletionPolicy::Agent) => {
-                let turn = uuid::Uuid::new_v4().to_string();
-                let instruction = self
-                    .agent_signals
-                    .prompt_instruction(node_run_id.to_string(), turn.clone());
-                (Some(turn), Some(instruction))
+        let mut instructions: Vec<ora_agent_runtime::AttemptInstruction> = Vec::new();
+        let mut handoff_handle: Option<HandoffAttempt> = None;
+        let mut handoff_meta: Option<(String, String, u32, bool)> = None;
+        let mut attempt_id = None;
+        let mut setup_error: Option<BackendError> = None;
+        if let HumanTurnAdmission::Workflow {
+            node_run_id,
+            handoff,
+            handoff_attempt,
+            run_id,
+            agent_cli,
+            locale,
+            ..
+        } = &admission
+        {
+            let turn = (completion_policy == CompletionPolicy::Agent || *handoff)
+                .then(|| uuid::Uuid::new_v4().to_string());
+            if completion_policy == CompletionPolicy::Agent
+                && let Some(turn) = turn.as_ref()
+            {
+                instructions.push(
+                    self.agent_signals
+                        .prompt_instruction(node_run_id.to_string(), turn.clone()),
+                );
             }
-            _ => (None, None),
-        };
+            if *handoff && let Some(turn) = turn.as_ref() {
+                // The attempt number comes from the attempt this node row already opened; writing a
+                // guessed one would mislabel both the provenance shell and the U1 observation.
+                match *handoff_attempt {
+                    Some(attempt) => match agent_runtime.connection_http_mcp_supported(agent_cli) {
+                        Ok(supported) => {
+                            if supported {
+                                let handle = self.agent_signals.handoffs.begin(
+                                    run_id,
+                                    node_run_id.as_ref(),
+                                    turn,
+                                    *locale,
+                                );
+                                instructions.push(handle.instruction());
+                                handoff_handle = Some(handle);
+                            }
+                            handoff_meta =
+                                Some((turn.clone(), agent_cli.clone(), attempt, supported));
+                        }
+                        Err(error) => {
+                            setup_error = Some(error.into());
+                        }
+                    },
+                    None => {
+                        setup_error = Some(BackendError::internal(
+                            "handoff turn admitted without an attempt number",
+                            std::io::Error::other(
+                                "admission resolved no attempt number for a handoff turn",
+                            ),
+                        ));
+                    }
+                }
+            }
+            attempt_id = turn;
+        }
+        if let Some(error) = setup_error {
+            // Admission already flipped the node to Running; capability lookup failure must put
+            // it back at Pending and release any attempt token before returning.
+            restore_admitted_turn(
+                &self.transitions,
+                &admission,
+                attempt_id.as_deref(),
+                &self.agent_signals,
+                handoff_handle.as_ref(),
+            )
+            .await?;
+            return Err(error);
+        }
+        let instruction =
+            crate::workflow::run::executor::compose_attempt_instructions(instructions);
         let request = with_step_boundary(request, step_boundary);
         let stream = match agent_runtime
             .prompt_session_with_attempt_instruction(request, prompt_inactivity, instruction)
@@ -123,13 +190,14 @@ impl WorkflowSessionTurns {
             Err(error) => {
                 // The turn never started; put the awaiting node back where it was without
                 // overwriting the snapshot of the turn that previously settled.
-                if let HumanTurnAdmission::Workflow { node_run_id, .. } = &admission {
-                    if let Some(attempt) = attempt_id.as_deref() {
-                        self.agent_signals
-                            .revoke_attempt(&format!("{node_run_id}"), attempt);
-                    }
-                    restore_human_turn(&self.transitions, node_run_id).await?;
-                }
+                restore_admitted_turn(
+                    &self.transitions,
+                    &admission,
+                    attempt_id.as_deref(),
+                    &self.agent_signals,
+                    handoff_handle.as_ref(),
+                )
+                .await?;
                 return Err(error.into());
             }
         };
@@ -144,6 +212,26 @@ impl WorkflowSessionTurns {
         let agent_signals = self.agent_signals.clone();
         let auto_completer = self.auto_completer.clone();
         Ok(stream.attach_cleanup(move || async move {
+            // Seal only when the turn actually ends: an attempt token minted for this physical
+            // send must stay callable while the agent is still working on the turn.
+            let handoff_submission = handoff_handle.as_ref().and_then(HandoffAttempt::seal);
+            let handoff_record =
+                handoff_meta
+                    .as_ref()
+                    .map(|(attempt_id, agent_cli, attempt, supported)| {
+                        if *supported {
+                            handoff_submission
+                                .as_ref()
+                                .map(|submission| {
+                                    submission.to_record(agent_cli, *attempt, attempt_id)
+                                })
+                                .unwrap_or_else(|| {
+                                    HandoffRecord::missing(agent_cli, *attempt, attempt_id)
+                                })
+                        } else {
+                            HandoffRecord::unsupported(agent_cli, *attempt, attempt_id)
+                        }
+                    });
             // Auto-accept may complete the node as soon as it parks; its fact then waits for the
             // attempt's outcome, so a node that completes on its own is never announced.
             let (auto_completer, attention) =
@@ -151,7 +239,7 @@ impl WorkflowSessionTurns {
             // The runtime attributes this turn's end while it settles: an explicit stop, the
             // inactivity policy, a dropped stream and a crashed session all end it as `Cancelled`
             // in history, so the park must be told which one it was (ADR D4).
-            let deferred = park_ended_turn(
+            let deferred = park_ended_turn_with_handoff(
                 &pool,
                 &sessions_root,
                 &baselines_root,
@@ -162,6 +250,7 @@ impl WorkflowSessionTurns {
                 auto_accept,
                 Some(agent_signals),
                 attempt_id,
+                handoff_record,
                 attention,
             )
             .await?;
@@ -197,12 +286,33 @@ impl WorkflowSessionTurns {
     }
 }
 
+/// Rolls an admitted human turn back to Pending and revokes every attempt capability.
+pub(crate) async fn restore_admitted_turn(
+    transitions: &Arc<WorkflowRunTransitions>,
+    admission: &HumanTurnAdmission,
+    attempt_id: Option<&str>,
+    agent_signals: &AgentSignalStore,
+    handoff_handle: Option<&HandoffAttempt>,
+) -> Result<(), BackendError> {
+    if let HumanTurnAdmission::Workflow { node_run_id, .. } = admission {
+        if let Some(attempt) = attempt_id {
+            agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
+        }
+        if let Some(handle) = handoff_handle {
+            handle.seal();
+        }
+        restore_human_turn(transitions, node_run_id).await?;
+    }
+    Ok(())
+}
+
 /// Parks one workflow-owned turn with the cause the runtime reported for it.
 ///
 /// Cleanup runs after the stream's owner settled, which is when the actor's report is final. The
 /// report is the only place the end is attributable: history records a user stop, an inactivity
 /// timeout, a dropped stream and a crash all as the same `Cancelled` stop reason.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(super) async fn park_ended_turn(
     pool: &RepositoryPool,
     sessions_root: &Path,
@@ -214,6 +324,39 @@ pub(super) async fn park_ended_turn(
     auto_accept: bool,
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
+    attention: ParkAttention,
+) -> Result<Option<DeferredAttention>, BackendError> {
+    park_ended_turn_with_handoff(
+        pool,
+        sessions_root,
+        baselines_root,
+        transitions,
+        node_run_id,
+        end_report,
+        completion_policy,
+        auto_accept,
+        agent_signals,
+        attempt_id,
+        None,
+        attention,
+    )
+    .await
+}
+
+/// Parks one workflow-owned turn with an optional sealed handoff observation.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn park_ended_turn_with_handoff(
+    pool: &RepositoryPool,
+    sessions_root: &Path,
+    baselines_root: &Path,
+    transitions: &Arc<WorkflowRunTransitions>,
+    node_run_id: &WorkflowNodeRunId,
+    end_report: Option<PromptEndReport>,
+    completion_policy: CompletionPolicy,
+    auto_accept: bool,
+    agent_signals: Option<Arc<AgentSignalStore>>,
+    attempt_id: Option<String>,
+    handoff: Option<HandoffRecord>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
     let stop_cause = StopCause::of_prompt_end(end_report.and_then(|report| report.recorded()));
@@ -228,6 +371,7 @@ pub(super) async fn park_ended_turn(
         auto_accept,
         agent_signals,
         attempt_id,
+        handoff,
         attention,
     )
     .await

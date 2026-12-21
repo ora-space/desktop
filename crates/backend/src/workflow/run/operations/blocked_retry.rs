@@ -80,6 +80,13 @@ mod tests {
         repository.park_node_run(&blocked.id, &json!({
             "auto_retry": {"retry":2,"max_retries":2},
             "taskVerdict": {"status":"failed", "reason":"checks failed"},
+            "file_changes_status": "recorded",
+            "handoff": {
+                "status": "submitted", "agentCli": "claude_code", "attempt": 1,
+                "attemptId": "attempt-1", "storage": "inline", "chars": 10,
+                "sections": {"decisions":"d","verified":"v","deadEnds":"无","assumptions":"无"},
+                "variableValue": "canonical"
+            },
             "blockedOutcome": {
                 "output":"candidate", "outputContractSatisfied":true, "stopReason":"end_turn",
                 "fileChanges":[{"path":"changed.rs","additions":2,"deletions":1}]
@@ -125,6 +132,12 @@ mod tests {
         assert_eq!(
             payload["file_changes"],
             json!([{"path":"changed.rs","additions":2,"deletions":1}])
+        );
+        assert_eq!(payload["handoff"]["status"], json!("submitted"));
+        assert_eq!(payload["file_changes_status"], json!("recorded"));
+        assert_eq!(
+            payload["error_detail"]["injects_previous_failure"],
+            json!(true)
         );
         assert!(
             repository

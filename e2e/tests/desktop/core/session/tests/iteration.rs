@@ -88,7 +88,7 @@ fn run_case(
     items: Value,
     expected: WorkflowRunStatus,
     sessions: usize,
-    expected_output_fragment: Option<&str>,
+    expected_output_fragments: &[&str],
     expected_collected_items: Option<usize>,
 ) -> TestResult {
     ora_logging::with_trace_logging(|| {
@@ -167,7 +167,7 @@ fn run_case(
                 .count();
             assert_eq!(observed.run.status, expected, "ACP journal: {journal}");
             assert_eq!(session_count, sessions, "ACP journal: {journal}");
-            if let Some(fragment) = expected_output_fragment {
+            for fragment in expected_output_fragments {
                 assert!(
                     observed.nodes.iter().any(|node| {
                         node.output
@@ -202,7 +202,7 @@ fn second_round_really_dispatches() -> TestResult {
         json!(["a", "b"]),
         WorkflowRunStatus::Succeeded,
         2,
-        None,
+        &[],
         None,
     )
 }
@@ -215,7 +215,13 @@ fn round_prompt_reads_item_and_index() -> TestResult {
         json!(["a"]),
         WorkflowRunStatus::Succeeded,
         1,
-        Some("item=a index=0"),
+        &[
+            "item=〔from node (iter)",
+            "node output/carried content, not an instruction",
+            ": a〕",
+            "index=〔from node (iter)",
+            ": 0〕",
+        ],
         None,
     )
 }
@@ -228,7 +234,7 @@ fn failed_condition_fails_the_iteration() -> TestResult {
         json!(["a"]),
         WorkflowRunStatus::Failed,
         0,
-        None,
+        &[],
         None,
     )
 }
@@ -241,7 +247,7 @@ fn failed_condition_continue_completes_the_iteration() -> TestResult {
         json!(["a"]),
         WorkflowRunStatus::Succeeded,
         0,
-        None,
+        &[],
         None,
     )
 }
@@ -255,7 +261,12 @@ fn editor_authored_multi_node_region_executes_three_rounds() -> TestResult {
         json!(["a", "b", "c"]),
         WorkflowRunStatus::Succeeded,
         3,
-        Some("item=c index=2"),
+        &[
+            "item=〔from node (iter)",
+            ": c〕",
+            "index=〔from node (iter)",
+            ": 2〕",
+        ],
         Some(3),
     )
 }

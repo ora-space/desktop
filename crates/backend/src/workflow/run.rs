@@ -15,6 +15,7 @@ mod debug_tests;
 mod diagnosis;
 mod engine;
 mod executor;
+mod handoff;
 pub(crate) mod interactive;
 #[cfg(test)]
 mod iteration_tests;
@@ -29,12 +30,14 @@ mod loop_limit_tests;
 mod loop_resume_tests;
 #[cfg(test)]
 mod mixed_scope_tests;
+mod objective_facts;
 mod operations;
 #[cfg(feature = "test-support")]
 mod owner_stream_drop;
 mod precheck;
 pub(super) mod prerequisites;
 mod prompt;
+mod prompt_provenance;
 mod recovery;
 #[cfg(test)]
 mod resume_gap_tests;
@@ -87,6 +90,7 @@ mod worktree;
 
 pub(crate) use admission::RunAdmissions;
 pub(crate) use engine::build_workflow_run_engine;
+pub(crate) use handoff::{cleanup_run_handoff_files, handoffs_root, prune_orphaned_handoff_files};
 pub use operations::WorkflowRuns;
 pub(crate) use operations::{RunCancelFences, WorkflowRunSetup};
 pub(crate) use recovery::{prune_orphaned_baselines, run_workflow_run_boot_sweep};

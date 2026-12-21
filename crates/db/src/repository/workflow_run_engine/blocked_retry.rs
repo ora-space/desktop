@@ -92,6 +92,10 @@ fn blocked_failure(raw: Option<&str>) -> Option<NodeFailure> {
     };
     let mut failure = NodeFailure::new(verdict.failure_kind(), message).with_output(outcome.output);
     failure.file_changes = outcome.file_changes;
+    failure.file_changes_status = payload
+        .get("file_changes_status")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     Some(failure)
 }
 

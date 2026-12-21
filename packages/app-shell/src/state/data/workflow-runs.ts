@@ -28,6 +28,7 @@ import {
   type WorkflowNodeErrorDetail,
   type WorkflowNodeAiDiagnosis,
   type WorkflowNodeFileChange,
+  type WorkflowNodeHandoff,
   type WorkflowNodeParkKind,
   type WorkflowNodeRetryWait,
   type WorkflowNodeStopCause,
@@ -849,7 +850,12 @@ function projectPersistedNodeStatus(
   }
   return projectNodeStatus({
     status: nodeRun.status as
-      "pending" | "running" | "succeeded" | "failed" | "cancelled" | "failedHandled",
+      | "pending"
+      | "running"
+      | "succeeded"
+      | "failed"
+      | "cancelled"
+      | "failedHandled",
     ...(taskVerdict === undefined ? {} : { taskVerdict }),
   });
 }
@@ -871,6 +877,7 @@ function projectPersistedNodeState(
   const completion = parseCompletion(payload?.completion, payload);
   const errorDetail = parseErrorDetail(payload?.error_detail);
   const aiDiagnosis = parseAiDiagnosis(payload?.ai_diagnosis);
+  const handoff = parseHandoff(payload?.handoff);
   const parsedRetryWait = parseRetryWait(payload?.retry_wait);
   const taskVerdict =
     nodeKind === "agent"
@@ -909,6 +916,7 @@ function projectPersistedNodeState(
     ...(nodeRun.iteration != null ? { iteration: nodeRun.iteration } : {}),
     status,
     ...(taskVerdict === undefined ? {} : { taskVerdict }),
+    ...(handoff === undefined ? {} : { handoff }),
     ...(nodeRun.sessionId != null && nodeRun.sessionId !== ""
       ? { sessionId: nodeRun.sessionId }
       : {}),
@@ -1017,6 +1025,7 @@ function parseNodePayload(payload: string): {
   confirmation?: unknown;
   requester?: unknown;
   autoAcceptAgentCompletion?: unknown;
+  handoff?: unknown;
 } | null {
   try {
     const value = JSON.parse(payload) as {
@@ -1040,6 +1049,7 @@ function parseNodePayload(payload: string): {
       confirmation?: unknown;
       requester?: unknown;
       autoAcceptAgentCompletion?: unknown;
+      handoff?: unknown;
     };
     return {
       taskVerdict: value.taskVerdict,
@@ -1098,10 +1108,56 @@ function parseNodePayload(payload: string): {
       ...(value.autoAcceptAgentCompletion !== undefined
         ? { autoAcceptAgentCompletion: value.autoAcceptAgentCompletion }
         : {}),
+      ...(value.handoff !== undefined ? { handoff: value.handoff } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** Projects persisted `payload.handoff` without reading session history. */
+function parseHandoff(value: unknown): WorkflowNodeHandoff | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const handoff = value as Record<string, unknown>;
+  if (
+    (handoff.status !== "submitted" &&
+      handoff.status !== "missing" &&
+      handoff.status !== "unsupported") ||
+    typeof handoff.agentCli !== "string" ||
+    typeof handoff.attempt !== "number" ||
+    typeof handoff.attemptId !== "string"
+  )
+    return undefined;
+  const sections = handoff.sections;
+  const parsedSections =
+    typeof sections === "object" &&
+    sections !== null &&
+    typeof (sections as Record<string, unknown>).decisions === "string" &&
+    typeof (sections as Record<string, unknown>).verified === "string" &&
+    typeof (sections as Record<string, unknown>).deadEnds === "string" &&
+    typeof (sections as Record<string, unknown>).assumptions === "string"
+      ? (sections as WorkflowNodeHandoff["sections"])
+      : undefined;
+  return {
+    status: handoff.status,
+    agentCli: handoff.agentCli,
+    attempt: handoff.attempt,
+    attemptId: handoff.attemptId,
+    ...(handoff.storage === "inline" || handoff.storage === "spilled"
+      ? { storage: handoff.storage }
+      : {}),
+    ...(typeof handoff.chars === "number" ? { chars: handoff.chars } : {}),
+    ...(parsedSections !== undefined ? { sections: parsedSections } : {}),
+    ...(typeof handoff.spillPath === "string"
+      ? { spillPath: handoff.spillPath }
+      : {}),
+    ...(typeof handoff.variableValue === "string"
+      ? { variableValue: handoff.variableValue }
+      : {}),
+    ...(typeof handoff.excludedReason === "string"
+      ? { excludedReason: handoff.excludedReason }
+      : {}),
+  };
 }
 
 /** Projects the parked fact from persisted JSON without querying the session or workspace. */

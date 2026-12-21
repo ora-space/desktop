@@ -714,8 +714,8 @@ pub(super) async fn drive_script_node(
                 return;
             }
             let after = super::worktree::capture_worktree_snapshot(&workspace_root);
-            let file_changes =
-                super::worktree::compute_file_changes(before.as_ref(), after.as_ref());
+            let (file_changes, file_changes_status) =
+                super::worktree::compute_file_changes_with_status(before.as_ref(), after.as_ref());
             let callback = callback.clone();
             let run_id = context.run.id.clone();
             let node_run_id = node_run_id.clone();
@@ -727,7 +727,7 @@ pub(super) async fn drive_script_node(
                     Some(Value::Object(success.outputs)),
                     /*stop_reason*/ None,
                     file_changes,
-                    /*payload_patch*/ None,
+                    Some(json!({ "file_changes_status": file_changes_status })),
                 );
             });
             if let Err(err) = join.await {
@@ -742,11 +742,20 @@ pub(super) async fn drive_script_node(
                 if cancel.is_cancelled() {
                     return;
                 }
+                let after = super::worktree::capture_worktree_snapshot(&workspace_root);
+                let (file_changes, file_changes_status) =
+                    super::worktree::compute_file_changes_with_status(
+                        before.as_ref(),
+                        after.as_ref(),
+                    );
                 report_script_failure(
                     callback,
                     &context.run.id,
                     node_run_id,
-                    failure.into_node_failure(),
+                    failure
+                        .into_node_failure()
+                        .with_file_changes(file_changes)
+                        .with_file_changes_status(file_changes_status),
                 )
                 .await;
                 return;
@@ -757,11 +766,17 @@ pub(super) async fn drive_script_node(
             if failure.cancelled || cancel.is_cancelled() {
                 return;
             }
+            let after = super::worktree::capture_worktree_snapshot(&workspace_root);
+            let (file_changes, file_changes_status) =
+                super::worktree::compute_file_changes_with_status(before.as_ref(), after.as_ref());
             report_script_failure(
                 callback,
                 &context.run.id,
                 node_run_id,
-                failure.into_node_failure(),
+                failure
+                    .into_node_failure()
+                    .with_file_changes(file_changes)
+                    .with_file_changes_status(file_changes_status),
             )
             .await;
         }

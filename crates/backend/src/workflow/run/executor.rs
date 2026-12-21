@@ -1,23 +1,24 @@
 use super::checkpoint::{fail_dispatched_node, record_pre_node_checkpoint};
 use super::completion_snapshot::StopCause;
+use super::handoff::HandoffAttempt;
 use super::interactive::{AgentSignalStore, TaskVerdictAttempt};
-use super::last_failure::previous_failure_for_injection;
+use super::last_failure::{previous_failure_for_injection, previous_handoff_for_dispatch};
 #[cfg(feature = "test-support")]
 use super::owner_stream_drop::{OwnerStreamDropControl, OwnerStreamDropWaiter};
 use super::prompt::{
-    RequiredWorkflowSkill, WorkflowPromptRequest, assemble_workflow_prompt, render_previous_failure,
+    RequiredWorkflowSkill, WorkflowPromptRequest, assemble_workflow_prompt,
+    render_handoff_retry_injection, render_previous_failure,
 };
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::clock::SystemClock;
 use agent_client_protocol_schema::v1::SessionConfigKind;
 use agent_client_protocol_schema::v1::StopReason;
-use first_turn_park::{FirstTurnPark, park_first_interactive_turn};
 use ora_agent_runtime::RuntimeError;
 use ora_application::{
     AgentConfig, AgentDefinitionRepository, AgentSkill, BindWorkflowNodeSessionResult, Clock,
-    ExecutionContext, FileChange, NodeExecutor, RepositoryError, StartPrerequisitesError,
-    WorkflowGraphNode, WorkflowRunCallback, WorkflowRunEngineRepository, WorkflowRunPayload,
-    render_variable_template,
+    ExecutionContext, FileChange, HandoffRecord, NodeExecutor, RepositoryError,
+    StartPrerequisitesError, WorkflowGraphNode, WorkflowRunCallback, WorkflowRunEngineRepository,
+    WorkflowRunPayload,
 };
 use ora_contracts::{
     AgentRef as ContractAgentRef, PromptSessionEvent, PromptSessionRequest, StartSessionRequest,
@@ -33,8 +34,8 @@ use ora_logging::ora_warn;
 
 use super::transitions::WorkflowRunTransitions;
 use super::worktree::{
-    WorktreeBaseline, capture_completion_baseline, capture_worktree_snapshot, compute_file_changes,
-    persist_worktree_baseline,
+    WorktreeBaseline, capture_completion_baseline, capture_worktree_snapshot,
+    compute_file_changes_with_status, persist_worktree_baseline,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -56,16 +57,20 @@ pub(super) fn take_test_dispatch_count() -> usize {
 mod error;
 mod first_turn_park;
 pub use error::NodeExecutionError;
+mod agent_node;
 #[cfg(test)]
 mod inactivity_tests;
 mod loop_exit;
 mod output;
 mod payload;
 mod session;
+pub(crate) use agent_node::compose_attempt_instructions;
+pub(crate) use agent_node::{AgentNodeOutcome, drive_agent_node, resolve_agent_ref};
+#[cfg(test)]
+pub(crate) use agent_node::{capture_agent_baseline, resolve_required_skills};
 pub(super) use output::AssistantOutputAccumulator;
 pub(crate) use output::apply_output_contract;
-use payload::{parse_workflow_run_payload, report_outcome};
-use session::match_model_value;
+use payload::report_outcome;
 pub(crate) use session::stop_reason_label;
 
 /// Executes one agent node through a real Ora session, reporting completion to the run engine.
@@ -233,6 +238,8 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
             // The run reservation covers session setup, file provenance and settlement. The
             // runtime separately pins the actual prompt through its correlated response/exit.
             let _ticket = ticket;
+            let mut handoff_record = None;
+            let mut file_observation = None;
             let outcome = drive_agent_node(
                 &agent_runtime,
                 &pool,
@@ -249,6 +256,8 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 &context,
                 &scope_id,
                 &variable_pool,
+                &mut handoff_record,
+                &mut file_observation,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
@@ -268,6 +277,25 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                     }
                 }
                 Err(error) => {
+                    let report = error.into_failure_report();
+                    let handoff_record = if matches!(
+                        report.kind,
+                        ora_application::NodeFailureKind::Session
+                            | ora_application::NodeFailureKind::SessionEndedWithoutStopReason
+                            | ora_application::NodeFailureKind::InterruptedByRestart
+                    ) {
+                        handoff_record.map(|record| {
+                            record.with_excluded_reason("session_crashed_or_cancelled")
+                        })
+                    } else {
+                        handoff_record
+                    };
+                    let mut failure = report.with_handoff(handoff_record);
+                    if let Some((file_changes, status)) = file_observation {
+                        failure = failure
+                            .with_file_changes(file_changes)
+                            .with_file_changes_status(status);
+                    }
                     fail_dispatched_node(
                         callback.clone(),
                         pool.clone(),
@@ -275,7 +303,7 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                         &context.workspace.id,
                         context.run.id.clone(),
                         node_run_id.clone(),
-                        error.into_failure_report(),
+                        failure,
                     )
                     .await;
                 }
@@ -332,526 +360,9 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
     }
 }
 
-/// The result of one driven agent node turn.
-pub(super) enum AgentNodeOutcome {
-    /// The node finished and reports completion or failure through the callback.
-    Completed {
-        output: Option<String>,
-        structured_output: Option<serde_json::Value>,
-        stop_reason: StopReason,
-        file_changes: Vec<FileChange>,
-        payload_patch: Option<serde_json::Value>,
-    },
-    /// A node parked while awaiting user action.
-    AwaitingInput,
-}
-
-/// Captures the baseline for one Agent node.
-///
-/// Completion declarations are a gate only for interactive nodes. An automatic node that keeps a
-/// stale `completion.files` declaration after `interactive` is turned off must keep the ordinary
-/// Git-visible baseline, or declared ignored/large files would appear in its automatic diff even
-/// though no completion file check runs.
-fn capture_agent_baseline(worktree_root: &Path, config: &AgentConfig) -> Option<WorktreeBaseline> {
-    let completion = config
-        .interactive
-        .then_some(config.completion.as_ref())
-        .flatten();
-    capture_completion_baseline(worktree_root, completion)
-}
-
-/// Runs the start → prompt → stop session chain for one agent node.
-#[allow(clippy::too_many_arguments)]
-async fn drive_agent_node(
-    agent_runtime: &AgentRuntimeManager,
-    pool: &RepositoryPool,
-    agent_repository: &SqliteAgentDefinitionRepository,
-    clock: &SystemClock,
-    skills_root: &Path,
-    sessions_root: &Path,
-    baselines_root: &Path,
-    transitions: &Arc<WorkflowRunTransitions>,
-    agent_signals: &Arc<AgentSignalStore>,
-    node_run_id: &WorkflowNodeRunId,
-    node: &WorkflowGraphNode,
-    graph: &ora_application::WorkflowGraph,
-    context: &ExecutionContext,
-    scope_id: &ora_domain::WorkflowScopeId,
-    variable_pool: &ora_application::WorkflowVariablePool,
-    #[cfg(feature = "test-support")] owner_stream_drop: &OwnerStreamDropControl,
-) -> Result<AgentNodeOutcome, NodeExecutionError> {
-    let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
-    let revised = debug_store
-        .revised_graph(context.run.id.as_ref(), node_run_id.as_ref())
-        .map_err(RepositoryError::new)?;
-    let node = revised
-        .as_ref()
-        .and_then(|g| g.execution_node(&node.id))
-        .unwrap_or(node);
-    let config =
-        node.agent_config
-            .as_ref()
-            .ok_or_else(|| NodeExecutionError::MissingAgentConfig {
-                node_id: node.id.clone(),
-            })?;
-    let agent_ref = resolve_agent_ref(&config.executor.agent_cli)?;
-    let run_payload = parse_workflow_run_payload(context.run.payload.as_deref())?;
-
-    // Start the session without publishing it to the node yet. The owning prompt must win
-    // admission before workflow UI loads can discover the session; failures in the preparation
-    // block below stop this session so cancellation cannot leave an unbound actor behind.
-    // Only an interactive agent-policy attempt may report completion; an automatic or legacy
-    // `end_turn` node must not even see the host tool (ADR D1).
-    let host_capabilities = if config.interactive
-        && config.completion_signal == ora_application::AgentCompletionSignal::Agent
-    {
-        SessionHostCapabilities::WorkflowCompletion
-    } else if config.failure_block_criteria.is_some() {
-        SessionHostCapabilities::WorkflowTaskVerdict
-    } else {
-        SessionHostCapabilities::None
-    };
-    let started = agent_runtime
-        .start_workflow_node_session(
-            StartSessionRequest {
-                workspace_id: context.run.workspace_id.to_string(),
-                agent_ref,
-                model: Some(config.executor.model_id.clone()),
-            },
-            crate::session_setup::SessionMcpSelection::Explicit(
-                config
-                    .mcps
-                    .iter()
-                    .filter(|mcp| mcp.enabled)
-                    .map(|mcp| mcp.mcp_id.clone())
-                    .collect(),
-            ),
-            host_capabilities,
-        )
-        .await?;
-    let session_id = SessionId::new(started.session.id);
-
-    // Kept outside the attempt block so a failed or abandoned attempt still revokes its token.
-    let mut attempt_to_revoke: Option<String> = None;
-    let outcome: Result<AgentNodeOutcome, NodeExecutionError> = async {
-        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
-
-        // Confirm the graph-declared model is both offered and active; no silent fallback.
-        let (config_id, model_value) = match_model_value(
-            &started.config_options,
-            &config.executor.agent_cli,
-            &config.executor.model_id,
-        )?;
-        let selected = started.config_options.iter().any(|option| {
-            option.id.0.as_ref() == config_id
-                && matches!(
-                    &option.kind,
-                    SessionConfigKind::Select(select) if select.current_value.0.as_ref() == model_value
-                )
-        });
-        if !selected {
-            return Err(NodeExecutionError::WorkflowModelNotFound {
-                agent_ref: config.executor.agent_cli.clone(),
-                model_id: config.executor.model_id.clone(),
-            });
-        }
-
-        // Resolve the role's system instructions from the agents catalog; an empty role means no
-        // system-instructions block is sent. Name is preferred; the id is a legacy fallback.
-        let role_content = match &config.role_id {
-            Some(role_id) if !role_id.trim().is_empty() => {
-                let by_name = agent_repository
-                    .find_agent_definition_by_name(&Namespace::local(), role_id)?;
-                let definition = if by_name.is_some() {
-                    by_name
-                } else {
-                    agent_repository.find_agent_definition(&AgentDefinitionId::new(role_id))?
-                };
-                definition.map(|definition| definition.content)
-            }
-            _ => None,
-        };
-
-        // Render {{#node.variable.path#}} placeholders in the node's prompt against the committed
-        // variable pool, so an unresolvable reference fails the node before it starts.
-        let mut rendered_node = node.clone();
-        if let Some(agent_config) = rendered_node.agent_config.as_mut() {
-            agent_config.prompt = render_variable_template(&config.prompt, variable_pool).map_err(
-                |source| NodeExecutionError::PromptTemplate {
-                    node_id: node.id.clone(),
-                    source,
-                },
-            )?;
-        }
-
-        // Assemble one explicit workflow handoff while preserving leading slash-command parsing.
-        let attempt = repository.find_node_run_by_id(node_run_id)?;
-        let iteration = attempt.as_ref().and_then(|row| row.iteration);
-        let previous =
-            repository.find_last_failed_attempt(&context.run.id, &node.id, iteration)?;
-        let previous_failure =
-            previous_failure_for_injection(run_payload.inject_last_failure, previous.as_ref());
-        let node_runs = repository.list_node_runs_in_scope(scope_id)?;
-        let workspace_root = agent_runtime.workspace_cwd(&context.workspace.id)?;
-        let required_skills =
-            resolve_required_skills(pool, skills_root, &run_payload, &node.id, &config.skills)?;
-        let mut prompt = assemble_workflow_prompt(WorkflowPromptRequest {
-            node: &rendered_node,
-            graph: Some(graph),
-            worktree_root: &workspace_root,
-            role_content: role_content.as_deref(),
-            graph_json: &context.graph_json,
-            run_input: context.run.input.as_deref(),
-            node_runs: &node_runs,
-            required_skills: &required_skills,
-            locale: run_payload.locale,
-            previous_failure: previous_failure.as_ref(),
-        });
-        if let Some(additional) = attempt.as_ref()
-            .and_then(|row| row.payload.as_deref())
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|payload| payload["taskRetryAdditionalPrompt"].as_str().map(str::to_owned))
-        {
-            use agent_client_protocol_schema::v1::{ContentBlock, TextContent};
-            prompt.push(ContentBlock::Text(TextContent::new(format!(
-                "Additional instructions from the user for this retry:\n{additional}"
-            ))));
-        }
-        // Bind historical input to what this driver actually observed. Scope and root pools can
-        // advance independently between row admission and this asynchronous prompt handoff.
-        let dispatch_input = serde_json::json!({
-            "variablePool": variable_pool,
-            "prompt": &prompt,
-            "visibleAttempts": node_runs.iter().map(|row| (&row.id, row.status)).collect::<Vec<_>>(),
-        });
-        debug_store
-            .record_agent_dispatch(context.run.id.as_ref(), node_run_id.as_ref(), &dispatch_input)
-            .map_err(RepositoryError::new)?;
-        let completion_attempt = (config.interactive
-            && config.completion_signal == ora_application::AgentCompletionSignal::Agent)
-            .then(|| uuid::Uuid::new_v4().to_string());
-        let instruction = completion_attempt.as_ref().map(|turn| {
-            agent_signals.prompt_instruction(node_run_id.to_string(), turn.clone())
-        });
-        let verdict_attempt = if let Some(criteria) = config.failure_block_criteria.as_ref() {
-            let attempt = agent_signals.task_verdicts.begin(node_run_id.as_ref(), || {
-                Ok(repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| {
-                    row.status == ora_domain::WorkflowNodeStatus::Running
-                }))
-            })?.ok_or(NodeExecutionError::SessionBindingRejected)?;
-            let instruction = attempt.instruction(criteria.clone());
-            Some((attempt, instruction))
-        } else {
-            None
-        };
-        let (verdict_attempt, instruction) = match verdict_attempt {
-            Some((attempt, instruction)) => (Some(attempt), Some(instruction)),
-            None => (None, instruction),
-        };
-        attempt_to_revoke = completion_attempt.clone();
-        if let Some(previous) = previous_failure.as_ref() {
-            repository.record_node_injected_failure(
-                node_run_id,
-                &render_previous_failure(previous, run_payload.locale),
-            )?;
-        }
-
-        // Snapshot the worktree before this node runs so its completion diff is the node's own
-        // incremental change (previous nodes' changes are already in the baseline).
-        record_pre_node_checkpoint(
-            &repository,
-            &workspace_root,
-            &context.run.id,
-            &node.id,
-            node_run_id,
-            context.run.snapshot_id.as_ref(),
-            clock.now_timestamp_millis(),
-        )?;
-        let baseline = capture_agent_baseline(&workspace_root, config);
-
-        let mut stream = agent_runtime
-            .prompt_session_with_attempt_instruction(PromptSessionRequest {
-                session_id: session_id.to_string(),
-                prompt,
-                record_prompt: None,
-                selected_skills: Vec::new(),
-                // The node's executor model was applied by the `startSession` above, which is
-                // still holding this session's provider; there is no attach left to carry one.
-                model: None,
-            }, config.prompt_inactivity, instruction)
-            .await?;
-
-        // Publish the binding only after the actor accepts the owning prompt. A workflow chat
-        // load can now only arrive while that prompt is active, where it joins as a follower
-        // instead of unloading the new provider session and racing the prompt with session_busy.
-        let now = clock.now_timestamp_millis();
-        match repository.bind_node_run_session(node_run_id, &session_id, now)? {
-            BindWorkflowNodeSessionResult::Bound => {
-                agent_runtime.publish_workflow_node_session(&session_id)?;
-            }
-            BindWorkflowNodeSessionResult::NotRunning
-            | BindWorkflowNodeSessionResult::NotFound => {
-                return Err(NodeExecutionError::SessionBindingRejected);
-            }
-        }
-
-        // Consume the owning prompt stream while `load_session` followers receive the same live
-        // turn. In E2E, an armed node may ask the executor to abandon this real stream; that path
-        // runs `cancel_and_wait` and then lets the ordinary `recv` return `None`.
-        #[cfg(feature = "test-support")]
-        let owner_drop = owner_stream_drop.claim(&node.id, session_id.as_ref());
-        let mut accumulator = AssistantOutputAccumulator::default();
-        let mut stop_reason = None;
-        while let Some(event) = next_prompt_event(
-            &mut stream,
-            #[cfg(feature = "test-support")]
-            owner_drop.as_ref(),
-        )
-        .await?
-        {
-            match event? {
-                PromptSessionEvent::SessionUpdate { update, .. } => {
-                    accumulator.consume(&update);
-                }
-                PromptSessionEvent::PermissionRequest(_) => {}
-                // The re-sent prompt answers the node afresh; text the stalled attempt got out
-                // before Ora gave up on it is not part of the deliverable.
-                PromptSessionEvent::Retrying { .. } => {
-                    accumulator = AssistantOutputAccumulator::default();
-                }
-                PromptSessionEvent::Completed {
-                    stop_reason: reason,
-                    ..
-                } => {
-                    stop_reason = Some(reason);
-                    break;
-                }
-            }
-        }
-        // Seal immediately after the terminal event, before stopping the provider or diffing files.
-        let verdict = verdict_attempt.and_then(TaskVerdictAttempt::seal);
-        let stop_reason = stop_reason.ok_or(NodeExecutionError::SessionEndedWithoutStopReason)?;
-
-        // An interactive node's first turn parks the node instead of completing it: the session
-        // stays open for follow-up turns and the baseline is persisted for completion-time diffing.
-        // A baseline is execution provenance, not a prerequisite, so a missing
-        // (oversized/unavailable) baseline or a failed write still parks the node; its completion
-        // later reports no file changes rather than failing the run.
-        if config.interactive {
-            let mut baseline_available = false;
-            if let Some(baseline) = baseline.as_ref() {
-                match persist_worktree_baseline(baselines_root, node_run_id, baseline) {
-                    Ok(()) => baseline_available = true,
-                    Err(error) => {
-                        ora_warn!(node_run_id = %node_run_id, error = %error, "failed to persist worktree baseline; the node still parks and its completion reports no file changes")
-                    }
-                }
-            }
-            // The snapshot and the guarded status flip commit together so a `Pending` row always
-            // has the completion facts the read projection parses.
-            park_first_interactive_turn(
-                transitions.clone(),
-                FirstTurnPark {
-                    sessions_root: sessions_root.to_path_buf(),
-                    run_id: context.run.id.clone(),
-                    node_run_id: node_run_id.clone(),
-                    session_id: session_id.clone(),
-                    output_contract: config.output_contract.clone(),
-                    completion: config.completion.clone(),
-                    completion_signal: config.completion_signal,
-                    agent_signals: agent_signals.clone(),
-                    attempt_id: completion_attempt.clone(),
-                    auto_accept: config.auto_accept_agent_completion,
-                    baseline_available,
-                    // A first turn the user stopped must still park as awaiting them, so the cause
-                    // travels with the park instead of being read back from the stop reason.
-                    stop_cause: StopCause::of_prompt_end(stream.end_cause()),
-                },
-            )
-            .await?;
-            return Ok(AgentNodeOutcome::AwaitingInput);
-        }
-
-        // Stop the node's session; the Ora record stays queryable.
-        agent_runtime
-            .stop_session(StopSessionRequest {
-                session_id: session_id.to_string(),
-            })
-            .await?;
-
-        // Record the worktree delta since this node started: the baseline was captured before the
-        // prompt, so only this node's own changes are reported, not earlier nodes' work.
-        let file_changes = compute_file_changes(
-            baseline.as_ref(),
-            capture_worktree_snapshot(&workspace_root).as_ref(),
-        );
-
-        // Parse the optional structured value only after the final response is settled. The raw
-        // response remains available to both successful completion and schema-failure reporting.
-        let output = accumulator.into_output();
-        let parsed = apply_output_contract(config.output_contract.as_ref(), output.clone(), &node.id);
-        let mut payload_patch = None;
-        if let Some(criteria) = &config.failure_block_criteria
-            && let Some(reason) = payload::completion_stop_reason(stop_reason)
-        {
-            let verdict = payload::task_verdict_snapshot(criteria, verdict.as_ref(), clock.now_timestamp_millis());
-            if verdict["status"] != "passed" {
-                let structured_output = parsed.as_ref().ok().and_then(|(_, value)| value.as_ref());
-                let patch = serde_json::json!({
-                    "taskVerdict": verdict,
-                    "blockedOutcome": {
-                        "output": output,
-                        "structuredOutput": structured_output,
-                        "outputContractSatisfied": parsed.is_ok(),
-                        "outputContractError": parsed.as_ref().err().map(ToString::to_string),
-                        "stopReason": reason,
-                        "fileChanges": file_changes,
-                    },
-                });
-                let transitions = transitions.clone();
-                let run_id = context.run.id.clone();
-                let node_run_id = node_run_id.clone();
-                tokio::task::spawn_blocking(move || {
-                    transitions.park_node_run(
-                        &run_id,
-                        &node_run_id,
-                        &patch,
-                        super::attention::ParkAttention::Publish,
-                    )
-                })
-                .await
-                .map_err(|source| RepositoryError::from_message(format!("task verdict park did not complete: {source}")))??;
-                return Ok(AgentNodeOutcome::AwaitingInput);
-            }
-            payload_patch = Some(serde_json::json!({ "taskVerdict": verdict }));
-        }
-
-        let (output, structured_output) = parsed?;
-        Ok(AgentNodeOutcome::Completed {
-            output,
-            structured_output,
-            stop_reason,
-            file_changes,
-            payload_patch,
-        })
-    }
-    .await;
-
-    if outcome.is_err()
-        && let Err(error) = agent_runtime
-            .stop_session(StopSessionRequest {
-                session_id: session_id.to_string(),
-            })
-            .await
-    {
-        // The original node error remains the actionable failure. Cleanup is best-effort, but the
-        // warning keeps a leaked Running session diagnosable instead of silently masking it.
-        ora_warn!(session_id = %session_id, error = %error, "failed to stop workflow session after node setup failed");
-    }
-    if outcome.is_err()
-        && let Err(error) = agent_runtime
-            .discard_unpublished_workflow_node_session(&session_id)
-            .await
-    {
-        // A failed pre-binding Session must remain hidden in memory if cleanup cannot remove its
-        // row. Keeping the original node error preserves the actionable failure for the engine.
-        ora_warn!(session_id = %session_id, error = %error, "failed to discard unpublished workflow session after node setup failed");
-    }
-    // The attempt is over whether it parked, completed, or failed: no token may survive it.
-    if let Some(attempt) = attempt_to_revoke.as_deref() {
-        agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
-    }
-    outcome
-}
-
-/// Waits for the next prompt event, or abandons the real owning stream when the E2E seam asks.
-///
-/// On a test drop request the executor calls `cancel_and_wait` on the same stream it owns. The
-/// following `recv` returns `None`, so the existing missing-`Completed` error path runs naturally.
-async fn next_prompt_event(
-    stream: &mut ora_agent_runtime::SessionEventStream<PromptSessionEvent>,
-    #[cfg(feature = "test-support")] owner_drop: Option<&OwnerStreamDropWaiter>,
-) -> Result<Option<Result<PromptSessionEvent, RuntimeError>>, NodeExecutionError> {
-    #[cfg(feature = "test-support")]
-    if let Some(owner_drop) = owner_drop {
-        return tokio::select! {
-            event = stream.recv() => Ok(event),
-            () = owner_drop.wait_for_drop() => {
-                // Abandon the same owning stream the executor is consuming. Its state moves to
-                // completed, so the following recv observes EOF without a `Completed` event.
-                stream.cancel_and_wait().await?;
-                Ok(stream.recv().await)
-            }
-        };
-    }
-    Ok(stream.recv().await)
-}
-
-/// Reads the agent identity a graph node declares.
-///
-/// Which agents exist depends on installed plugins, so the graph's value is carried through as
-/// written instead of being checked against a fixed set. Whether that agent is installed is
-/// answered later by the runtime, which reports an unavailable provider rather than an
-/// unsupported one.
-pub(super) fn resolve_agent_ref(value: &str) -> Result<ContractAgentRef, NodeExecutionError> {
-    if value.trim().is_empty() {
-        return Err(NodeExecutionError::MissingAgentRef);
-    }
-    Ok(value.to_string())
-}
-
-/// Resolves the current node's frozen catalog bindings to live formal storage `SKILL.md` paths.
-///
-/// References of different forms (a catalog ID, `local:<name>`, a bare name) can freeze to the same
-/// skill, so delivery is deduplicated by catalog ID and the agent is told about each skill once.
-fn resolve_required_skills(
-    pool: &RepositoryPool,
-    skills_root: &Path,
-    payload: &WorkflowRunPayload,
-    node_id: &str,
-    skills: &[AgentSkill],
-) -> Result<Vec<RequiredWorkflowSkill>, NodeExecutionError> {
-    let bindings = payload.skill_receipt.bindings_for_node(node_id);
-    let skill_repository = SqliteSkillRepository::new(pool.clone());
-    let mut required = Vec::new();
-    let mut delivered_catalog_ids = HashSet::new();
-    for skill in skills.iter().filter(|skill| skill.enabled) {
-        let binding = bindings
-            .iter()
-            .find(|binding| binding.skill_id == skill.skill_id)
-            .ok_or_else(|| NodeExecutionError::MissingRequiredSkill {
-                node_id: node_id.to_string(),
-                skill_id: skill.skill_id.clone(),
-            })?;
-        let resolved = super::prerequisites::resolve_binding_skill_entry(
-            skills_root,
-            &skill_repository,
-            binding,
-        )
-        .map_err(|error| match error {
-            StartPrerequisitesError::Repository(source) => NodeExecutionError::Repository(source),
-            _ => NodeExecutionError::MissingRequiredSkill {
-                node_id: node_id.to_string(),
-                skill_id: binding.skill_id.clone(),
-            },
-        })?
-        .ok_or_else(|| NodeExecutionError::MissingRequiredSkill {
-            node_id: node_id.to_string(),
-            skill_id: binding.skill_id.clone(),
-        })?;
-        if !delivered_catalog_ids.insert(resolved.catalog_skill_id) {
-            continue;
-        }
-        required.push(RequiredWorkflowSkill {
-            invocation_name: binding.invocation_name.clone(),
-            skill_md_path: resolved.skill_md_path,
-        });
-    }
-    Ok(required)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::payload::parse_workflow_run_payload;
     use super::*;
     use ora_application::SkillRepository as _;
     use ora_application::StructuredTextExposure;

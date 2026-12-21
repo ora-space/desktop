@@ -609,6 +609,9 @@ export const workflowEditorTranslations = {
       "仅支持容器外的自动 Agent 节点。",
     "settings.workflow.failureBlock.requiresMcp":
       "Agent 需要支持 HTTP MCP 才能提交任务判定。",
+    "settings.workflow.handoff.toggle": "交接说明",
+    "settings.workflow.handoff.hint":
+      "开启后，Agent 需通过宿主工具提交四段交接说明（依赖 Agent 支持 HTTP MCP 工具调用）；未提交时下游引用会明确报错，不会静默留空。",
     "settings.workflow.field.completionFiles": "完成时检查的文件",
     "settings.workflow.completion.hint":
       "点击完成时检查运行 workspace：声明的文件缺失或未变更会阻止完成，补齐或修改后可再次点击完成。路径须是 workspace 内的相对路径，可使用 *、**、?。",
@@ -1387,6 +1390,9 @@ export const workflowEditorTranslations = {
       "Available for automatic Agent nodes outside containers.",
     "settings.workflow.failureBlock.requiresMcp":
       "The Agent needs HTTP MCP support to report a verdict.",
+    "settings.workflow.handoff.toggle": "Node handoff",
+    "settings.workflow.handoff.hint":
+      "When enabled, the Agent submits four handoff sections through a host tool (requires HTTP MCP tool support). Downstream references fail loudly when nothing was submitted instead of rendering an empty value.",
     "settings.workflow.field.completionFiles": "Files checked on completion",
     "settings.workflow.completion.hint":
       "Files are checked when you click complete: a missing file or an unchanged `mustChange` file blocks completion, and you can fix the workspace and retry. Paths are workspace-relative and may use *, **, and ?.",
