@@ -30,17 +30,22 @@ fn git(root: &Path, args: &[&str]) -> Vec<u8> {
 enum Case {
     OwnerEquivalent,
     OwnerAmbiguous,
+    RunningOwnerEquivalent,
+    RunningOwnerAmbiguous,
     MissingOwnerStrictlyEarlierSibling,
     MissingOwnerAmbiguous,
 }
 
-/// A parallel ordinary Agent and a real cancelled iteration exercise the owner's checkpoint
-/// rather than the child snapshot. Missing owner snapshots fall back to the child's baseline.
+/// A parallel ordinary Agent and an iteration with either a cancelled or parked Running owner
+/// exercise the owner's checkpoint rather than the child snapshot. Missing owner snapshots
+/// fall back to the child's baseline.
 #[test]
 fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
     for case in [
         Case::OwnerEquivalent,
         Case::OwnerAmbiguous,
+        Case::RunningOwnerEquivalent,
+        Case::RunningOwnerAmbiguous,
         Case::MissingOwnerStrictlyEarlierSibling,
         Case::MissingOwnerAmbiguous,
     ] {
@@ -100,9 +105,10 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
                     .unwrap();
                 oid
             };
-            let owner_oid = matches!(case, Case::OwnerEquivalent | Case::OwnerAmbiguous)
-                .then(|| snapshot(owner));
-            if matches!(case, Case::OwnerAmbiguous) {
+            let equivalent = matches!(case, Case::OwnerEquivalent | Case::RunningOwnerEquivalent);
+            let different = matches!(case, Case::OwnerAmbiguous | Case::RunningOwnerAmbiguous);
+            let owner_oid = (equivalent || different).then(|| snapshot(owner));
+            if different {
                 std::fs::write(root.join("README.md"), b"intermediate\n").unwrap();
             }
             let sibling_oid = snapshot(sibling);
@@ -113,10 +119,7 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
                 let tree = |oid: &str| git(&root, &["rev-parse", &format!("{oid}^{{tree}}")]);
                 assert_ne!(oid, child_oid);
                 assert_ne!(tree(oid), tree(&child_oid));
-                assert_eq!(
-                    tree(oid) == tree(&sibling_oid),
-                    matches!(case, Case::OwnerEquivalent)
-                );
+                assert_eq!(tree(oid) == tree(&sibling_oid), equivalent);
             }
             std::fs::write(root.join("README.md"), b"final worktree\n").unwrap();
             assert_eq!(
@@ -144,13 +147,16 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
             );
             times(owner, 60, 100);
             times(child, 61, 100);
-            let available = matches!(
+            let available = equivalent || strict;
+            // A terminal run can retain a parked Running composite. Keeping the owner out of
+            // the failed candidates proves its checkpoint is found through the failed child.
+            let parked = matches!(
                 case,
-                Case::OwnerEquivalent | Case::MissingOwnerStrictlyEarlierSibling
+                Case::MissingOwnerAmbiguous
+                    | Case::RunningOwnerEquivalent
+                    | Case::RunningOwnerAmbiguous
             );
-            // A terminal run can retain a parked Running composite. Keep the owner out of
-            // the failed candidates in the fallback case so the sibling alone causes refusal.
-            if matches!(case, Case::MissingOwnerAmbiguous) {
+            if parked {
                 assert_eq!(
                     db.execute(
                         "UPDATE workflow_node_runs SET status=?2, finished_at=NULL WHERE id=?1",
@@ -165,6 +171,25 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
             }
             let confirmation = if available {
                 None
+            } else if matches!(case, Case::RunningOwnerAmbiguous) {
+                // The parked owner has no end time. Temporarily persist an equivalent earlier
+                // snapshot for the sibling to obtain a valid confirmation, then restore the
+                // actual conflicting capture without changing the selected owner snapshot.
+                let set_sibling_checkpoint = |oid: &str| {
+                    assert_eq!(db.execute(
+                        "UPDATE workflow_node_runs SET payload=json_set(payload,'$.checkpoint',?2) WHERE id=?1",
+                        rusqlite::params![sibling.id.as_ref(), oid],
+                    ).unwrap(), 1);
+                };
+                set_sibling_checkpoint(owner_oid.as_deref().unwrap());
+                let confirmed = runs
+                    .preview_resume(PreviewWorkflowRunResumeRequest {
+                        run_id: run.to_string(),
+                    })
+                    .unwrap();
+                assert!(confirmed.checkpoint_available, "{case:?}: {confirmed:?}");
+                set_sibling_checkpoint(&sibling_oid);
+                Some(confirmed.checkpoint_confirmation.unwrap().confirmation)
             } else {
                 times(sibling, 101, 110);
                 let ordered = runs
@@ -185,6 +210,16 @@ fn composite_and_ordinary_checkpoint_order_controls_whole_restore() {
                 Some(ordered.checkpoint_confirmation.unwrap().confirmation)
             };
             let plan = plan_rollback(pool, &run, Some(&root)).unwrap();
+            if parked {
+                assert!(plan.failed.iter().all(|row| row.node_id != "iter"));
+                let persisted_owner = repository
+                    .list_node_runs(&run)
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.id == owner.id)
+                    .unwrap();
+                assert_eq!(persisted_owner.status, WorkflowNodeStatus::Running);
+            }
             assert!(
                 plan.failed.iter().any(|row| row.node_id == "fix"
                     && row.resume_unit_node_id.as_deref() == Some("iter")),
