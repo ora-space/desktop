@@ -5017,13 +5017,59 @@ it("names each Pack member on failed workflow documents that share a path", asyn
 
   const report = await screen.findByRole("dialog");
   expect(within(report).getByText("2 个文档未导入")).toBeVisible();
-  expect(within(report).getByText(WORKFLOW_A_ID)).toBeVisible();
-  expect(within(report).getByText(WORKFLOW_B_ID)).toBeVisible();
-  expect(
-    within(report).getAllByText("assets/workflows/1.0.0.json"),
-  ).toHaveLength(2);
-  expect(within(report).getByText("document is not valid JSON")).toBeVisible();
-  expect(within(report).getByText("workflow graph is invalid")).toBeVisible();
+  const refused = within(report).getByRole("region", {
+    name: "2 个文档未导入",
+  });
+  const rows = within(refused).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  for (const [memberId, reason] of [
+    [WORKFLOW_A_ID, "document is not valid JSON"],
+    [WORKFLOW_B_ID, "workflow graph is invalid"],
+  ] as const) {
+    const row = within(refused).getByText(memberId).closest("li");
+    expect(row).not.toBeNull();
+    const entry = within(row!);
+    expect(entry.getByText(memberId)).toBeVisible();
+    expect(entry.getByText("assets/workflows/1.0.0.json")).toBeVisible();
+    expect(entry.getByText(reason)).toBeVisible();
+  }
+});
+
+/**
+ * A single Workflow package's refused document is not a Pack member: the report header already
+ * names the package, so its entry names only the package path and the reason.
+ */
+it("does not show a member id on a single Workflow package's refused document", async () => {
+  const user = userEvent.setup();
+  const { state, client } = clientWithWorkflowPackage();
+  state.installedPlugins = [];
+  state.availablePlugins = [workflowListing()];
+  state.installedWorkflows = [
+    {
+      state: "failed",
+      pluginId: WORKFLOW_PLUGIN_ID,
+      sourceFile: "assets/workflows/2.0.0.json",
+      reason: "document is not valid JSON",
+    },
+  ];
+  renderSettings(client);
+
+  await user.click(await screen.findByRole("button", { name: /安装|Install/ }));
+
+  const report = await screen.findByRole("dialog");
+  expect(within(report).getByText("1 个文档未导入")).toBeVisible();
+  const refused = within(report).getByRole("region", {
+    name: "1 个文档未导入",
+  });
+  expect(within(refused).getAllByRole("listitem")).toHaveLength(1);
+  const row = within(refused)
+    .getByText("assets/workflows/2.0.0.json")
+    .closest("li");
+  expect(row).not.toBeNull();
+  expect(within(row!).getByText("document is not valid JSON")).toBeVisible();
+  expect(within(row!).queryByText(WORKFLOW_PLUGIN_ID)).toBeNull();
+  // The dialog header still identifies the package that refused the document.
+  expect(within(report).getByText(WORKFLOW_PLUGIN_ID)).toBeVisible();
 });
 
 /**
