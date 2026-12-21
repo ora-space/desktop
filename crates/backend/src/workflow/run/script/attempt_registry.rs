@@ -25,11 +25,19 @@ impl ScriptReservations {
         }
     }
 
-    pub(in crate::workflow::run) fn admit_cwd(
+    pub(in crate::workflow::run) async fn admit_cwd(
         &mut self,
         cwd: &std::path::Path,
     ) -> Result<(), crate::error::BackendError> {
-        let region = crate::worktree_admission::WorktreeRegion::resolve(cwd).map_err(|error| {
+        let cwd = cwd.to_path_buf();
+        let region = tokio::task::spawn_blocking(move || {
+            crate::worktree_admission::WorktreeRegion::resolve(&cwd)
+        })
+        .await
+        .map_err(|error| {
+            crate::error::BackendError::internal("script worktree identity worker failed", error)
+        })?
+        .map_err(|error| {
             crate::error::BackendError::internal("cannot verify script worktree identity", error)
         })?;
         if self

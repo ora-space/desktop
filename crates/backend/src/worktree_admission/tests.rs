@@ -1,6 +1,19 @@
 use super::*;
 use std::process::Command;
 
+// The Unix test runner may set TMPDIR inside its checkout; these cases require an actual
+// non-Git ancestor to exercise the plain directory branch independently.
+fn plain_tempdir() -> tempfile::TempDir {
+    #[cfg(unix)]
+    {
+        tempfile::tempdir_in("/tmp").unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        tempfile::tempdir().unwrap()
+    }
+}
+
 fn holder(id: &str) -> Holder {
     Holder {
         kind: "run",
@@ -27,7 +40,7 @@ fn git(cwd: &Path, args: &[&str]) {
 /// second checkout of the repository; a directory removal conflicts with both nested roots.
 #[test]
 fn real_worktree_identity_and_ancestor_removal_conflict() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = plain_tempdir();
     let root = temp.path().join("repo");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "--quiet"]);
@@ -218,7 +231,7 @@ fn worktree_admission_shared_exclusive_and_generation_lifetimes() {
 
 #[test]
 fn plain_folder_admission_does_not_invoke_git_but_git_metadata_requires_verification() {
-    let root = tempfile::tempdir().unwrap();
+    let root = plain_tempdir();
     let plain = root.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
     let region =

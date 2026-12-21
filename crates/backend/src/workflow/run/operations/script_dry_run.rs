@@ -46,15 +46,16 @@ impl WorkflowRuns {
             });
         let backend = crate::workflow::run::script::LocalProcessBackend;
         let admission = if let Some(Ok(path)) = &workspace_cwd {
-            let ticket = self.run_admissions.reserve_operation(
-                path,
-                crate::worktree_admission::Holder {
-                    kind: "script_dry_run",
-                    id: request.dry_run_id.clone(),
-                    name: "Script dry run".into(),
-                    status: "running",
-                },
-            )?;
+            let owner = self.run_admissions.clone();
+            let root = path.clone();
+            let holder = crate::worktree_admission::Holder {
+                kind: "script_dry_run",
+                id: request.dry_run_id.clone(),
+                name: "Script dry run".into(),
+                status: "running",
+            };
+            let ticket =
+                spawn_repository_work(move || owner.reserve_operation(&root, holder)).await?;
             let mut reservations = crate::workflow::run::script::ScriptReservations::new(
                 self.run_admissions.clone(),
                 ticket,
@@ -66,7 +67,7 @@ impl WorkflowRuns {
                     config.working_dir.as_deref(),
                 )
             {
-                reservations.admit_cwd(&cwd)?;
+                reservations.admit_cwd(&cwd).await?;
             }
             Some(reservations)
         } else {

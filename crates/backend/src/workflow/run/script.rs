@@ -435,9 +435,11 @@ async fn run_script_process(
     }
     let output_file = invocation.output_file.clone();
     if let Some(admission) = admission {
-        admission
-            .admit_cwd(&cwd)
-            .map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(map_backend_error(ScriptBackendError::Cancelled)),
+            result = admission.admit_cwd(&cwd) => result.map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?,
+        }
     }
     let request = ScriptBackendRequest {
         invocation,
