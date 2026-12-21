@@ -8733,21 +8733,28 @@ async fn pack_uninstall_holds_all_member_keys_during_hook_deinit() {
             .await
             .expect("confirmed deinit entered");
         for member_id in [HOOK_ID.to_owned(), preserved.clone()] {
-            let error = competing
-                .uninstall(UninstallPluginRequest {
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                competing.uninstall(UninstallPluginRequest {
                     plugin_id: member_id,
                     data_disposition: PluginDataDisposition::Delete,
                     hook_execution_acknowledged: true,
-                })
-                .await
-                .unwrap_err();
+                }),
+            )
+            .await
+            .expect("overlapping uninstall must return without waiting for deinit")
+            .unwrap_err();
             assert_eq!(error.public_error().code(), "plugin_operation_busy");
         }
         assert_eq!(host.pack_installation(PACK_ID).unwrap(), before);
         assert!(member_installed(data_dir.path(), HOOK_MEMBER, "0.1.0"));
         release.notify_one();
     };
-    let (outcome, ()) = tokio::join!(plugins.uninstall_pack(request), probe);
+    let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(plugins.uninstall_pack(request), probe)
+    })
+    .await
+    .expect("pack cleanup and competing requests must finish");
     let outcome = outcome.unwrap();
     assert_eq!(outcome.failed, None);
     assert_eq!(outcome.hook_deinit_reports.len(), 1);
