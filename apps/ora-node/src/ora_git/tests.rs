@@ -617,6 +617,40 @@ async fn closing_waits_for_the_request_in_flight() {
     );
 }
 
+/// A reply frees the session's slot before its connection closes: a sequential request sent as
+/// soon as a reply is read succeeds, even while the connection that read the reply stays open.
+/// `busy` therefore means only that another request's Git is genuinely running at the same time;
+/// a caller that received a reply never has to retry `busy` for its next sequential request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_frees_the_slot_before_its_connection_closes() {
+    let fixture = Fixture::new();
+    fixture.commit("work");
+    let socket = fixture.service.open(fixture.session.clone()).unwrap();
+    let mut answered = Vec::new();
+    for _ in 0..8 {
+        let mut stream = UnixStream::connect(socket.path()).await.unwrap();
+        stream.write_all(PUSH).await.unwrap();
+        let mut response = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut response)
+            .await
+            .unwrap();
+        let push = serde_json::from_str::<Reply>(&response).unwrap();
+        assert!(matches!(push, Reply::Done { .. }), "{push:?}");
+        // Keep this connection open: the slot is already free once the reply is read.
+        answered.push(stream);
+        let fetch = request(
+            socket.path(),
+            format!("{{\"verb\":\"fetch_workspace\",\"workspace_id\":\"{WORKSPACE}\"}}\n")
+                .as_bytes(),
+        )
+        .await;
+        assert!(matches!(fetch, Reply::Done { .. }), "{fetch:?}");
+    }
+    drop(answered);
+    socket.close().await;
+}
+
 /// `fetch upstream` maps the binding's upstream heads to `refs/remotes/ora/upstream/`; with none
 /// published there is nothing to fetch.
 #[test]
