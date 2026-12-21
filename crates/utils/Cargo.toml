@@ -68,7 +68,7 @@ rustix = { workspace = true }
 gio = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp"] }
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp", "Win32_Globalization"] }
 
 [dev-dependencies]
 flate2 = { workspace = true }

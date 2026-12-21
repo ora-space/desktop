@@ -14,7 +14,7 @@ use ora_application::{
     FileChange, NodeFailure, NodeFailureKind, ResumeWorkflowRunResult, WorkflowRunEngine,
     WorkflowRunRepository,
 };
-use ora_contracts::{EmptyErrorParams, PublicError, ResumeRollbackMode};
+use ora_contracts::{PublicError, ResumeRollbackMode};
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository};
 use ora_domain::{WorkflowNodeRun, WorkflowRunId, WorkflowRunStatus};
 use ora_logging::with_trace_logging;
@@ -81,6 +81,7 @@ fn rollback_script_sources_follow_restore_order_and_unchanged_paths() {
         resume_unit_node_id: None,
     };
     let plan = RollbackPlan {
+        recovery_generation: "fixture".into(),
         run_status: WorkflowRunStatus::Failed,
         has_running_node: false,
         failed: vec![
@@ -202,7 +203,7 @@ fn non_git_workspace_records_checkpoint_error_and_refuses_file_rollback() {
                 .expect_err("file rollback must be refused without a checkpoint");
             assert_eq!(
                 error.public_error(),
-                &PublicError::WorkflowRunNotResumable(EmptyErrorParams {})
+                &PublicError::WorkflowRunNotResumable(Box::default())
             );
         }
         assert_eq!(

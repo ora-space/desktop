@@ -150,6 +150,22 @@ pub(super) const ENDPOINTS: &[FrontendEndpoint] = &[
         response_mode: FrontendResponseMode::Unary,
     },
     FrontendEndpoint {
+        operation_name: "previewRollbackRecovery",
+        namespace: NAMESPACE,
+        member_name: "previewRollbackRecovery",
+        request_type: "PreviewRollbackRecoveryRequest",
+        response_type: "PreviewRollbackRecoveryResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
+        operation_name: "restoreRollbackRecovery",
+        namespace: NAMESPACE,
+        member_name: "restoreRollbackRecovery",
+        request_type: "RestoreRollbackRecoveryRequest",
+        response_type: "RestoreRollbackRecoveryResponse",
+        response_mode: FrontendResponseMode::Unary,
+    },
+    FrontendEndpoint {
         operation_name: "previewWorkflowRunScriptConfirmation",
         namespace: NAMESPACE,
         member_name: "previewScriptConfirmation",

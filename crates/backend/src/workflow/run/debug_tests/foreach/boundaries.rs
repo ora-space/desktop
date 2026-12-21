@@ -390,3 +390,50 @@ mod parallel;
 mod cross_container;
 
 mod run_end;
+
+/// Later items can dispatch members located before the edited member in the selected item.
+#[test]
+fn foreach_later_item_prefix_requires_deferred_skill_before_claim() {
+    run_test(async {
+        let mut graph = batch_definition(false);
+        graph["nodes"].as_array_mut().unwrap().push(json!({
+            "id":"prefix","parentId":"iter","data":{"kind":"agent","agentConfig":{
+                "executor":{"agentCli":"c","modelId":"m"},"prompt":"prefix",
+                "skills":[{"skillId":"local:unavailable","enabled":true}]
+            }}
+        }));
+        for edge in graph["edges"].as_array_mut().unwrap() {
+            if edge["source"] == "iter" && edge["target"] == "member" {
+                edge["target"] = json!("prefix");
+            }
+        }
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":"prefix","target":"member"}));
+        let f = Fixture::with_inputs(
+            Arc::new(NoSessions),
+            &graph.to_string(),
+            [
+                ("items".into(), json!(["a", "b"])),
+                ("objects".into(), json!([{"label":"new"}])),
+            ]
+            .into(),
+        );
+        complete(&f, "prefix", "old");
+        let member = active(&f, "member");
+        evidence(&f, &member, &payload(&f).variable_pool);
+        let preview = f.preview(member.id.as_ref(), 0);
+        let request = f.commit_request(&preview, "later-prefix");
+        assert!(
+            f.store
+                .effective_claim_dependencies(&request)
+                .unwrap()
+                .node_ids
+                .contains("prefix")
+        );
+        let rejected = f.coordinator.commit(request.clone()).await.unwrap_err();
+        assert_eq!(rejected.public_error().code(), "workflow_skill_not_found");
+        assert!(f.store.existing_operation(&request).unwrap().is_none());
+    });
+}

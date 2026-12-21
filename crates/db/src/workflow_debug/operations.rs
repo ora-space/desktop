@@ -51,21 +51,8 @@ impl WorkflowDebugStore {
             let tx = db.transaction()?;
             let preview = pending_preview(&tx, request)?;
             let (_, input) = Self::confirmed_debug_input(&tx, &preview)?;
-            let plan: String = tx.query_row(
-                "SELECT plan FROM workflow_debug_previews WHERE id=?1",
-                [&preview.preview_id],
-                |row| row.get(0),
-            )?;
-            let stored: Value = serde_json::from_str(&plan)?;
-            let mut node_ids: std::collections::BTreeSet<String> =
-                serde_json::from_value(stored["fenceNodes"].clone())?;
-            node_ids.extend(
-                preview
-                    .impact
-                    .schedule
-                    .into_iter()
-                    .filter(|id| input.candidate.execution_node(id).is_some()),
-            );
+            let node_ids =
+                potential_dispatch_scope(&tx, &preview.preview_id)?.potential_dispatch_nodes;
             Ok(DebugClaimDependencies {
                 graph: input.candidate,
                 node_ids,
@@ -396,9 +383,36 @@ pub(super) fn pending_preview_by_id(
     if read_set::facts(db, run_id, &nodes)? != serde_json::from_str::<Value>(&facts)? {
         return Err(DebugRejection::StalePreview.into());
     }
-    Ok(serde_json::from_str(&plan)?)
+    let stored: Value = serde_json::from_str(&plan)?;
+    // Pending legacy previews have no proof of the exact dispatch scope.
+    if !stored["potentialDispatchNodes"].is_array() {
+        return Err(DebugRejection::StalePreview.into());
+    }
+    Ok(serde_json::from_value(stored)?)
 }
 
+/// Internal persisted preview scope. Earlier previews lack the optional array bounds and
+/// retain conservative script enumeration until refreshed.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PotentialDispatchScope {
+    pub potential_dispatch_nodes: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub foreach_item_counts: std::collections::BTreeMap<String, u32>,
+}
+
+/// Reads the shared potential-dispatch scope of a validated pending preview.
+pub(super) fn potential_dispatch_scope(
+    db: &Connection,
+    preview_id: &str,
+) -> Result<PotentialDispatchScope, DatabaseError> {
+    let plan: String = db.query_row(
+        "SELECT plan FROM workflow_debug_previews WHERE id=?1",
+        [preview_id],
+        |row| row.get(0),
+    )?;
+    serde_json::from_str(&plan).map_err(|_| DebugRejection::StalePreview.into())
+}
 /// Decodes typed JSON from a text column, naming the column when the stored value is corrupt.
 fn decoded<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     let raw: String = row.get(index)?;

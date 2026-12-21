@@ -10,10 +10,9 @@ use crate::error::ErrorClassification;
 use crate::test_backend::backend_paths;
 use crate::workflow::run::test_fixture::{SeededWorkflow, seeded_workflow};
 use ora_contracts::{
-    CancelWorkflowRunRequest, CreateWorkflowRunRequest, EmptyErrorParams,
-    GetWorkflowDebugAttemptRequest, GetWorkflowRunRequest, PublicError, RestartWorkflowRunRequest,
-    StartWorkflowRunRequest, WorkflowDebugTargetRejectedParams, WorkflowRunLocale,
-    WorkflowRunStatus,
+    CancelWorkflowRunRequest, CreateWorkflowRunRequest, GetWorkflowDebugAttemptRequest,
+    GetWorkflowRunRequest, PublicError, RestartWorkflowRunRequest, StartWorkflowRunRequest,
+    WorkflowDebugTargetRejectedParams, WorkflowRunLocale, WorkflowRunStatus,
 };
 use pretty_assertions::assert_eq;
 use std::path::PathBuf;
@@ -144,7 +143,7 @@ async fn restart_reports_an_active_debug_operation_and_changes_nothing() {
         ),
         (
             ErrorClassification::Conflict,
-            PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}),
+            PublicError::WorkflowDebugOperationActive(Box::default()),
             WorkflowRunStatus::Cancelled,
         )
     );
@@ -192,6 +191,57 @@ async fn fenced_checkpoint_resume_preserves_files_and_admits_no_attempts() {
         .unwrap_err();
     assert_eq!(err.public_error().code(), "workflow_debug_operation_active");
     assert_eq!(std::fs::read_to_string(file).unwrap(), "manual edit");
+    for error in [
+        fixture
+            .runs
+            .preview_rollback_recovery(ora_contracts::PreviewRollbackRecoveryRequest {
+                run_id: id.clone(),
+                checkpoint: "checkpoint".into(),
+            })
+            .unwrap_err(),
+        fixture
+            .runs
+            .restore_rollback_recovery(ora_contracts::RestoreRollbackRecoveryRequest {
+                run_id: id.clone(),
+                checkpoint: "checkpoint".into(),
+                confirmation: "confirmation".into(),
+            })
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            error.public_error().code(),
+            "workflow_debug_operation_active"
+        );
+    }
+    fixture
+        .runs
+        .cancel_fences
+        .states
+        .lock()
+        .unwrap()
+        .insert(id.clone(), super::CancelFenceState::Stopping);
+    for error in [
+        fixture
+            .runs
+            .preview_rollback_recovery(ora_contracts::PreviewRollbackRecoveryRequest {
+                run_id: id.clone(),
+                checkpoint: "checkpoint".into(),
+            })
+            .unwrap_err(),
+        fixture
+            .runs
+            .restore_rollback_recovery(ora_contracts::RestoreRollbackRecoveryRequest {
+                run_id: id.clone(),
+                checkpoint: "checkpoint".into(),
+                confirmation: "confirmation".into(),
+            })
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            error.public_error().code(),
+            "workflow_run_cancel_teardown_pending"
+        );
+    }
     assert_eq!(detail(), before);
 }
 

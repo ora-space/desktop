@@ -12,9 +12,7 @@ use ora_application::{
     FileChange, NodeFailure, NodeFailureKind, ResumeWorkflowRunResult, WorkflowRunEngine,
     WorkflowRunRepository,
 };
-use ora_contracts::{
-    EmptyErrorParams, PreviewWorkflowRunResumeResponse, PublicError, ResumeRollbackMode,
-};
+use ora_contracts::{PreviewWorkflowRunResumeResponse, PublicError, ResumeRollbackMode};
 use ora_db::{SqliteWorkflowRunEngineRepository, SqliteWorkflowRunRepository};
 use ora_domain::{WorkflowNodeRun, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus};
 use ora_logging::with_trace_logging;
@@ -325,6 +323,40 @@ fn resume_node_files_restores_recorded_paths_and_keeps_manual_edits() {
     });
 }
 
+/// Two attempts with the same run, tree and clock must retain distinct recovery points.
+#[test]
+fn rollback_attempts_at_the_same_time_have_distinct_checkpoints() {
+    with_trace_logging(|| {
+        let fixture = fail_c_after_checkpoint(U5_GRAPH);
+        let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+        let first = apply_rollback(
+            &fixture.workspace_root,
+            &plan,
+            ResumeRollbackMode::Checkpoint,
+            &fixture.run_id,
+            PRE_ROLLBACK_NOW,
+        )
+        .unwrap()
+        .unwrap();
+        write_workspace_file(&fixture.workspace_root, "f1", "node-f1\n");
+        write_workspace_file(&fixture.workspace_root, "f2", "node-f2\n");
+        write_workspace_file(&fixture.workspace_root, "f3", "manual\n");
+        let second = apply_rollback(
+            &fixture.workspace_root,
+            &plan,
+            ResumeRollbackMode::Checkpoint,
+            &fixture.run_id,
+            PRE_ROLLBACK_NOW,
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(first, second);
+        let refs = pre_rollback_refs(&fixture.workspace_root);
+        assert_eq!(refs.len(), 2);
+        assert!(refs.iter().any(|reference| reference.starts_with(&first)));
+        assert!(refs.iter().any(|reference| reference.starts_with(&second)));
+    });
+}
 /// (c) Checkpoint restores every path, including the manual edit made after failure.
 #[test]
 fn resume_checkpoint_restores_the_whole_worktree() {
@@ -394,7 +426,7 @@ fn resume_checkpoint_rejects_when_siblings_ran_after() {
         .expect_err("checkpoint rollback must be rejected");
         assert_eq!(
             error.public_error(),
-            &PublicError::WorkflowRunNotResumable(EmptyErrorParams {})
+            &PublicError::WorkflowRunNotResumable(Box::default())
         );
         assert_eq!(
             std::fs::read_to_string(workspace_root.join("f1")).unwrap(),
@@ -502,7 +534,7 @@ fn resume_checkpoint_rejects_when_same_wave_sibling_finished_after() {
         .expect_err("checkpoint rollback must be rejected");
         assert_eq!(
             error.public_error(),
-            &PublicError::WorkflowRunNotResumable(EmptyErrorParams {})
+            &PublicError::WorkflowRunNotResumable(Box::default())
         );
         assert_eq!(
             std::fs::read_to_string(workspace_root.join("f1")).unwrap(),
