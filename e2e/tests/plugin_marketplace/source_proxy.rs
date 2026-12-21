@@ -301,19 +301,10 @@ async fn install_pack_from_s3(
             ),
         ],
     )?;
-    let git = root.join("gitconfig");
     let git_proxy = std::env::var("ORA_MARKETPLACE_TEST_GIT_PROXY")?;
-    run_git(&root.join("registry-origin"), &git, &["update-server-info"])?;
-    run_git(
-        &checkout,
-        &git,
-        &["config", "--local", "http.proxy", &git_proxy],
-    )?;
-    run_git(
-        &checkout,
-        &git,
-        &["remote", "set-url", "origin", &git_origin],
-    )?;
+    run_git(&root.join("registry-origin"), &["update-server-info"])?;
+    run_git(&checkout, &["config", "--local", "http.proxy", &git_proxy])?;
+    run_git(&checkout, &["remote", "set-url", "origin", &git_origin])?;
     let plugins = backend.plugins();
     let settings = backend.settings();
     let mut preferences = settings.network_proxy_preferences().await?;
@@ -506,7 +497,6 @@ async fn exercise_marketplace_407(
     );
     run_git(
         &checkout,
-        &root.join("gitconfig"),
         &[
             "remote",
             "set-url",
@@ -665,16 +655,14 @@ fn marketplace_fixture(
 ) -> Result<(Backend, PathBuf), Box<dyn std::error::Error>> {
     let data = root.join("data");
     let origin = root.join("registry-origin");
-    let git_config = root.join("gitconfig");
     fs::create_dir_all(home)?;
     fs::create_dir_all(&data)?;
     fs::create_dir_all(&origin)?;
-    fs::write(&git_config, "")?;
-    run_git(&origin, &git_config, &["init", "--initial-branch=main"])?;
+    run_git(&origin, &["init", "--initial-branch=main"])?;
     for (identifier, listing) in listings {
         stage_listing(&origin, identifier, listing)?;
     }
-    publish(&origin, &git_config, "publish fixture listings")?;
+    publish(&origin, "publish fixture listings")?;
     let source = RegistrySource::try_from_git(
         source_url,
         PluginNamespace::official(),
@@ -685,7 +673,6 @@ fn marketplace_fixture(
     fs::create_dir_all(checkout.parent().ok_or("missing checkout parent")?)?;
     run_git(
         &origin,
-        &git_config,
         &[
             "clone",
             "--branch",
