@@ -55,7 +55,20 @@ impl WorkflowRuns {
                     status: "running",
                 },
             )?;
-            Some((self.run_admissions.clone(), ticket))
+            let mut reservations = crate::workflow::run::script::ScriptReservations::new(
+                self.run_admissions.clone(),
+                ticket,
+            );
+            if let Ok(config) =
+                ora_application::parse_script_config_for_dry_run(&request.script_config)
+                && let Ok(cwd) = crate::workflow::run::script::resolve_working_dir(
+                    path,
+                    config.working_dir.as_deref(),
+                )
+            {
+                reservations.admit_cwd(&cwd)?;
+            }
+            Some(reservations)
         } else {
             None
         };
@@ -209,5 +222,137 @@ mod tests {
         let recorded = std::fs::read_to_string(&attempts_file).unwrap();
         assert_eq!(recorded.lines().count(), 1);
         assert_eq!(table_counts(), before);
+    }
+    #[tokio::test]
+    async fn dry_run_admits_actual_nested_checkout_before_process_start() {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::workflow::run::test_fixture::init_git_workspace(&temp);
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["worktree", "add", "--quiet", "--detach", "nested"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let nested = root.join("nested");
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let script_config = json!({"runtime":"javascript","source":{"kind":"inline","code":"const fs = require('fs'); async function main() { fs.writeFileSync('entered', 'actual nested cwd'); while (!fs.existsSync('release')) await new Promise(resolve => setTimeout(resolve, 20)); return {}; }"},"workingDir":"nested","outputs":[],"timeoutMs":10000,"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}});
+        let graph = json!({"nodes":[{"id":"start","data":{"kind":"start"}},{"id":"s1","data":{"kind":"script","scriptConfig":script_config.clone()}},{"id":"out","data":{"kind":"output"}}],"edges":[{"source":"start","target":"s1"},{"source":"s1","target":"out"}]}).to_string();
+        let local = seeded_workflow(&temp, &runs.pool, &graph);
+        let gate = runs.worktree_admission_for_test();
+        let exclusive = gate
+            .try_exclusive(
+                WorktreeRegion::resolve(&nested).unwrap(),
+                Holder {
+                    kind: "run",
+                    id: "recovery".into(),
+                    name: "Recovery".into(),
+                    status: "recovering",
+                },
+            )
+            .unwrap();
+        let run = runs
+            .create(ora_contracts::CreateWorkflowRunRequest {
+                workspace_id: local.workspace_id.clone(),
+                workflow_id: local.workflow_id.clone(),
+                locale: ora_contracts::WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        runs.start(ora_contracts::StartWorkflowRunRequest {
+            run_id: run.clone(),
+        })
+        .unwrap();
+        let await_terminal = |id: String| {
+            let runs = runs.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let status = runs
+                            .get(ora_contracts::GetWorkflowRunRequest { run_id: id.clone() })
+                            .unwrap()
+                            .run
+                            .status;
+                        if matches!(
+                            status,
+                            ora_contracts::WorkflowRunStatus::Succeeded
+                                | ora_contracts::WorkflowRunStatus::Failed
+                        ) {
+                            break status;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            await_terminal(run.clone()).await,
+            ora_contracts::WorkflowRunStatus::Failed
+        );
+        assert!(!nested.join("entered").exists());
+        let request = DryRunWorkflowScriptRequest {
+            dry_run_id: "nested-dry-run".into(),
+            workflow_id: Some(local.workflow_id),
+            workspace_id: Some(local.workspace_id),
+            script_config: script_config.to_string(),
+            mock_inputs: "{}".into(),
+        };
+        let error = runs.dry_run_script(request.clone()).await.unwrap_err();
+        assert!(matches!(
+            error.public_error(),
+            ora_contracts::PublicError::WorkspaceBusy(_)
+        ));
+        assert!(!nested.join("entered").exists());
+        drop(exclusive);
+        runs.restart(ora_contracts::RestartWorkflowRunRequest {
+            run_id: run.clone(),
+        })
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !nested.join("entered").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            gate.try_exclusive(
+                WorktreeRegion::resolve(&nested).unwrap(),
+                Holder {
+                    kind: "run",
+                    id: "nested-recovery".into(),
+                    name: "Nested recovery".into(),
+                    status: "recovering"
+                }
+            )
+            .is_err()
+        );
+        std::fs::write(nested.join("release"), "").unwrap();
+        assert_eq!(
+            await_terminal(run).await,
+            ora_contracts::WorkflowRunStatus::Succeeded
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("entered")).unwrap(),
+            "actual nested cwd"
+        );
+        std::fs::remove_file(nested.join("entered")).unwrap();
+
+        let result = runs.dry_run_script(request).await.unwrap();
+        assert_eq!(result.status, ScriptDryRunStatus::Succeeded);
+        assert_eq!(
+            std::fs::read_to_string(nested.join("entered")).unwrap(),
+            "actual nested cwd"
+        );
     }
 }

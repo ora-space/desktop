@@ -1210,6 +1210,7 @@ async fn private_javascript_snapshot_keeps_bytes_and_original_package_type() {
             CancellationToken::new(),
             Some(snapshot),
             /*isolated*/ true,
+            None,
         )
         .await
         .expect("execute the captured contents in the original module mode");

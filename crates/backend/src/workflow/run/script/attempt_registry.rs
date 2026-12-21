@@ -8,6 +8,64 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+/// All checkouts involved in an actual script process, retained together until stop is proven.
+pub(in crate::workflow::run) struct ScriptReservations {
+    owner: Arc<super::super::admission::RunAdmissions>,
+    tickets: Vec<Arc<crate::worktree_admission::SharedTicket>>,
+}
+
+impl ScriptReservations {
+    pub(in crate::workflow::run) fn new(
+        owner: Arc<super::super::admission::RunAdmissions>,
+        ticket: Arc<crate::worktree_admission::SharedTicket>,
+    ) -> Self {
+        Self {
+            owner,
+            tickets: vec![ticket],
+        }
+    }
+
+    pub(in crate::workflow::run) fn admit_cwd(
+        &mut self,
+        cwd: &std::path::Path,
+    ) -> Result<(), crate::error::BackendError> {
+        let region = crate::worktree_admission::WorktreeRegion::resolve(cwd).map_err(|error| {
+            crate::error::BackendError::internal("cannot verify script worktree identity", error)
+        })?;
+        if self
+            .tickets
+            .iter()
+            .any(|ticket| ticket.matches_region(&region))
+        {
+            return Ok(());
+        }
+        let holder = self
+            .tickets
+            .first()
+            .and_then(|ticket| ticket.holder())
+            .ok_or_else(|| {
+                crate::error::BackendError::internal(
+                    "script reservation unavailable",
+                    std::io::Error::other("worktree reservation is missing"),
+                )
+            })?;
+        self.tickets
+            .push(self.owner.reserve_region(region, holder)?);
+        Ok(())
+    }
+
+    pub(super) fn retain(self, confirmation: Option<watch::Receiver<bool>>) {
+        for ticket in self.tickets {
+            if let Some(confirmation) = &confirmation {
+                self.owner
+                    .retain_until_confirmed(ticket, confirmation.clone());
+            } else {
+                self.owner.retain_unconfirmed(ticket);
+            }
+        }
+    }
+}
+
 /// Tracks active script attempts so run cancel, loop-exit drain, and debug quiescence can stop
 /// any running script attempt and wait until its process tree has exited.
 #[derive(Default)]
@@ -30,10 +88,7 @@ pub(crate) struct ScriptAttemptGuard {
     cancel: CancellationToken,
     done_tx: watch::Sender<Option<Result<(), String>>>,
     outcome: Option<Result<(), String>>,
-    admission: Option<(
-        Arc<super::super::admission::RunAdmissions>,
-        Arc<crate::worktree_admission::SharedTicket>,
-    )>,
+    pub(super) admission: Option<ScriptReservations>,
 }
 
 impl ScriptAttemptGuard {
@@ -43,14 +98,14 @@ impl ScriptAttemptGuard {
         owner: Arc<super::super::admission::RunAdmissions>,
         ticket: Arc<crate::worktree_admission::SharedTicket>,
     ) -> Self {
-        self.admission = Some((owner, ticket));
+        self.admission = Some(ScriptReservations::new(owner, ticket));
         self
     }
     pub(super) fn retain_until_confirmed(&mut self, confirmation: Option<watch::Receiver<bool>>) {
         if let Some(confirmation) = confirmation
-            && let Some((owner, ticket)) = self.admission.take()
+            && let Some(reservation) = self.admission.take()
         {
-            owner.retain_until_confirmed(ticket, confirmation);
+            reservation.retain(Some(confirmation));
         }
     }
 
@@ -71,9 +126,9 @@ impl Drop for ScriptAttemptGuard {
             Err("script attempt driver exited without confirming process tree teardown".to_string())
         });
         if outcome.is_err()
-            && let Some((owner, ticket)) = self.admission.take()
+            && let Some(reservation) = self.admission.take()
         {
-            owner.retain_unconfirmed(ticket);
+            reservation.retain(None);
         }
         let _ = self.done_tx.send(Some(outcome));
         self.registry

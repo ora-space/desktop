@@ -65,6 +65,14 @@ impl RunAdmissions {
         let region = WorktreeRegion::resolve(path).map_err(|error| {
             BackendError::internal("cannot verify operation worktree identity", error)
         })?;
+        self.reserve_region(region, holder)
+    }
+
+    pub(super) fn reserve_region(
+        &self,
+        region: WorktreeRegion,
+        holder: Holder,
+    ) -> Result<Arc<SharedTicket>, BackendError> {
         Ok(Arc::new(self.admission.try_shared(region, holder)?))
     }
 

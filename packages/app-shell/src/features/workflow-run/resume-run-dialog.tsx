@@ -506,7 +506,7 @@ export function ResumeRunDialog({
 
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-          {error && (
+          {(error || preview.isError) && (
             <Button
               type="button"
               variant="outline"

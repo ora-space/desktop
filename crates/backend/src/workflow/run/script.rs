@@ -8,6 +8,7 @@ mod dry_run_registry;
 mod tests;
 
 pub use adapter::{AdapterError, ResolvedInterpreter, probe_interpreter, resolve_workspace_file};
+pub(super) use attempt_registry::ScriptReservations;
 pub(crate) use attempt_registry::{ScriptAttemptGuard, ScriptAttemptRegistry};
 #[cfg(test)]
 pub use backend::RawProcessOutput;
@@ -23,7 +24,7 @@ pub(crate) use confirmation::{
 
 #[cfg(test)]
 pub(super) use confirmation::{compute_node_fingerprint, prepare_confirmed_script};
-pub(crate) use dry_run::execute_script_dry_run_admitted;
+pub(super) use dry_run::execute_script_dry_run_admitted;
 pub(crate) use dry_run_registry::ScriptDryRunRegistry;
 
 use crate::agent_runtime::AgentRuntimeManager;
@@ -148,6 +149,7 @@ pub async fn execute_script_once(
         cancel,
         /*snapshot*/ None,
         /*isolated*/ false,
+        None,
     )
     .await
 }
@@ -169,11 +171,13 @@ pub(super) async fn execute_script_once_isolated(
         cancel,
         /*snapshot*/ None,
         /*isolated*/ true,
+        None,
     )
     .await
 }
 
 /// Executes the verified workspace snapshot when one is required by the workflow's origin.
+#[allow(clippy::too_many_arguments)]
 async fn execute_prepared_script(
     config: &ScriptConfig,
     inputs: &Map<String, Value>,
@@ -182,6 +186,7 @@ async fn execute_prepared_script(
     cancel: CancellationToken,
     snapshot: Option<confirmation::WorkspaceScriptSnapshot>,
     isolated: bool,
+    admission: Option<&mut ScriptReservations>,
 ) -> Result<ScriptExecutionSuccess, ScriptExecutionFailure> {
     let launch = if isolated {
         ScriptLaunch::Restricted {
@@ -194,7 +199,7 @@ async fn execute_prepared_script(
         }
     };
     let ScriptProcessAttempt { raw, output } =
-        run_script_process(config, inputs, launch, backend, cancel).await?;
+        run_script_process(config, inputs, launch, backend, cancel, admission).await?;
 
     if raw.exit_code != 0 {
         let stderr_preview = raw.stderr.trim();
@@ -313,6 +318,7 @@ async fn run_script_process(
     launch: ScriptLaunch<'_>,
     backend: &dyn ScriptExecutionBackend,
     cancel: CancellationToken,
+    admission: Option<&mut ScriptReservations>,
 ) -> Result<ScriptProcessAttempt, ScriptExecutionFailure> {
     let (workspace_root, snapshot, isolated) = match launch {
         ScriptLaunch::Local { workspace_root } => (workspace_root, None, false),
@@ -428,6 +434,11 @@ async fn run_script_process(
         );
     }
     let output_file = invocation.output_file.clone();
+    if let Some(admission) = admission {
+        admission
+            .admit_cwd(&cwd)
+            .map_err(|error| map_backend_error(ScriptBackendError::SpawnOrIo(error.to_string())))?;
+    }
     let request = ScriptBackendRequest {
         invocation,
         cwd,
@@ -691,6 +702,7 @@ pub(super) async fn drive_script_node(
         cancel.clone(),
         snapshot,
         isolated,
+        attempt_guard.admission.as_mut(),
     )
     .await
     {

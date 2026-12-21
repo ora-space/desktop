@@ -34,8 +34,7 @@ pub(crate) async fn execute_script_dry_run(
 
 /// A physical dry-run reservation is released only after the actual script process settles.
 struct DryRunAdmission {
-    owner: Arc<super::super::admission::RunAdmissions>,
-    ticket: Option<Arc<crate::worktree_admission::SharedTicket>>,
+    reservations: Option<super::ScriptReservations>,
     started: bool,
     confirmed: bool,
 }
@@ -44,27 +43,23 @@ impl Drop for DryRunAdmission {
     fn drop(&mut self) {
         if self.started
             && !self.confirmed
-            && let Some(ticket) = self.ticket.take()
+            && let Some(reservations) = self.reservations.take()
         {
-            self.owner.retain_unconfirmed(ticket);
+            reservations.retain(None);
         }
     }
 }
 
-pub(crate) async fn execute_script_dry_run_admitted(
+pub(in crate::workflow::run) async fn execute_script_dry_run_admitted(
     request: DryRunWorkflowScriptRequest,
     origin: WorkflowOrigin,
     workspace_cwd: Option<Result<PathBuf, String>>,
     backend: &dyn ScriptExecutionBackend,
     registry: &Arc<ScriptDryRunRegistry>,
-    reservation: Option<(
-        Arc<super::super::admission::RunAdmissions>,
-        Arc<crate::worktree_admission::SharedTicket>,
-    )>,
+    reservation: Option<super::ScriptReservations>,
 ) -> DryRunWorkflowScriptResponse {
-    let mut reservation = reservation.map(|(owner, ticket)| DryRunAdmission {
-        owner,
-        ticket: Some(ticket),
+    let mut reservation = reservation.map(|reservations| DryRunAdmission {
+        reservations: Some(reservations),
         started: false,
         confirmed: false,
     });
@@ -159,23 +154,29 @@ pub(crate) async fn execute_script_dry_run_admitted(
     if let Some(reservation) = &mut reservation {
         reservation.started = true;
     }
-    let ScriptProcessAttempt { raw, output } =
-        match run_script_process(&config, &inputs, launch, backend, guard.cancel_token()).await {
-            Ok(attempt) => attempt,
-            Err(failure) => {
-                if let Some(reservation) = &mut reservation {
-                    reservation.confirmed = !failure.stop_unconfirmed;
-                    if let Some(confirmation) = failure.stop_confirmation.clone()
-                        && let Some(ticket) = reservation.ticket.take()
-                    {
-                        reservation
-                            .owner
-                            .retain_until_confirmed(ticket, confirmation);
-                    }
+    let ScriptProcessAttempt { raw, output } = match run_script_process(
+        &config,
+        &inputs,
+        launch,
+        backend,
+        guard.cancel_token(),
+        reservation.as_mut().and_then(|r| r.reservations.as_mut()),
+    )
+    .await
+    {
+        Ok(attempt) => attempt,
+        Err(failure) => {
+            if let Some(reservation) = &mut reservation {
+                reservation.confirmed = !failure.stop_unconfirmed;
+                if let Some(confirmation) = failure.stop_confirmation.clone()
+                    && let Some(reservations) = reservation.reservations.take()
+                {
+                    reservations.retain(Some(confirmation));
                 }
-                return map_attempt_failure(dry_run_id, failure);
             }
-        };
+            return map_attempt_failure(dry_run_id, failure);
+        }
+    };
     if let Some(reservation) = &mut reservation {
         reservation.confirmed = true;
     }

@@ -215,3 +215,27 @@ fn worktree_admission_shared_exclusive_and_generation_lifetimes() {
     drop(newer);
     assert!(admission.try_exclusive(region, holder("restore")).is_ok());
 }
+
+#[test]
+fn plain_folder_admission_does_not_invoke_git_but_git_metadata_requires_verification() {
+    let root = tempfile::tempdir().unwrap();
+    let plain = root.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let region =
+        WorktreeRegion::resolve_with_git(&plain, |_| panic!("plain directory must not launch Git"))
+            .unwrap();
+    assert!(
+        WorktreeAdmission::default()
+            .try_shared(region, holder("plain"))
+            .is_ok()
+    );
+    std::fs::create_dir(plain.join(".git")).unwrap();
+    assert!(
+        WorktreeRegion::resolve_with_git(&plain, |_| Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Git unavailable"
+        )
+        .into()))
+        .is_err()
+    );
+}

@@ -22,12 +22,47 @@ pub(crate) struct WorktreeRegion {
 impl WorktreeRegion {
     /// Resolves the actual Git checkout containing a current working directory, or a plain root.
     pub(crate) fn resolve(directory: &Path) -> Result<Self, gitlancer::GitlancerError> {
+        Self::resolve_with_git(directory, Self::resolve_git)
+    }
+
+    fn resolve_with_git(
+        directory: &Path,
+        resolve_git: impl FnOnce(&Path) -> Result<Self, gitlancer::GitlancerError>,
+    ) -> Result<Self, gitlancer::GitlancerError> {
         let path = canonicalize(directory)?;
+        // Ordinary folders need no Git executable. A repository marker (including a bare
+        // repository or Git environment override) requires actual Git identity verification.
+        let mut has_git_metadata =
+            std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some();
+        for ancestor in path.ancestors() {
+            match std::fs::symlink_metadata(ancestor.join(".git")) {
+                Ok(_) => {
+                    has_git_metadata = true;
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            if ancestor.join("HEAD").is_file()
+                && ancestor.join("objects").is_dir()
+                && ancestor.join("refs").is_dir()
+            {
+                has_git_metadata = true;
+                break;
+            }
+        }
+        if !has_git_metadata {
+            return Ok(Self::directory(&path)?);
+        }
+        resolve_git(&path)
+    }
+
+    fn resolve_git(path: &Path) -> Result<Self, gitlancer::GitlancerError> {
         let git = Git::new(CliGitRunner);
-        match git.probe_work_tree(&path, Duration::from_secs(5))? {
+        match git.probe_work_tree(path, Duration::from_secs(5))? {
             WorkTreeProbe::InsideWorkTree => {
-                let repository = git.discover_repository(RepoRoot::new(&path))?;
-                let ancestry = Self::directory(&path)?;
+                let repository = git.discover_repository(RepoRoot::new(path))?;
+                let ancestry = Self::directory(path)?;
                 // Compare directory objects, not path spellings, even when a Git worktree list
                 // reports an alias or is reached through a differently cased Windows path.
                 let worktrees = git.list_worktrees(ListWorktreesRequest {
@@ -54,7 +89,7 @@ impl WorktreeRegion {
                 region.repository = Some(PhysicalDirectory::open(repository.root().as_path())?);
                 Ok(region)
             }
-            WorkTreeProbe::NotInRepository => Ok(Self::directory(&path)?),
+            WorkTreeProbe::NotInRepository => Ok(Self::directory(path)?),
             WorkTreeProbe::OutsideWorkTree => {
                 Err(io::Error::other("Git metadata is not a worktree").into())
             }
@@ -407,6 +442,15 @@ impl ora_agent_runtime::PromptReservation for SharedTicket {
 }
 
 impl SharedTicket {
+    pub(crate) fn holder(&self) -> Option<Holder> {
+        self.0
+            .admission
+            .state()
+            .entries
+            .get(&self.0.id)
+            .map(|entry| entry.holder.clone())
+    }
+
     /// Checks the newly resolved region against the admitted checkout object before dispatch.
     pub(crate) fn matches_region(&self, region: &WorktreeRegion) -> bool {
         self.0
