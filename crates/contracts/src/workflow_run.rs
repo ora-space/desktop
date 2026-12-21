@@ -202,12 +202,25 @@ pub struct GetWorkflowRunRequest {
     pub run_id: String,
 }
 
+/// Runtime stop guard projected independently of the persisted run status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub enum WorkflowRunCancelTeardown {
+    Stopping,
+    StopUnconfirmed,
+}
+
 /// Returns the full run detail including its display name and node runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "workflow-run.ts")]
 pub struct GetWorkflowRunResponse {
     pub workflow_deleted: bool,
+    /// Current ordinary-cancel runtime fence; absent when no fence is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cancel_teardown: Option<WorkflowRunCancelTeardown>,
     /// Active root execution for selecting an undispatched position; absent on older hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -803,6 +816,7 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     CreateWorkflowRunRequest::export(config)?;
     CreateWorkflowRunResponse::export(config)?;
     GetWorkflowRunRequest::export(config)?;
+    WorkflowRunCancelTeardown::export(config)?;
     GetWorkflowRunResponse::export(config)?;
     WorkflowNodeFailedAttempt::export(config)?;
     ListWorkflowRunsRequest::export(config)?;
@@ -1012,6 +1026,7 @@ mod tests {
         assert_serialized_json(
             &GetWorkflowRunResponse {
                 workflow_deleted: false,
+                cancel_teardown: Some(WorkflowRunCancelTeardown::StopUnconfirmed),
                 root_scope_id: Some("root:run-1".into()),
                 run: run.clone(),
                 name: "Workflow workflow-1 30".to_string(),
@@ -1052,6 +1067,7 @@ mod tests {
                 "workspaceId": "workspace-1",
                 "rootScopeId": "root:run-1",
                 "workflowDeleted": false,
+                "cancelTeardown": "stopUnconfirmed",
                 "projectId": "project-1",
                 "nodes": [{
                     "id": "node-1",

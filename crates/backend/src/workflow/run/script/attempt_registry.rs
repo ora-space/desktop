@@ -78,14 +78,106 @@ impl ScriptReservations {
 /// any running script attempt and wait until its process tree has exited.
 #[derive(Default)]
 pub(crate) struct ScriptAttemptRegistry {
-    active: Mutex<HashMap<WorkflowNodeRunId, ActiveScriptAttempt>>,
+    attempts: Mutex<RegisteredAttempts>,
     #[cfg(test)]
     backend_override: Mutex<Option<Arc<dyn ScriptExecutionBackend>>>,
 }
 
+#[derive(Default)]
+struct RegisteredAttempts {
+    active: HashMap<WorkflowNodeRunId, Vec<ActiveScriptAttempt>>,
+    unconfirmed: HashMap<WorkflowNodeRunId, Vec<ScriptStopFailure>>,
+}
+
+impl RegisteredAttempts {
+    /// Keep unresolved physical evidence across driver retirement without retaining settled history.
+    fn prune_confirmed(&mut self) {
+        self.unconfirmed.retain(|_, attempts| {
+            attempts.retain(|attempt| !attempt.is_confirmed());
+            !attempts.is_empty()
+        });
+    }
+}
+
+#[derive(Clone)]
 struct ActiveScriptAttempt {
+    id: uuid::Uuid,
     cancel: CancellationToken,
-    done: watch::Receiver<Option<Result<(), String>>>,
+    done: watch::Receiver<Option<Result<(), ScriptStopFailure>>>,
+}
+
+/// A failed initial stop, carrying the same durable exit signal as the worktree reservation.
+#[derive(Debug, Clone)]
+pub(in crate::workflow::run) struct ScriptStopFailure {
+    pub reason: String,
+    confirmation: Option<watch::Receiver<bool>>,
+}
+
+impl ScriptStopFailure {
+    /// Captures an initial failure and any independently observable physical exit.
+    pub(in crate::workflow::run) fn new(
+        reason: String,
+        confirmation: Option<watch::Receiver<bool>>,
+    ) -> Self {
+        Self {
+            reason,
+            confirmation,
+        }
+    }
+
+    /// Read the current fact even if the notification preceded cancellation settlement.
+    pub(in crate::workflow::run) fn is_confirmed(&self) -> bool {
+        self.confirmation
+            .as_ref()
+            .is_some_and(|confirmation| *confirmation.borrow())
+    }
+
+    /// An absent or closed false signal cannot complete this obligation.
+    pub(in crate::workflow::run) async fn wait_for_confirmation(mut self) {
+        if let Some(confirmation) = self.confirmation.as_mut()
+            && (*confirmation.borrow() || confirmation.wait_for(|stopped| *stopped).await.is_ok())
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Exact attempt evidence pinned under the run gate, independent of future registrations.
+pub(in crate::workflow::run) struct PinnedScriptAttempt(PinnedScriptState);
+
+enum PinnedScriptState {
+    Active(ActiveScriptAttempt),
+    Unconfirmed(ScriptStopFailure),
+}
+
+impl PinnedScriptAttempt {
+    /// Stop an active driver, or return its already recorded physical stop failure.
+    pub(in crate::workflow::run) async fn stop(self) -> Result<(), ScriptStopFailure> {
+        let result = match self.0 {
+            PinnedScriptState::Active(attempt) => attempt.stop().await,
+            PinnedScriptState::Unconfirmed(failure) => Err(failure),
+        };
+        match result {
+            Err(failure) if failure.is_confirmed() => Ok(()),
+            result => result,
+        }
+    }
+}
+
+impl ActiveScriptAttempt {
+    /// Wait for the driver's original stop result, preserving its exit evidence.
+    async fn stop(mut self) -> Result<(), ScriptStopFailure> {
+        self.cancel.cancel();
+        let outcome = self.done.wait_for(Option::is_some).await;
+        match outcome {
+            Ok(state) => state.clone().expect("wait_for observed an outcome"),
+            Err(_) => Err(ScriptStopFailure::new(
+                "script attempt driver dropped before confirming process tree exit".into(),
+                /*confirmation*/ None,
+            )),
+        }
+    }
 }
 
 /// RAII registration for one active script attempt. Dropping it publishes the teardown outcome
@@ -93,8 +185,10 @@ struct ActiveScriptAttempt {
 pub(crate) struct ScriptAttemptGuard {
     registry: Arc<ScriptAttemptRegistry>,
     node_run_id: WorkflowNodeRunId,
+    id: uuid::Uuid,
     cancel: CancellationToken,
-    done_tx: watch::Sender<Option<Result<(), String>>>,
+    done_tx: watch::Sender<Option<Result<(), ScriptStopFailure>>>,
+    confirmation: Option<watch::Receiver<bool>>,
     outcome: Option<Result<(), String>>,
     pub(super) admission: Option<ScriptReservations>,
 }
@@ -110,6 +204,7 @@ impl ScriptAttemptGuard {
         self
     }
     pub(super) fn retain_until_confirmed(&mut self, confirmation: Option<watch::Receiver<bool>>) {
+        self.confirmation = confirmation.clone();
         if let Some(confirmation) = confirmation
             && let Some(reservation) = self.admission.take()
         {
@@ -138,21 +233,41 @@ impl Drop for ScriptAttemptGuard {
         {
             reservation.retain(None);
         }
-        let _ = self.done_tx.send(Some(outcome));
-        self.registry
-            .active
+        let outcome =
+            outcome.map_err(|reason| ScriptStopFailure::new(reason, self.confirmation.take()));
+        let mut attempts = self
+            .registry
+            .attempts
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.node_run_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Publish the persistent failed fact and retire the driver atomically; a later pin must
+        // never mistake a removed driver for a physically stopped tree.
+        if let Err(failure) = &outcome
+            && !failure.is_confirmed()
+        {
+            attempts
+                .unconfirmed
+                .entry(self.node_run_id.clone())
+                .or_default()
+                .push(failure.clone());
+        }
+        if let Some(active) = attempts.active.get_mut(&self.node_run_id) {
+            active.retain(|attempt| attempt.id != self.id);
+            if active.is_empty() {
+                attempts.active.remove(&self.node_run_id);
+            }
+        }
+        self.done_tx.send_replace(Some(outcome));
     }
 }
 
 impl ScriptAttemptRegistry {
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.active
+        self.attempts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
             .is_empty()
     }
 
@@ -178,52 +293,79 @@ impl ScriptAttemptRegistry {
     pub(crate) fn register(self: &Arc<Self>, node_run_id: WorkflowNodeRunId) -> ScriptAttemptGuard {
         let cancel = CancellationToken::new();
         let (done_tx, done_rx) = watch::channel(None);
-        self.active
+        let id = uuid::Uuid::new_v4();
+        let mut attempts = self
+            .attempts
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                node_run_id.clone(),
-                ActiveScriptAttempt {
-                    cancel: cancel.clone(),
-                    done: done_rx,
-                },
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        attempts.prune_confirmed();
+        attempts
+            .active
+            .entry(node_run_id.clone())
+            .or_default()
+            .push(ActiveScriptAttempt {
+                id,
+                cancel: cancel.clone(),
+                done: done_rx,
+            });
         ScriptAttemptGuard {
             registry: self.clone(),
             node_run_id,
+            id,
             cancel,
             done_tx,
+            confirmation: None,
             outcome: None,
             admission: None,
         }
     }
 
-    /// Triggers cancellation for `node_run_id` if active and waits until its process tree exit is
-    /// confirmed. Returns `Err` when teardown could not prove the process tree exited.
+    /// Captures all exact active and unresolved attempts associated with a pinned node run.
+    pub(in crate::workflow::run) fn pin_for_cancel(
+        &self,
+        node_run_id: &WorkflowNodeRunId,
+    ) -> Vec<PinnedScriptAttempt> {
+        let mut attempts = self
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        attempts.prune_confirmed();
+        attempts
+            .active
+            .get(node_run_id)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .map(|attempt| PinnedScriptAttempt(PinnedScriptState::Active(attempt)))
+            .chain(
+                attempts
+                    .unconfirmed
+                    .get(node_run_id)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .map(|failure| PinnedScriptAttempt(PinnedScriptState::Unconfirmed(failure))),
+            )
+            .collect()
+    }
+
+    /// Triggers cancellation for active node attempts and waits for their initial stop outcome.
+    /// Debug and loop-exit retain their existing settlement semantics.
     pub(crate) async fn stop_and_wait(
         &self,
         node_run_id: &WorkflowNodeRunId,
     ) -> Result<(), String> {
-        let waiter = {
-            let active = self
-                .active
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            active.get(node_run_id).map(|attempt| {
-                attempt.cancel.cancel();
-                attempt.done.clone()
-            })
-        };
-        let Some(mut done) = waiter else {
-            return Ok(());
-        };
-        match done.wait_for(Option::is_some).await {
-            Ok(state) => state.clone().unwrap_or_else(|| {
-                Err("script attempt ended without teardown outcome".to_string())
-            }),
-            Err(_) => {
-                Err("script attempt driver dropped before confirming process tree exit".to_string())
-            }
+        let active = self
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .get(node_run_id)
+            .cloned()
+            .unwrap_or_default();
+        for attempt in active {
+            attempt.stop().await.map_err(|failure| failure.reason)?;
         }
+        Ok(())
     }
 }

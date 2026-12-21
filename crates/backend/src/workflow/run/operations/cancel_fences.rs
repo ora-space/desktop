@@ -1,9 +1,13 @@
 //! Coordinates workflow deletion with ordinary cancel teardown.
 
 use crate::error::BackendError;
+use crate::git_cleanup::KeyedResourceLocks;
+use crate::workflow::run::script::ScriptStopFailure;
 use ora_application::ApplicationError;
 use ora_db::RepositoryPool;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 /// Per-run teardown fence held while `cancel` stops pinned script attempts outside the run lock.
 #[derive(Debug, Clone)]
@@ -12,11 +16,40 @@ pub(super) enum CancelFenceState {
     StopFailed(String),
 }
 
+/// One cancel generation; removal or replacement also stops its background waiter.
+#[derive(Debug)]
+pub(super) struct CancelFence {
+    generation: Uuid,
+    state: CancelFenceState,
+    waiter: CancellationToken,
+}
+
+impl CancelFence {
+    pub(super) fn new() -> Self {
+        Self {
+            generation: Uuid::new_v4(),
+            state: CancelFenceState::Stopping,
+            waiter: CancellationToken::new(),
+        }
+    }
+
+    /// Identity captured while the cancel transition and fence are protected by the run gate.
+    pub(super) fn generation(&self) -> Uuid {
+        self.generation
+    }
+}
+
+impl Drop for CancelFence {
+    fn drop(&mut self) {
+        self.waiter.cancel();
+    }
+}
+
 /// Shared cancel-teardown fence checked under the per-run gate by scheduling and debug-commit
 /// entry points so a concurrent cancel cannot race with claim, restart, or resume.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RunCancelFences {
-    pub(super) states: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFenceState>>>,
+    pub(super) states: Arc<std::sync::Mutex<std::collections::HashMap<String, CancelFence>>>,
     diagnoses: Arc<std::sync::Mutex<std::collections::HashMap<ora_domain::WorkflowId, usize>>>,
 }
 
@@ -77,7 +110,7 @@ impl RunCancelFences {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(run_id)
-            .cloned();
+            .map(|fence| fence.state.clone());
         match state {
             None => Ok(()),
             Some(CancelFenceState::Stopping) => {
@@ -132,23 +165,81 @@ impl RunCancelFences {
         self.states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(run_id.to_string(), CancelFenceState::Stopping);
+            .insert(run_id.to_string(), CancelFence::new());
     }
 
-    /// Releases the fence on clean teardown or latches `StopFailed` when teardown is unconfirmed.
-    pub(super) fn finish(&self, run_id: &str, failure: Option<String>) {
+    /// Projects the in-memory runtime fence without changing persisted business status.
+    pub(super) fn projected_state(
+        &self,
+        run_id: &str,
+    ) -> Option<ora_contracts::WorkflowRunCancelTeardown> {
+        use ora_contracts::WorkflowRunCancelTeardown;
+        self.states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(run_id)
+            .map(|fence| match &fence.state {
+                CancelFenceState::Stopping => WorkflowRunCancelTeardown::Stopping,
+                CancelFenceState::StopFailed(_) => WorkflowRunCancelTeardown::StopUnconfirmed,
+            })
+    }
+
+    /// Settle the initial cancel only after its original cleanup is complete. The same generation
+    /// owns the only waiter; a newer or already-settled fence cannot be modified.
+    pub(super) fn finish(
+        &self,
+        run_id: &str,
+        generation: Uuid,
+        mut failures: Vec<ScriptStopFailure>,
+        run_locks: &Arc<KeyedResourceLocks>,
+    ) {
         let mut states = self
             .states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match failure {
-            None => {
-                states.remove(run_id);
+        let Some(fence) = states.get_mut(run_id).filter(|fence| {
+            fence.generation == generation && matches!(&fence.state, CancelFenceState::Stopping)
+        }) else {
+            return;
+        };
+        failures.retain(|failure| !failure.is_confirmed());
+        let Some(first) = failures.first() else {
+            states.remove(run_id);
+            return;
+        };
+        fence.state = CancelFenceState::StopFailed(first.reason.clone());
+        let cancelled = fence.waiter.clone();
+        // Weak ownership prevents the waiter from extending the application's lifetime.
+        let states = Arc::downgrade(&self.states);
+        let run_locks = Arc::downgrade(run_locks);
+        let run_id = run_id.to_owned();
+        tokio::spawn(async move {
+            let confirmed = async {
+                for failure in failures {
+                    failure.wait_for_confirmation().await;
+                }
+            };
+            tokio::select! {
+                _ = cancelled.cancelled() => return,
+                _ = confirmed => {}
             }
-            Some(reason) => {
-                states.insert(run_id.to_string(), CancelFenceState::StopFailed(reason));
-            }
-        }
+            let (Some(states), Some(run_locks)) = (states.upgrade(), run_locks.upgrade()) else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                let _gate = run_locks.acquire_exclusive(run_id.clone());
+                let mut states = states
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if states.get(&run_id).is_some_and(|fence| {
+                    fence.generation == generation
+                        && matches!(&fence.state, CancelFenceState::StopFailed(_))
+                }) {
+                    states.remove(&run_id);
+                }
+            })
+            .await;
+        });
     }
 }
 
@@ -157,6 +248,85 @@ mod tests {
     use super::*;
     use crate::workflow::run::test_fixture::{AGENT_GRAPH, bootstrap, started_run};
     use ora_application::WorkflowRunRepository;
+
+    fn generation(fences: &RunCancelFences, run_id: &str) -> Uuid {
+        fences
+            .states
+            .lock()
+            .unwrap()
+            .get(run_id)
+            .unwrap()
+            .generation()
+    }
+
+    /// A duplicate settlement does not spawn another waiter; replacement cancels the old one.
+    #[tokio::test]
+    async fn old_waiter_exits_when_fence_is_replaced() {
+        let fences = RunCancelFences::default();
+        let locks = KeyedResourceLocks::new();
+        fences.mark_stopping("run");
+        let old = generation(&fences, "run");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        fences.finish(
+            "run",
+            old,
+            vec![ScriptStopFailure::new("initial".into(), Some(rx.clone()))],
+            &locks,
+        );
+        fences.finish(
+            "run",
+            old,
+            vec![ScriptStopFailure::new("duplicate".into(), Some(rx))],
+            &locks,
+        );
+        assert_eq!(tx.receiver_count(), 1);
+        fences.mark_stopping("run");
+        let current = generation(&fences, "run");
+        assert_ne!(current, old);
+        tokio::time::timeout(std::time::Duration::from_secs(5), tx.closed())
+            .await
+            .unwrap();
+        tx.send_replace(true);
+        fences.finish("run", old, Vec::new(), &locks);
+        assert_eq!(generation(&fences, "run"), current);
+        assert_eq!(
+            fences.projected_state("run"),
+            Some(ora_contracts::WorkflowRunCancelTeardown::Stopping)
+        );
+    }
+
+    /// A closed false notification must leave StopFailed latched. A confirmed fact is reread.
+    #[tokio::test]
+    async fn closed_unconfirmed_signal_does_not_release_fence() {
+        let fences = RunCancelFences::default();
+        let locks = KeyedResourceLocks::new();
+        fences.mark_stopping("run");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        drop(tx);
+        fences.finish(
+            "run",
+            generation(&fences, "run"),
+            vec![ScriptStopFailure::new("closed".into(), Some(rx))],
+            &locks,
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(
+            fences.projected_state("run"),
+            Some(ora_contracts::WorkflowRunCancelTeardown::StopUnconfirmed)
+        );
+        fences.mark_stopping("other");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tx.send_replace(true);
+        drop(tx);
+        fences.finish(
+            "other",
+            generation(&fences, "other"),
+            vec![ScriptStopFailure::new("already stopped".into(), Some(rx))],
+            &locks,
+        );
+        assert!(fences.ensure_open("other").is_ok());
+        assert!(fences.ensure_open("run").is_err());
+    }
 
     #[test]
     fn multiple_inflight_diagnoses_hold_workflow_deletion_gate_until_last_finishes() {

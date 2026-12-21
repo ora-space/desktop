@@ -32,7 +32,6 @@ mod restart_resume;
 mod script_confirmation;
 
 #[cfg(test)]
-use cancel_fences::CancelFenceState;
 pub(crate) use cancel_fences::RunCancelFences;
 
 #[cfg(test)]
@@ -698,7 +697,10 @@ impl WorkflowRuns {
         &self,
         request: GetWorkflowRunRequest,
     ) -> Result<GetWorkflowRunResponse, BackendError> {
-        self.records.get(request).map_err(BackendError::from)
+        let run_id = request.run_id.clone();
+        let mut detail = self.records.get(request).map_err(BackendError::from)?;
+        detail.cancel_teardown = self.cancel_fences.projected_state(&run_id);
+        Ok(detail)
     }
     /// Lists workflow runs for one project through the shared application composition.
     pub fn list(

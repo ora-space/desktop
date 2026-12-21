@@ -215,13 +215,7 @@ async fn fenced_checkpoint_resume_preserves_files_and_admits_no_attempts() {
             "workflow_debug_operation_active"
         );
     }
-    fixture
-        .runs
-        .cancel_fences
-        .states
-        .lock()
-        .unwrap()
-        .insert(id.clone(), super::CancelFenceState::Stopping);
+    fixture.runs.cancel_fences.mark_stopping(&id);
     for error in [
         fixture
             .runs

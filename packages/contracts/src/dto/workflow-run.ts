@@ -249,6 +249,10 @@ export type GetWorkflowRunRequest = { runId: string };
 export type GetWorkflowRunResponse = {
   workflowDeleted: boolean;
   /**
+   * Current ordinary-cancel runtime fence; absent when no fence is held.
+   */
+  cancelTeardown?: WorkflowRunCancelTeardown;
+  /**
    * Active root execution for selecting an undispatched position; absent on older hosts.
    */
   rootScopeId?: string;
@@ -875,6 +879,11 @@ export type WorkflowRun = {
   createdAt: bigint;
   updatedAt: bigint;
 };
+
+/**
+ * Runtime stop guard projected independently of the persisted run status.
+ */
+export type WorkflowRunCancelTeardown = "stopping" | "stopUnconfirmed";
 
 /**
  * Identifies the Ora display language frozen for generated workflow-run prompts.

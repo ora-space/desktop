@@ -62,6 +62,8 @@ pub(crate) mod script;
 #[cfg(test)]
 mod script_confirmation_tests;
 #[cfg(test)]
+mod late_cancel_tests;
+#[cfg(test)]
 mod script_engine_tests;
 #[cfg(test)]
 mod script_wave_measurement;

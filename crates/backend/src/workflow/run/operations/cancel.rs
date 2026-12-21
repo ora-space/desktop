@@ -1,7 +1,8 @@
 //! Cancels workflow runs and stops their pinned execution attempts.
 
+use super::super::script::{PinnedScriptAttempt, ScriptStopFailure};
 use super::WorkflowRuns;
-use super::cancel_fences::CancelFenceState;
+use super::cancel_fences::CancelFence;
 use crate::error::BackendError;
 use crate::repository_work::spawn_repository_work;
 use ora_application::{ApplicationError, WorkflowRunEngineRepository};
@@ -25,7 +26,8 @@ impl WorkflowRuns {
         let pool = self.pool.clone();
         let cancel_fences = self.cancel_fences.clone();
         let task_verdicts = self.agent_signals.task_verdicts.clone();
-        let (response, pinned_nodes) = spawn_repository_work(move || {
+        let script_attempts = self.script_attempts.clone();
+        let (response, teardown) = spawn_repository_work(move || {
             // Serialize the `Cancelled` transition against every other mutation for the run, pin
             // the attempts to stop, and raise the cancel teardown fence while holding the gate so
             // no restart or resume can slip in and soft-delete the old attempts before they stop.
@@ -60,21 +62,52 @@ impl WorkflowRuns {
                     .cancel_transition(&run_id_inner)
                     .map_err(BackendError::from)
             })?;
-            if was_running {
-                states.insert(run_id_inner.to_string(), CancelFenceState::Stopping);
-            }
+            let teardown = pinned_nodes.map(|nodes| {
+                let fence = CancelFence::new();
+                let generation = fence.generation();
+                states.insert(run_id_inner.to_string(), fence);
+                let pinned = nodes
+                    .into_iter()
+                    .map(|node| {
+                        let attempts = if node.node_type == "script" {
+                            script_attempts.pin_for_cancel(&node.id)
+                        } else {
+                            Vec::new()
+                        };
+                        (node, attempts)
+                    })
+                    .collect::<Vec<_>>();
+                (generation, pinned)
+            });
             // Keep teardown armed even if the committed run cannot be read for the response.
             let response = engine
                 .cancel_response(&run_id_inner)
                 .map_err(BackendError::from);
-            Ok((response, pinned_nodes))
+            Ok((response, teardown))
         })
         .await?;
-        if let Some(node_runs) = pinned_nodes {
-            self.stop_pinned_workflow_run_attempts(&run_id, node_runs)
+        if let Some((generation, node_runs)) = teardown {
+            let failures = self
+                .stop_pinned_workflow_run_attempts(&run_id, node_runs)
                 .await;
+            self.run_admissions.release_if_inactive(&self.pool, &run_id);
+            let run_locks = self.run_locks.clone();
+            let cancel_fences = self.cancel_fences.clone();
+            let id = run_id.to_string();
+            if let Err(error) = spawn_repository_work(move || {
+                let _gate = run_locks.acquire_exclusive(id.clone());
+                cancel_fences.finish(&id, generation, failures, &run_locks);
+                Ok(())
+            })
+            .await
+            {
+                // A failed settlement worker leaves the fence closed, while preserving the
+                // already committed cancel response.
+                ora_warn!(run_id = %run_id, error = %error, "cancel: could not settle teardown fence");
+            }
+        } else {
+            self.run_admissions.release_if_inactive(&self.pool, &run_id);
         }
-        self.run_admissions.release_if_inactive(&self.pool, &run_id);
         response
     }
 
@@ -83,23 +116,21 @@ impl WorkflowRuns {
     async fn stop_pinned_workflow_run_attempts(
         &self,
         run_id: &ora_domain::WorkflowRunId,
-        node_runs: Vec<ora_domain::WorkflowNodeRun>,
-    ) {
-        let mut script_stop_failure: Option<String> = None;
-        for node_run in node_runs {
+        node_runs: Vec<(ora_domain::WorkflowNodeRun, Vec<PinnedScriptAttempt>)>,
+    ) -> Vec<ScriptStopFailure> {
+        let mut script_stop_failures = Vec::new();
+        for (node_run, attempts) in node_runs {
             // The run is cancelled, so no token from any of its nodes may stay callable.
             self.agent_signals.revoke_node(node_run.id.as_ref());
-            if node_run.node_type == "script"
-                && let Err(error) = self.script_attempts.stop_and_wait(&node_run.id).await
-            {
-                ora_warn!(
-                    run_id = %run_id,
-                    node_run_id = %node_run.id,
-                    error = %error,
-                    "cancel: failed to confirm script process tree exit; keeping cancel fence closed"
-                );
-                if script_stop_failure.is_none() {
-                    script_stop_failure = Some(error);
+            for attempt in attempts {
+                if let Err(failure) = attempt.stop().await {
+                    ora_warn!(
+                        run_id = %run_id,
+                        node_run_id = %node_run.id,
+                        error = %failure.reason,
+                        "cancel: failed to confirm script process tree exit; keeping cancel fence closed"
+                    );
+                    script_stop_failures.push(failure);
                 }
             }
             let Some(session_id) = node_run.session_id else {
@@ -120,7 +151,6 @@ impl WorkflowRuns {
                 );
             }
         }
-        self.cancel_fences
-            .finish(run_id.as_ref(), script_stop_failure);
+        script_stop_failures
     }
 }
