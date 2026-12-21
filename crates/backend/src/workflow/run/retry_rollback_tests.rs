@@ -214,7 +214,8 @@ fn orphan_restart_cannot_roll_back_successful_sibling_files() {
     checkpoint(&h, &root, &blocked);
     checkpoint(&h, &root, &interrupted);
     write(&root, "sibling.txt", "successful sibling\n");
-    h.complete(&h.running("b").id, "done", 50);
+    // A sibling can finish at the same millisecond as the parked attempt's checkpoint.
+    h.complete(&h.running("b").id, "done", 40);
     write(&root, "f1.txt", "blocked candidate\n");
     let repository = h.repository();
     repository.park_node_run(&blocked.id, &serde_json::json!({
