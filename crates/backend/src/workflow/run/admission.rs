@@ -8,7 +8,7 @@ use crate::worktree_admission::{
 };
 use ora_application::{ApplicationError, ExecutionContext, WorkflowRunEngineRepository};
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
-use ora_domain::{WorkflowRunId, WorkflowRunStatus};
+use ora_domain::{WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -220,6 +220,35 @@ impl RunAdmissions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
+    }
+
+    /// Refreshes the visible holder state from committed node transitions.
+    pub(super) fn refresh_status(&self, pool: &RepositoryPool, id: &WorkflowRunId) {
+        let ticket = self
+            .eligible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned();
+        let Some(ticket) = ticket else { return };
+        let Ok(nodes) = SqliteWorkflowRunEngineRepository::new(pool.clone()).list_node_runs(id)
+        else {
+            return;
+        };
+        let status = if nodes
+            .iter()
+            .any(|node| node.status == WorkflowNodeStatus::Pending)
+        {
+            "waiting_input"
+        } else if nodes
+            .iter()
+            .any(super::recovery::is_scheduled_script_retry_wait)
+        {
+            "waiting_retry"
+        } else {
+            "running"
+        };
+        ticket.refresh_status(status);
     }
 
     /// When a start or resume fails before committing Running, release the unused eligibility.

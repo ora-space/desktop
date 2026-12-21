@@ -162,7 +162,7 @@ pub(crate) struct WorkflowRunEngineAssembly {
 /// attention" D2); this bridge never second-guesses that decision.
 pub(crate) struct WorkflowRunInvalidations {
     events: AppEventPublisher,
-    admissions: Option<Arc<super::admission::RunAdmissions>>,
+    admissions: Option<(Arc<super::admission::RunAdmissions>, RepositoryPool)>,
 }
 
 impl WorkflowRunInvalidations {
@@ -177,6 +177,9 @@ impl WorkflowRunInvalidations {
 
 impl WorkflowRunInvalidationPublisher for WorkflowRunInvalidations {
     fn publish_run_invalidated(&self, run_id: &WorkflowRunId) {
+        if let Some((admissions, pool)) = &self.admissions {
+            admissions.refresh_status(pool, run_id);
+        }
         // Publishing is best-effort and non-blocking: a dropped event only leaves a stale view
         // that the next transition or refresh clears.
         self.events.try_publish(AppEvent::WorkflowRunInvalidated {
@@ -185,7 +188,7 @@ impl WorkflowRunInvalidationPublisher for WorkflowRunInvalidations {
     }
 
     fn publish_run_ended(&self, ended: &WorkflowRunEnded) {
-        if let Some(admissions) = &self.admissions {
+        if let Some((admissions, _)) = &self.admissions {
             admissions.end(&ended.run_id);
         }
         self.events
@@ -214,7 +217,7 @@ pub(crate) fn build_workflow_run_engine(
     // sink (ADR "node runtime orchestration" D7).
     let invalidations = Arc::new(WorkflowRunInvalidations {
         events: app_events.clone(),
-        admissions: Some(admissions.clone()),
+        admissions: Some((admissions.clone(), pool.clone())),
     });
     let transitions = Arc::new(
         WorkflowRunTransitions::new(pool.clone(), invalidations.clone(), run_locks.clone())

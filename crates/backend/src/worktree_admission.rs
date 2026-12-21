@@ -380,6 +380,15 @@ impl SharedTicket {
             })
     }
 
+    /// A durable node transition cannot override an outstanding stop obligation.
+    pub(crate) fn refresh_status(&self, status: &'static str) {
+        if let Some(entry) = self.0.admission.state().entries.get_mut(&self.0.id)
+            && entry.holder.status != "stop_unconfirmed"
+        {
+            entry.holder.status = status;
+        }
+    }
+
     /// Updates user-visible status without surrendering eligibility.
     pub(crate) fn set_status(&self, status: &'static str) {
         if let Some(entry) = self.0.admission.state().entries.get_mut(&self.0.id) {

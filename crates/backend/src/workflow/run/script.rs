@@ -21,8 +21,6 @@ pub(crate) use confirmation::{
 
 #[cfg(test)]
 pub(super) use confirmation::{compute_node_fingerprint, prepare_confirmed_script};
-#[cfg(test)]
-pub(crate) use dry_run::execute_script_dry_run;
 pub(crate) use dry_run::execute_script_dry_run_admitted;
 pub(crate) use dry_run_registry::ScriptDryRunRegistry;
 
