@@ -3,6 +3,7 @@
 use super::direct_evidence::start_blocked;
 use super::*;
 use ora_db::RepositoryPool;
+use pretty_assertions::assert_eq;
 use std::fs;
 
 /// A genuine SQLite authorizer allows run storage reads and detects attempted catalog access.
@@ -131,7 +132,9 @@ fn exercise_get_io() -> TestResult {
 #[test]
 fn blocked_task_get_reads_only_run_storage() -> TestResult {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("ORA_GET_RUN_IO_TRACE_CHILD").is_none() {
+    if std::env::var_os("ORA_GET_RUN_IO_TRACE").is_some()
+        && std::env::var_os("ORA_GET_RUN_IO_TRACE_CHILD").is_none()
+    {
         let trace = tempfile::NamedTempFile::new()?;
         let status = std::process::Command::new("strace")
             .args([

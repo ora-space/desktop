@@ -28,7 +28,7 @@ chrono-tz = { workspace = true }
 ora-application = { workspace = true }
 ora-backend = { workspace = true, features = ["test-support"] }
 ora-contracts = { workspace = true }
-ora-db = { workspace = true }
+ora-db = { workspace = true, features = ["test-support"] }
 ora-domain = { workspace = true }
 ora-history = { workspace = true }
 ora-logging = { workspace = true }

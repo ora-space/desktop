@@ -275,8 +275,10 @@ jobs:
           workspaces: . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install workspace syscall probe
-        run: sudo apt-get update && sudo apt-get install -y strace
+        run: command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
       - run: task test:e2e
+        env:
+          ORA_GET_RUN_IO_TRACE: "1"
 
   windows-proxy-407:
     needs: changes
