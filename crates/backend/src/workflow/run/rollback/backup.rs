@@ -1,0 +1,212 @@
+//! Creates a byte-verified pre-rollback checkpoint before publishing it as a recovery source.
+
+use super::{OpenGit, git_failure, not_resumable};
+use crate::error::BackendError;
+use gitlancer::SnapshotWorktreeRequest;
+use gitlancer::git::checkpoint_confirmation::{RestorePathState, is_recovery_attribute_path};
+use ora_contracts::RollbackBackupFailureReason as Reason;
+use ora_domain::WorkflowRunId;
+use std::collections::{BTreeMap, HashMap};
+
+const SCOPE_MESSAGE: &str = "ora pre-rollback recovery scope v2\n\n";
+
+/// The snapshot commit itself carries the original-byte evidence and its fixed restore scope.
+/// Publishing its alias is a single atomic Git ref replacement.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct VerifiedPath {
+    pub(super) path: String,
+    pub(super) sha256: Option<String>,
+}
+
+impl VerifiedPath {
+    /// Compares raw file bytes and existence; permissions are deliberately outside this promise.
+    pub(super) fn matches(&self, state: &RestorePathState) -> bool {
+        match state {
+            RestorePathState::Missing => self.sha256.is_none(),
+            RestorePathState::File { sha256, .. } => self.sha256.as_ref() == Some(sha256),
+        }
+    }
+}
+
+/// Creates an unpublished candidate and verifies every path under all relevant checkout contexts.
+pub(super) fn candidate(
+    git: &OpenGit,
+    run_id: &WorkflowRunId,
+    now: i64,
+    steps: &[(String, Vec<String>)],
+    states: &HashMap<String, RestorePathState>,
+) -> Result<(String, String), BackendError> {
+    let ordered = states.iter().collect::<BTreeMap<_, _>>();
+    let scope = ordered
+        .iter()
+        .map(|(path, state)| VerifiedPath {
+            path: (*path).clone(),
+            sha256: match state {
+                RestorePathState::Missing => None,
+                RestorePathState::File { sha256, .. } => Some(sha256.clone()),
+            },
+        })
+        .collect::<Vec<_>>();
+
+    // A versioned name prevents a missing or malformed scope from falling back to legacy behavior.
+    let attempt = uuid::Uuid::new_v4();
+    let name = format!("pre-rollback-{run_id}-v2-{now}-{attempt}");
+    let message = format!(
+        "{SCOPE_MESSAGE}{}",
+        serde_json::to_string(&scope)
+            .map_err(|error| BackendError::internal("encode rollback recovery scope", error))?
+    );
+    #[cfg(test)]
+    super::recovery::notify_snapshot_hook(&name, false);
+    let oid = git
+        .git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &git.worktree,
+            name: &name,
+            message: &message,
+        })
+        .map_err(|error| git_failure(format!("failed to write pre-rollback checkpoint: {error}")))?
+        .commit_oid;
+    #[cfg(test)]
+    super::recovery::notify_snapshot_hook(&name, true);
+
+    let mut attributes = Vec::new();
+    for (_, paths) in steps {
+        for path in paths {
+            if is_recovery_attribute_path(path)
+                .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?
+            {
+                if path.rsplit('/').next() != Some(".gitattributes")
+                    || attributes.contains(&path.as_str())
+                {
+                    return Err(unbacked(
+                        path,
+                        Reason::AttributeContext,
+                        "attribute path aliases or is rewritten in multiple rollback steps",
+                    ));
+                }
+                attributes.push(path.as_str());
+            }
+        }
+    }
+    let mut targets = steps
+        .iter()
+        .map(|(target, _)| target.as_str())
+        .collect::<Vec<_>>();
+    targets.sort_unstable();
+    targets.dedup();
+    for (path, state) in ordered {
+        verify_path(git, &oid, &targets, path, state, &attributes)?;
+    }
+    // Prove the metadata is readable from the actual commit before publishing its alias.
+    if read_scope(git, run_id, &name, &oid)?.as_ref() != Some(&scope) {
+        return Err(git_failure(
+            "checkpoint recovery scope could not be verified".into(),
+        ));
+    }
+    Ok((name, oid))
+}
+
+/// Verifies the snapshot for a file, using the same Git attribute and byte checks for both
+/// initial rollback and explicit recovery. Absent paths must also be absent from the snapshot.
+pub(super) fn verify_path(
+    git: &OpenGit,
+    backup: &str,
+    targets: &[&str],
+    path: &str,
+    state: &RestorePathState,
+    changed_attributes: &[&str],
+) -> Result<bool, BackendError> {
+    let expected = match state {
+        RestorePathState::Missing => None,
+        RestorePathState::File { sha256, .. } => Some(sha256.as_str()),
+    };
+    let present = git
+        .git
+        .checkpoint_regular_file(&git.worktree, backup, path)
+        .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?;
+    if present != expected.is_some() {
+        return Err(unbacked(
+            path,
+            Reason::MissingFromCheckpoint,
+            "checkpoint does not preserve the original existence of the path",
+        ));
+    }
+    if expected.is_none() {
+        return Ok(false);
+    }
+    let mut sources = vec![None];
+    for target in targets {
+        if git
+            .git
+            .verify_recovery_attributes(&git.worktree, target, backup, path, changed_attributes)
+            .map_err(|error| unbacked(path, Reason::AttributeContext, error.to_string()))?
+        {
+            sources.extend([Some(*target), Some(backup)]);
+        }
+    }
+    sources.sort_unstable();
+    sources.dedup();
+    verify_checkout_bytes(git, backup, path, expected, &sources)?;
+    Ok(sources.len() > 1)
+}
+
+/// Checks the original file bytes in every attribute context that a confirmed operation may use.
+pub(super) fn verify_checkout_bytes(
+    git: &OpenGit,
+    checkpoint: &str,
+    path: &str,
+    expected: Option<&str>,
+    sources: &[Option<&str>],
+) -> Result<(), BackendError> {
+    for &source in sources {
+        let restored = git
+            .git
+            .checkpoint_restored_sha256(&git.worktree, checkpoint, path, source)
+            .map_err(|error| unbacked(path, Reason::VerificationFailed, error.to_string()))?;
+        if restored.as_deref() != expected {
+            return Err(unbacked(
+                path,
+                Reason::TransformedBytes,
+                "checkpoint checkout does not reproduce the original bytes",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the fixed scope for versioned recovery checkpoints. Historical aliases deliberately
+/// retain their original whole-difference behavior.
+pub(super) fn read_scope(
+    git: &OpenGit,
+    run_id: &WorkflowRunId,
+    source: &str,
+    oid: &str,
+) -> Result<Option<Vec<VerifiedPath>>, BackendError> {
+    if !source.starts_with(&format!("pre-rollback-{run_id}-v2-")) {
+        return Ok(None);
+    }
+    let message = git
+        .git
+        .checkpoint_message(&git.worktree, oid)
+        .map_err(|_| not_resumable())?;
+    let encoded = message
+        .strip_prefix(SCOPE_MESSAGE)
+        .ok_or_else(not_resumable)?;
+    let scope = serde_json::from_str::<Vec<VerifiedPath>>(encoded).map_err(|_| not_resumable())?;
+    if scope.windows(2).any(|pair| pair[0].path >= pair[1].path) {
+        return Err(not_resumable());
+    }
+    Ok(Some(scope))
+}
+
+/// Carries a safe localized category and path to the client while retaining the underlying diagnostic.
+pub(super) fn unbacked(
+    path: &str,
+    reason: Reason,
+    diagnostic: impl std::fmt::Display,
+) -> BackendError {
+    git_failure(format!("cannot protect rollback path {path}: {diagnostic}"))
+        .with_unbacked_path(path.to_owned())
+        .with_unbacked_reason(reason)
+}

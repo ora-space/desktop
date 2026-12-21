@@ -151,6 +151,17 @@ impl BackendError {
         self
     }
 
+    /// Identifies a backup fidelity failure without exposing internal Git diagnostics.
+    pub(crate) fn with_unbacked_reason(
+        mut self,
+        reason: ora_contracts::RollbackBackupFailureReason,
+    ) -> Self {
+        if let PublicError::InternalError(params) = &mut self.public_error {
+            params.unbacked_reason = Some(reason);
+        }
+        self
+    }
+
     /// Builds the public payload using the adapter-owned request identifier.
     pub fn contract_error(&self, request_id: RequestId) -> ContractError {
         ContractError {

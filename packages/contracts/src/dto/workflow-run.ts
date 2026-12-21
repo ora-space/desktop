@@ -391,6 +391,7 @@ export type PreviewWorkflowRunResumeResponse = {
    * `"composite_region"` when the resume unit is a composite (Iteration or Loop).
    */
   nodeFilesUnavailableReason: string | null;
+  nodeFilesUnbackedPath?: string;
   /**
    * Available when the run is resumable, the resume unit has a checkpoint, and no live node
    * run outside that unit was still active after the unit's earliest start (`finished_at` is
@@ -402,6 +403,7 @@ export type PreviewWorkflowRunResumeResponse = {
    * `"no_checkpoint"` | `"siblings_ran_after_checkpoint"` | `"not_resumable"`.
    */
   checkpointUnavailableReason: string | null;
+  checkpointUnbackedPath?: string;
   nodeFilesConfirmation?: PreviewRollbackRecoveryResponse;
   checkpointConfirmation?: PreviewRollbackRecoveryResponse;
   currentSnapshotId: string;

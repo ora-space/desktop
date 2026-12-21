@@ -14,6 +14,44 @@ use ora_domain::WorkflowRunId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+/// Converts the current source to the pre-v2 on-disk alias format, so the legacy recovery
+/// contract remains exercised after new checkpoints start restricting the affected paths.
+fn legacy_source(root: &std::path::Path, run: &str, oid: &str) {
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let refs = git(&[
+        "for-each-ref",
+        "--format=%(refname) %(symref) %(objectname)",
+        "refs/ora/checkpoints/rollback-recovery-latest-*",
+    ]);
+    let (alias, target) = refs
+        .lines()
+        .find_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            (fields.len() == 3 && fields[2] == oid)
+                .then(|| (fields[0].to_owned(), fields[1].to_owned()))
+        })
+        .expect("latest alias for this checkpoint");
+    let name = format!(
+        "refs/ora/checkpoints/pre-rollback-{run}-legacy-{}",
+        uuid::Uuid::new_v4()
+    );
+    git(&["update-ref", &name, oid]);
+    git(&["symbolic-ref", &alias, &name]);
+    git(&["update-ref", "-d", &target]);
+}
+
 /// Uses the same public file recovery entry points as the UI and actual Git checkpoints.
 #[test]
 fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
@@ -93,7 +131,11 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         std::fs::write(&intermediate, "new earlier file\n").unwrap();
         std::fs::write(&file, "failed resume file\n").unwrap();
         git_config(&["config", "filter.rollback-write-failure.clean", "cat"]);
-        git_config(&["config", "filter.rollback-write-failure.smudge", "false"]);
+        git_config(&[
+            "config",
+            "filter.rollback-write-failure.smudge",
+            "awk '/^seed$/{exit 1} {print}'",
+        ]);
         git_config(&["config", "filter.rollback-write-failure.required", "true"]);
         rusqlite::Connection::open(&db_path).unwrap().execute(
             "UPDATE workflow_node_runs SET payload=json_set(payload,'$.file_changes',json(?2)) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
@@ -119,6 +161,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             panic!("{partial:?}");
         };
         let partial_checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
+        legacy_source(&workspace, &run_id, &partial_checkpoint);
+        git_config(&["config", "filter.rollback-write-failure.smudge", "false"]);
         assert!(
             !intermediate.exists(),
             "the first rollback path must have been written before the second failed"
@@ -454,7 +498,9 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
                 panic!("{error:?}");
             };
             assert_eq!(params.reason, "snapshot_resume_changed");
-            params.pre_rollback_checkpoint.clone().unwrap()
+            let oid = params.pre_rollback_checkpoint.clone().unwrap();
+            legacy_source(&workspace, &run_id, &oid);
+            oid
         };
         #[cfg(windows)]
         {
@@ -464,35 +510,25 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
             git_config(&["config", "filter.case-alias.required", "true"]);
             let uppercase_attrs = workspace.join(".GITATTRIBUTES");
             std::fs::write(&uppercase_attrs, "README.md filter=case-alias\n").unwrap();
-            let case_target = rollback("before case recovery\n", false);
-            assert!(!uppercase_attrs.exists());
-            let manual = b"manual setting\nlocal=private\n";
-            std::fs::write(&file, manual).unwrap();
-            let case_preview = runs
-                .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
-                    run_id: run_id.clone(),
-                    checkpoint: case_target.clone(),
-                })
-                .unwrap();
-            assert!(
-                case_preview
-                    .changes
-                    .iter()
-                    .any(|change| change.path == ".GITATTRIBUTES")
-            );
+            std::fs::write(&file, "before case recovery\n").unwrap();
             let case_error = runs
-                .restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs
+                        .confirm_resume_for_test(&run_id, ResumeRollbackMode::Checkpoint),
                     run_id: run_id.clone(),
-                    checkpoint: case_target,
-                    confirmation: case_preview.confirmation,
+                    rollback: Some(ResumeRollbackMode::Checkpoint),
+                    snapshot_id: None,
+                    script_confirmation_fingerprint: None,
                 })
                 .unwrap_err();
             assert!(
-                matches!(case_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(".GITATTRIBUTES") && params.pre_restore_checkpoint.is_none()),
+                matches!(case_error.public_error(), PublicError::InternalError(params)
+                if params.unbacked_path.as_deref()==Some(".GITATTRIBUTES") && params.pre_rollback_checkpoint.is_none()),
                 "{case_error:?}"
             );
-            assert_eq!(std::fs::read(&file).unwrap(), manual);
-            assert!(!uppercase_attrs.exists());
+            assert_eq!(std::fs::read(&file).unwrap(), b"before case recovery\n");
+            assert!(uppercase_attrs.exists());
+            std::fs::remove_file(&uppercase_attrs).unwrap();
             git_config(&["config", "--remove-section", "filter.case-alias"]);
         }
         let first = rollback("first file\n", false);
@@ -681,6 +717,7 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
             panic!("{error:?}");
         };
         let archived_checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
+        legacy_source(&workspace, &run_id, &archived_checkpoint);
         let archived = runs
             .get(GetWorkflowRunRequest {
                 run_id: run_id.clone(),

@@ -50,6 +50,7 @@ struct RecoveryPlan {
     git: OpenGit,
     preview: PreviewRollbackRecoveryResponse,
     confirmed: Vec<ConfirmedRestorePath>,
+    scope: Option<Vec<super::backup::VerifiedPath>>,
 }
 
 /// Called under the exclusive run gate by both preview and restore.
@@ -84,19 +85,44 @@ fn prepare(
     if latest != checkpoint {
         return Err(not_resumable());
     }
-    let mut paths = git
-        .git
-        .restore_all_paths(ChangedSinceRequest {
-            worktree: &git.worktree,
-            commit_oid: &latest,
-        })
-        .map_err(|error| git_failure(format!("failed to compute recovery paths: {error}")))?;
+    let scope = super::backup::read_scope(&git, run_id, &source, &latest)?;
+    let mut paths = if let Some(scope) = &scope {
+        scope.iter().map(|entry| entry.path.clone()).collect()
+    } else {
+        git.git
+            .restore_all_paths(ChangedSinceRequest {
+                worktree: &git.worktree,
+                commit_oid: &latest,
+            })
+            .map_err(|error| git_failure(format!("failed to compute recovery paths: {error}")))?
+    };
     paths.sort();
     paths.dedup();
     let mut changes = Vec::with_capacity(paths.len());
     let mut confirmed = Vec::with_capacity(paths.len());
     let mut fingerprints = Vec::with_capacity(paths.len());
     for path in paths {
+        let state = super::prepared::capture_rollback_path(&git, &path)?;
+        if let Some(scope) = &scope {
+            let entry = scope
+                .binary_search_by(|entry| entry.path.cmp(&path))
+                .ok()
+                .and_then(|index| scope.get(index))
+                .ok_or_else(not_resumable)?;
+            if entry.matches(&state) {
+                continue;
+            }
+            // A later Git configuration change must not make an originally verified source
+            // silently restore different raw bytes.
+            let expected = match &entry.sha256 {
+                Some(sha256) => RestorePathState::File {
+                    sha256: sha256.clone(),
+                    readonly: false,
+                },
+                None => RestorePathState::Missing,
+            };
+            super::backup::verify_path(&git, &latest, &[], &path, &expected, &[])?;
+        }
         let restore = git
             .git
             .checkpoint_regular_file(&git.worktree, &latest, &path)
@@ -106,7 +132,6 @@ fn prepare(
         } else {
             RollbackRecoveryOperation::Delete
         };
-        let state = super::prepared::capture_rollback_path(&git, &path)?;
         let fingerprint = match &state {
             RestorePathState::Missing => (None, None),
             RestorePathState::File { sha256, readonly } => (Some(sha256.clone()), Some(*readonly)),
@@ -130,6 +155,7 @@ fn prepare(
             confirmation: ora_utils::hash::sha256_hex(&data),
         },
         confirmed,
+        scope,
     })
 }
 
@@ -190,49 +216,35 @@ pub(in crate::workflow::run) fn restore(
         })
         .map_err(|error| git_failure(format!("failed to save pre-restore checkpoint: {error}")))?
         .commit_oid;
-    // Git may omit ignored files or transform bytes through clean/checkout filters.
-    // Check both the current attribute context and the context after recovery, because
-    // restoring .gitattributes could otherwise invalidate the backup's checkout bytes.
+    // The same byte and attribute proof protects both kinds of destructive recovery.
     for item in &plan.confirmed {
-        if let RestorePathState::File { sha256, .. } = &item.state {
-            let mut attr_sources = vec![None];
-            let verified_attribute_change = plan
-                .git
-                .git
-                .verify_recovery_attributes(
-                    &plan.git.worktree,
-                    &request.checkpoint,
-                    &checkpoint,
-                    &item.path,
-                    &changed_attributes,
-                )
-                .map_err(|error| {
-                    git_failure(error.to_string()).with_unbacked_path(item.path.clone())
-                })?;
-            if verified_attribute_change {
-                attr_sources.extend([Some(request.checkpoint.as_str()), Some(checkpoint.as_str())]);
+        let changes_context = super::backup::verify_path(
+            &plan.git,
+            &checkpoint,
+            &[request.checkpoint.as_str()],
+            &item.path,
+            &item.state,
+            &changed_attributes,
+        )?;
+        if let Some(scope) = &plan.scope {
+            let entry = scope
+                .binary_search_by(|entry| entry.path.cmp(&item.path))
+                .ok()
+                .and_then(|index| scope.get(index))
+                .ok_or_else(not_resumable)?;
+            let mut sources = vec![None];
+            if changes_context {
+                sources.extend([Some(request.checkpoint.as_str()), Some(checkpoint.as_str())]);
             }
-            for attr_source in attr_sources {
-                let restored = plan
-                    .git
-                    .git
-                    .checkpoint_restored_sha256(
-                        &plan.git.worktree,
-                        &checkpoint,
-                        &item.path,
-                        attr_source,
-                    )
-                    .map_err(|error| {
-                        git_failure(error.to_string()).with_unbacked_path(item.path.clone())
-                    })?;
-                if restored.as_ref() != Some(sha256) {
-                    return Err(git_failure(format!(
-                        "pre-restore checkpoint did not capture {}",
-                        item.path
-                    ))
-                    .with_unbacked_path(item.path.clone()));
-                }
-            }
+            // The current pre-restore backup and the original recovery source both have to be
+            // recoverable under the checked contexts. External Git settings may have changed.
+            super::backup::verify_checkout_bytes(
+                &plan.git,
+                &request.checkpoint,
+                &item.path,
+                entry.sha256.as_deref(),
+                &sources,
+            )?;
         }
     }
     #[cfg(test)]

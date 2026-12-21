@@ -641,6 +641,7 @@ export type PublicError =
  */
 export type RecoveryCheckpointParams = {
   unbackedPath?: string;
+  unbackedReason?: RollbackBackupFailureReason;
   preRestoreCheckpoint?: string;
   preRollbackCheckpoint?: string;
 };
@@ -649,6 +650,16 @@ export type RecoveryCheckpointParams = {
  * Identifies one Ora request across adapters, spans, responses, and completion events.
  */
 export type RequestId = string;
+
+/**
+ * Why a checkpoint could not prove that a file can be recovered byte for byte.
+ */
+export type RollbackBackupFailureReason =
+  | "unsupported_path"
+  | "missing_from_checkpoint"
+  | "transformed_bytes"
+  | "attribute_context"
+  | "verification_failed";
 
 /**
  * Identifies the script node and every unsupported custom environment key.
