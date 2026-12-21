@@ -129,6 +129,99 @@ describe("RollbackRecoveryDialog", () => {
     ).toBeEnabled();
     expect(screen.getByText("Resume changed")).toBeVisible();
   });
+  it("shows the backup from a partial restore failure and requires a new confirmation", async () => {
+    const previewRollbackRecovery = vi
+      .fn()
+      .mockResolvedValueOnce({
+        confirmation: "before-partial-write",
+        changes: [
+          { path: "first.txt", operation: "restore" as const },
+          { path: "second.txt", operation: "restore" as const },
+        ],
+      })
+      .mockResolvedValueOnce({
+        confirmation: "after-partial-write",
+        changes: [{ path: "second.txt", operation: "restore" as const }],
+      });
+    const restoreRollbackRecovery = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new RemoteContractError(
+          {
+            code: "internal_error",
+            params: { preRestoreCheckpoint: "partial-restore-backup" },
+            requestId: "550e8400-e29b-41d4-a716-446655440001",
+          },
+          null,
+        ),
+      )
+      .mockResolvedValueOnce({ preRestoreCheckpoint: "retry-backup" });
+    const client = createTestClient({
+      previewRollbackRecovery,
+      restoreRollbackRecovery,
+    });
+    const Wrapper = createHookWrapper(
+      client,
+      createTestQueryClient(),
+      createChatStore(client.session),
+      createMemoryWorkflowRuntime(),
+    );
+    render(
+      <Wrapper>
+        <RollbackRecoveryDialog
+          runId="run-1"
+          checkpoint="source-checkpoint"
+          resumeError="Resume changed"
+          onClose={vi.fn()}
+        />
+      </Wrapper>,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Preview file changes" }),
+    );
+    expect(await screen.findByText("Restore first.txt")).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore confirmed files" }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "partial-restore-backup",
+    );
+    expect(screen.getByText("Resume changed")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Restore confirmed files" }),
+    ).not.toBeInTheDocument();
+    expect(previewRollbackRecovery).toHaveBeenCalledTimes(1);
+    expect(restoreRollbackRecovery).toHaveBeenCalledTimes(1);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Preview file changes" }),
+    );
+    expect(await screen.findByText("Restore second.txt")).toBeVisible();
+    expect(screen.queryByText("Restore first.txt")).not.toBeInTheDocument();
+    expect(restoreRollbackRecovery).toHaveBeenCalledTimes(1);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore confirmed files" }),
+    );
+    expect(await screen.findByText(/retry-backup/)).toBeVisible();
+    expect(restoreRollbackRecovery).toHaveBeenNthCalledWith(
+      1,
+      {
+        runId: "run-1",
+        checkpoint: "source-checkpoint",
+        confirmation: "before-partial-write",
+      },
+      undefined,
+    );
+    expect(restoreRollbackRecovery).toHaveBeenNthCalledWith(
+      2,
+      {
+        runId: "run-1",
+        checkpoint: "source-checkpoint",
+        confirmation: "after-partial-write",
+      },
+      undefined,
+    );
+  });
+
   it("shows busy holder details, requires a fresh preview, and opens the conflicting run", async () => {
     const navigate = vi.spyOn(attentionReminders, "openWorktreeHolder")
       .mockResolvedValue(true);
