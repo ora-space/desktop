@@ -696,10 +696,19 @@ mod tests {
                 payload["file_changes"],
                 snapshot["blockedOutcome"]["fileChanges"]
             );
-            assert_eq!(
-                attention.published.lock().unwrap().len(),
-                usize::from(park_first)
-            );
+            let expected = if park_first {
+                vec![AttentionFact {
+                    key: format!("node:{}:task_blocked", blocked.id),
+                    target: AttentionTarget::WorkflowNode {
+                        run_id: run.to_string(),
+                        node_id: blocked.node_id.clone(),
+                    },
+                    kind: AttentionKind::NodeTaskBlocked,
+                }]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*attention.published.lock().unwrap(), expected);
         }
     }
 }
