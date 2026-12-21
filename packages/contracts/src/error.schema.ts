@@ -302,6 +302,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("pack_member_resolver_unsupported"),
         "params": packMemberParamsSchema
     }), z.object({
+        "code": z.literal("pack_uninstall_plan_changed"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("plugin_uninstall_directory_occupied"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -809,6 +812,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("pack_member_resolver_unsupported"),
         "params": packMemberParamsSchema
+    }), z.object({
+        "code": z.literal("pack_uninstall_plan_changed"),
+        "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("plugin_uninstall_directory_occupied"),
         "params": emptyErrorParamsSchema

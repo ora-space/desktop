@@ -185,6 +185,7 @@ desktop_command_registry! {
     surface::commands::surface_set_visible,
     commands::session::switch_session_agent,
     commands::plugin::sync_available_plugins,
+    commands::plugin::uninstall_pack,
     commands::plugin::uninstall_plugin,
     commands::workspace::unstage_workspace_changes,
     commands::agent::update_agent,
