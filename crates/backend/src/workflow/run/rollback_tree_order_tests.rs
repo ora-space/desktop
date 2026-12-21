@@ -120,6 +120,8 @@ fn whole_rollback_tree_lookup_failure_requires_proven_order() {
     assert_eq!(tree(&root, &original).stdout, other_tree.stdout);
     assert!(!tree(&root, &unavailable).status.success());
 
+    std::fs::write(root.join("README.md"), INTERMEDIATE).unwrap();
+    super::test_fixture::run_git(&root, &["add", "README.md"]);
     std::fs::write(root.join("README.md"), FINAL).unwrap();
     settle(&h, &a, &b);
     set_later_start(&h, &b, /*start*/ 45);
@@ -222,8 +224,12 @@ fn node_files_rollback_refuses_distinct_oids_with_equal_trees() {
     let second_tree = tree(&root, &second);
     assert!(first_tree.status.success() && second_tree.status.success());
     assert_eq!(first_tree.stdout, second_tree.stdout);
+    std::fs::write(root.join("README.md"), INTERMEDIATE).unwrap();
+    super::test_fixture::run_git(&root, &["add", "README.md"]);
     std::fs::write(root.join("README.md"), FINAL).unwrap();
     settle(&h, &a, &b);
+    let first_finished_at = h.rows_of(&a.node_id)[0].finished_at.unwrap();
+    set_later_start(&h, &b, first_finished_at);
     let response = preview(&h.pool, &root, &h.run_id).unwrap();
     assert!(!response.node_files_available);
     assert_eq!(
