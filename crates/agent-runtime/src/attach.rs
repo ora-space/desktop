@@ -9,7 +9,7 @@ use super::handoff::HandoffDebt;
 use super::routing::{SessionChannel, SessionControl, SessionEvent};
 use super::start::{
     PendingProviderSession, ProviderSessionRelease, apply_model_intent, create_provider_session,
-    record_session_mcp_boundary,
+    record_session_mcp_boundary, supported_host_mcp_servers,
 };
 use super::support::{agent_timed_out, map_acp_error, protocol_violation, session_event_overflow};
 use super::{RuntimeActor, session_setup_window};
@@ -233,7 +233,10 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
     ) -> Result<(), RuntimeError> {
         let client = channel.connection.client.clone();
         let agent_session_id = self.provider_session_id().to_string();
-        let host_servers = self.session_mcp.host_mcp_servers();
+        let host_servers = supported_host_mcp_servers(
+            self.session_mcp.host_mcp_servers(),
+            channel.connection.http_mcp_supported,
+        );
         let redactable = crate::mcp_resolver::redactable_mcp_values(snapshot, &host_servers);
         // The plugin id is the supervised identity, not a re-lookup, so a value is never delivered
         // without a registration (ADR D2).

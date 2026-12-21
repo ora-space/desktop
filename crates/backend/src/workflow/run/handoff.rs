@@ -442,8 +442,8 @@ fn render_handoff_instruction(locale: WorkflowRunLocale, token: &Uuid) -> String
 to submit the node handoff and pass this exact attemptToken unchanged: {token}\n\n\
 All four fields are required non-empty strings after trimming:\n\
 - decisions: what was decided and why\n- verified: what was confirmed (cite file paths, URLs, or commands)\n\
-- deadEnds: approaches tried that did not work (write \"无\" when none)\n\
-- assumptions: unverified assumptions (write \"无\" when none)\n\n\
+- deadEnds: approaches tried that did not work (write \"None\" when none)\n\
+- assumptions: unverified assumptions (write \"None\" when none)\n\n\
 Canonical text up to {HANDOFF_INLINE_MAX_CHARS} characters is stored inline; longer text is spilled by the host \
 to a managed run data file and the variable keeps only a path pointer; text over {HANDOFF_HARD_MAX_CHARS} \
 characters is rejected. Multiple legal calls in one attempt keep the last one. Do not include credentials, \
@@ -453,7 +453,10 @@ secrets, or tokens.\n</workflow_handoff>"
 }
 
 /// One agent-CLI bucket of U1 handoff observations.
-#[allow(dead_code)]
+///
+/// D7 keeps the samples in the local database and asks for a summary only when someone queries it;
+/// no production entry point exists yet, so the aggregation stays test-facing until one is decided.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct U1Bucket {
     pub(crate) submitted: u64,
@@ -462,7 +465,7 @@ pub(crate) struct U1Bucket {
     pub(crate) excluded: u64,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 impl U1Bucket {
     /// Compliance rate = submitted / (submitted + missing); unsupported/excluded stay separate.
     pub(crate) fn compliance_rate(&self) -> Option<f64> {
@@ -472,9 +475,11 @@ impl U1Bucket {
 }
 
 /// U1 observations grouped by the frozen `executor.agent_cli` bucket.
+#[cfg(test)]
 pub(crate) type U1Summary = std::collections::BTreeMap<String, U1Bucket>;
 
 /// Sums per-attempt handoff records, idempotently by stable attempt id.
+#[cfg(test)]
 pub(crate) fn summarize_handoff_records(
     records: impl IntoIterator<Item = HandoffRecord>,
 ) -> U1Summary {
@@ -499,7 +504,7 @@ pub(crate) fn summarize_handoff_records(
 }
 
 /// Collects locally persisted U1 observations from run/node payloads without telemetry.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn u1_summary(pool: &RepositoryPool) -> U1Summary {
     let payloads = SqliteWorkflowRunEngineRepository::new(pool.clone())
         .list_live_handoff_reference_payloads()
