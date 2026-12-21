@@ -68,9 +68,10 @@ pub(super) fn ambiguous_whole_checkpoint_order(
             {
                 return (Some(oid), row.started_at, row.finished_at);
             }
-            // A control node without a checkpoint cannot have changed the worktree.
-            // Check the owner baseline first so a composite snapshot still participates.
-            if node.checkpoint.is_none()
+            // A standalone control node cannot have changed the worktree. Other members of a
+            // composite may have written files, so keep the ordering check for the whole unit.
+            if node.resume_unit_node_id.is_none()
+                && node.checkpoint.is_none()
                 && rows.iter().any(|row| {
                     row.id.as_ref() == node.node_run_id
                         && matches!(
