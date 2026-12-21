@@ -8,8 +8,8 @@ use super::super::completion_snapshot::{
     CompletionBlocker, CompletionBlockerKind, FILE_CHECK_UNAVAILABLE,
 };
 use super::super::worktree::{
-    WorktreeFile, capture_declared_worktree_files, capture_worktree_snapshot,
-    load_worktree_baseline,
+    WorktreeFile, capture_worktree_snapshot, load_worktree_baseline,
+    observe_declared_worktree_files,
 };
 use ora_application::{AgentCompletion, FileChange};
 use ora_domain::WorkflowNodeRunId;
@@ -17,7 +17,7 @@ use ora_logging::ora_warn;
 use ora_utils::path::{CanonicalPathRoot, PortableRelativePath};
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Computes the node's own file changes from its persisted baseline and the live worktree.
@@ -74,6 +74,8 @@ pub(crate) struct CompletionFileCheck {
     pub blockers: Vec<CompletionBlocker>,
     /// Checks that could not be judged (legacy binary baseline, ignored files, oversized snapshot).
     pub warnings: Vec<String>,
+    /// The same declared-file capture used for the blockers; `None` is incomplete evidence.
+    pub declared_file_digests: Option<BTreeMap<String, String>>,
 }
 
 /// Returns one blocker per declaration whose existence or `mustChange` requirement fails.
@@ -88,15 +90,24 @@ pub(crate) fn declared_file_blockers(
     node_run_id: &WorkflowNodeRunId,
     baselines_root: &Path,
     worktree_root: &Path,
+    bind_task_verdict: bool,
 ) -> CompletionFileCheck {
     let Some(completion) = completion else {
         return CompletionFileCheck {
             blockers: Vec::new(),
             warnings: Vec::new(),
+            declared_file_digests: Some(BTreeMap::new()),
         };
     };
-    let current = capture_worktree_snapshot(worktree_root);
-    let declared_current = capture_declared_worktree_files(worktree_root, completion);
+    // Verdict-enabled completion uses one targeted observation for both the gate and its binding.
+    let current = (!bind_task_verdict)
+        .then(|| capture_worktree_snapshot(worktree_root))
+        .flatten();
+    let observation = observe_declared_worktree_files(worktree_root, completion);
+    let declared_file_digests = bind_task_verdict
+        .then(|| observation.content_digests())
+        .flatten();
+    let declared_current = observation.files;
     let baseline = load_worktree_baseline(baselines_root, node_run_id);
     let contained = ContainedFiles::new(worktree_root);
     let mut blockers = Vec::new();
@@ -168,6 +179,7 @@ pub(crate) fn declared_file_blockers(
     CompletionFileCheck {
         blockers,
         warnings: warnings.into_iter().collect(),
+        declared_file_digests,
     }
 }
 

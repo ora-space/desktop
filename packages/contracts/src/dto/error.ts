@@ -833,6 +833,7 @@ export type WorkflowNodeCompletionBlockerKind =
   | "agent_confirmation_pending"
   | "task_verdict_failed"
   | "task_verdict_missing"
+  | "task_verdict_expired"
   | "structured_invalid"
   | "output_missing"
   | "file_missing"

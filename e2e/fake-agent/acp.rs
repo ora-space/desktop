@@ -230,7 +230,9 @@ impl FakeAcpAgent {
             }
             let capabilities = AgentCapabilities::new()
                 .load_session(true)
-                .mcp_capabilities(McpCapabilities::new().http(true))
+                .mcp_capabilities(
+                    McpCapabilities::new().http(!Path::new("disable_http_mcp").exists()),
+                )
                 .session_capabilities(session_capabilities);
             return success(
                 InitializeResponse::new(request.protocol_version)

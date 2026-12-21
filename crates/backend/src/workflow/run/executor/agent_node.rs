@@ -323,7 +323,7 @@ pub(crate) async fn drive_agent_node(
             });
         }
         let verdict_attempt = if let Some(criteria) = config.failure_block_criteria.as_ref() {
-            let attempt = agent_signals.task_verdicts.begin(node_run_id.as_ref(), || {
+            let attempt = agent_signals.task_verdicts.begin(node_run_id.as_ref(), completion_attempt.as_deref().unwrap_or_else(|| node_run_id.as_ref()), || {
                 Ok(repository.find_node_run_by_id(node_run_id)?.is_some_and(|row| {
                     row.status == ora_domain::WorkflowNodeStatus::Running
                 }))
@@ -340,7 +340,9 @@ pub(crate) async fn drive_agent_node(
             }
             None => (None, None),
         };
-        let instruction = compose_attempt_instructions(instructions).or(instruction_block);
+        let instruction = compose_attempt_instructions(instructions).or(instruction_block).map(|instruction| {
+            if let Some(attempt) = verdict_attempt.as_ref() { attempt.guard_instruction(instruction) } else { instruction }
+        });
         attempt_to_revoke = completion_attempt.clone();
         let failure_context = previous_failure
             .as_ref()
@@ -438,8 +440,10 @@ pub(crate) async fn drive_agent_node(
             }
         }
         // Seal immediately after the terminal event, before stopping the provider or diffing files.
-        let verdict = verdict_attempt.and_then(TaskVerdictAttempt::seal);
-        let handoff_submission = handoff_attempt.as_ref().and_then(HandoffAttempt::seal);
+        let (verdict, handoff_submission) = agent_signals.task_verdicts.serialize_host_attempt(|| {
+            if let Some(attempt) = completion_attempt.as_deref() { agent_signals.retire_attempt_token(node_run_id.as_ref(), attempt); }
+            (verdict_attempt.and_then(TaskVerdictAttempt::seal), handoff_attempt.as_ref().and_then(HandoffAttempt::seal))
+        });
         let handoff_record = if handoff_started {
             handoff_meta.as_ref().map(|meta| {
                 if meta.supported {
@@ -501,6 +505,7 @@ pub(crate) async fn drive_agent_node(
                     auto_accept: config.auto_accept_agent_completion,
                     baseline_available,
                     handoff: handoff_record.clone(),
+                    verdict: config.failure_block_criteria.as_ref().map(|criteria| InteractiveVerdictPark { criteria: criteria.clone(), verdict, workspace_root: Some(workspace_root.clone()), evaluated_at: clock.now_timestamp_millis() }),
                     // A first turn the user stopped must still park as awaiting them, so the cause
                     // travels with the park instead of being read back from the stop reason.
                     stop_cause: StopCause::of_prompt_end(stream.end_cause()),
@@ -532,7 +537,7 @@ pub(crate) async fn drive_agent_node(
         if let Some(criteria) = &config.failure_block_criteria
             && let Some(reason) = payload::completion_stop_reason(stop_reason)
         {
-            let verdict = payload::task_verdict_snapshot(criteria, verdict.as_ref(), clock.now_timestamp_millis());
+            let verdict = task_verdict_snapshot(criteria, verdict.as_ref(), clock.now_timestamp_millis());
             if verdict["status"] != "passed" {
                 let structured_output = parsed.as_ref().ok().and_then(|(_, value)| value.as_ref());
                 let mut patch = serde_json::json!({

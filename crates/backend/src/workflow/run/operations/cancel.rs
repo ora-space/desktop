@@ -25,7 +25,7 @@ impl WorkflowRuns {
         let run_locks = self.run_locks.clone();
         let pool = self.pool.clone();
         let cancel_fences = self.cancel_fences.clone();
-        let task_verdicts = self.agent_signals.task_verdicts.clone();
+        let agent_signals = self.agent_signals.clone();
         let script_attempts = self.script_attempts.clone();
         let (response, teardown) = spawn_repository_work(move || {
             // Serialize the `Cancelled` transition against every other mutation for the run, pin
@@ -57,10 +57,15 @@ impl WorkflowRuns {
                 .flatten()
                 .map(|node| node.id.as_ref())
                 .collect::<Vec<_>>();
-            task_verdicts.cancel_nodes(&pinned_ids, || {
+            agent_signals.task_verdicts.cancel_nodes(&pinned_ids, || {
                 engine
                     .cancel_transition(&run_id_inner)
-                    .map_err(BackendError::from)
+                    .map_err(BackendError::from)?;
+                for id in &pinned_ids {
+                    agent_signals.revoke_node(id);
+                    agent_signals.handoffs.revoke_node(id);
+                }
+                Ok::<_, BackendError>(())
             })?;
             let teardown = pinned_nodes.map(|nodes| {
                 let fence = CancelFence::new();

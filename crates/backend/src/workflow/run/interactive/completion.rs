@@ -17,6 +17,7 @@ use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::blocked_completion::{ensure_debug_inactive, prepare_blocked_completion};
 use super::completion_files::declared_file_blockers;
+use super::task_verdict::interactive_verdict_blocker;
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
@@ -186,7 +187,13 @@ pub(crate) fn claim_node_for_completion(
         }
     }
     if approval.force && approval.confirm_initial_turn {
-        validate_first_turn_force_confirmation(&node_run)?;
+        let graph = WorkflowGraph::parse(&context.graph_json)
+            .map_err(ApplicationError::WorkflowRunGraphParse)?;
+        let requires_verdict = graph
+            .execution_node(&node_run.node_id)
+            .and_then(|node| node.agent_config.as_ref())
+            .is_some_and(|config| config.interactive && config.failure_block_criteria.is_some());
+        validate_first_turn_force_confirmation(&node_run, requires_verdict)?;
     }
     // `insert` returns false when the node is already being completed, so a second concurrent
     // complete cannot both claim the same awaiting node and prepare against it.
@@ -215,11 +222,11 @@ fn completion_is_fenced(
 /// Rejects a combined first-turn confirmation and force before the node is claimed.
 ///
 /// The combination is only meaningful for an `agent` policy node whose opening turn is still
-/// unconfirmed and whose settlement carries no signal: confirmation lifts `turn_unconfirmed` and
-/// force covers the resulting `agent_signal_pending`. Anything else has no coherent meaning and
-/// must fail without changing durable state (ADR D2 row 1).
+/// unconfirmed. Without a signal, force covers the signal gate. An interactive verdict-enabled
+/// node with a signal is admitted to prepare, where live verdict expiry can be decided.
 fn validate_first_turn_force_confirmation(
     node_run: &ora_domain::WorkflowNodeRun,
+    requires_verdict: bool,
 ) -> Result<(), BackendError> {
     let meta = CompletionMeta::from_payload(node_run.payload.as_deref());
     let snapshot = parse_completion_snapshot(node_run.payload.as_deref());
@@ -229,7 +236,10 @@ fn validate_first_turn_force_confirmation(
             .iter()
             .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnconfirmed)
     });
-    if meta.policy != CompletionPolicy::Agent || !has_unconfirmed || meta.agent_signal.is_some() {
+    if meta.policy != CompletionPolicy::Agent
+        || !has_unconfirmed
+        || (meta.agent_signal.is_some() && !requires_verdict)
+    {
         return Err(completion_rejected(PublicError::InvalidRequest(
             EmptyErrorParams {},
         )));
@@ -430,11 +440,14 @@ pub(crate) fn prepare_completion(
     // The live file check is independent of the turn snapshot: it may add blockers (which are
     // never persisted) and warnings (which repair the projection when a later baseline became
     // unusable). Compute it before finalizing the snapshot so both writes can be coalesced.
+    let requires_verdict =
+        agent_config.is_some_and(|config| config.failure_block_criteria.is_some());
     let file_check = declared_file_blockers(
         agent_config.and_then(|config| config.completion.as_ref()),
         &node_run.id,
         baselines_root,
         worktree_root,
+        requires_verdict,
     );
     let snapshot = persist_file_warnings(
         &repository,
@@ -514,6 +527,19 @@ pub(crate) fn prepare_completion(
         }
     }
 
+    if requires_verdict {
+        effective_blockers.retain(|blocker| !blocker.kind.is_task_verdict());
+        if signal_matches && snapshot.stop_reason.as_deref() == Some("end_turn") {
+            if let Some(kind) = interactive_verdict_blocker(
+                node_run.payload.as_deref(),
+                &snapshot,
+                file_check.declared_file_digests.as_ref(),
+            ) {
+                effective_blockers.push(CompletionBlocker::new(kind));
+            }
+        }
+    }
+
     // `confirm_initial_turn` only lifts `turn_unconfirmed`; every other blocker still applies and
     // `force` cannot stand in for confirmation. What remains is exactly what the user has not
     // resolved, so a rejection lists only those blockers (ADR D2 rows 5–10).
@@ -536,7 +562,11 @@ pub(crate) fn prepare_completion(
         let had_unconfirmed = effective_blockers
             .iter()
             .any(|blocker| blocker.kind == CompletionBlockerKind::TurnUnconfirmed);
-        if !had_unconfirmed || unfulfilled.is_empty() {
+        let signaled_without_verdict_blocker = signal_matches
+            && !unfulfilled
+                .iter()
+                .any(|blocker| blocker.kind.is_task_verdict());
+        if !had_unconfirmed || unfulfilled.is_empty() || signaled_without_verdict_blocker {
             return Err(completion_rejected(PublicError::InvalidRequest(
                 EmptyErrorParams {},
             )));
@@ -684,6 +714,15 @@ fn to_contract_blocker(blocker: &CompletionBlocker) -> WorkflowNodeCompletionBlo
         CompletionBlockerKind::OutputMissing => WorkflowNodeCompletionBlockerKind::OutputMissing,
         CompletionBlockerKind::FileMissing => WorkflowNodeCompletionBlockerKind::FileMissing,
         CompletionBlockerKind::FileUnchanged => WorkflowNodeCompletionBlockerKind::FileUnchanged,
+        CompletionBlockerKind::TaskVerdictFailed => {
+            WorkflowNodeCompletionBlockerKind::TaskVerdictFailed
+        }
+        CompletionBlockerKind::TaskVerdictMissing => {
+            WorkflowNodeCompletionBlockerKind::TaskVerdictMissing
+        }
+        CompletionBlockerKind::TaskVerdictExpired => {
+            WorkflowNodeCompletionBlockerKind::TaskVerdictExpired
+        }
     };
     WorkflowNodeCompletionBlocker {
         kind,

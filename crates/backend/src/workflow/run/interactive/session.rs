@@ -18,7 +18,7 @@ use ora_contracts::WorkflowRunLocale;
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
 use ora_domain::{
     PromptInactivityPolicy, SessionId, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId,
-    WorkflowRunStatus,
+    WorkflowRunStatus, WorkspaceId,
 };
 use ora_history::{SessionHistory, read_session_history};
 use ora_logging::ora_warn;
@@ -29,12 +29,13 @@ use std::time::Duration;
 use super::super::attention::{DeferredAttention, ParkAttention};
 use super::super::completion_snapshot::{
     CompletionMeta, CompletionPolicy, CompletionSnapshot, StopCause, TurnOrigin,
-    completion_payload_with_meta, derive_completion_snapshot, exclude_non_sample_handoff,
-    unknown_completion_snapshot, with_file_check_warning,
+    derive_completion_snapshot, exclude_non_sample_handoff, unknown_completion_snapshot,
+    with_file_check_warning,
 };
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
 use super::agent_signal::AgentSignalStore;
+use super::task_verdict::{InteractiveVerdictPark, completion_payload_with_task_verdict};
 use crate::workflow::run::transitions::WorkflowRunTransitions;
 
 /// How long cleanup waits for the dropped turn's durable `TurnEnded` before parking provisionally.
@@ -78,6 +79,8 @@ pub(crate) enum HumanTurnAdmission {
         run_id: String,
         agent_cli: String,
         locale: WorkflowRunLocale,
+        node_id: String,
+        verdict_config: Option<(String, WorkspaceId)>,
     },
 }
 
@@ -221,6 +224,11 @@ pub(crate) async fn begin_human_turn(
                 run_id: context.run.id.to_string(),
                 agent_cli,
                 locale,
+                node_id: node_run.node_id,
+                verdict_config: config
+                    .failure_block_criteria
+                    .clone()
+                    .map(|criteria| (criteria, context.workspace.id)),
             }),
             AdvanceWorkflowRunResult::NotRunning | AdvanceWorkflowRunResult::NotFound => {
                 Err(node_not_awaiting(&node_run.node_id))
@@ -262,6 +270,7 @@ pub(crate) async fn end_human_turn(
         None,
         None,
         None,
+        None,
         ParkAttention::Publish,
     )
     .await
@@ -285,6 +294,7 @@ pub(crate) async fn end_human_turn_with_signal(
     agent_signals: Option<Arc<AgentSignalStore>>,
     attempt_id: Option<String>,
     handoff: Option<HandoffRecord>,
+    verdict: Option<InteractiveVerdictPark>,
     attention: ParkAttention,
 ) -> Result<Option<DeferredAttention>, BackendError> {
     let context = {
@@ -334,24 +344,27 @@ pub(crate) async fn end_human_turn_with_signal(
     if let (Some(store), Some(attempt)) = (agent_signals.as_deref(), attempt_id.as_deref()) {
         store.revoke_attempt(&format!("{node_run_id}"), attempt);
     }
-    let mut completion = completion_payload_with_meta(
-        &snapshot,
-        &CompletionMeta {
-            policy: completion_policy,
-            agent_signal,
-            confirmation: None,
-            auto_accept,
-        },
-    );
-    if snapshot.turn_key.is_some() {
-        let mut observations = context.handoff_observations;
-        let handoff = handoff.map(|record| exclude_non_sample_handoff(record, &snapshot));
-        merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
-    }
+    let completion_meta = CompletionMeta {
+        policy: completion_policy,
+        agent_signal,
+        confirmation: None,
+        auto_accept,
+    };
     let transitions = transitions.clone();
     let node_run_id = node_run_id.clone();
     let run_id = context.run_id.clone();
     tokio::task::spawn_blocking(move || {
+        let mut completion = completion_payload_with_task_verdict(
+            snapshot.clone(),
+            &completion_meta,
+            verdict.as_ref(),
+            context.completion.as_ref(),
+        );
+        if snapshot.turn_key.is_some() {
+            let mut observations = context.handoff_observations;
+            let handoff = handoff.map(|record| exclude_non_sample_handoff(record, &snapshot));
+            merge_handoff_observation(&mut completion, &mut observations, handoff.as_ref());
+        }
         let parked = transitions
             .park_node_run(&run_id, &node_run_id, &completion, attention)
             .map_err(repository_error)?;
@@ -1055,6 +1068,7 @@ mod tests {
                 None,
                 Some("turn-1".to_string()),
                 Some(first),
+                None,
                 ParkAttention::Publish,
             )
             .await
@@ -1083,6 +1097,7 @@ mod tests {
                 None,
                 Some("turn-2".to_string()),
                 Some(HandoffRecord::missing("claude_code", 1, "turn-2")),
+                None,
                 ParkAttention::Publish,
             )
             .await
@@ -1187,6 +1202,7 @@ mod tests {
                 None,
                 Some("turn-1".to_string()),
                 Some(HandoffRecord::missing("claude_code", 2, "turn-1")),
+                None,
                 ParkAttention::Publish,
             )
             .await

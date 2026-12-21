@@ -5,11 +5,12 @@
 //! the snapshot is derived before the gate is taken (ADR D3 steps 1 and 4).
 
 use super::super::completion_snapshot::{
-    CompletionMeta, CompletionPolicy, StopCause, TurnOrigin, completion_payload_with_meta,
-    derive_completion_snapshot, exclude_non_sample_handoff, unknown_completion_snapshot,
-    with_file_check_warning,
+    CompletionMeta, CompletionPolicy, StopCause, TurnOrigin, derive_completion_snapshot,
+    exclude_non_sample_handoff, unknown_completion_snapshot, with_file_check_warning,
 };
-use super::super::interactive::AgentSignalStore;
+use super::super::interactive::{
+    AgentSignalStore, InteractiveVerdictPark, completion_payload_with_task_verdict,
+};
 use super::super::transitions::WorkflowRunTransitions;
 use super::NodeExecutionError;
 use ora_application::HandoffRecord;
@@ -37,6 +38,7 @@ pub(super) struct FirstTurnPark {
     pub baseline_available: bool,
     /// Sealed handoff observation; included in the park payload only when the turn settled.
     pub handoff: Option<HandoffRecord>,
+    pub verdict: Option<InteractiveVerdictPark>,
     pub stop_cause: Option<StopCause>,
 }
 
@@ -58,6 +60,7 @@ pub(super) async fn park_first_interactive_turn(
         auto_accept,
         baseline_available,
         handoff,
+        verdict,
         stop_cause,
     } = park;
     tokio::task::spawn_blocking(move || {
@@ -106,7 +109,7 @@ pub(super) async fn park_first_interactive_turn(
             auto_accept,
         };
         let snapshot = snapshot.with_agent_signal_gate(&meta);
-        let mut payload = completion_payload_with_meta(&snapshot, &meta);
+        let mut payload = completion_payload_with_task_verdict(snapshot.clone(), &meta, verdict.as_ref(), completion.as_ref());
         // Only a settled (typed) turn seals handoff state into payload.handoff; a provisional or
         // turn_unknown park discards the pending submission and keeps the previous persisted view.
         if snapshot.turn_key.is_some()
@@ -206,6 +209,7 @@ mod tests {
                     auto_accept: true,
                     baseline_available: true,
                     handoff: None,
+                    verdict: None,
                     stop_cause: None,
                 },
             )
@@ -221,6 +225,91 @@ mod tests {
                         node_id: "agent".to_string(),
                     },
                     kind: AttentionKind::NodeAwaitingInput,
+                }]
+            );
+        });
+    }
+
+    /// A signaled opening turn without a report blocks and publishes a turn-scoped fact.
+    #[test]
+    fn opening_turn_missing_verdict_parks_and_announces_the_exact_turn() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, FIRST_TURN_GRAPH);
+            let agent = node_runs
+                .iter()
+                .find(|node| node.node_id == "agent")
+                .expect("agent node");
+            let sessions_root = temp.path().join("sessions");
+            write_settled_turn(&sessions_root, "session-1", "go", "done");
+            // The settled turn's `TurnEnded` line is the last one written.
+            let ended_seq = read_session_history(&sessions_root, "session-1")
+                .expect("fixture history")
+                .next_seq
+                - 1;
+            let (transitions, recording) = attention_transitions(&pool);
+            // The realistic auto-accept setup: the agent policy, with the opening turn's signal
+            // already accepted, so only the first-turn rule keeps the fact from being deferred.
+            let agent_signals = Arc::new(AgentSignalStore::new());
+            let attempt_id = "first-turn".to_string();
+            let token = agent_signals.issue(agent.id.as_ref(), &attempt_id);
+            agent_signals.accept(&token, /*requested_at*/ 1).unwrap();
+
+            park_first_interactive_turn(
+                transitions,
+                FirstTurnPark {
+                    sessions_root,
+                    run_id: run_id.clone(),
+                    node_run_id: agent.id.clone(),
+                    session_id: SessionId::new("session-1"),
+                    output_contract: None,
+                    completion: None,
+                    completion_signal: AgentCompletionSignal::Agent,
+                    agent_signals,
+                    attempt_id: Some(attempt_id),
+                    auto_accept: true,
+                    baseline_available: true,
+                    handoff: None,
+                    verdict: Some(InteractiveVerdictPark {
+                        criteria: "checks pass".into(),
+                        verdict: None,
+                        workspace_root: None,
+                        evaluated_at: 1,
+                    }),
+                    stop_cause: None,
+                },
+            )
+            .await
+            .expect("first turn parks through the production transition sink");
+
+            use ora_application::WorkflowRunEngineRepository;
+            let repository = ora_db::SqliteWorkflowRunEngineRepository::new(pool.clone());
+            let parked = repository.find_node_run_by_id(&agent.id).unwrap().unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_str(parked.payload.as_deref().unwrap()).unwrap();
+            assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+            assert_eq!(payload["completion"]["taskVerdict"]["status"], "missing");
+            let snapshot = parse_completion_snapshot(parked.payload.as_deref()).unwrap();
+            assert_eq!(
+                snapshot.park_kind,
+                Some(crate::workflow::run::completion_snapshot::ParkKind::AwaitingUser)
+            );
+            assert!(
+                snapshot
+                    .blockers
+                    .iter()
+                    .any(|blocker| blocker.kind == CompletionBlockerKind::TaskVerdictMissing)
+            );
+
+            assert_eq!(
+                recording.published.lock().unwrap().clone(),
+                vec![AttentionFact {
+                    key: format!("node:{}:task_blocked:turn{ended_seq}", agent.id),
+                    target: AttentionTarget::WorkflowNode {
+                        run_id: run_id.to_string(),
+                        node_id: "agent".to_string(),
+                    },
+                    kind: AttentionKind::NodeTaskBlocked,
                 }]
             );
         });
@@ -269,6 +358,7 @@ mod tests {
                     auto_accept: false,
                     baseline_available: false,
                     handoff: None,
+                    verdict: None,
                     stop_cause: None,
                 },
             )

@@ -23,31 +23,6 @@ pub(super) fn completion_stop_reason(stop_reason: StopReason) -> Option<&'static
     }
 }
 
-/// Captures the frozen criteria and the last valid report without retaining the token.
-pub(super) fn task_verdict_snapshot(
-    criteria: &str,
-    verdict: Option<&super::super::interactive::Verdict>,
-    evaluated_at: i64,
-) -> serde_json::Value {
-    match verdict {
-        Some(verdict) => serde_json::json!({
-            "status": if verdict.passed { "passed" } else { "failed" },
-            "criteriaSnapshot": criteria,
-            "reason": verdict.reason,
-            "unmetCriteria": verdict.unmet_criteria,
-            "verdictId": verdict.verdict_id,
-            "evaluatedAt": evaluated_at,
-        }),
-        None => serde_json::json!({
-            "status": "missing",
-            "reason": "task_verdict_missing",
-            "unmetCriteria": [],
-            "evaluatedAt": evaluated_at,
-            "criteriaSnapshot": criteria,
-        }),
-    }
-}
-
 /// Reports one finished turn to the engine according to the confirmed stop-reason mapping.
 pub(super) fn report_outcome(
     callback: &Arc<dyn WorkflowRunCallback>,

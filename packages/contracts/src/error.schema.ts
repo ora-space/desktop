@@ -198,7 +198,7 @@ export const workflowDebugTargetRejectedParamsSchema = z.object({
     reason: z.string()
 });
 
-export const workflowNodeCompletionBlockerKindSchema = z.union([z.literal("turn_stopped"), z.literal("turn_truncated"), z.literal("turn_refused"), z.literal("turn_unknown"), z.literal("turn_unconfirmed"), z.literal("agent_signal_pending"), z.literal("agent_confirmation_pending"), z.literal("task_verdict_failed"), z.literal("task_verdict_missing"), z.literal("structured_invalid"), z.literal("output_missing"), z.literal("file_missing"), z.literal("file_unchanged")]);
+export const workflowNodeCompletionBlockerKindSchema = z.union([z.literal("turn_stopped"), z.literal("turn_truncated"), z.literal("turn_refused"), z.literal("turn_unknown"), z.literal("turn_unconfirmed"), z.literal("agent_signal_pending"), z.literal("agent_confirmation_pending"), z.literal("task_verdict_failed"), z.literal("task_verdict_missing"), z.literal("task_verdict_expired"), z.literal("structured_invalid"), z.literal("output_missing"), z.literal("file_missing"), z.literal("file_unchanged")]);
 
 export const workflowNodeCompletionBlockerParamsSchema = z.object({
     path: z.string().optional()
