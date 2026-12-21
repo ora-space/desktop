@@ -74,13 +74,14 @@ impl OraGitSocket {
     /// Ends the session's access: new requests fail as `no_session` at once, and a request whose
     /// Git is already running is waited for, so nothing the session asked for still writes its
     /// checkout or the Git Server once the session is recorded as ended and delivery may start.
-    /// Holding the slot also keeps replies already accepted being written even though their Git
-    /// has released the slot. The wait for a request's Git is bounded by the request's Git Server
-    /// time limit, but waiting for an accepted reply's write has no timeout: a peer that stops
-    /// reading holds `close` until its connection ends.
+    /// Holding the slot only turns new requests away from Git; replies already accepted are
+    /// waited for through the answering count, even though their Git has released the slot. The
+    /// wait for a request's Git is bounded by the request's Git Server time limit, but waiting for
+    /// an accepted reply's write has no timeout: a peer that stops reading holds `close` until its
+    /// connection ends.
     pub(crate) async fn close(self) {
         self.running.store(false, Ordering::SeqCst);
-        // Holding the slot keeps new requests out of Git while accepted replies drain.
+        // Holding the slot keeps new requests out of Git while the answering count drains.
         let slot = Arc::clone(&self.slot);
         let _idle = slot.acquire().await;
         let mut answering = self.answering.clone();
