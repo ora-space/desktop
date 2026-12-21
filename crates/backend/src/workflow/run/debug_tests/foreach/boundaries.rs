@@ -623,7 +623,7 @@ fn foreach_debug_confirmation_uses_later_script_revision_and_skips_retained_pref
                 .collect::<Vec<_>>(),
             vec![
                 ("prefix", "python", Some("item 1")),
-                ("prefix", "python", Some("item 2+"))
+                ("prefix", "python", Some("item 2"))
             ]
         );
         assert_ne!(
