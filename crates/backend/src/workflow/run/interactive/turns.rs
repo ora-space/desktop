@@ -114,6 +114,7 @@ impl WorkflowSessionTurns {
         if let HumanTurnAdmission::Workflow {
             node_run_id,
             handoff,
+            handoff_attempt,
             run_id,
             agent_cli,
             locale,
@@ -131,22 +132,35 @@ impl WorkflowSessionTurns {
                 );
             }
             if *handoff && let Some(turn) = turn.as_ref() {
-                match agent_runtime.connection_http_mcp_supported(agent_cli) {
-                    Ok(supported) => {
-                        if supported {
-                            let handle = self.agent_signals.handoffs.begin(
-                                run_id,
-                                node_run_id.as_ref(),
-                                turn,
-                                *locale,
-                            );
-                            instructions.push(handle.instruction());
-                            handoff_handle = Some(handle);
+                // The attempt number comes from the attempt this node row already opened; writing a
+                // guessed one would mislabel both the provenance shell and the U1 observation.
+                match *handoff_attempt {
+                    Some(attempt) => match agent_runtime.connection_http_mcp_supported(agent_cli) {
+                        Ok(supported) => {
+                            if supported {
+                                let handle = self.agent_signals.handoffs.begin(
+                                    run_id,
+                                    node_run_id.as_ref(),
+                                    turn,
+                                    *locale,
+                                );
+                                instructions.push(handle.instruction());
+                                handoff_handle = Some(handle);
+                            }
+                            handoff_meta =
+                                Some((turn.clone(), agent_cli.clone(), attempt, supported));
                         }
-                        handoff_meta = Some((turn.clone(), agent_cli.clone(), 1, supported));
-                    }
-                    Err(error) => {
-                        setup_error = Some(error.into());
+                        Err(error) => {
+                            setup_error = Some(error.into());
+                        }
+                    },
+                    None => {
+                        setup_error = Some(BackendError::internal(
+                            "handoff turn admitted without an attempt number",
+                            std::io::Error::other(
+                                "admission resolved no attempt number for a handoff turn",
+                            ),
+                        ));
                     }
                 }
             }

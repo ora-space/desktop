@@ -15,6 +15,7 @@ use ora_application::{
 };
 use ora_contracts::WorkflowRunLocale;
 use ora_db::{RepositoryPool, SqliteWorkflowRunEngineRepository};
+use ora_domain::WorkflowNodeRun;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -32,6 +33,42 @@ const MAX_REVOKED_TOKENS: usize = 4096;
 /// The directory under `sessions_root` holding spilled handoff files.
 pub(crate) fn handoffs_root(sessions_root: &Path) -> PathBuf {
     sessions_root.join("node-handoffs")
+}
+
+/// Numbers the attempt that follows `previous_failed` the way failure details do.
+///
+/// The dispatch that opens an attempt and every later human turn of the same attempt must agree on
+/// this number, because provenance shells and U1 observations both read it. A first attempt with
+/// no failed predecessor is attempt 1.
+pub(crate) fn attempt_number_after(previous_failed: Option<&WorkflowNodeRun>) -> u32 {
+    previous_failed
+        .and_then(|row| row.payload.as_deref())
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|payload| payload["error_detail"]["attempt"].as_u64())
+        .map(|attempt| u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1))
+        .unwrap_or(1)
+}
+
+/// Reads the attempt number an earlier turn of this node attempt already persisted.
+///
+/// A human turn must keep the number its attempt opened with instead of restating `1`; the record
+/// is written by the first settled turn of the attempt (ADR D7).
+pub(crate) fn recorded_attempt_number(payload: Option<&str>) -> Option<u32> {
+    let payload: Value = serde_json::from_str(payload?).ok()?;
+    payload
+        .get("handoff")
+        .and_then(|handoff| handoff.get("attempt"))
+        .and_then(Value::as_u64)
+        .and_then(|attempt| u32::try_from(attempt).ok())
+        .or_else(|| {
+            payload
+                .get("handoffObservations")
+                .and_then(Value::as_array)
+                .and_then(|observations| observations.last())
+                .and_then(|observation| observation.get("attempt"))
+                .and_then(Value::as_u64)
+                .and_then(|attempt| u32::try_from(attempt).ok())
+        })
 }
 
 /// Why a handoff tool call was rejected; text is stable for MCP error reporting.
@@ -1229,6 +1266,52 @@ mod tests {
         assert!(
             !kept.exists(),
             "malformed-path fixture is unreferenced and pruned"
+        );
+    }
+
+    /// Attempt numbering follows the last failed attempt's `attempt`; a first attempt is 1.
+    #[test]
+    fn attempt_number_follows_the_last_failed_attempt() {
+        let failed = |payload: Option<&str>| {
+            WorkflowNodeRun::new(
+                ora_domain::WorkflowNodeRunId::new("nr-1"),
+                ora_domain::WorkflowRunId::new("run-1"),
+                ora_domain::WorkflowScopeId::new("root:run-1"),
+                "agent",
+                "agent",
+                None,
+                ora_domain::WorkflowNodeStatus::Failed,
+                None,
+                None,
+                None,
+                payload.map(str::to_string),
+                Some(1),
+                Some(2),
+                ora_domain::AuditFields::new(1, 2, true),
+            )
+        };
+        assert_eq!(attempt_number_after(None), 1);
+        assert_eq!(attempt_number_after(Some(&failed(None))), 1);
+        assert_eq!(
+            attempt_number_after(Some(&failed(Some(r#"{"error_detail":{"attempt":3}}"#)))),
+            4
+        );
+    }
+
+    /// A human turn reads the number an earlier turn of the same attempt already persisted.
+    #[test]
+    fn recorded_attempt_number_reads_the_persisted_view_then_the_observations() {
+        assert_eq!(recorded_attempt_number(None), None);
+        assert_eq!(recorded_attempt_number(Some("{}")), None);
+        assert_eq!(
+            recorded_attempt_number(Some(r#"{"handoff":{"attempt":2}}"#)),
+            Some(2)
+        );
+        assert_eq!(
+            recorded_attempt_number(Some(
+                r#"{"handoffObservations":[{"attempt":1},{"attempt":3}]}"#
+            )),
+            Some(3)
         );
     }
 }

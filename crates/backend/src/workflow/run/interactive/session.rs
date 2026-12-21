@@ -71,6 +71,9 @@ pub(crate) enum HumanTurnAdmission {
         auto_accept: bool,
         /// Whether the frozen node opts into host-submitted node handoff.
         handoff: bool,
+        /// The attempt number this node attempt already recorded, so a later human turn keeps the
+        /// same number instead of restating `1`.
+        handoff_attempt: Option<u32>,
         /// Owning run id and frozen agent identity for the handoff attempt.
         run_id: String,
         agent_cli: String,
@@ -162,6 +165,30 @@ pub(crate) async fn begin_human_turn(
         };
         let auto_accept = config.auto_accept_agent_completion;
         let handoff = config.handoff;
+        // A human turn belongs to the attempt its node row already opened: reuse the number an
+        // earlier settled turn persisted, and otherwise derive it from the last failed attempt the
+        // same way dispatch does. Never restate `1` for an attempt that already ran.
+        let handoff_attempt = if handoff {
+            let recorded =
+                super::super::handoff::recorded_attempt_number(node_run.payload.as_deref());
+            match recorded {
+                Some(attempt) => Some(attempt),
+                None => {
+                    let previous = repository
+                        .find_last_failed_attempt(
+                            &context.run.id,
+                            &node_run.node_id,
+                            node_run.iteration,
+                        )
+                        .map_err(repository_error)?;
+                    Some(super::super::handoff::attempt_number_after(
+                        previous.as_ref(),
+                    ))
+                }
+            }
+        } else {
+            None
+        };
         let agent_cli = config.executor.agent_cli.clone();
         let locale = run_locale(context.run.payload.as_deref());
         // Render the boundary while the frozen graph is at hand: the prompt path must not re-read
@@ -190,6 +217,7 @@ pub(crate) async fn begin_human_turn(
                 completion_policy,
                 auto_accept,
                 handoff,
+                handoff_attempt,
                 run_id: context.run.id.to_string(),
                 agent_cli,
                 locale,
@@ -600,6 +628,12 @@ mod tests {
     use ora_db::SqliteWorkflowRunRepository;
     use pretty_assertions::assert_eq;
 
+    /// An interactive Agent that opts into host-submitted node handoff.
+    const HANDOFF_INTERACTIVE_GRAPH: &str = r#"{"nodes":[
+        {"id":"start","data":{"kind":"start"}},
+        {"id":"agent","data":{"kind":"agent","agentConfig":{"schemaVersion":6,"handoff":true,"retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":0},"executor":{"agentCli":"open_code","modelId":"m"},"prompt":"do","interactive":true}}}
+    ],"edges":[{"source":"start","target":"agent"}]}"#;
+
     /// A session not bound to any workflow node is an ordinary session prompt.
     #[test]
     fn session_without_bound_node_is_an_ordinary_prompt() {
@@ -967,6 +1001,217 @@ mod tests {
             payload["handoffObservations"][1]["status"],
             serde_json::json!("submitted")
         );
+    }
+
+    /// A later parked turn replaces the persisted handoff view instead of inheriting stale keys.
+    ///
+    /// Parking merges with `json_patch`, which keeps omitted keys, so a turn that submits nothing
+    /// must clear the previous turn's sections, storage, spill path and exclusion reason.
+    #[test]
+    fn a_later_parked_turn_clears_the_previous_turns_handoff_fields() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
+            let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
+            let (session_id, node_run_id) = bind_and_park(&pool, agent);
+            let sessions_root = temp.path().join("sessions");
+            let baselines_root = temp.path().join("baselines");
+            let (run_locks, completing) = locks();
+            let (transitions, _recording) = recording_transitions(&pool);
+
+            // Turn 1 spills a submission and carries an exclusion reason.
+            write_settled_turn(&sessions_root, session_id.as_ref(), "go", "done");
+            begin_human_turn(
+                &pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                session_id.as_ref(),
+            )
+            .await
+            .unwrap();
+            let mut first = HandoffRecord::missing("claude_code", 1, "turn-1");
+            first.status = ora_application::HandoffStatus::Submitted;
+            first.storage = Some(ora_application::HandoffStorage::Spilled);
+            first.chars = Some(2400);
+            first.sections = Some(ora_application::HandoffSections {
+                decisions: "d".into(),
+                verified: "v".into(),
+                dead_ends: "无".into(),
+                assumptions: "无".into(),
+            });
+            first.spill_path = Some("/data/node-handoffs/run-1/node-1/turn-1.md".into());
+            first.variable_value = Some("pointer".into());
+            first.excluded_reason = Some("user_stopped".into());
+            end_human_turn_with_signal(
+                &pool,
+                &sessions_root,
+                &baselines_root,
+                &transitions,
+                &node_run_id,
+                None,
+                CompletionPolicy::EndTurn,
+                false,
+                None,
+                Some("turn-1".to_string()),
+                Some(first),
+                ParkAttention::Publish,
+            )
+            .await
+            .unwrap();
+
+            // Turn 2 submits nothing.
+            write_settled_turn(&sessions_root, session_id.as_ref(), "again", "ok");
+            begin_human_turn(
+                &pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                session_id.as_ref(),
+            )
+            .await
+            .unwrap();
+            end_human_turn_with_signal(
+                &pool,
+                &sessions_root,
+                &baselines_root,
+                &transitions,
+                &node_run_id,
+                None,
+                CompletionPolicy::EndTurn,
+                false,
+                None,
+                Some("turn-2".to_string()),
+                Some(HandoffRecord::missing("claude_code", 1, "turn-2")),
+                ParkAttention::Publish,
+            )
+            .await
+            .unwrap();
+
+            let parked = SqliteWorkflowRunRepository::new(pool.clone())
+                .list_node_runs(&run_id)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.node_id == "agent")
+                .unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_str(parked.payload.as_deref().unwrap()).unwrap();
+            let handoff = &payload["handoff"];
+            assert_eq!(handoff["status"], serde_json::json!("missing"));
+            assert_eq!(handoff["attemptId"], serde_json::json!("turn-2"));
+            for key in [
+                "storage",
+                "chars",
+                "sections",
+                "spillPath",
+                "variableValue",
+                "excludedReason",
+            ] {
+                let value = handoff.get(key);
+                assert!(
+                    value.is_none() || value.is_some_and(serde_json::Value::is_null),
+                    "{key} must not keep the previous turn's value: {handoff}"
+                );
+            }
+            assert!(
+                !handoff.to_string().contains("turn-1.md"),
+                "the new view must not cite the previous turn's spill file: {handoff}"
+            );
+            // Earlier turns keep their own sample, including the path the new view no longer cites.
+            let observations = payload["handoffObservations"].as_array().unwrap();
+            assert_eq!(observations.len(), 2);
+            assert_eq!(
+                observations[0]["spillPath"],
+                serde_json::json!("/data/node-handoffs/run-1/node-1/turn-1.md")
+            );
+
+            // The samples stay queryable from the local database for the U1 compliance rate; the
+            // turn that carried an exclusion reason stays out of the denominator.
+            let summary = crate::workflow::run::handoff::u1_summary(&pool);
+            let bucket = summary
+                .get("claude_code")
+                .expect("one bucket per agent CLI");
+            assert_eq!(
+                (bucket.submitted, bucket.missing, bucket.excluded),
+                (0, 1, 1)
+            );
+        });
+    }
+
+    /// A human turn keeps the attempt number its attempt already recorded.
+    #[test]
+    fn a_human_turn_reuses_the_recorded_attempt_number() {
+        run_test(async {
+            let (temp, pool) = bootstrap();
+            let (run_id, node_runs) = started_run(&temp, &pool, HANDOFF_INTERACTIVE_GRAPH);
+            let agent = node_runs.iter().find(|n| n.node_id == "agent").unwrap();
+            let (session_id, node_run_id) = bind_and_park(&pool, agent);
+            let sessions_root = temp.path().join("sessions");
+            let baselines_root = temp.path().join("baselines");
+            let (run_locks, completing) = locks();
+            let (transitions, _recording) = recording_transitions(&pool);
+
+            write_settled_turn(&sessions_root, session_id.as_ref(), "go", "done");
+            let admitted = begin_human_turn(
+                &pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                session_id.as_ref(),
+            )
+            .await
+            .unwrap();
+            let HumanTurnAdmission::Workflow {
+                handoff,
+                handoff_attempt,
+                ..
+            } = admitted
+            else {
+                panic!("a bound interactive session must be admitted as a workflow turn");
+            };
+            assert!(handoff, "the frozen node opts into handoff");
+            assert_eq!(
+                handoff_attempt,
+                Some(1),
+                "a first attempt with no failed predecessor is attempt 1"
+            );
+            end_human_turn_with_signal(
+                &pool,
+                &sessions_root,
+                &baselines_root,
+                &transitions,
+                &node_run_id,
+                None,
+                CompletionPolicy::EndTurn,
+                false,
+                None,
+                Some("turn-1".to_string()),
+                Some(HandoffRecord::missing("claude_code", 2, "turn-1")),
+                ParkAttention::Publish,
+            )
+            .await
+            .unwrap();
+
+            // The next turn must keep the number this attempt recorded instead of restating 1.
+            write_settled_turn(&sessions_root, session_id.as_ref(), "again", "ok");
+            let admitted = begin_human_turn(
+                &pool,
+                &run_locks,
+                &completing,
+                &transitions,
+                session_id.as_ref(),
+            )
+            .await
+            .unwrap();
+            let HumanTurnAdmission::Workflow {
+                handoff_attempt, ..
+            } = admitted
+            else {
+                panic!("a bound interactive session must be admitted as a workflow turn");
+            };
+            assert_eq!(handoff_attempt, Some(2));
+            assert_ne!(run_id.as_ref(), "");
+        });
     }
 
     /// Cancelled and provisional turns are excluded from the U1 denominator.

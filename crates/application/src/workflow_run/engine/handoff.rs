@@ -82,6 +82,13 @@ pub enum HandoffStorage {
 ///
 /// `variable_value` is the exact string a successful completion writes to `{node}.handoff`;
 /// readers that only need the public shape can ignore it.
+///
+/// Every optional field serializes even when absent. Parking merges the new payload into the
+/// stored one with SQLite `json_patch`, which keeps keys a document omits, so a turn that submits
+/// nothing would otherwise leave the previous turn's sections, storage, spill path and exclusion
+/// reason under the new turn's name; an explicit `null` makes the merge drop the key instead
+/// (ADR D2.5: a seal keeps only the winning submission and clears `spillPath`). `#[serde(default)]`
+/// keeps reading rows written before this shape existed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffRecord {
@@ -89,18 +96,18 @@ pub struct HandoffRecord {
     pub agent_cli: String,
     pub attempt: u32,
     pub attempt_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub storage: Option<HandoffStorage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub chars: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub sections: Option<HandoffSections>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub spill_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub variable_value: Option<String>,
     /// Non-sample reason (cancelled turn, crashed session, turn_unknown); excluded from U1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub excluded_reason: Option<String>,
 }
 
@@ -251,5 +258,40 @@ mod tests {
     fn char_count_counts_scalars() {
         assert_eq!(handoff_char_count("界a"), 2);
         assert_eq!(HANDOFF_VARIABLE_MAX_LENGTH, HANDOFF_INLINE_MAX_CHARS);
+    }
+
+    /// An absent optional field is written as an explicit `null`, so parking a later turn with
+    /// `json_patch` clears the previous turn's value instead of keeping it (ADR D2.5).
+    #[test]
+    fn absent_optional_fields_serialize_as_explicit_nulls() {
+        let value = serde_json::to_value(HandoffRecord::missing("claude_code", 2, "turn-2"))
+            .expect("record serializes");
+        for key in [
+            "storage",
+            "chars",
+            "sections",
+            "spillPath",
+            "variableValue",
+            "excludedReason",
+        ] {
+            assert_eq!(
+                value.get(key),
+                Some(&serde_json::Value::Null),
+                "{key} must serialize as null so a later park can clear it"
+            );
+        }
+    }
+
+    /// Rows written before optional fields were always emitted still deserialize.
+    #[test]
+    fn records_written_without_optional_keys_still_deserialize() {
+        let record: HandoffRecord = serde_json::from_value(serde_json::json!({
+            "status": "missing",
+            "agentCli": "claude_code",
+            "attempt": 1,
+            "attemptId": "turn-1"
+        }))
+        .expect("legacy record deserializes");
+        assert_eq!(record, HandoffRecord::missing("claude_code", 1, "turn-1"));
     }
 }

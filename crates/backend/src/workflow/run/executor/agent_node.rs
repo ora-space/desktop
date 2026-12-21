@@ -293,13 +293,7 @@ pub(crate) async fn drive_agent_node(
             (None, true) => uuid::Uuid::new_v4().to_string(),
             (_, false) => String::new(),
         };
-        let attempt_number = previous
-            .as_ref()
-            .and_then(|row| row.payload.as_deref())
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|payload| payload["error_detail"]["attempt"].as_u64())
-            .map(|attempt| u32::try_from(attempt).unwrap_or(u32::MAX).saturating_add(1))
-            .unwrap_or(1);
+        let attempt_number = super::super::handoff::attempt_number_after(previous.as_ref());
         let mut instructions: Vec<ora_agent_runtime::AttemptInstruction> = Vec::new();
         if let Some(turn) = completion_attempt.as_ref() {
             instructions.push(
