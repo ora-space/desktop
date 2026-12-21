@@ -28,3 +28,9 @@ rusqlite = { workspace = true, features = ["hooks"] }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# Harness-free test binary that also acts as the copied agent-CLI launch probe.
+[[test]]
+name = "launch_probe"
+path = "tests/launch_probe.rs"
+harness = false

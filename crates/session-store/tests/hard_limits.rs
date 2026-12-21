@@ -1006,6 +1006,154 @@ fn windowed_session_without_any_cwd_still_lists() {
     assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:02Z"));
 }
 
+/// A >8 MiB Claude file consisting of one oversized record has no complete record in either
+/// window, so its fields cannot be judged: the row stays listed with its file-name id,
+/// `stats_truncated`, and unknown `created_at` rather than silently disappearing (root ADR D6).
+#[test]
+fn windowed_single_oversized_record_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "one-line",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}
+    });
+    let body = format!("{huge}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("one-line.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "one-line");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.created_at, None);
+    assert_eq!(summary.cwd, "");
+    // The same id still resolves its transcript, so this is a real session, not a stray file.
+    let transcript = store.read_transcript("one-line", 0, 50).unwrap();
+    assert_eq!(transcript.transcript.entries.len(), 1);
+}
+
+/// A >8 MiB Claude file whose head window yields no complete record and whose tail window
+/// holds only bookkeeping records without timestamps still lists: typed transcript records are
+/// evidence of a real session, so the row keeps its file-name id and explicit truncation.
+#[test]
+fn windowed_tail_bookkeeping_without_head_records_still_lists() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    // The first record alone exceeds the 4 MiB head window, so the head pass reads nothing.
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "bookkeeping",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}
+    });
+    let bookkeeping = format!(
+        "{}\n",
+        serde_json::json!({
+            "type": "file-history-snapshot", "sessionId": "bookkeeping",
+            "messageId": "m", "snapshot": {"trackedFileBackups": {}},
+            "isSnapshotUpdate": false
+        })
+    );
+    let mut body = format!("{huge}\n");
+    while (body.len() as u64) <= MAX_LIST_SCAN_FILE_BYTES + MAX_LIST_SCAN_WINDOW_BYTES as u64 {
+        body.push_str(&bookkeeping);
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("bookkeeping.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "bookkeeping");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.created_at, None);
+    assert_eq!(summary.updated_at, None);
+    assert_eq!(summary.cwd, "");
+}
+
+/// A >8 MiB JSONL file that carries no session signal at all is not a transcript: it is skipped
+/// instead of being listed as an empty fallback row.
+#[test]
+fn windowed_non_session_jsonl_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let line = format!(
+        "{{\"kind\":\"not-a-session\",\"payload\":\"{}\"}}\n",
+        "x".repeat(1024)
+    );
+    let mut body = String::new();
+    while (body.len() as u64) <= MAX_LIST_SCAN_FILE_BYTES {
+        body.push_str(&line);
+    }
+    fs::write(project.join("stray.jsonl"), body).unwrap();
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions, Vec::new());
+}
+
+/// A windowed session whose only `cwd` sits in an oversized first line that neither window can
+/// parse is still listed with `cwd` empty and `created_at` unknown (`None`), never with guessed
+/// identity values; `stats_truncated` marks the metadata as incomplete.
+#[test]
+fn windowed_session_with_unreadable_first_line_keeps_unknown_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    let huge = serde_json::json!({
+        "type": "user", "cwd": "/hidden/proj", "sessionId": "hidden-cwd",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "x".repeat(MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}
+    });
+    let padding = serde_json::json!({
+        "type": "assistant", "sessionId": "hidden-cwd",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_pad", "model": "m",
+            "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+    });
+    let tail_user = serde_json::json!({
+        "type": "user", "sessionId": "hidden-cwd",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "message": {"role": "user", "content": "tail question"}
+    });
+    let tail_assistant = serde_json::json!({
+        "type": "assistant", "sessionId": "hidden-cwd",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "tail answer"}]}
+    });
+    let mut body = String::new();
+    for line in [huge, padding, tail_user, tail_assistant] {
+        body.push_str(&line.to_string());
+        body.push('\n');
+    }
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("hidden-cwd.jsonl"), body).unwrap();
+
+    let store = NativeStore::Claude {
+        root: root.path().to_path_buf(),
+    };
+    let read = store.list_sessions().unwrap();
+    assert_eq!(read.sessions.len(), 1);
+    let summary = &read.sessions[0];
+    assert_eq!(summary.native_session_id, "hidden-cwd");
+    assert!(summary.stats_truncated);
+    assert_eq!(summary.cwd, "");
+    assert_eq!(summary.created_at, None);
+    assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
+    assert_eq!(summary.message_count, 2);
+}
+
 /// A timestamp whose UTC conversion leaves the supported range still lists: normalization falls
 /// back to the raw string instead of panicking, because one such record would otherwise fail
 /// every harness list at once.
@@ -1852,4 +2000,146 @@ fn oversized_codeagent_subagent_reads_its_own_tail_window_without_dropping_sibli
             |p| matches!(p, ora_session_store::NativePart::Text { text } if text == "big tail"),
         )
     }));
+}
+
+/// A windowed Claude file charges the full per-file budget including the tail window's
+/// discarded starting fragment, so a total budget of exactly one file budget excludes an older
+/// small file and undercharging the fragment cannot admit it.
+#[test]
+fn windowed_claude_charges_the_tail_fragment_into_the_total_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("-tmp-proj");
+    fs::create_dir_all(&project).unwrap();
+    write_claude_session(&project, "small", 0);
+    let small_path = project.join("small.jsonl");
+    let small_len = fs::metadata(&small_path).unwrap().len();
+    std::fs::File::options()
+        .write(true)
+        .open(&small_path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)),
+        )
+        .unwrap();
+    let head = serde_json::json!({
+        "type": "user", "cwd": "/tmp/proj", "sessionId": "w",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "hello"}
+    });
+    let huge = serde_json::json!({
+        "type": "assistant", "sessionId": "w",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"id": "m_huge", "model": "m",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}],
+            "usage": {"input_tokens": 999, "output_tokens": 999}}
+    });
+    let tail = serde_json::json!({
+        "type": "assistant", "sessionId": "w",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"id": "m_tail", "model": "m", "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 7, "output_tokens": 2}}
+    });
+    let body = format!("{head}\n{huge}\n{tail}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("w.jsonl"), body).unwrap();
+
+    let read =
+        ora_session_store::claude_list_sessions_with_budget(root.path(), MAX_LIST_SCAN_FILE_BYTES)
+            .unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(read.sessions[0].native_session_id, "w");
+    assert!(read.sessions[0].stats_truncated);
+
+    let almost = ora_session_store::claude_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES + small_len - 1,
+    )
+    .unwrap();
+    assert!(almost.truncated);
+    assert_eq!(almost.sessions.len(), 1);
+
+    let both = ora_session_store::claude_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES + small_len,
+    )
+    .unwrap();
+    assert!(!both.truncated);
+    assert_eq!(both.sessions.len(), 2);
+}
+
+/// A windowed Pi file charges the full per-file budget including the tail window's discarded
+/// starting fragment, matching Claude and CodeAgentCLI budget accounting.
+#[test]
+fn windowed_pi_charges_the_tail_fragment_into_the_total_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("--C--repo--");
+    fs::create_dir_all(&project).unwrap();
+    let small_id = "small";
+    fs::write(
+        project.join(format!("2026-01-01T00-00-00-000Z_{small_id}.jsonl")),
+        concat!(
+            r#"{"type":"session","version":3,"id":"small","timestamp":"2026-01-01T00:00:00Z","cwd":"C:\repo"}"#,
+            "\n",
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let small_path = project.join(format!("2026-01-01T00-00-00-000Z_{small_id}.jsonl"));
+    let small_len = fs::metadata(&small_path).unwrap().len();
+    std::fs::File::options()
+        .write(true)
+        .open(&small_path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)),
+        )
+        .unwrap();
+    let header = serde_json::json!({
+        "type": "session", "version": 3, "id": "w",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+    });
+    let huge = serde_json::json!({
+        "type": "message", "id": "m_huge", "parentId": "m_head",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "x".repeat(MAX_LIST_SCAN_FILE_BYTES as usize + 1024)}]}
+    });
+    let tail = serde_json::json!({
+        "type": "message", "id": "m_tail", "parentId": "m_huge",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "message": {"role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input": 7, "output": 2}}
+    });
+    let body = format!("{header}\n{huge}\n{tail}\n");
+    assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+    fs::write(project.join("2026-01-01T00-00-00-000Z_w.jsonl"), body).unwrap();
+
+    let read =
+        ora_session_store::pi_list_sessions_with_budget(root.path(), MAX_LIST_SCAN_FILE_BYTES)
+            .unwrap();
+    assert!(read.truncated);
+    assert_eq!(read.sessions.len(), 1);
+    assert_eq!(read.sessions[0].native_session_id, "w");
+    assert!(read.sessions[0].stats_truncated);
+
+    let almost = ora_session_store::pi_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES + small_len - 1,
+    )
+    .unwrap();
+    assert!(almost.truncated);
+    assert_eq!(almost.sessions.len(), 1);
+
+    let both = ora_session_store::pi_list_sessions_with_budget(
+        root.path(),
+        MAX_LIST_SCAN_FILE_BYTES + small_len,
+    )
+    .unwrap();
+    assert!(!both.truncated);
+    assert_eq!(both.sessions.len(), 2);
 }

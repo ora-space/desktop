@@ -304,7 +304,7 @@ impl NativeSessions {
                         )
                     })?
                     .ok_or_else(|| missing_session(&harness, &native_session_id))?;
-                let cwd = resume_directory(&summary.cwd)?;
+                let cwd = resume_directory(&summary.cwd, summary.stats_truncated)?;
                 let projection = owned_projection(&bindings).map_err(|error| {
                     BackendError::with_source(
                         ErrorClassification::HostUnavailable,
@@ -480,9 +480,15 @@ fn is_bidi_control(ch: char) -> bool {
 ///
 /// Leading and trailing spaces are preserved verbatim because POSIX paths may legitimately
 /// contain them; only empty strings, control characters, and Unicode bidi formatting characters
-/// are refused.
-fn resume_directory(cwd: &str) -> Result<String, BackendError> {
+/// are refused. An empty directory on a truncated scan is unknown metadata, not a session that
+/// records no directory, so the refusal names the truncation.
+fn resume_directory(cwd: &str, stats_truncated: bool) -> Result<String, BackendError> {
     if cwd.is_empty() {
+        if stats_truncated {
+            return Err(invalid_request(
+                "the native session's file exceeds the list scan window, so its working directory is unknown; resume is refused",
+            ));
+        }
         return Err(invalid_request(
             "the native session records no working directory to resume in",
         ));
@@ -752,7 +758,8 @@ mod tests {
     use ora_domain::{AgentRef, AuditFields, Session, SessionId, WorkspaceId};
     use ora_session_store::SessionStoreError;
     use pretty_assertions::assert_eq;
-    use std::path::PathBuf;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
     /// One composed backend over a temporary data root, with a current-thread runtime for the
     /// async use cases and a second pool for seeding session rows the way session tests do.
@@ -1449,8 +1456,9 @@ mod tests {
             '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
             '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
         ] {
-            let error = super::resume_directory(&format!("/tmp/a{bidi}b"))
-                .expect_err("bidi character must be rejected");
+            let error =
+                super::resume_directory(&format!("/tmp/a{bidi}b"), /*stats_truncated*/ false)
+                    .expect_err("bidi character must be rejected");
             assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
             assert_eq!(
                 error.public_error(),
@@ -1683,7 +1691,7 @@ mod tests {
                         harness: "claude_code".to_owned(),
                         native_session_id: "id-1".to_owned(),
                         offset_entries: 0,
-                        max_entries: super::MAX_PAGE_ENTRIES,
+                        max_entries: 500,
                     },
                 ))
                 .expect("exact page cap must be accepted");
@@ -1697,7 +1705,7 @@ mod tests {
                         harness: "claude_code".to_owned(),
                         native_session_id: "id-1".to_owned(),
                         offset_entries: 0,
-                        max_entries: super::MAX_PAGE_ENTRIES + 1,
+                        max_entries: 501,
                     },
                 ))
                 .expect_err("must reject");
@@ -2127,6 +2135,7 @@ mod tests {
         let old_id = "11111111-2222-3333-4444-555555555555";
         let current_id = "66666666-7777-8888-9999-aaaaaaaaaaaa";
         fixture.write_claude_session(old_id, "D:/plain/project");
+        fixture.write_claude_session(current_id, "D:/plain/project");
         fixture.seed_session("session-1", "official/ora-space.claude", current_id);
 
         // Rebuild the history past the 8 MiB matched binding record budget: Meta, then enough
@@ -2203,6 +2212,14 @@ mod tests {
             .find(|session| session.native_session_id == old_id)
             .expect("rotated row");
         assert_eq!(old.origin, "unknown");
+        // The list comparison in the truncated projection still marks the current binding
+        // `ora`; only the unmatched rotated id loses ownership proof.
+        let current = response
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == current_id)
+            .expect("current-binding row");
+        assert_eq!(current.origin, "ora");
 
         let refused = fixture
             .resume(GetNativeResumeCommandRequest {
@@ -2331,5 +2348,191 @@ mod tests {
                 &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
             );
         }
+    }
+
+    /// A windowed session whose only working directory was in an unreadable oversized first
+    /// line is listed with `stats_truncated: true`, empty `cwd` and unknown `created_at`; resume
+    /// is refused with a truncation-specific reason rather than claiming the session records no
+    /// directory, while a genuinely directory-less session keeps the ordinary refusal.
+    #[test]
+    fn resume_refusal_distinguishes_truncated_cwd_from_missing_cwd() {
+        let fixture = Fixture::new();
+        fixture.write_claude_session("no-cwd", "");
+        let missing = fixture
+            .resume(resume_request(
+                "claude_code",
+                "no-cwd",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("empty recorded cwd must be refused");
+        assert_eq!(
+            missing.classification(),
+            ErrorClassification::InvalidRequest
+        );
+        assert!(
+            missing.to_string().contains("records no working directory"),
+            "unexpected reason: {missing}"
+        );
+
+        let directory = fixture
+            .temporary
+            .path()
+            .join("claude")
+            .join("projects")
+            .join("p");
+        std::fs::create_dir_all(&directory).unwrap();
+        let huge = serde_json::json!({
+            "type": "user", "cwd": "D:/hidden/only-in-first-line", "sessionId": "truncated-cwd",
+            "timestamp": "2026-11-20T08:00:00.000Z",
+            "message": {"role": "user",
+                "content": "x".repeat(ora_session_store::MAX_LIST_SCAN_WINDOW_BYTES as usize + 1024)}
+        });
+        let padding = serde_json::json!({
+            "type": "assistant", "sessionId": "truncated-cwd",
+            "timestamp": "2026-11-20T08:00:01.000Z",
+            "message": {"id": "m_pad", "model": "m",
+                "content": [{"type": "text", "text": "p".repeat(5 * 1024 * 1024)}]}
+        });
+        let tail = serde_json::json!({
+            "type": "assistant", "sessionId": "truncated-cwd",
+            "timestamp": "2026-11-20T08:00:02.000Z",
+            "message": {"id": "m_tail", "model": "m",
+                "content": [{"type": "text", "text": "tail answer"}]}
+        });
+        let mut body = String::new();
+        for line in [huge, padding, tail] {
+            body.push_str(&line.to_string());
+            body.push('\n');
+        }
+        assert!(
+            body.len() as u64 > ora_session_store::MAX_LIST_SCAN_FILE_BYTES,
+            "fixture must exceed the list scan window"
+        );
+        std::fs::write(directory.join("truncated-cwd.jsonl"), body).unwrap();
+
+        let listed = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list");
+        let row = listed
+            .sessions
+            .iter()
+            .find(|session| session.native_session_id == "truncated-cwd")
+            .expect("truncated row");
+        assert!(row.stats_truncated);
+        assert_eq!(row.cwd, "");
+        assert_eq!(row.created_at, None);
+        assert!(row.updated_at.is_some());
+
+        let truncated = fixture
+            .resume(resume_request(
+                "claude_code",
+                "truncated-cwd",
+                NativeResumeShell::Posix,
+            ))
+            .expect_err("truncated unknown cwd must fail closed");
+        assert_eq!(
+            truncated.classification(),
+            ErrorClassification::InvalidRequest
+        );
+        assert!(
+            truncated
+                .to_string()
+                .contains("exceeds the list scan window"),
+            "truncated refusal must name the truncation: {truncated}"
+        );
+        assert!(
+            !truncated
+                .to_string()
+                .contains("records no working directory"),
+            "truncated unknown must not be reported as a real empty cwd: {truncated}"
+        );
+    }
+
+    /// Listing, reading transcripts, and rendering resume commands leave Ora's session
+    /// repository rows and binding history files unchanged: no Ora Session is created,
+    /// modified, or bound by a native session read.
+    #[test]
+    fn read_only_queries_do_not_write_ora_sessions_or_binding_history() {
+        let fixture = Fixture::new();
+        let owned_id = "11111111-2222-3333-4444-555555555555";
+        let external_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        fixture.write_claude_session(owned_id, "D:/plain/project");
+        fixture.write_claude_session(external_id, "D:/plain/other");
+        fixture.seed_session("session-1", "official/ora-space.claude", owned_id);
+
+        let sessions_before = fixture.repository().list_sessions().unwrap();
+        let history_root = fixture.temporary.path().join("sessions");
+        let history_before = snapshot_tree(&history_root);
+
+        let listed = fixture
+            .runtime
+            .block_on(
+                fixture
+                    .native()
+                    .list(ora_contracts::ListNativeSessionsRequest {}),
+            )
+            .expect("list");
+        assert_eq!(listed.sessions.len(), 2);
+        for id in [owned_id, external_id] {
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "claude_code".to_owned(),
+                        native_session_id: id.to_owned(),
+                        offset_entries: 0,
+                        max_entries: 50,
+                    },
+                ))
+                .expect("transcript");
+        }
+        fixture
+            .resume(resume_request(
+                "claude_code",
+                external_id,
+                NativeResumeShell::Posix,
+            ))
+            .expect("external session stays resumable");
+
+        assert_eq!(
+            fixture.repository().list_sessions().unwrap(),
+            sessions_before,
+            "native session reads must not create or mutate Ora Session rows"
+        );
+        assert_eq!(
+            snapshot_tree(&history_root),
+            history_before,
+            "native session reads must not create, modify, or bind binding history"
+        );
+    }
+
+    /// Captures every file under `root` and its exact bytes, or an empty map when the root has
+    /// not been created.
+    fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn collect(base: &Path, current: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            let Ok(entries) = std::fs::read_dir(current) else {
+                return;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                if meta.file_type().is_dir() {
+                    collect(base, &path, out);
+                } else {
+                    out.insert(
+                        path.strip_prefix(base).unwrap().to_path_buf(),
+                        std::fs::read(&path).unwrap(),
+                    );
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        collect(root, root, &mut files);
+        files
     }
 }

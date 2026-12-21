@@ -157,9 +157,8 @@ impl JsonlFile {
             }
             // The whole window was consumed without a newline: the reader sits mid-line at
             // the window's end. The window held no complete line, so yield end of file —
-            // otherwise a caller reading without a byte budget (Claude/Pi tail windows use
-            // u64::MAX) would read appended bytes from mid-line as a partial-line record and
-            // continue past the window (P2-5).
+            // otherwise a caller reading without a byte budget would read appended bytes from
+            // mid-line as a partial-line record and continue past the window (P2-5).
             tail_exhausted = !found_newline && budget == 0;
         }
         Ok((
@@ -595,9 +594,8 @@ mod tests {
         // Exactly the window bytes are discarded; the skip never reads to the new newline.
         assert_eq!(skipped, 10);
         // The window lay entirely inside the unfinished line, so it held no complete record.
-        // Even a caller reading without a byte budget (Claude/Pi tail windows use u64::MAX)
-        // must get end of file, never the appended mid-line remainder as a partial record
-        // (P2-5).
+        // Even a caller reading without a byte budget must get end of file, never the appended
+        // mid-line remainder as a partial record (P2-5).
         let mut buffer = Vec::new();
         let mut lines = Vec::new();
         while let Some((_, line)) = file
@@ -614,9 +612,8 @@ mod tests {
 
     /// P2-5 regression at the shared-reader level: a tail window that lies entirely inside one
     /// unfinished line, with the writer appending during the open, must not hand a caller a
-    /// partial-line record. Claude/Pi tail-window callers read with u64::MAX and do not subtract
-    /// the discarded fragment, so the reader itself must yield end of file once the window is
-    /// exhausted mid-line.
+    /// partial-line record even when the caller reads without subtracting the discarded fragment,
+    /// so the reader itself yields end of file once the window is exhausted mid-line.
     #[test]
     fn tail_window_exhausted_mid_line_yields_eof_even_with_unlimited_read() {
         let dir = tempfile::tempdir().unwrap();

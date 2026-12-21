@@ -110,7 +110,7 @@ pub(crate) fn project_jsonl_files(root: &Path) -> Result<Vec<PathBuf>, SessionSt
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryKind, classify_flags, is_real_dir, is_real_file};
+    use super::{EntryKind, classify_flags, is_real_dir, is_real_file, project_jsonl_files};
     use pretty_assertions::assert_eq;
 
     /// Pure classification rejects symlinks and Windows symlink dirs even if file/dir flags are
@@ -163,5 +163,57 @@ mod tests {
         assert!(!is_real_file(&dir));
         assert!(!is_real_file(&root.path().join("missing.jsonl")));
         assert!(!is_real_dir(&root.path().join("missing")));
+    }
+
+    /// A real Windows directory junction (created without the symlink privilege through
+    /// `mklink /J`) is rejected by the classifier and skipped by store traversal; hosts that
+    /// cannot create one fall back to the pure classification assertion.
+    #[test]
+    fn rejects_real_directory_links_and_windows_junctions() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(
+            outside.path().join("escaped.jsonl"),
+            b"{\"type\":\"user\"}\n",
+        )
+        .unwrap();
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let link = projects.join("linked-project");
+
+        let created = create_directory_link(outside.path(), &link);
+        if !created {
+            // The host refused to create a directory junction (restricted policy, no cmd);
+            // the pure predicate still pins the classification contract.
+            assert_eq!(
+                classify_flags(
+                    /*is_symlink*/ false, /*is_symlink_dir*/ true,
+                    /*is_file*/ false, /*is_dir*/ true
+                ),
+                EntryKind::Other
+            );
+            return;
+        }
+        assert!(!is_real_dir(&link));
+        assert!(!is_real_file(&link));
+        assert!(project_jsonl_files(&projects).unwrap().is_empty());
+    }
+
+    /// Creates a real directory link on the current platform: an NTFS junction on Windows
+    /// (which needs no privilege, unlike `symlink_dir`), a directory symlink elsewhere.
+    fn create_directory_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status();
+            matches!(status, Ok(status) if status.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
     }
 }

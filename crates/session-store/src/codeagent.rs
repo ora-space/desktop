@@ -1741,4 +1741,22 @@ mod tests {
         assert!(!summary.stats_truncated);
         assert_eq!(summary.usage.input_tokens, 10);
     }
+
+    /// The first `cwd` observed in a list scan is authoritative: a later record carrying a
+    /// different `cwd` must not overwrite it.
+    #[test]
+    fn first_cwd_in_scan_wins_over_later_records() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("C--Users-dev");
+        write(
+            &project.join("first-cwd.jsonl"),
+            &[
+                r#"{"type":"user","uuid":"u1","cwd":"C:\\first","timestamp":"2026-12-14T15:00:00+08:00","isUserPrompt":true,"message":{"role":"user","content":"first"}}"#,
+                r#"{"type":"user","uuid":"u2","cwd":"C:\\second","timestamp":"2026-12-14T15:00:01+08:00","isUserPrompt":true,"message":{"role":"user","content":"second"}}"#,
+            ],
+        );
+        let sessions = list_sessions(root.path()).unwrap().sessions;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].cwd, "C:\\first");
+    }
 }

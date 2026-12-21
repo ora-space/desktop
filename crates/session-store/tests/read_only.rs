@@ -262,3 +262,111 @@ fn codeagent_never_writes_or_touches_credential_sentinels() {
     assert_eq!(transcript.transcript.usage.input_tokens, 12);
     assert_eq!(snapshot_tree(root.path()), before);
 }
+
+/// The credential sentinel cannot be read during store discovery, listing, lookup, or
+/// transcript reads: making it unreadable (deny-share handle on Windows, mode 000 on Unix)
+/// still leaves every query successful and the store bytes unchanged, so a reader that opened
+/// a credential file would be observed immediately.
+#[test]
+fn credential_sentinels_are_not_read_during_queries() {
+    let root = tempfile::tempdir().unwrap();
+    let claude_cfg = root.path().join("claude");
+    let claude_proj = claude_cfg.join("projects").join("-repo");
+    fs::create_dir_all(&claude_proj).unwrap();
+    let claude_sentinel = claude_cfg.join(".credentials.json");
+    fs::write(&claude_sentinel, b"{\"claudeAiOauth\":\"secret\"}").unwrap();
+    fs::write(
+        claude_proj.join("s1.jsonl"),
+        concat!(
+            r#"{"type":"user","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z","message":{"content":"hi"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let pi_agent = root.path().join("pi-agent");
+    let pi_proj = pi_agent.join("sessions").join("--repo--");
+    fs::create_dir_all(&pi_proj).unwrap();
+    let pi_sentinel = pi_agent.join("auth.json");
+    fs::write(&pi_sentinel, b"{\"apiKey\":\"secret\"}").unwrap();
+    fs::write(
+        pi_proj.join("2026-01-01T00-00-00Z_p1.jsonl"),
+        concat!(
+            r#"{"type":"session","version":3,"id":"p1","timestamp":"2026-01-01T00:00:00Z","cwd":"/repo"}"#,
+            "\n",
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"hello"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let before = snapshot_tree(root.path());
+
+    #[cfg(windows)]
+    let _locks = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let claude_lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&claude_sentinel)
+            .unwrap();
+        let pi_lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&pi_sentinel)
+            .unwrap();
+        assert!(
+            fs::read(&claude_sentinel).is_err(),
+            "the sentinel must deny reads while locked"
+        );
+        (claude_lock, pi_lock)
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for sentinel in [&claude_sentinel, &pi_sentinel] {
+            fs::set_permissions(sentinel, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        if fs::read(&claude_sentinel).is_ok() {
+            // A privileged host (root) bypasses file permissions; skip the unreadable probe.
+            for sentinel in [&claude_sentinel, &pi_sentinel] {
+                fs::set_permissions(sentinel, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            return;
+        }
+    }
+
+    let stores = resolve_stores(&|name| match name {
+        "CLAUDE_CONFIG_DIR" => Some(claude_cfg.as_os_str().to_os_string()),
+        "PI_CODING_AGENT_DIR" => Some(pi_agent.as_os_str().to_os_string()),
+        _ => None,
+    });
+    assert_eq!(stores.len(), 2);
+    for store in &stores {
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed.sessions.len(), 1);
+        let id = &listed.sessions[0].native_session_id;
+        assert!(store.session_summary(id).unwrap().is_some());
+        assert!(
+            !store
+                .read_transcript(id, 0, 50)
+                .unwrap()
+                .transcript
+                .entries
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for sentinel in [&claude_sentinel, &pi_sentinel] {
+            fs::set_permissions(sentinel, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+    #[cfg(windows)]
+    drop(_locks);
+    assert_eq!(snapshot_tree(root.path()), before);
+}

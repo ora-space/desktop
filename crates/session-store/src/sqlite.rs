@@ -455,7 +455,7 @@ pub(super) fn table_exists(connection: &Connection, name: &str) -> bool {
 mod tests {
     use super::{
         HeaderSource, SnapshotHeaders, UntouchedConnection, encode_sqlite_uri_path,
-        read_snapshot_headers, snapshot_fingerprint, table_exists, wal_path,
+        read_snapshot_headers, snapshot_fingerprint, sqlite_immutable_uri, table_exists, wal_path,
     };
     use crate::SessionStoreError;
     use pretty_assertions::assert_eq;
@@ -499,6 +499,130 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    /// Boundary paths: empty, separators only, trailing separators, spaces and non-ASCII, and
+    /// every extended-length (`\\?\`) prefix shape keep their exact URI encoding.
+    #[test]
+    fn encodes_boundary_sqlite_uri_paths() {
+        // Empty paths encode to an empty path on both platforms.
+        assert_eq!(encode_sqlite_uri_path("", /*windows*/ false), "");
+        assert_eq!(encode_sqlite_uri_path("", /*windows*/ true), "");
+
+        // Separator-only and trailing-separator paths stay separators; reserved characters are
+        // still escaped in the last component.
+        assert_eq!(encode_sqlite_uri_path("/", /*windows*/ false), "/");
+        assert_eq!(encode_sqlite_uri_path("///", /*windows*/ false), "///");
+        assert_eq!(
+            encode_sqlite_uri_path("/tmp/dir/", /*windows*/ false),
+            "/tmp/dir/"
+        );
+        assert_eq!(encode_sqlite_uri_path(r"\", /*windows*/ true), "/");
+        assert_eq!(encode_sqlite_uri_path(r"\\", /*windows*/ true), "////");
+        assert_eq!(encode_sqlite_uri_path(r"C:\", /*windows*/ true), "C:/");
+        assert_eq!(
+            encode_sqlite_uri_path(r"C:\Users\me\dir\", /*windows*/ true),
+            "C:/Users/me/dir/"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"C:/Users/me/dir/", /*windows*/ true),
+            "C:/Users/me/dir/"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\server\share\", /*windows*/ true),
+            "////server/share/"
+        );
+
+        // Non-ASCII characters and spaces are preserved verbatim; only the three SQLite URI
+        // reserved characters are percent-encoded.
+        assert_eq!(
+            encode_sqlite_uri_path("/tmp/目录 with space/a?b#c%d", /*windows*/ false),
+            "/tmp/目录 with space/a%3Fb%23c%25d"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"C:\Users\me\路径 a\x?y#z%.db", /*windows*/ true),
+            "C:/Users/me/路径 a/x%3Fy%23z%25.db"
+        );
+
+        // Extended-length prefixes: drive paths strip `\\?\`, UNC paths strip `\\?\UNC\`
+        // and keep four leading slashes, and each combination encodes reserved characters.
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\C:\dir\a#1%2\opencode.db", /*windows*/ true),
+            "C:/dir/a%231%252/opencode.db"
+        );
+        assert_eq!(encode_sqlite_uri_path(r"\\?\C:\", /*windows*/ true), "C:/");
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\C:\dir\", /*windows*/ true),
+            "C:/dir/"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\C:\目录 with space\a?b#c%.db", /*windows*/ true),
+            "C:/目录 with space/a%3Fb%23c%25.db"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\UNC\server\share\dir\", /*windows*/ true),
+            "////server/share/dir/"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\UNC\server\share\", /*windows*/ true),
+            "////server/share/"
+        );
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\UNC\server\share\a b\x#1%.db", /*windows*/ true),
+            "////server/share/a b/x%231%25.db"
+        );
+        // A POSIX path keeps backslashes and a literal `\\?\` prefix; only `%`, `?`, `#`
+        // change.
+        assert_eq!(
+            encode_sqlite_uri_path(r"\\?\C:\dir\x", /*windows*/ false),
+            r"\\%3F\C:\dir\x"
+        );
+    }
+
+    /// The no-WAL path opens with `mode=ro&immutable=1` even while another connection holds an
+    /// exclusive lock, and the URI pins the immutable flag so dropping it fails both the URI
+    /// assertion and the lock-free read.
+    #[test]
+    fn no_wal_open_pins_immutable_uri_and_ignores_live_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("opencode.db");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY);
+                 INSERT INTO session_v2 VALUES ('ses_base');",
+            )
+            .unwrap();
+        let encoded = encode_sqlite_uri_path(&db.to_string_lossy(), cfg!(windows));
+        assert_eq!(
+            sqlite_immutable_uri(&db),
+            format!("file:{encoded}?mode=ro&immutable=1")
+        );
+        assert!(
+            !wal_path(&db).exists(),
+            "the fixture must have no WAL sidecar"
+        );
+
+        // Hold an exclusive write transaction on the live database: opening with mode=ro alone
+        // would fail with SQLITE_BUSY, while immutable=1 takes no locks and reads the committed
+        // main-database state.
+        writer
+            .execute_batch("BEGIN EXCLUSIVE; INSERT INTO session_v2 VALUES ('uncommitted');")
+            .unwrap();
+        let connection =
+            UntouchedConnection::open(&db).expect("immutable open must not wait for the writer");
+        let count: i64 = connection
+            .with(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM session_v2", [], |row| row.get(0))
+                    .map_err(|source| SessionStoreError::Sqlite {
+                        path: db.clone(),
+                        source,
+                    })
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(connection.snapshot_db_path(), None);
+        writer.execute_batch("ROLLBACK;").unwrap();
     }
 
     /// Opening a real SQLite database whose path contains `#` and `%20` succeeds with
