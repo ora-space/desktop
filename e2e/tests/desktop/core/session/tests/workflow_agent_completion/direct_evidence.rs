@@ -1,5 +1,7 @@
 //! Direct runtime evidence for task verdict compatibility and replacement boundaries.
 
+use crate::git_fixture::fixture_git;
+
 use super::*;
 use pretty_assertions::assert_eq;
 
@@ -210,9 +212,10 @@ fn v5_interactive_completion_requires_declared_file_change() -> TestResult {
         let workspace_path = setup.root().join("workspace");
         let report = workspace_path.join("report.txt");
         std::fs::write(&report, "original")?;
-        for args in [
-            vec!["add", "report.txt"],
-            vec![
+        fixture_git(&workspace_path, &["add", "report.txt"])?;
+        fixture_git(
+            &workspace_path,
+            &[
                 "-c",
                 "user.name=Test",
                 "-c",
@@ -221,17 +224,7 @@ fn v5_interactive_completion_requires_declared_file_change() -> TestResult {
                 "-m",
                 "baseline",
             ],
-        ] {
-            let result = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&workspace_path)
-                .output()?;
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
+        )?;
         let mut graph = completion_graph("review the report", "end_turn", false);
         let config = &mut graph["nodes"][1]["data"]["agentConfig"];
         config["schemaVersion"] = json!(5);
