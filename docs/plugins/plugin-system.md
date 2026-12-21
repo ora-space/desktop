@@ -241,7 +241,7 @@ integration itself. The host owns only the boundary around running it:
 
 - Installing and running are separate authorizations. `init` runs after a single-plugin install,
   update or import, and `deinit` before an uninstall stages the package away, only when the request
-  carries `hookExecutionAcknowledged`. A pack install runs nothing for its members. During pack uninstall, the confirmed member IDs authorize the disclosed `deinit` commands before removal. Hook cleanup failures are reported without blocking removal; `deinit` must be idempotent. `initializeHook`
+  carries `hookExecutionAcknowledged`. A pack install runs nothing for its members. During pack uninstall, confirmation binds each Hook member ID, installed version, executable file and complete ordered arguments to the disclosed `deinit` command run before removal. Hook cleanup failures are reported without blocking removal; `deinit` must be idempotent. `initializeHook`
   runs `init` again on explicit request.
 - The executable is resolved inside the installed package and re-validated before every spawn. It
   runs without a shell, in `~/.ora` as working directory, with a minimal environment and no setting
