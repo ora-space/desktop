@@ -9,17 +9,19 @@
 mod transcript;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 pub(super) use self::transcript::read_transcript;
 #[cfg(test)]
 pub(super) use self::transcript::read_transcript_with_hook;
 use crate::fs_util::{is_real_dir, is_real_file};
-use crate::json::{JsonlFile, parse_line};
+use crate::json::{CompleteLine, JsonlFile, parse_line};
 use crate::timestamp::{cmp_optional_timestamp, normalize_utc_rfc3339};
 use crate::{
     HARNESS_PI, ListTruncationReason, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES,
@@ -40,7 +42,6 @@ struct SummaryRecord {
     #[serde(rename = "parentId")]
     parent_id: Option<String>,
     timestamp: Option<String>,
-    cwd: Option<String>,
     name: Option<String>,
     provider: Option<String>,
     #[serde(rename = "modelId")]
@@ -155,15 +156,163 @@ fn id_from_filename(path: &Path) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+/// String field that ignores a value of any other JSON type instead of failing the whole
+/// record, so one unusual field never drops a row's tree links or a session header's identity.
+struct LenientString(Option<String>);
+
+impl<'de> Deserialize<'de> for LenientString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct LenientVisitor;
+        impl<'de> Visitor<'de> for LenientVisitor {
+            type Value = LenientString;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("any JSON value")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(LenientString(Some(value.to_owned())))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(LenientString(Some(value)))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientString(None))
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LenientString(None))
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LenientString(None))
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientString(None))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientString(None))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientString(None))
+            }
+
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(self)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(LenientString(None))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(LenientString(None))
+            }
+        }
+        deserializer.deserialize_any(LenientVisitor)
+    }
+}
+
+/// Deserializes an optional string field, ignoring non-string JSON values.
+fn lenient_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    LenientString::deserialize(deserializer).map(|value| value.0)
+}
+
 /// Ultra-light metadata struct for rows whose payload never affects summary columns.
 /// `serde_json` skips unknown fields without allocating them, so even megabyte `toolResult` rows
 /// parse accurately regardless of key ordering.
 #[derive(Deserialize)]
 struct EntryLink {
+    #[serde(default, deserialize_with = "lenient_string")]
     id: Option<String>,
-    #[serde(rename = "parentId")]
+    #[serde(rename = "parentId", default, deserialize_with = "lenient_string")]
     parent_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient_string")]
     timestamp: Option<String>,
+}
+
+/// Minimal session header fields shared by list summarization and id lookup.
+#[derive(Deserialize)]
+struct SessionHeaderRecord {
+    #[serde(rename = "type", default, deserialize_with = "lenient_string")]
+    record_type: Option<String>,
+    #[serde(default, deserialize_with = "lenient_string")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "lenient_string")]
+    cwd: Option<String>,
+    #[serde(default, deserialize_with = "lenient_string")]
+    timestamp: Option<String>,
+}
+
+/// The minimal session header both entry points parse: a `type: "session"` record's `id`,
+/// `cwd`, and `timestamp`, ignoring every other field and wrong-typed values.
+struct SessionHeader {
+    id: Option<String>,
+    cwd: Option<String>,
+    timestamp: Option<String>,
+}
+
+/// Parses a Pi session header without requiring the whole record to deserialize as a full
+/// summary record, so unrelated anomaly types never hide the authoritative id or cwd.
+fn parse_session_header(line: &str) -> Option<SessionHeader> {
+    let record: SessionHeaderRecord = serde_json::from_str(line.trim_end()).ok()?;
+    (record.record_type.as_deref() == Some("session")).then(|| SessionHeader {
+        id: record.id.filter(|id| !id.is_empty()),
+        cwd: record.cwd.filter(|cwd| !cwd.is_empty()),
+        timestamp: record.timestamp.filter(|timestamp| !timestamp.is_empty()),
+    })
+}
+
+/// Extracts a row's tree link with tolerant field types; returns `None` for non-JSON lines.
+fn parse_entry_link(line: &str) -> Option<EntryLink> {
+    serde_json::from_str::<EntryLink>(line.trim_end()).ok()
+}
+
+/// Applies the shared minimal session header to the summary: the first non-empty header id
+/// and cwd win, so later headers or records can never overwrite the session identity.
+fn apply_session_header(
+    summary: &mut NativeSessionSummary,
+    header: &SessionHeader,
+    identity: bool,
+    header_id_seen: &mut bool,
+) {
+    if let Some(timestamp) = header.timestamp.as_deref() {
+        apply_record_timestamp(summary, timestamp);
+    }
+    if !identity {
+        return;
+    }
+    if !*header_id_seen && let Some(id) = header.id.as_deref() {
+        summary.native_session_id = id.to_owned();
+        *header_id_seen = true;
+    }
+    if summary.cwd.is_empty()
+        && let Some(cwd) = header.cwd.as_deref()
+    {
+        summary.cwd = cwd.to_owned();
+    }
+}
+
+/// Folds one record timestamp into the summary's creation and last-activity columns.
+fn apply_record_timestamp(summary: &mut NativeSessionSummary, timestamp: &str) {
+    let normalized = normalize_utc_rfc3339(timestamp);
+    if summary.created_at.is_none() {
+        summary.created_at = Some(normalized.clone());
+    }
+    summary.updated_at = Some(normalized);
 }
 
 /// Summarizes one Pi session file within the list-scan budget (root ADR D6).
@@ -175,7 +324,29 @@ struct EntryLink {
 /// When windowed, only entries observed inside the tail window (which runs to EOF) are counted
 /// as candidate leaves: head-window nodes may have children in the unread middle, so counting
 /// them could overcount branches rather than forming a lower bound.
-fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+fn summarize(
+    path: &Path,
+    scan_budget: u64,
+) -> Result<(Option<NativeSessionSummary>, u64), SessionStoreError> {
+    summarize_with_budget(path, scan_budget, || {})
+}
+
+/// Summarize with a test hook between opening the tail window and reading it, so concurrent
+/// appends can be exercised against the strict per-file budget.
+#[cfg(test)]
+fn summarize_with_hook(
+    path: &Path,
+    scan_budget: u64,
+    after_open: impl FnOnce(),
+) -> Result<(Option<NativeSessionSummary>, u64), SessionStoreError> {
+    summarize_with_budget(path, scan_budget, after_open)
+}
+
+fn summarize_with_budget(
+    path: &Path,
+    scan_budget: u64,
+    after_open: impl FnOnce(),
+) -> Result<(Option<NativeSessionSummary>, u64), SessionStoreError> {
     let len = fs::symlink_metadata(path)
         .map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
@@ -201,58 +372,80 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     let mut candidate_leaf_ids: HashSet<String> = HashSet::new();
     let mut parent_ids: HashSet<String> = HashSet::new();
     let windowed = len > MAX_LIST_SCAN_FILE_BYTES;
-    if windowed {
+    let (consumed, reached_eof) = if windowed {
+        let head_budget = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget);
         let mut head = JsonlFile::open(path)?;
         // Head nodes may have children in the unread middle, so do not record them as candidate
         // leaves; keep their `parentId` references in case they link earlier nodes.
-        scan_window(
+        let (head_bytes, _) = scan_window(
             &mut head,
             path,
             &mut summary,
             /*entry_ids*/ None,
             &mut parent_ids,
-            MAX_LIST_SCAN_WINDOW_BYTES,
+            head_budget,
             /*identity*/ true,
         )?;
-        let (mut tail, _, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
+        let tail_window = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget.saturating_sub(head_bytes));
+        let (mut tail, _, tail_skipped) = JsonlFile::open_tail(path, tail_window)?;
+        after_open();
         // Tail runs to EOF: any tail entry with no child in the tail is provably a leaf of the
         // full append-only tree, making the count a true lower bound (`<= actual_branch_count`).
-        scan_window(
+        let (tail_bytes, _) = scan_window(
             &mut tail,
             path,
             &mut summary,
             Some(&mut candidate_leaf_ids),
             &mut parent_ids,
-            u64::MAX,
+            tail_window.saturating_sub(tail_skipped),
             /*identity*/ false,
         )?;
+        (
+            head_bytes
+                .saturating_add(tail_skipped)
+                .saturating_add(tail_bytes),
+            false,
+        )
     } else {
+        let full_budget = MAX_LIST_SCAN_FILE_BYTES.min(scan_budget);
         let mut file = JsonlFile::open(path)?;
+        after_open();
         scan_window(
             &mut file,
             path,
             &mut summary,
             Some(&mut candidate_leaf_ids),
             &mut parent_ids,
-            MAX_LIST_SCAN_FILE_BYTES,
+            full_budget,
             /*identity*/ true,
-        )?;
-    }
-    summary.stats_truncated = windowed;
+        )?
+    };
+    summary.stats_truncated = windowed || !reached_eof;
     if summary.native_session_id.is_empty() && summary.created_at.is_none() {
-        return Ok(None);
+        return Ok((None, consumed));
     }
-    let leaf_count = candidate_leaf_ids
-        .iter()
-        .filter(|id| !parent_ids.contains(*id))
-        .count();
-    summary.branch_count = leaf_count.max(1);
-    Ok(Some(summary))
+    if windowed || reached_eof {
+        let leaf_count = candidate_leaf_ids
+            .iter()
+            .filter(|id| !parent_ids.contains(*id))
+            .count();
+        summary.branch_count = leaf_count.max(1);
+    } else {
+        // A full scan stopped by the budget cannot prove which scanned nodes have unseen
+        // children, so report the valid lower bound instead of a possibly overcounted branch
+        // count.
+        summary.branch_count = 1;
+    }
+    Ok((Some(summary), consumed))
 }
 
 /// Scans complete lines into the summary until `byte_budget` is consumed, skipped malformed
 /// lines included; identity columns are only read while `identity` is set. Pass `entry_ids`
 /// as `None` for head windows whose nodes may have children in the unread middle.
+///
+/// Returns `(charged, reached_eof)` where `charged` is a conservative upper bound of the bytes
+/// the scan could have consumed (skipped or budget-exhausted bytes included, capped by the
+/// budget and the file size at exit).
 fn scan_window(
     file: &mut JsonlFile,
     path: &Path,
@@ -261,13 +454,23 @@ fn scan_window(
     parent_ids: &mut HashSet<String>,
     byte_budget: u64,
     identity: bool,
-) -> Result<(), SessionStoreError> {
+) -> Result<(u64, bool), SessionStoreError> {
     let mut buffer = Vec::new();
     let mut bytes = 0u64;
-    while let Some((read, line)) =
-        file.read_complete_line(path, &mut buffer, byte_budget.saturating_sub(bytes))?
-    {
-        bytes += read as u64;
+    let mut header_id_seen = false;
+    let reached_eof = loop {
+        let line = match file.read_complete_line_bounded(
+            path,
+            &mut buffer,
+            byte_budget.saturating_sub(bytes),
+        )? {
+            CompleteLine::Line { read, text } => {
+                bytes += read as u64;
+                text
+            }
+            CompleteLine::End => break true,
+            CompleteLine::Budget => break false,
+        };
         // Fast path: skip JSON deserialization entirely for rows that never affect title, prompt,
         // model, or usage (`toolResult`, `system`, `thinking_level_change`, `custom`, `context_edit`,
         // `label`, and subsequent `user` rows once `first_prompt` is known).
@@ -286,7 +489,7 @@ fn scan_window(
             if is_subsequent_user {
                 summary.message_count += 1;
             }
-            if let Ok(link) = serde_json::from_str::<EntryLink>(line.trim_end()) {
+            if let Some(link) = parse_entry_link(line) {
                 if let Some(id) = link.id
                     && let Some(ids) = entry_ids.as_deref_mut()
                 {
@@ -296,15 +499,8 @@ fn scan_window(
                     parent_ids.insert(parent);
                 }
                 if let Some(ts) = link.timestamp {
-                    let normalized = normalize_utc_rfc3339(&ts);
-                    if summary.created_at.is_none() {
-                        summary.created_at = Some(normalized.clone());
-                    }
-                    summary.updated_at = Some(normalized);
+                    apply_record_timestamp(summary, &ts);
                 }
-            }
-            if bytes >= byte_budget {
-                break;
             }
             continue;
         }
@@ -312,11 +508,7 @@ fn scan_window(
         if identity && summary.first_prompt.is_none() && line.contains("\"role\":\"user\"") {
             if let Some(Value::Object(record)) = parse_line(line) {
                 if let Some(ts) = record.get("timestamp").and_then(Value::as_str) {
-                    let normalized = normalize_utc_rfc3339(ts);
-                    if summary.created_at.is_none() {
-                        summary.created_at = Some(normalized.clone());
-                    }
-                    summary.updated_at = Some(normalized);
+                    apply_record_timestamp(summary, ts);
                 }
                 if let Some(id) = record.get("id").and_then(Value::as_str)
                     && let Some(ids) = entry_ids.as_deref_mut()
@@ -331,26 +523,53 @@ fn scan_window(
                     summary.first_prompt = message_first_prompt(message.get("content"));
                 }
             }
-            if bytes >= byte_budget {
-                break;
-            }
             continue;
         }
 
-        let Ok(record) = serde_json::from_str::<SummaryRecord>(line.trim_end()) else {
-            if bytes >= byte_budget {
-                break;
+        let record = match serde_json::from_str::<SummaryRecord>(line.trim_end()) {
+            Ok(record) => record,
+            Err(_) => {
+                // A row whose summary columns have unexpected types must still keep its tree
+                // link (and a session header its identity): fall back to the minimal parsers
+                // instead of dropping id/parentId and overcounting branches.
+                if let Some(header) = parse_session_header(line) {
+                    apply_session_header(summary, &header, identity, &mut header_id_seen);
+                    if let Some(link) = parse_entry_link(line) {
+                        if let Some(parent) = link.parent_id {
+                            parent_ids.insert(parent);
+                        }
+                        if header.timestamp.is_none()
+                            && let Some(ts) = link.timestamp
+                        {
+                            apply_record_timestamp(summary, &ts);
+                        }
+                    }
+                } else if let Some(link) = parse_entry_link(line) {
+                    if let Some(id) = link.id
+                        && let Some(ids) = entry_ids.as_deref_mut()
+                    {
+                        ids.insert(id);
+                    }
+                    if let Some(parent) = link.parent_id {
+                        parent_ids.insert(parent);
+                    }
+                    if let Some(ts) = link.timestamp {
+                        apply_record_timestamp(summary, &ts);
+                    }
+                }
+                continue;
             }
-            continue;
         };
-        if let Some(ts) = record.timestamp {
-            let normalized = normalize_utc_rfc3339(&ts);
-            if summary.created_at.is_none() {
-                summary.created_at = Some(normalized.clone());
-            }
-            summary.updated_at = Some(normalized);
+        if let Some(ts) = record.timestamp.as_deref() {
+            apply_record_timestamp(summary, ts);
         }
         let rec_type = record.record_type.as_deref();
+        if rec_type == Some("session")
+            && identity
+            && let Some(header) = parse_session_header(line)
+        {
+            apply_session_header(summary, &header, identity, &mut header_id_seen);
+        }
         if let Some(id) = record.id.as_deref()
             && rec_type != Some("session")
             && let Some(ids) = entry_ids.as_deref_mut()
@@ -360,15 +579,11 @@ fn scan_window(
         if let Some(parent) = record.parent_id {
             parent_ids.insert(parent);
         }
+        if rec_type == Some("session") {
+            // Identity was applied through the shared minimal session header parser.
+            continue;
+        }
         match rec_type {
-            Some("session") if identity => {
-                if let Some(id) = record.id {
-                    summary.native_session_id = id;
-                }
-                if let Some(cwd) = record.cwd {
-                    summary.cwd = cwd;
-                }
-            }
             Some("session_info") if identity => {
                 if let Some(name) = record
                     .name
@@ -410,12 +625,16 @@ fn scan_window(
             }
             _ => {}
         }
-        if bytes >= byte_budget {
-            break;
-        }
-    }
-
-    Ok(())
+    };
+    // Charge a conservative upper bound of the bytes the scan could have consumed, re-statted at
+    // exit so concurrent growth is never undercharged and the budget caps the charge.
+    let len_exit = fs::symlink_metadata(path)
+        .map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    Ok((bytes.max(byte_budget.min(len_exit)), reached_eof))
 }
 
 /// Accumulates typed Pi usage counters into `total` without constructing intermediate JSON values.
@@ -481,8 +700,9 @@ pub fn list_sessions_with_budget(
             truncated = true;
             break;
         }
-        spent += charge;
-        if let Some(summary) = summarize(&path)? {
+        let (summary, consumed) = summarize(&path, total_budget.saturating_sub(spent))?;
+        spent = spent.saturating_add(consumed);
+        if let Some(summary) = summary {
             summaries.push(summary);
         }
     }
@@ -523,18 +743,14 @@ fn header_session_id(
     let mut remaining = budget;
     while let Some((read, line)) = file.read_complete_line(path, buffer, remaining)? {
         remaining = remaining.saturating_sub(read as u64);
-        let Some(Value::Object(header)) = parse_line(line) else {
+        let Some(header) = parse_session_header(line) else {
             continue;
         };
-        if header.get("type").and_then(Value::as_str) == Some("session") {
-            return Ok(header
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned));
+        if let Some(id) = header.id {
+            return Ok(Some(id));
         }
-        // Not the session header yet: keep searching within the same budget, so a header
-        // behind leading non-session records still governs which session this file is.
+        // A `session` record without a usable id is not authoritative: keep searching within
+        // the same budget for a later valid header.
     }
     Ok(None)
 }
@@ -585,7 +801,9 @@ pub(super) fn session_summary(
         Err(SessionStoreError::UnsupportedLayout { .. }) => return Ok(None),
         Err(error) => return Err(error),
     };
-    Ok(summarize(&path)?.filter(|summary| summary.native_session_id == native_session_id))
+    Ok(summarize(&path, MAX_LIST_SCAN_FILE_BYTES)?
+        .0
+        .filter(|summary| summary.native_session_id == native_session_id))
 }
 
 #[cfg(test)]
@@ -596,9 +814,11 @@ mod tests {
 
     use super::{
         JsonlFile, list_sessions, read_transcript, read_transcript_with_hook, scan_window,
-        sessions_dir,
+        sessions_dir, summarize_with_hook,
     };
-    use crate::{HARNESS_PI, NativePart, NativeSessionSummary, NativeUsage};
+    use crate::{
+        HARNESS_PI, MAX_LIST_SCAN_FILE_BYTES, NativePart, NativeSessionSummary, NativeUsage,
+    };
     use pretty_assertions::assert_eq;
 
     /// Directory precedence honours `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR`,
@@ -957,6 +1177,216 @@ mod tests {
             super::session_summary(dir.path(), "filename-id").unwrap(),
             None
         );
+    }
+
+    /// The first session header's `cwd` wins; a later header cannot overwrite it.
+    #[test]
+    fn first_cwd_in_scan_wins_over_later_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("2026-01-01T00-00-00-000Z_first.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"first","timestamp":"2026-01-01T00:00:00Z","cwd":"C:\\first"}"#,
+                "\n",
+                r#"{"type":"session","version":3,"id":"second","timestamp":"2026-01-01T00:00:01Z","cwd":"C:\\second"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "first");
+        assert_eq!(listed[0].cwd, "C:\\first");
+    }
+
+    /// A session header whose unrelated field types do not fit the full summary record (for
+    /// example a numeric `timestamp`) still supplies the authoritative id and cwd across list,
+    /// summary, and transcript entry points through the shared minimal header parser.
+    #[test]
+    fn session_header_with_unexpected_field_types_keeps_authoritative_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("2026-01-01T00-00-00-000Z_filename-id.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"header-id","timestamp":123,"cwd":"C:\\repo-a"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":"from header"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "header-id");
+        assert_eq!(listed[0].cwd, "C:\\repo-a");
+
+        let summary = super::session_summary(dir.path(), "header-id")
+            .unwrap()
+            .expect("header-id summary");
+        assert_eq!(summary.native_session_id, "header-id");
+        assert_eq!(summary.cwd, "C:\\repo-a");
+        assert_eq!(
+            super::session_summary(dir.path(), "filename-id").unwrap(),
+            None
+        );
+        assert!(read_transcript(dir.path(), "filename-id", 0, 10).is_err());
+        assert_eq!(
+            read_transcript(dir.path(), "header-id", 0, 10)
+                .unwrap()
+                .transcript
+                .entries
+                .len(),
+            1
+        );
+    }
+
+    /// A `type: "session"` record without a usable id is not authoritative: list, summary, and
+    /// transcript keep searching within the header budget and agree on the later valid header.
+    #[test]
+    fn session_header_without_id_is_skipped_for_later_valid_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("2026-01-01T00-00-00-000Z_filename-id.jsonl"),
+            concat!(
+                r#"{"type":"session"}"#,
+                "\n",
+                r#"{"type":"session","version":3,"id":"real-id","timestamp":"2026-01-01T00:00:01Z","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":"hello"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "real-id");
+        assert_eq!(listed[0].cwd, "C:\\repo");
+        assert!(
+            super::session_summary(dir.path(), "real-id")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            super::session_summary(dir.path(), "filename-id").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_transcript(dir.path(), "real-id", 0, 10)
+                .unwrap()
+                .transcript
+                .entries
+                .len(),
+            1
+        );
+        assert!(read_transcript(dir.path(), "filename-id", 0, 10).is_err());
+    }
+
+    /// A row whose summary fields fail to deserialize (for example `usage.input` is a string)
+    /// still keeps its `id`/`parentId` tree link, so a linear chain is not overcounted as two
+    /// branches and whole-file stats do not claim a false exact value.
+    #[test]
+    fn malformed_summary_usage_preserves_tree_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("2026-01-01T00-00-00-000Z_linear.jsonl"),
+            concat!(
+                r#"{"type":"session","version":3,"id":"linear","timestamp":"2026-01-01T00:00:00Z","cwd":"C:\\repo"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"start"}}"#,
+                "\n",
+                r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:02Z","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"middle"}],"usage":{"input":"not-a-number","output":2}}}"#,
+                "\n",
+                r#"{"type":"message","id":"a2","parentId":"a1","timestamp":"2026-01-01T00:00:03Z","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"end"}],"usage":{"input":5,"output":2}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let listed = list_sessions(dir.path()).unwrap().sessions;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].native_session_id, "linear");
+        assert_eq!(listed[0].branch_count, 1);
+        assert!(!listed[0].stats_truncated);
+    }
+
+    /// The list tail window opened before a concurrent append stops at the remaining per-file
+    /// budget (the discarded fragment included) and charges the full 8 MiB cap.
+    #[test]
+    fn list_tail_window_growth_after_open_stays_within_the_file_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("--C--repo--");
+        std::fs::create_dir_all(&project).unwrap();
+        let header = serde_json::json!({
+            "type": "session", "version": 3, "id": "grow",
+            "timestamp": "2026-01-01T00:00:00Z", "cwd": "C:\\repo"
+        });
+        let huge = serde_json::json!({
+            "type": "message", "id": "m_huge", "parentId": "m_head",
+            "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "x".repeat(10 * 1024 * 1024)}]}
+        });
+        let tail_user = serde_json::json!({
+            "type": "message", "id": "u_tail", "parentId": "m_huge",
+            "timestamp": "2026-01-01T00:00:02Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "tail q"}]}
+        });
+        let tail_assistant = serde_json::json!({
+            "type": "message", "id": "a_tail", "parentId": "u_tail",
+            "timestamp": "2026-01-01T00:00:03Z",
+            "message": {"role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "tail a"}],
+                "usage": {"input": 7, "output": 2}}
+        });
+        let mut body = String::new();
+        for line in [header, huge, tail_user, tail_assistant] {
+            body.push_str(&line.to_string());
+            body.push('\n');
+        }
+        assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+        let path = project.join("2026-01-01T00-00-00-000Z_grow.jsonl");
+        std::fs::write(&path, body).unwrap();
+
+        let grown = path.clone();
+        let (summary, consumed) = summarize_with_hook(&path, MAX_LIST_SCAN_FILE_BYTES, move || {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&grown)
+                .unwrap();
+            use std::io::Write;
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({
+                    "type": "message", "id": "a_late", "parentId": "a_tail",
+                    "timestamp": "2099-01-01T00:00:00Z",
+                    "message": {"role": "assistant", "model": "m",
+                        "content": [{"type": "text", "text": "late"}],
+                        "usage": {"input": 999, "output": 999}}
+                })
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert_eq!(consumed, MAX_LIST_SCAN_FILE_BYTES);
+        let summary = summary.unwrap();
+        assert!(summary.stats_truncated);
+        assert_eq!(summary.cwd, "C:\\repo");
+        assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
+        assert_eq!(summary.usage.input_tokens, 7);
+        assert_eq!(summary.message_count, 2);
+        assert_eq!(summary.branch_count, 1);
     }
 
     /// Directories named `*.jsonl` under the Pi root or project folders are safely skipped.

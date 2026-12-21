@@ -38,11 +38,34 @@ pub(super) fn config_dir(lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) ->
 
 /// Derives the list columns of one session file within the list-scan budget (root ADR D6).
 ///
-/// Files up to [`MAX_LIST_SCAN_FILE_BYTES`] are scanned whole and their stats are exact.
-/// Larger files are read as a head window (identity columns) plus a tail window (last
-/// activity); counts and usage accumulated across the two windows are lower bounds and the
-/// summary is marked `stats_truncated`.
-fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
+/// Files up to [`MAX_LIST_SCAN_FILE_BYTES`] are scanned whole and their stats are exact only
+/// when the reader reaches end of file; larger files are read as a head window (identity
+/// columns) plus a tail window (last activity). Counts and usage accumulated across windows
+/// are lower bounds and the summary is marked `stats_truncated`. The returned byte count is
+/// what the caller charges against the harness scan budget, including concurrent growth.
+fn summarize(
+    path: &Path,
+    scan_budget: u64,
+) -> Result<(Option<NativeSessionSummary>, u64), SessionStoreError> {
+    summarize_with_budget(path, scan_budget, || {})
+}
+
+/// Summarize with a test hook between opening the tail window and reading it, so concurrent
+/// appends can be exercised against the strict per-file budget.
+#[cfg(test)]
+fn summarize_with_hook(
+    path: &Path,
+    scan_budget: u64,
+    after_open: impl FnOnce(),
+) -> Result<(Option<NativeSessionSummary>, u64), SessionStoreError> {
+    summarize_with_budget(path, scan_budget, after_open)
+}
+
+fn summarize_with_budget(
+    path: &Path,
+    scan_budget: u64,
+    after_open: impl FnOnce(),
+) -> Result<(Option<NativeSessionSummary>, u64), SessionStoreError> {
     let len = fs::symlink_metadata(path)
         .map_err(|source| SessionStoreError::Io {
             path: path.to_path_buf(),
@@ -71,47 +94,67 @@ fn summarize(path: &Path) -> Result<Option<NativeSessionSummary>, SessionStoreEr
     };
     let mut counted_message_ids: HashSet<String> = HashSet::new();
     let windowed = len > MAX_LIST_SCAN_FILE_BYTES;
-    if windowed {
+    let (consumed, reached_eof) = if windowed {
+        let head_budget = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget);
         let mut head = JsonlFile::open(path)?;
-        scan_window(
+        let (head_bytes, _) = scan_window(
             &mut head,
             path,
             &mut summary,
             &mut counted_message_ids,
-            MAX_LIST_SCAN_WINDOW_BYTES,
+            head_budget,
             /*identity*/ true,
         )?;
-        let (mut tail, _, _) = JsonlFile::open_tail(path, MAX_LIST_SCAN_WINDOW_BYTES)?;
-        scan_window(
+        // The tail window is capped by the remaining file budget, and the open's discarded
+        // fragment is charged so concurrent appends can never push the read past it.
+        let tail_window = MAX_LIST_SCAN_WINDOW_BYTES.min(scan_budget.saturating_sub(head_bytes));
+        let (mut tail, _, tail_skipped) = JsonlFile::open_tail(path, tail_window)?;
+        after_open();
+        let (tail_bytes, _) = scan_window(
             &mut tail,
             path,
             &mut summary,
             &mut counted_message_ids,
-            u64::MAX,
+            tail_window.saturating_sub(tail_skipped),
             /*identity*/ false,
         )?;
+        (
+            head_bytes
+                .saturating_add(tail_skipped)
+                .saturating_add(tail_bytes),
+            false,
+        )
     } else {
+        let full_budget = MAX_LIST_SCAN_FILE_BYTES.min(scan_budget);
         let mut file = JsonlFile::open(path)?;
+        after_open();
         scan_window(
             &mut file,
             path,
             &mut summary,
             &mut counted_message_ids,
-            MAX_LIST_SCAN_FILE_BYTES,
+            full_budget,
             /*identity*/ true,
-        )?;
-    }
-    summary.stats_truncated = windowed;
-    // A file with no cwd and no timestamp is not a session transcript (for example a stray
-    // index file); skip it rather than show an empty row. A windowed file is never dropped for
-    // missing identity: its strict head window may not reach the first record at all, and D6
-    // requires truncation to be an explicit state rather than a silent drop, so the row stays
-    // with its file-name id and `stats_truncated`.
-    if !windowed && summary.cwd.is_empty() && summary.created_at.is_none() {
-        return Ok(None);
+        )?
+    };
+    summary.stats_truncated = windowed || !reached_eof;
+    // A file with no session signal at all (no cwd, timestamp, title, prompt, model or
+    // conversation row) is not a transcript, such as a stray index file; skip it rather than
+    // show an empty row. A windowed file with session activity is never dropped: its strict
+    // head window may not reach the first record, and D6 requires truncation to be explicit,
+    // so the row stays with its file-name id and `stats_truncated`.
+    let has_session_signal = !summary.cwd.is_empty()
+        || summary.created_at.is_some()
+        || summary.updated_at.is_some()
+        || summary.title.is_some()
+        || summary.first_prompt.is_some()
+        || summary.model.is_some()
+        || summary.message_count > 0;
+    if summary.cwd.is_empty() && summary.created_at.is_none() && !(windowed && has_session_signal) {
+        return Ok((None, consumed));
     }
     summary.subagent_count = count_subagents(path)?;
-    Ok(Some(summary))
+    Ok((Some(summary), consumed))
 }
 
 /// Scans complete lines into the summary until `byte_budget` is consumed, skipped malformed
@@ -127,19 +170,25 @@ fn scan_window(
     counted_message_ids: &mut HashSet<String>,
     byte_budget: u64,
     identity: bool,
-) -> Result<(), SessionStoreError> {
+) -> Result<(u64, bool), SessionStoreError> {
     let mut buffer = Vec::new();
     let mut scanned = 0usize;
     let mut bytes = 0u64;
-    while let Some((read, line)) =
-        file.read_complete_line(path, &mut buffer, byte_budget.saturating_sub(bytes))?
-    {
-        scanned += 1;
-        bytes += read as u64;
-        let Some(Value::Object(record)) = parse_line(line) else {
-            if bytes >= byte_budget {
-                break;
+    let reached_eof = loop {
+        let line = match file.read_complete_line_bounded(
+            path,
+            &mut buffer,
+            byte_budget.saturating_sub(bytes),
+        )? {
+            crate::json::CompleteLine::Line { read, text } => {
+                scanned += 1;
+                bytes += read as u64;
+                text
             }
+            crate::json::CompleteLine::End => break true,
+            crate::json::CompleteLine::Budget => break false,
+        };
+        let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
         let text = |key: &str| record.get(key).and_then(Value::as_str);
@@ -201,11 +250,17 @@ fn scan_window(
         {
             accumulate_usage(message_usage, &mut summary.usage);
         }
-        if bytes >= byte_budget {
-            break;
-        }
-    }
-    Ok(())
+    };
+    // Charge a conservative upper bound of what the scan could have consumed: bytes returned
+    // plus skipped or budget-exhausted bytes. The file is re-statted at exit so concurrent
+    // growth never undercharges, while the budget caps the charge.
+    let len_exit = fs::symlink_metadata(path)
+        .map_err(|source| SessionStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    Ok((bytes.max(byte_budget.min(len_exit)), reached_eof))
 }
 
 /// Extracts the first user-visible text from a message's content, skipping injected XML blocks.
@@ -268,8 +323,9 @@ pub fn list_sessions_with_budget(
             truncated = true;
             break;
         }
-        spent += charge;
-        if let Some(summary) = summarize(&path)? {
+        let (summary, consumed) = summarize(&path, total_budget.saturating_sub(spent))?;
+        spent = spent.saturating_add(consumed);
+        if let Some(summary) = summary {
             summaries.push(summary);
         }
     }
@@ -373,10 +429,24 @@ fn parse_transcript(
     let mut usage = NativeUsage::default();
     let mut skipped = 0usize;
     let mut entries = Vec::new();
-    let mut truncated = read_file(path, &mut entries, &mut usage, &mut skipped)?;
+    let mut truncated = read_file(
+        path,
+        &mut entries,
+        &mut usage,
+        &mut skipped,
+        crate::MAX_TRANSCRIPT_FILE_BYTES,
+        || {},
+    )?;
     for subagent in subagents {
         let before = entries.len();
-        truncated |= read_file(subagent, &mut entries, &mut usage, &mut skipped)?;
+        truncated |= read_file(
+            subagent,
+            &mut entries,
+            &mut usage,
+            &mut skipped,
+            crate::MAX_TRANSCRIPT_FILE_BYTES,
+            || {},
+        )?;
         let agent_id = subagent
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -425,7 +495,7 @@ pub(super) fn session_summary(
     }) else {
         return Ok(None);
     };
-    summarize(&path)
+    Ok(summarize(&path, MAX_LIST_SCAN_FILE_BYTES)?.0)
 }
 
 /// Lists subagent transcript files beside a session, excluding internal compaction runs and
@@ -461,13 +531,26 @@ fn read_file(
     entries: &mut Vec<NativeTranscriptEntry>,
     usage: &mut NativeUsage,
     skipped: &mut usize,
+    byte_budget: u64,
+    after_open: impl FnOnce(),
 ) -> Result<bool, SessionStoreError> {
-    let (mut file, truncated, _) = JsonlFile::open_capped(path)?;
+    let (mut file, truncated, open_skipped) = JsonlFile::open_tail(path, byte_budget)?;
+    after_open();
     let mut buffer = Vec::new();
+    // The open itself discarded an initial fragment inside the window; charge it so the
+    // cumulative budget bounds total consumption, concurrent appends included.
+    let mut remaining = byte_budget.saturating_sub(open_skipped);
     // Claude repeats the message-level usage on every content block of one message, so usage
     // is counted once per distinct message id rather than once per line.
     let mut counted_message_ids: HashSet<String> = HashSet::new();
-    while let Some((_, line)) = file.read_complete_line(path, &mut buffer, u64::MAX)? {
+    loop {
+        if remaining == 0 {
+            break;
+        }
+        let Some((read, line)) = file.read_complete_line(path, &mut buffer, remaining)? else {
+            break;
+        };
+        remaining = remaining.saturating_sub(read as u64);
         let Some(Value::Object(record)) = parse_line(line) else {
             continue;
         };
@@ -620,8 +703,13 @@ mod tests {
     use std::collections::HashSet;
     use std::path::Path;
 
-    use super::{JsonlFile, list_sessions, read_transcript, scan_window};
-    use crate::{HARNESS_CLAUDE_CODE, NativePart, NativeSessionSummary, NativeUsage};
+    use super::{
+        JsonlFile, list_sessions, read_file, read_transcript, scan_window, summarize_with_hook,
+    };
+    use crate::{
+        HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, NativePart, NativeSessionSummary,
+        NativeUsage,
+    };
     use pretty_assertions::assert_eq;
 
     /// Writes a session file under a project directory. Like the agent's own files, every line
@@ -1299,6 +1387,209 @@ mod tests {
         .unwrap();
         assert_eq!(summary.message_count, 2);
         assert_eq!(summary.usage.input_tokens, 11);
+    }
+
+    /// The first `cwd` observed in a list scan is authoritative: a later record carrying a
+    /// different `cwd` must not overwrite it.
+    #[test]
+    fn first_cwd_in_scan_wins_over_later_records() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(
+            &project.join("first-cwd.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/first/project","timestamp":"2026-01-01T00:00:00Z","message":{"content":"first"}}"#,
+                r#"{"type":"user","cwd":"/second/project","timestamp":"2026-01-01T00:00:01Z","message":{"content":"second"}}"#,
+            ],
+        );
+        let sessions = list_sessions(root.path()).unwrap().sessions;
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].cwd, "/first/project");
+    }
+
+    /// Claude transcript entries interleave by normalized instant, while missing and unparsable
+    /// timestamps stay in their fixed leading class and never break the order.
+    #[test]
+    fn transcript_orders_mixed_fractional_and_unparsable_timestamps() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        write(
+            &project.join("order.jsonl"),
+            &[
+                r#"{"type":"assistant","timestamp":"2026-01-01T00:00:00.001Z","message":{"id":"m1","model":"m","content":[{"type":"text","text":"fraction"}]}}"#,
+                r#"{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"whole"}}"#,
+                r#"{"type":"user","timestamp":"2026-01-01T02:00:00+08:00","message":{"content":"offset-earliest"}}"#,
+                r#"{"type":"user","message":{"content":"missing"}}"#,
+                r#"{"type":"user","timestamp":"not-a-timestamp","message":{"content":"unparsable"}}"#,
+            ],
+        );
+        let transcript = read_transcript(root.path(), "order", 0, 20).unwrap();
+        let entries = transcript.transcript.entries;
+        let texts: Vec<&str> = entries
+            .iter()
+            .map(|entry| match &entry.parts[0] {
+                NativePart::Text { text } => text.as_str(),
+                other => panic!("expected text part, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "missing",
+                "unparsable",
+                "offset-earliest",
+                "whole",
+                "fraction"
+            ]
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.timestamp.as_deref())
+                .collect::<Vec<_>>(),
+            vec![
+                None,
+                Some("not-a-timestamp"),
+                Some("2025-12-31T18:00:00Z"),
+                Some("2026-01-01T00:00:00Z"),
+                Some("2026-01-01T00:00:00.001Z"),
+            ]
+        );
+    }
+
+    /// Appends landing after the list tail window was opened, but before it is read, stay
+    /// outside the scan: the tail read is capped by the remaining file budget (the discarded
+    /// fragment included), and the charge equals the full 8 MiB per-file cap.
+    #[test]
+    fn list_tail_window_growth_after_open_stays_within_the_file_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let head = serde_json::json!({
+            "type": "user", "cwd": "/tmp/proj", "sessionId": "grow",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "message": {"role": "user", "content": "head question"}
+        });
+        let huge = serde_json::json!({
+            "type": "assistant", "sessionId": "grow",
+            "timestamp": "2026-01-01T00:00:01Z",
+            "message": {"id": "m_huge", "model": "m",
+                "content": [{"type": "text", "text": "x".repeat(10 * 1024 * 1024)}]}
+        });
+        let tail_user = serde_json::json!({
+            "type": "user", "sessionId": "grow",
+            "timestamp": "2026-01-01T00:00:02Z",
+            "message": {"role": "user", "content": "tail question"}
+        });
+        let tail_assistant = serde_json::json!({
+            "type": "assistant", "sessionId": "grow",
+            "timestamp": "2026-01-01T00:00:03Z",
+            "message": {"id": "m_tail", "model": "m",
+                "content": [{"type": "text", "text": "tail answer"}],
+                "usage": {"input_tokens": 7, "output_tokens": 2}}
+        });
+        let mut body = String::new();
+        for line in [head, huge, tail_user, tail_assistant] {
+            body.push_str(&line.to_string());
+            body.push('\n');
+        }
+        assert!(body.len() as u64 > MAX_LIST_SCAN_FILE_BYTES);
+        let path = project.join("grow.jsonl");
+        std::fs::write(&path, body).unwrap();
+
+        let grown = path.clone();
+        let (summary, consumed) = summarize_with_hook(&path, MAX_LIST_SCAN_FILE_BYTES, move || {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&grown)
+                .unwrap();
+            use std::io::Write;
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({
+                    "type": "assistant", "sessionId": "grow",
+                    "timestamp": "2099-01-01T00:00:00Z",
+                    "message": {"id": "m_late", "model": "m",
+                        "content": [{"type": "text", "text": "late"}],
+                        "usage": {"input_tokens": 999, "output_tokens": 999}}
+                })
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert_eq!(consumed, MAX_LIST_SCAN_FILE_BYTES);
+        let summary = summary.unwrap();
+        assert!(summary.stats_truncated);
+        assert_eq!(summary.cwd, "/tmp/proj");
+        assert_eq!(summary.updated_at.as_deref(), Some("2026-01-01T00:00:03Z"));
+        assert_eq!(summary.usage.input_tokens, 7);
+        assert_eq!(summary.message_count, 3);
+    }
+
+    /// Transcript tail reads charge the open's discarded fragment and stop at the byte budget
+    /// even when the file grows between opening the window and reading it.
+    #[test]
+    fn transcript_tail_window_growth_after_open_stays_within_the_byte_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tx.jsonl");
+        let padding = format!(
+            "{{\"type\":\"progress\",\"text\":\"{}\"}}\n",
+            "a".repeat(1600)
+        );
+        let tail = concat!(
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m_tail","model":"m","content":[{"type":"text","text":"tail"}]}}"#,
+            "\n"
+        );
+        let body = format!("{padding}{tail}");
+        let budget = 1024u64;
+        assert!(body.len() as u64 > budget);
+        assert!(
+            body.len() - tail.len() > (body.len() as u64 - budget) as usize,
+            "the tail window must start inside the padding line"
+        );
+        std::fs::write(&path, body).unwrap();
+
+        let grown = path.clone();
+        let mut entries = Vec::new();
+        let mut usage = NativeUsage::default();
+        let mut skipped = 0usize;
+        let truncated = read_file(
+            &path,
+            &mut entries,
+            &mut usage,
+            &mut skipped,
+            budget,
+            move || {
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&grown)
+                    .unwrap();
+                use std::io::Write;
+                writeln!(
+                    file,
+                    "{}",
+                    serde_json::json!({
+                        "type": "assistant",
+                        "timestamp": "2099-01-01T00:00:00Z",
+                        "message": {"id": "m_late", "model": "m",
+                            "content": [{"type": "text", "text": "late"}],
+                            "usage": {"input_tokens": 999, "output_tokens": 999}}
+                    })
+                )
+                .unwrap();
+            },
+        )
+        .unwrap();
+        assert!(truncated);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].parts,
+            vec![NativePart::Text {
+                text: "tail".to_owned()
+            }]
+        );
+        assert_eq!(usage, NativeUsage::default());
     }
 
     /// Builds an assistant record whose serialized line is exactly `len` bytes including its
