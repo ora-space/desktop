@@ -9,6 +9,7 @@ use ora_domain::WorkflowNodeStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod condition_prediction;
+mod foreach_bounds;
 
 /// One effective script node configuration bound to an optional breakpoint scope label.
 #[derive(Debug, Clone, PartialEq)]
@@ -625,6 +626,7 @@ fn enumerate_live_run_scripts_with_payload(
         condition_prediction::possible_dispatch_nodes(&top_graph, statuses, payload, predictions);
 
     let mut entries = Vec::new();
+    let mut foreach_bounds = BTreeMap::new();
     for node in top_graph.nodes() {
         if !possible.contains(&node.id) {
             continue;
@@ -633,24 +635,21 @@ fn enumerate_live_run_scripts_with_payload(
             if let Some(owner) = top_graph.region_owner(&node.id) {
                 if let Some(container_id) = live_containers.get(owner).map(String::as_str) {
                     let mut breakpoints = BTreeSet::new();
-                    // A retained iteration prefix is already settled. Its old script revisions
-                    // must not block admission of the suffix after a debug edit or recovery.
-                    let start_index = payload
-                        .iteration_ledger(owner)
-                        .and_then(|ledger| ledger.last_key_value())
-                        .map_or(0, |(index, _)| index.saturating_add(1));
-                    let end_index = top_graph
-                        .node(owner)
-                        .and_then(|owner| owner.iteration_config.as_ref())
-                        .and_then(|config| {
-                            payload
-                                .variable_pool
-                                .resolve(&config.iterator_selector)
-                                .ok()
-                                .flatten()
-                        })
-                        .and_then(Value::as_array)
-                        .map(Vec::len);
+                    let (start_index, end_index) = if let Some(&bounds) = foreach_bounds.get(owner)
+                    {
+                        bounds
+                    } else {
+                        let bounds = foreach_bounds::live_foreach_item_bounds(
+                            db,
+                            run_id,
+                            &root_scope_id,
+                            &top_graph,
+                            payload,
+                            owner,
+                        )?;
+                        foreach_bounds.insert(owner, bounds);
+                        bounds
+                    };
                     if end_index.is_some_and(|end| start_index as usize >= end) {
                         continue;
                     }
