@@ -233,6 +233,7 @@ fn run_cli(
             result
         }
     });
+    let mut exit_poll_interval = Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -284,10 +285,12 @@ fn run_cli(
             return Err(time_limit_exceeded(limit));
         }
         // EOF does not prove Git exited: a process can close both streams and continue running.
-        // With no more reader notifications, poll its exit status within the remaining budget.
+        // Start with a short wait because a healthy Git is often just finishing; back off for a
+        // longer-lived process while retaining the remaining deadline as the upper wait bound.
         if state.completed_readers == 2 {
             drop(state);
-            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            std::thread::sleep(remaining.min(exit_poll_interval));
+            exit_poll_interval = (exit_poll_interval * 2).min(Duration::from_millis(10));
             continue;
         }
         let _wait = state_changed
