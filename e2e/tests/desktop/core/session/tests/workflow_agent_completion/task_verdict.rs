@@ -127,7 +127,7 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
             assert!(
                 view.failed_attempts
                     .as_deref()
-                    .is_none_or(|attempts| attempts.is_empty())
+                    .is_none_or(<[WorkflowNodeFailedAttempt]>::is_empty)
             );
             assert!(
                 view.variables
@@ -185,11 +185,11 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
                 ..request.clone()
             },
         ] {
-            let error = backend
+            let Err(error) = backend
                 .workflow_runs()
                 .complete_node(invalid)
                 .await
-                .unwrap_err();
+            else { return Err("invalid blocked completion was accepted".into()); };
             assert!(matches!(
                 error.public_error(),
                 PublicError::InvalidRequest(_)
@@ -237,13 +237,13 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
             let db = rusqlite::Connection::open(&db_path)?;
             db.execute("INSERT INTO workflow_debug_operations(run_id,request_id,preview_id,state,prior_status) VALUES (?1,'gate-request',?2,'stopping',1)", [&run_id, &preview.preview_id])?;
         }
-        let error = backend.workflow_runs().complete_node(CompleteWorkflowNodeRequest {
+        let Err(error) = backend.workflow_runs().complete_node(CompleteWorkflowNodeRequest {
             force: true, ..request.clone()
-        }).await.unwrap_err();
+        }).await else { return Err("force overtook the debug fence".into()); };
         assert!(matches!(error.public_error(), PublicError::WorkflowDebugOperationActive(_) | PublicError::WorkflowNodeNotAwaitingInput(_)), "{error:?}");
-        let error = backend.workflow_runs().retry_blocked_node(RetryBlockedWorkflowNodeRequest {
+        let Err(error) = backend.workflow_runs().retry_blocked_node(RetryBlockedWorkflowNodeRequest {
             run_id: run_id.clone(), node_run_id: restored.id.clone(), additional_prompt: None,
-        }).await.unwrap_err();
+        }).await else { return Err("retry overtook the debug fence".into()); };
         assert_eq!(error.public_error(), &PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}));
         let fenced = backend.workflow_runs().get(GetWorkflowRunRequest { run_id: run_id.clone() })?;
         assert!(fenced.nodes.iter().any(|row| row.id == restored.id && row.status == WorkflowNodeStatus::Pending));
@@ -375,7 +375,7 @@ fn task_verdict_host_capability_is_opt_in_and_runtime_only() -> TestResult {
             if !gated {
                 graph["nodes"][1]["data"]["agentConfig"]
                     .as_object_mut()
-                    .unwrap()
+                    .ok_or("missing automatic Agent config")?
                     .remove("failureBlock");
                 graph["nodes"][1]["data"]["agentConfig"]["schemaVersion"] = json!(3);
             }
@@ -423,12 +423,15 @@ fn task_verdict_parks_only_the_dependent_branch() -> TestResult {
         sibling["data"]["agentConfig"]["prompt"] = json!("Independent task");
         sibling["data"]["agentConfig"]
             .as_object_mut()
-            .unwrap()
+            .ok_or("missing sibling Agent config")?
             .remove("failureBlock");
-        graph["nodes"].as_array_mut().unwrap().push(sibling);
+        graph["nodes"]
+            .as_array_mut()
+            .ok_or("missing graph nodes")?
+            .push(sibling);
         graph["edges"]
             .as_array_mut()
-            .unwrap()
+            .ok_or("missing graph edges")?
             .push(json!({"source":"start","target":"sibling"}));
         let run_id = start_run_graph(&backend, &workspace, graph)?;
         wait_for_node(&backend, &run_id, "agent", |node| {
