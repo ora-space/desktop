@@ -549,6 +549,7 @@ async fn a_removed_skill_plugin_blocks_a_resume() {
     fixture
         .runs
         .resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
             run_id,
             rollback: None,
             snapshot_id: None,

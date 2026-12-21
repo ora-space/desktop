@@ -163,6 +163,19 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         record_prompt.reservation = self.inner.directory.admit_prompt(&session)?;
         let handle = self.actor_for(session)?;
+        if let Some(reservation) = &record_prompt.reservation {
+            let physical =
+                ora_utils::path::PhysicalDirectory::open(&handle.cwd).map_err(|error| {
+                    RuntimeError::internal("cannot verify existing session cwd", error)
+                })?;
+            if handle.physical_cwd.as_ref() != Some(&physical) {
+                return Err(RuntimeError::internal(
+                    "existing session cwd changed",
+                    std::io::Error::other("reopen the session before sending a new prompt"),
+                ));
+            }
+            reservation.verify_cwd(&handle.cwd)?;
+        }
         let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
         let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
         let (accepted_sender, accepted) = oneshot::channel();

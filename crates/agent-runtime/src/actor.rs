@@ -128,6 +128,9 @@ impl<H: AgentRuntimeHost> RuntimeActor<H> {
                             if accepted.is_closed() {
                                 return Err(runtime_unavailable());
                             }
+                            if let Some(reservation) = &record_prompt.reservation {
+                                reservation.verify_cwd(&self.cwd)?;
+                            }
                             if let Some(commit) = commit_admission {
                                 commit()?;
                             }

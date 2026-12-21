@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   type PreviewRollbackRecoveryResponse,
   RemoteContractError,
+  type WorktreeHolder,
 } from "@ora/contracts";
 import {
   AlertDialog,
@@ -16,6 +18,7 @@ import {
 } from "@ora/ui";
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
+import { openWorktreeHolder } from "../../state/notifications/attention-reminders";
 
 interface Props {
   runId: string;
@@ -32,21 +35,29 @@ export function RollbackRecoveryDialog({
 }: Props) {
   const { t } = useTranslation();
   const client = useContractsClient();
-  const [preview, setPreview] =
-    useState<PreviewRollbackRecoveryResponse | null>(null);
+  const queryClient = useQueryClient();
+  const [preview, setPreview] = useState<
+    PreviewRollbackRecoveryResponse | null
+  >(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [holders, setHolders] = useState<WorktreeHolder[]>([]);
   const [saved, setSaved] = useState<string | null>(null);
   const [failedSnapshot, setFailedSnapshot] = useState<string | null>(null);
 
   async function loadPreview() {
     setBusy(true);
     setError(null);
+    setHolders([]);
     try {
       setPreview(
         await client.workflowRun.previewRollbackRecovery({ runId, checkpoint }),
       );
     } catch (cause) {
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workspace_busy"
+      ) setHolders(cause.payload.params.holders);
       setError(localizeContractError(cause, t));
     } finally {
       setBusy(false);
@@ -57,6 +68,7 @@ export function RollbackRecoveryDialog({
     if (!preview) return;
     setBusy(true);
     setError(null);
+    setHolders([]);
     try {
       const result = await client.workflowRun.restoreRollbackRecovery({
         runId,
@@ -65,9 +77,15 @@ export function RollbackRecoveryDialog({
       });
       setSaved(result.preRestoreCheckpoint);
     } catch (cause) {
-      let message = `${localizeContractError(cause, t)}\n${t(
-        "workflowRun.recovery.reviewAgain",
-      )}`;
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "workspace_busy"
+      ) setHolders(cause.payload.params.holders);
+      let message = `${localizeContractError(cause, t)}\n${
+        t(
+          "workflowRun.recovery.reviewAgain",
+        )
+      }`;
       if (
         cause instanceof RemoteContractError &&
         "preRestoreCheckpoint" in cause.payload.params &&
@@ -113,22 +131,22 @@ export function RollbackRecoveryDialog({
         </p>
         {preview &&
           saved === null &&
-          (preview.changes.length > 0 ? (
-            <ul className="max-h-64 overflow-y-auto space-y-1 text-sm">
-              {preview.changes.map(({ path, operation }) => (
-                <li key={path} className="break-all">
-                  {t(
-                    operation === "delete"
-                      ? "workflowRun.recovery.deletePath"
-                      : "workflowRun.recovery.restorePath",
-                    { path },
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>{t("workflowRun.recovery.noChanges")}</p>
-          ))}
+          (preview.changes.length > 0
+            ? (
+              <ul className="max-h-64 overflow-y-auto space-y-1 text-sm">
+                {preview.changes.map(({ path, operation }) => (
+                  <li key={path} className="break-all">
+                    {t(
+                      operation === "delete"
+                        ? "workflowRun.recovery.deletePath"
+                        : "workflowRun.recovery.restorePath",
+                      { path },
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )
+            : <p>{t("workflowRun.recovery.noChanges")}</p>)}
         {saved && (
           <p role="status" className="break-all text-sm">
             {t("workflowRun.recovery.done", { checkpoint: saved })}
@@ -149,24 +167,47 @@ export function RollbackRecoveryDialog({
             {error}
           </p>
         )}
+        {holders.filter((holder) =>
+          holder.kind === "run" || holder.kind === "session"
+        ).map((holder) => (
+          <Button
+            key={`${holder.kind}:${holder.id}`}
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void openWorktreeHolder(
+                { client, queryClient },
+                holder.kind as "run" | "session",
+                holder.id,
+                () => true,
+              ).then((opened) => {
+                if (opened) onClose(false);
+              });
+            }}
+          >
+            {t("workspace.busy.openHolder", { name: holder.name })}
+          </Button>
+        ))}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>
             {t(saved === null ? "common.cancel" : "workflowRun.recovery.close")}
           </AlertDialogCancel>
           {saved === null &&
-            (preview ? (
-              <Button
-                variant="destructive"
-                disabled={busy || preview.changes.length === 0}
-                onClick={() => void restore()}
-              >
-                {t("workflowRun.recovery.restore")}
-              </Button>
-            ) : (
-              <Button disabled={busy} onClick={() => void loadPreview()}>
-                {t("workflowRun.recovery.preview")}
-              </Button>
-            ))}
+            (preview
+              ? (
+                <Button
+                  variant="destructive"
+                  disabled={busy || preview.changes.length === 0}
+                  onClick={() => void restore()}
+                >
+                  {t("workflowRun.recovery.restore")}
+                </Button>
+              )
+              : (
+                <Button disabled={busy} onClick={() => void loadPreview()}>
+                  {t("workflowRun.recovery.preview")}
+                </Button>
+              ))}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

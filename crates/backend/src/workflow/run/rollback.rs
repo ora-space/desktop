@@ -315,8 +315,9 @@ pub(super) fn preview(
     let confirmation = |mode| {
         prepare_rollback(Some(workspace_root), &plan, mode)
             .and_then(|prepared| prepared.confirm_files(run_id, &plan.recovery_generation))
-            .ok()
             .map(|confirmed| confirmed.preview)
+            .inspect_err(|error| ora_logging::ora_warn!(run_id = %run_id, error = %error, "rollback preview could not confirm worktree files"))
+            .ok()
     };
     let node_files_confirmation = plan
         .node_files_available()

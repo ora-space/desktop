@@ -2613,6 +2613,17 @@ async function main() {{
         } else {
             seeded.workspace_id.clone()
         };
+        // Script nodes do not currently persist a pre-node checkpoint. Create a real checkpoint
+        // before either process is dispatched, then bind it to the cancelled row so the public
+        // checkpoint-resume path is exercised against actual concurrent writes.
+        let baseline = super::checkpoint::take_checkpoint(
+            &root,
+            &ora_domain::WorkflowRunId::new(&first),
+            "s1",
+            &ora_domain::WorkflowNodeRunId::new("shared-checkout-baseline"),
+        )
+        .commit_oid
+        .unwrap();
         let second = create(&second_workspace_id);
         assert_ne!(first, second);
         let detail = |id: &str| {
@@ -2681,12 +2692,24 @@ async function main() {{
             .unwrap();
         assert_eq!(cancelled.run.status, PublicStatus::Cancelled);
         assert_eq!(detail(&second).run.status, PublicStatus::Running);
+        assert_eq!(rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap().execute(
+            "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
+            rusqlite::params![first, baseline],
+        ).unwrap(), 1);
         let before = detail(&first);
         let first_before = std::fs::read(root.join("first-entered")).unwrap();
         let second_before = std::fs::read(root.join("second-entered")).unwrap();
-        let stale_confirmation = runs
-            .confirm_resume_for_test(&first, ora_contracts::ResumeRollbackMode::Checkpoint)
-            .expect("live rollback preview");
+        let initial_preview = runs
+            .preview_resume(ora_contracts::PreviewWorkflowRunResumeRequest {
+                run_id: first.clone(),
+            })
+            .unwrap();
+        let stale_confirmation = initial_preview
+            .checkpoint_confirmation
+            .as_ref()
+            .unwrap_or_else(|| panic!("live rollback preview: {initial_preview:?}"))
+            .confirmation
+            .clone();
         let blocked = runs
             .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
                 rollback_confirmation: Some(stale_confirmation.clone()),

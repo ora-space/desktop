@@ -95,6 +95,19 @@ impl SqliteGitCleanupJobRepository {
         })
     }
 
+    /// A temporary ownership conflict keeps the durable job pending without consuming retries.
+    pub fn defer_pending(
+        &self,
+        job_id: &GitCleanupJobId,
+        next_attempt_at: i64,
+        now: i64,
+    ) -> Result<(), crate::DatabaseError> {
+        self.pool.with_connection(|connection| {
+            connection.execute("UPDATE git_cleanup_jobs SET next_attempt_at = ?2, updated_at = ?3 WHERE id = ?1 AND state = 'pending'", params![job_id.as_ref(), next_attempt_at, now])?;
+            Ok(())
+        })
+    }
+
     /// Records one retryable failure and schedules the next attempt.
     pub fn record_retryable_failure(
         &self,

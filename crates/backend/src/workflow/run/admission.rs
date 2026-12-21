@@ -261,6 +261,27 @@ impl RunAdmissions {
         }
     }
 
+    /// A stop timeout remains a holder while the original process proves its eventual exit.
+    pub(super) fn retain_until_confirmed(
+        self: &Arc<Self>,
+        ticket: Arc<SharedTicket>,
+        mut confirmation: tokio::sync::watch::Receiver<bool>,
+    ) {
+        ticket.set_status("stop_unconfirmed");
+        let owner = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if *confirmation.borrow() {
+                    return;
+                }
+                if confirmation.changed().await.is_err() {
+                    owner.retain_unconfirmed(ticket);
+                    return;
+                }
+            }
+        });
+    }
+
     /// A failed teardown may continue touching files; its reservation remains until reliable
     /// evidence (or process restart cleanup) is available.
     pub(super) fn retain_unconfirmed(&self, ticket: Arc<SharedTicket>) {
@@ -269,5 +290,53 @@ impl RunAdmissions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(ticket);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn late_script_stop_releases_only_its_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let region = WorktreeRegion::resolve(root.path()).unwrap();
+        let gate = WorktreeAdmission::default();
+        let owner = Arc::new(RunAdmissions::new(gate.clone()));
+        let holder = |id: &str| Holder {
+            kind: "run",
+            id: id.into(),
+            name: id.into(),
+            status: "running",
+        };
+        let stopped = Arc::new(gate.try_shared(region.clone(), holder("stopping")).unwrap());
+        let other = gate.try_shared(region.clone(), holder("other")).unwrap();
+        let (confirmed, evidence) = tokio::sync::watch::channel(false);
+        owner.retain_until_confirmed(stopped, evidence);
+        let conflict = gate
+            .try_exclusive(region.clone(), holder("recovery"))
+            .unwrap_err();
+        assert!(
+            conflict
+                .holders
+                .iter()
+                .any(|h| h.id == "stopping" && h.status == "stop_unconfirmed")
+        );
+        confirmed.send_replace(true);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let conflict = gate
+                    .try_exclusive(region.clone(), holder("recovery"))
+                    .unwrap_err();
+                if conflict.holders.iter().all(|h| h.id == "other") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(other);
+        assert!(gate.try_exclusive(region, holder("recovery")).is_ok());
     }
 }

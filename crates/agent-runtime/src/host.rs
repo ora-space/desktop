@@ -294,6 +294,11 @@ pub trait WorkspaceDirectory: Send + Sync + 'static {
 /// owner until the exact response or confirmed process exit, even if the actor stops waiting.
 pub trait PromptReservation: Send + Sync + 'static {
     fn mark_stop_unconfirmed(&self);
+
+    /// Verifies the actual provider cwd still belongs to the acquired physical checkout.
+    fn verify_cwd(&self, _cwd: &Path) -> Result<(), RuntimeError> {
+        Ok(())
+    }
 }
 
 /// One available Skill delivered to an Agent session by prompt catalog and setup metadata.

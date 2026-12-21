@@ -1,4 +1,5 @@
 mod adapter;
+mod attempt_registry;
 mod backend;
 mod confirmation;
 pub(crate) mod dry_run;
@@ -7,6 +8,7 @@ mod dry_run_registry;
 mod tests;
 
 pub use adapter::{AdapterError, ResolvedInterpreter, probe_interpreter, resolve_workspace_file};
+pub(crate) use attempt_registry::{ScriptAttemptGuard, ScriptAttemptRegistry};
 #[cfg(test)]
 pub use backend::RawProcessOutput;
 pub use backend::{
@@ -32,153 +34,11 @@ use ora_application::{
 use ora_domain::WorkflowNodeRunId;
 use ora_logging::ora_warn;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-
-/// Tracks active script attempts so run cancel, loop-exit drain, and debug quiescence can stop
-/// any running script attempt and wait until its process tree has exited.
-#[derive(Default)]
-pub(crate) struct ScriptAttemptRegistry {
-    active: Mutex<HashMap<WorkflowNodeRunId, ActiveScriptAttempt>>,
-    #[cfg(test)]
-    backend_override: Mutex<Option<Arc<dyn ScriptExecutionBackend>>>,
-}
-
-struct ActiveScriptAttempt {
-    cancel: CancellationToken,
-    done: watch::Receiver<Option<Result<(), String>>>,
-}
-
-/// RAII registration for one active script attempt. Dropping it publishes the teardown outcome
-/// and wakes every caller awaiting [`ScriptAttemptRegistry::stop_and_wait`].
-pub(crate) struct ScriptAttemptGuard {
-    registry: Arc<ScriptAttemptRegistry>,
-    node_run_id: WorkflowNodeRunId,
-    cancel: CancellationToken,
-    done_tx: watch::Sender<Option<Result<(), String>>>,
-    outcome: Option<Result<(), String>>,
-    admission: Option<(
-        Arc<super::admission::RunAdmissions>,
-        Arc<crate::worktree_admission::SharedTicket>,
-    )>,
-}
-
-impl ScriptAttemptGuard {
-    /// Keeps the run's physical reservation until this attempt has confirmed its process-tree exit.
-    pub(super) fn with_admission(
-        mut self,
-        owner: Arc<super::admission::RunAdmissions>,
-        ticket: Arc<crate::worktree_admission::SharedTicket>,
-    ) -> Self {
-        self.admission = Some((owner, ticket));
-        self
-    }
-    pub(crate) fn cancel_token(&self) -> CancellationToken {
-        self.cancel.clone()
-    }
-
-    /// Records whether this attempt's process tree exited cleanly before releasing waiters.
-    pub(crate) fn finish(mut self, outcome: Result<(), String>) {
-        self.outcome = Some(outcome);
-        drop(self);
-    }
-}
-
-impl Drop for ScriptAttemptGuard {
-    fn drop(&mut self) {
-        let outcome = self.outcome.take().unwrap_or_else(|| {
-            Err("script attempt driver exited without confirming process tree teardown".to_string())
-        });
-        if outcome.is_err()
-            && let Some((owner, ticket)) = self.admission.take()
-        {
-            owner.retain_unconfirmed(ticket);
-        }
-        let _ = self.done_tx.send(Some(outcome));
-        self.registry
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.node_run_id);
-    }
-}
-
-impl ScriptAttemptRegistry {
-    /// Overrides the [`ScriptExecutionBackend`] used by `WorkflowRunNodeExecutor` in tests.
-    #[cfg(test)]
-    pub(crate) fn set_backend_override(&self, backend: Option<Arc<dyn ScriptExecutionBackend>>) {
-        *self
-            .backend_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = backend;
-    }
-
-    /// Returns the test-injected [`ScriptExecutionBackend`] override, if any.
-    #[cfg(test)]
-    pub(crate) fn backend_override(&self) -> Option<Arc<dyn ScriptExecutionBackend>> {
-        self.backend_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Registers one attempt synchronously before spawning so no stop request can miss it.
-    pub(crate) fn register(self: &Arc<Self>, node_run_id: WorkflowNodeRunId) -> ScriptAttemptGuard {
-        let cancel = CancellationToken::new();
-        let (done_tx, done_rx) = watch::channel(None);
-        self.active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                node_run_id.clone(),
-                ActiveScriptAttempt {
-                    cancel: cancel.clone(),
-                    done: done_rx,
-                },
-            );
-        ScriptAttemptGuard {
-            registry: self.clone(),
-            node_run_id,
-            cancel,
-            done_tx,
-            outcome: None,
-            admission: None,
-        }
-    }
-
-    /// Triggers cancellation for `node_run_id` if active and waits until its process tree exit is
-    /// confirmed. Returns `Err` when teardown could not prove the process tree exited.
-    pub(crate) async fn stop_and_wait(
-        &self,
-        node_run_id: &WorkflowNodeRunId,
-    ) -> Result<(), String> {
-        let waiter = {
-            let active = self
-                .active
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            active.get(node_run_id).map(|attempt| {
-                attempt.cancel.cancel();
-                attempt.done.clone()
-            })
-        };
-        let Some(mut done) = waiter else {
-            return Ok(());
-        };
-        match done.wait_for(Option::is_some).await {
-            Ok(state) => state.clone().unwrap_or_else(|| {
-                Err("script attempt ended without teardown outcome".to_string())
-            }),
-            Err(_) => {
-                Err("script attempt driver dropped before confirming process tree exit".to_string())
-            }
-        }
-    }
-}
 
 /// Maximum byte size accepted for `ORA_OUTPUT_FILE` structured JSON payloads (4 MiB).
 const MAX_OUTPUT_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -212,6 +72,7 @@ pub struct ScriptExecutionFailure {
     pub cancelled: bool,
     /// True when teardown could not prove the script process tree exited.
     pub stop_unconfirmed: bool,
+    pub stop_confirmation: Option<watch::Receiver<bool>>,
 }
 
 impl ScriptExecutionFailure {
@@ -262,6 +123,7 @@ pub fn resolve_script_inputs(
                     duration_ms: 0,
                     cancelled: false,
                     stop_unconfirmed: false,
+                    stop_confirmation: None,
                 })?;
         map.insert(binding.name.clone(), value.cloned().unwrap_or(Value::Null));
     }
@@ -353,6 +215,7 @@ async fn execute_prepared_script(
             duration_ms: raw.duration_ms,
             cancelled: false,
             stop_unconfirmed: false,
+            stop_confirmation: None,
         });
     }
 
@@ -365,6 +228,7 @@ async fn execute_prepared_script(
         duration_ms: raw.duration_ms,
         cancelled: false,
         stop_unconfirmed: false,
+        stop_confirmation: None,
     })?;
 
     let mut outputs = Map::new();
@@ -384,6 +248,7 @@ async fn execute_prepared_script(
                 duration_ms: raw.duration_ms,
                 cancelled: false,
                 stop_unconfirmed: false,
+                stop_confirmation: None,
             });
         };
         validate_against_schema(candidate, &schema).map_err(|err: StructuredOutputError| {
@@ -396,6 +261,7 @@ async fn execute_prepared_script(
                 duration_ms: raw.duration_ms,
                 cancelled: false,
                 stop_unconfirmed: false,
+                stop_confirmation: None,
             }
         })?;
         if let Some(obj) = candidate.as_object() {
@@ -468,6 +334,7 @@ async fn run_script_process(
         duration_ms: 0,
         cancelled: false,
         stop_unconfirmed: false,
+        stop_confirmation: None,
     })?;
 
     let cwd = match workspace_cwd {
@@ -626,6 +493,7 @@ fn map_adapter_error(err: AdapterError) -> ScriptExecutionFailure {
         duration_ms: 0,
         cancelled: false,
         stop_unconfirmed: false,
+        stop_confirmation: None,
     }
 }
 
@@ -644,6 +512,7 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
             duration_ms: timeout_ms,
             cancelled: false,
             stop_unconfirmed: false,
+            stop_confirmation: None,
         },
         ScriptBackendError::Cancelled => ScriptExecutionFailure {
             // Non-retryable kind so a cancelled attempt is never auto-retried.
@@ -655,6 +524,7 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
             duration_ms: 0,
             cancelled: true,
             stop_unconfirmed: false,
+            stop_confirmation: None,
         },
         ScriptBackendError::TreeTerminationUnconfirmed(msg) => ScriptExecutionFailure {
             // Non-retryable so a lingering process tree can never trigger automatic retry.
@@ -666,7 +536,17 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
             duration_ms: 0,
             cancelled: false,
             stop_unconfirmed: true,
+            stop_confirmation: None,
         },
+        ScriptBackendError::TreeTerminationPending {
+            message,
+            confirmation,
+        } => {
+            let mut failure =
+                map_backend_error(ScriptBackendError::TreeTerminationUnconfirmed(message));
+            failure.stop_confirmation = Some(confirmation);
+            failure
+        }
         ScriptBackendError::WorkingDirEscapesWorkspace { .. }
         | ScriptBackendError::WorkingDirNotFound { .. } => ScriptExecutionFailure {
             kind: NodeFailureKind::ScriptFileNotFound,
@@ -677,6 +557,7 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
             duration_ms: 0,
             cancelled: false,
             stop_unconfirmed: false,
+            stop_confirmation: None,
         },
         ScriptBackendError::SpawnOrIo(msg) => ScriptExecutionFailure {
             kind: NodeFailureKind::ScriptRuntimeError,
@@ -687,6 +568,7 @@ fn map_backend_error(err: ScriptBackendError) -> ScriptExecutionFailure {
             duration_ms: 0,
             cancelled: false,
             stop_unconfirmed: false,
+            stop_confirmation: None,
         },
     }
 }
@@ -703,7 +585,7 @@ pub(super) async fn drive_script_node(
     context: &ExecutionContext,
     variable_pool: &WorkflowVariablePool,
     backend: &dyn ScriptExecutionBackend,
-    attempt_guard: ScriptAttemptGuard,
+    mut attempt_guard: ScriptAttemptGuard,
 ) {
     let debug_store = ora_db::workflow_debug::WorkflowDebugStore::new(pool.clone());
     let revised = match debug_store.revised_graph(context.run.id.as_ref(), node_run_id.as_ref()) {
@@ -841,6 +723,7 @@ pub(super) async fn drive_script_node(
         Err(failure) => {
             if failure.stop_unconfirmed {
                 let reason = failure.message.clone();
+                attempt_guard.retain_until_confirmed(failure.stop_confirmation.clone());
                 attempt_guard.finish(Err(reason));
                 if cancel.is_cancelled() {
                     return;

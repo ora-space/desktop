@@ -381,6 +381,23 @@ impl ora_agent_runtime::PromptReservation for SharedTicket {
     fn mark_stop_unconfirmed(&self) {
         self.set_status("stop_unconfirmed");
     }
+
+    fn verify_cwd(&self, cwd: &Path) -> Result<(), ora_agent_runtime::RuntimeError> {
+        let region = WorktreeRegion::resolve(cwd).map_err(|error| {
+            ora_agent_runtime::RuntimeError::internal(
+                "cannot verify provider worktree identity",
+                error,
+            )
+        })?;
+        if self.matches_region(&region) {
+            Ok(())
+        } else {
+            Err(ora_agent_runtime::RuntimeError::internal(
+                "provider worktree identity changed",
+                io::Error::other("reopen the session before sending a new prompt"),
+            ))
+        }
+    }
 }
 
 impl SharedTicket {

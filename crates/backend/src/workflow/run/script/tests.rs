@@ -517,11 +517,7 @@ async fn script_attempt_guard_drop_without_finish_reports_error() {
     assert!(err.contains("without confirming process tree teardown"));
     driver.await.expect("driver joined");
     assert!(
-        registry
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty(),
+        registry.is_empty(),
         "dropping ScriptAttemptGuard must remove its entry from the registry"
     );
     registry

@@ -512,3 +512,79 @@ fn main_workspace(backend: &Backend, project_id: &str) -> Workspace {
         })
         .expect("project has a main workspace")
 }
+
+/// Exercises the actual file mutation callback before a filesystem rename, including a linked
+/// checkout nested under the workspace root and an ordinary directory with a shared parent.
+#[test]
+fn actual_worktree_admission_blocks_nested_checkout_rename_without_mutation() {
+    use crate::WorkspaceFileMutation;
+    use crate::worktree_admission::{Holder, WorktreeRegion};
+    use ora_fs::{DirectoryEntryKind, WorkspaceFileSystem, WorkspaceFileSystemError};
+    let temporary = TempDir::new().unwrap();
+    let scaffold = seeded_scaffold("backend-file-admission");
+    let root = scaffold.repo_path();
+    scaffold
+        .run_git(["worktree", "add", "--quiet", "--detach", "nested"])
+        .unwrap();
+    let nested = root.join("nested");
+    fs::write(nested.join("keep.txt"), b"nested user content").unwrap();
+    fs::create_dir(root.join("ordinary")).unwrap();
+    let backend = open_backend(&temporary);
+    let api = backend.workspaces();
+    let gate = api.git_cleanup.admission();
+    let holder = |id: &str| Holder {
+        kind: "run",
+        id: id.into(),
+        name: id.into(),
+        status: "running",
+    };
+    let outer = gate
+        .try_shared(WorktreeRegion::resolve(root).unwrap(), holder("outer"))
+        .unwrap();
+    let inner = gate
+        .try_shared(WorktreeRegion::resolve(&nested).unwrap(), holder("inner"))
+        .unwrap();
+    let filesystem = WorkspaceFileSystem::system("rg".into());
+    #[derive(Debug)]
+    struct MutationError(Option<crate::error::BackendError>);
+    impl From<WorkspaceFileSystemError> for MutationError {
+        fn from(_: WorkspaceFileSystemError) -> Self {
+            Self(None)
+        }
+    }
+    let rename = |source, destination| {
+        filesystem.move_entry_admitted(
+            root,
+            Path::new(source),
+            Path::new(destination),
+            |source, destination, kind| {
+                api.admit_file_mutation(
+                    WorkspaceFileMutation::Move {
+                        source,
+                        destination,
+                        directory: kind == DirectoryEntryKind::Directory,
+                    },
+                    "workspace",
+                )
+                .map_err(|error| MutationError(Some(error)))
+            },
+        )
+    };
+    rename("ordinary", "ordinary-renamed").unwrap();
+    let refused = rename("nested", "nested-renamed").unwrap_err().0.unwrap();
+    assert!(
+        matches!(refused.public_error(), PublicError::WorkspaceBusy(params) if params.holders.iter().any(|h| h.id == "inner"))
+    );
+    assert_eq!(
+        fs::read(nested.join("keep.txt")).unwrap(),
+        b"nested user content"
+    );
+    assert!(!root.join("nested-renamed").exists());
+    drop(inner);
+    rename("nested", "nested-renamed").unwrap();
+    assert_eq!(
+        fs::read(root.join("nested-renamed/keep.txt")).unwrap(),
+        b"nested user content"
+    );
+    drop(outer);
+}

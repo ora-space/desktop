@@ -389,7 +389,7 @@ where
                         Ok(_) => self
                             .admission
                             .try_exclusive(
-                                WorktreeRegion::directory(path).ok()?,
+                                WorktreeRegion::subtree(path).ok()?,
                                 Holder {
                                     kind: "cleanup",
                                     id: job.workspace_id.to_string(),
@@ -427,6 +427,7 @@ where
         match disposition {
             CleanupJobDisposition::Deferred => {
                 ora_info!(job_id = %job.id, "worktree cleanup deferred while reservation is active");
+                self.record(|now| repository.defer_pending(&job.id, now + 60_000, now));
             }
             CleanupJobDisposition::Completed => {
                 ora_info!(

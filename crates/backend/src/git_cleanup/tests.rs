@@ -467,3 +467,76 @@ fn error_and_panic_paths_log_identical_fields() {
     assert_eq!(field_sets[0], expected);
     assert_eq!(field_sets[1], expected);
 }
+
+/// A real Git cleanup job retains its checkout and branch while an aliased run owns a shared
+/// reservation; the next due attempt completes without charging the deferred attempt.
+#[test]
+fn actual_worktree_cleanup_defers_until_shared_holder_releases() {
+    use crate::worktree_admission::{Holder, WorktreeRegion};
+    let (_temp, pool) = bootstrapped_pool();
+    let scaffold = ora_test_support::GitTestScaffold::new("cleanup-admission").unwrap();
+    scaffold
+        .write_file(scaffold.repo_path(), "README.md", "seed\n")
+        .unwrap();
+    scaffold.stage_all_and_commit("seed").unwrap();
+    let path = scaffold.repo_path().join("linked");
+    let branch = branch_for(TASK_A);
+    scaffold
+        .run_git(["worktree", "add", "--quiet", "-b", &branch, "linked"])
+        .unwrap();
+    std::fs::create_dir(path.join("alias")).unwrap();
+    std::fs::write(path.join("alias/keep"), b"active").unwrap();
+    let job = GitCleanupJob::pending(
+        GitCleanupJobId::new("job-real"),
+        ProjectId::new("project-1"),
+        WorkspaceId::new(TASK_A),
+        scaffold.repo_path().to_string_lossy(),
+        Some(path.to_string_lossy().into_owned()),
+        branch.clone(),
+        0,
+    );
+    let repository = SqliteGitCleanupJobRepository::new(pool.clone());
+    repository.insert_job(&job).unwrap();
+    let worker = GitCleanupWorker::new(
+        pool.clone(),
+        Arc::new(RwLock::new(path.clone())),
+        SystemClock,
+    );
+    let gate = worker.handle();
+    let reservation = gate
+        .admission()
+        .try_shared(
+            WorktreeRegion::resolve(&path.join("alias")).unwrap(),
+            Holder {
+                kind: "run",
+                id: "active-run".into(),
+                name: "active-run".into(),
+                status: "running",
+            },
+        )
+        .unwrap();
+    worker.run_pass();
+    let current = jobs_by_workspace(&pool).remove(TASK_A).unwrap();
+    assert_eq!(current.state, GitCleanupJobState::Pending);
+    assert_eq!(current.attempts, 0);
+    assert!(
+        repository
+            .due_jobs(SystemClock.now_timestamp_millis(), 16)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read(path.join("alias/keep")).unwrap(), b"active");
+    assert!(scaffold.run_git(["rev-parse", &branch]).is_ok());
+    drop(reservation);
+    worker.execute_job(current);
+    assert_eq!(
+        jobs_by_workspace(&pool)[TASK_A].state,
+        GitCleanupJobState::Completed
+    );
+    assert!(!path.exists());
+    assert!(
+        scaffold
+            .run_git(["rev-parse", "--verify", &branch])
+            .is_err()
+    );
+}

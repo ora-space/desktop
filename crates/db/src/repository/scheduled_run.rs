@@ -774,6 +774,28 @@ mod tests {
     }
 
     #[test]
+    fn startup_recovery_preserves_accepted_worktree_admission_obligation() {
+        let (temp_dir, pool) = bootstrapped_pool();
+        seed_definition(&pool, temp_dir.path());
+        let repository = SqliteScheduledRunRepository::new(pool.clone());
+        let run = ScheduledRun::accepted(
+            ScheduledRunId::new("run-waiting"),
+            occurrence(100),
+            &scheduled_task(),
+            101,
+        );
+        repository
+            .resolve_scheduled_occurrence(ScheduledOccurrenceCandidate::run(run))
+            .unwrap();
+        pool.with_connection_mut(|connection| Ok(connection.execute("UPDATE scheduled_runs SET worktree_path = ?1, worktree_task_id = ?2 WHERE id = 'run-waiting'", rusqlite::params!["worktrees/waiting", "task-waiting"])?)).unwrap();
+        assert_eq!(repository.fail_interrupted_scheduled_runs(200).unwrap(), 0);
+        let waiting = repository.awaiting_worktree_admission().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].id.as_ref(), "run-waiting");
+        assert_eq!(waiting[0].status, ScheduledRunStatus::Accepted);
+    }
+
+    #[test]
     fn startup_recovery_finishes_interrupted_accepted_and_running_runs() {
         let (temp_dir, pool) = bootstrapped_pool();
         seed_definition(&pool, temp_dir.path());

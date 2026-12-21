@@ -165,6 +165,13 @@ pub(crate) async fn execute_script_dry_run_admitted(
             Err(failure) => {
                 if let Some(reservation) = &mut reservation {
                     reservation.confirmed = !failure.stop_unconfirmed;
+                    if let Some(confirmation) = failure.stop_confirmation.clone()
+                        && let Some(ticket) = reservation.ticket.take()
+                    {
+                        reservation
+                            .owner
+                            .retain_until_confirmed(ticket, confirmation);
+                    }
                 }
                 return map_attempt_failure(dry_run_id, failure);
             }

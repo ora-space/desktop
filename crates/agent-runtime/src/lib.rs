@@ -165,6 +165,8 @@ struct ManagerInner<H: AgentRuntimeHost> {
 
 #[derive(Clone)]
 struct RuntimeActorHandle {
+    cwd: PathBuf,
+    physical_cwd: Option<ora_utils::path::PhysicalDirectory>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
     /// Shared with the actor so a turn cancel is seen before the prompt write and by the watchdog.
     turn_cancel: Arc<turn_cancel::TurnCancelState>,
@@ -726,6 +728,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let (commands, receiver) = mpsc::unbounded_channel();
         let handle = RuntimeActorHandle {
+            cwd: setup.cwd.clone(),
+            physical_cwd: ora_utils::path::PhysicalDirectory::open(&setup.cwd).ok(),
             commands: commands.clone(),
             turn_cancel: Arc::default(),
         };

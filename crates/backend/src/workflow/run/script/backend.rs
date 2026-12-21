@@ -80,6 +80,11 @@ pub enum ScriptBackendError {
     Cancelled,
     #[error("script process tree termination could not be confirmed: {0}")]
     TreeTerminationUnconfirmed(String),
+    #[error("script process tree termination could not be confirmed: {message}")]
+    TreeTerminationPending {
+        message: String,
+        confirmation: tokio::sync::watch::Receiver<bool>,
+    },
     #[error("working directory escapes workspace boundary: {path}")]
     WorkingDirEscapesWorkspace { path: String },
     #[error("working directory does not exist: {path}")]
@@ -213,7 +218,7 @@ impl ScriptExecutionBackend for LocalProcessBackend {
                         Duration::from_millis(500),
                     )
                     .await;
-                    return match (kill_result, wait_result) {
+                    let result = match (kill_result, wait_result) {
                         (Ok(()), Ok(Ok(_))) => Err(ScriptBackendError::Cancelled),
                         (Err(err), _) => Err(ScriptBackendError::TreeTerminationUnconfirmed(format!(
                             "failed to terminate cancelled script process tree: {err}"
@@ -225,6 +230,7 @@ impl ScriptExecutionBackend for LocalProcessBackend {
                             "timed out waiting for cancelled script process tree to exit".to_string(),
                         )),
                     };
+                    return attach_stop_confirmation(result, process);
                 }
                 _ = tokio::time::sleep_until(deadline) => {
                     let kill_result = process.kill().await;
@@ -235,7 +241,7 @@ impl ScriptExecutionBackend for LocalProcessBackend {
                         Duration::from_millis(500),
                     )
                     .await;
-                    return match (kill_result, wait_result) {
+                    let result = match (kill_result, wait_result) {
                         (Ok(()), Ok(Ok(_))) => Err(ScriptBackendError::TimedOut {
                             timeout_ms: u64::try_from(request.timeout.as_millis()).unwrap_or(u64::MAX),
                             stdout,
@@ -251,12 +257,18 @@ impl ScriptExecutionBackend for LocalProcessBackend {
                             "timed out waiting for timed-out script process tree to exit".to_string(),
                         )),
                     };
+                    return attach_stop_confirmation(result, process);
                 }
                 status = process.wait() => status,
             };
 
             // Route wait() errors through `map_wait_exit_error` so unconfirmed tree teardown stays non-retryable.
-            let status = wait_result.map_err(map_wait_exit_error)?;
+            let status = match wait_result {
+                Ok(status) => status,
+                Err(error) => {
+                    return attach_stop_confirmation(Err(map_wait_exit_error(error)), process);
+                }
+            };
 
             // Drain stdout/stderr under the same attempt deadline and cancellation token so a
             // lingering descriptor can never stall the node past its timeout.
@@ -296,8 +308,33 @@ impl ScriptExecutionBackend for LocalProcessBackend {
     }
 }
 
-/// Maps a `process.wait()` error onto a non-retryable teardown-unconfirmed failure so an
-/// unconfirmed process tree never degrades into a retryable `SpawnOrIo` error.
+/// Retains the original process tree handle after a failed stop. Repeated queries and kill
+/// requests can prove a delayed exit, but elapsed time alone never releases the reservation.
+fn attach_stop_confirmation(
+    result: Result<RawProcessOutput, ScriptBackendError>,
+    process: ora_process::TokioManagedProcess,
+) -> Result<RawProcessOutput, ScriptBackendError> {
+    let Err(ScriptBackendError::TreeTerminationUnconfirmed(message)) = result else {
+        return result;
+    };
+    let (confirmed, confirmation) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        loop {
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(5), process.wait()).await {
+                confirmed.send_replace(true);
+                return;
+            }
+            let _ = process.kill().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+    Err(ScriptBackendError::TreeTerminationPending {
+        message,
+        confirmation,
+    })
+}
+
+/// Maps an uncertain process wait to a non-retryable teardown failure.
 pub(super) fn map_wait_exit_error(err: std::io::Error) -> ScriptBackendError {
     ScriptBackendError::TreeTerminationUnconfirmed(format!(
         "script process tree exit could not be confirmed: {err}"
