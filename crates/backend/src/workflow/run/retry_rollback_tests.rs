@@ -11,7 +11,8 @@ use super::retry_tests::{Harness, linear, retry, siblings};
 use super::rollback::{apply_rollback, plan_rollback, preview};
 use super::test_fixture::init_git_workspace;
 use ora_application::{
-    FileChange, NodeFailure, NodeFailureKind, ResumeWorkflowRunResult, retry_chain_from_payload,
+    FileChange, NodeFailure, NodeFailureKind, ResumeWorkflowRunResult, WorkflowRunEngineRepository,
+    retry_chain_from_payload,
 };
 use ora_contracts::{PreviewWorkflowRunResumeResponse, ResumeRollbackMode};
 use ora_domain::{WorkflowNodeRun, WorkflowRunStatus};
@@ -87,6 +88,286 @@ fn changed(path: &str) -> Vec<FileChange> {
 
 fn session_failure(message: &str, path: &str) -> NodeFailure {
     NodeFailure::new(NodeFailureKind::Session, message).with_file_changes(changed(path))
+}
+
+/// Boot settlement retains every parked candidate's files in its node-local rollback chain.
+#[test]
+fn orphan_restart_preserves_blocked_agent_candidate_files_for_rollback() {
+    let config = serde_json::json!({"schemaVersion":5,"failureBlock":{"criteria":"checks pass"}});
+    let mut graph: serde_json::Value =
+        serde_json::from_str(&siblings(config.clone(), config)).unwrap();
+    let mut interrupted = graph["nodes"][1].clone();
+    interrupted["id"] = serde_json::json!("interrupted");
+    interrupted["data"]["agentConfig"]
+        .as_object_mut()
+        .unwrap()
+        .remove("failureBlock");
+    graph["nodes"].as_array_mut().unwrap().push(interrupted);
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"source":"start","target":"interrupted"}));
+    let h = Harness::start(&graph.to_string());
+    let root = seeded_workspace(&h);
+    let a = h.running("a");
+    let b = h.running("b");
+    let interrupted = h.running("interrupted");
+    for attempt in [&a, &b, &interrupted] {
+        checkpoint(&h, &root, attempt);
+    }
+    write(&root, "f1.txt", "changed\n");
+    write(&root, "added.txt", "new\n");
+    std::fs::remove_file(root.join("f2.txt")).unwrap();
+    let a_changes = serde_json::json!([
+        {"path":"f1.txt","additions":1,"deletions":1},
+        {"path":"added.txt","additions":1,"deletions":0}
+    ]);
+    let b_changes = serde_json::json!([{"path":"f2.txt","additions":0,"deletions":1}]);
+    let repository = ora_db::SqliteWorkflowRunEngineRepository::new(h.pool.clone());
+    for (attempt, verdict, changes) in [(&a, "failed", &a_changes), (&b, "missing", &b_changes)] {
+        repository.park_node_run(&attempt.id, &serde_json::json!({
+            "taskVerdict":{"status":verdict},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":changes}
+        }), 50).unwrap();
+    }
+    super::recovery::sweep_one_run(&repository, &h.run_id, 60).unwrap();
+    let first_rows = repository.list_node_runs(&h.run_id).unwrap();
+    let first_run = h.run();
+    super::recovery::sweep_one_run(&repository, &h.run_id, 70).unwrap();
+    assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), first_rows);
+    assert_eq!(h.run(), first_run);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+    for (node, changes) in [("a", a_changes), ("b", b_changes)] {
+        let row = h.rows_of(node).pop().unwrap();
+        assert_eq!(row.status, ora_domain::WorkflowNodeStatus::Failed);
+        let payload: serde_json::Value =
+            serde_json::from_str(row.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(payload["error_detail"]["kind"], "interrupted_by_restart");
+        assert_eq!(payload["file_changes"], changes);
+        assert_eq!(payload["blockedOutcome"]["fileChanges"], changes);
+        assert!(payload["checkpoint"].as_str().is_some());
+    }
+    let interrupted = h.rows_of("interrupted").pop().unwrap();
+    assert_eq!(interrupted.status, ora_domain::WorkflowNodeStatus::Failed);
+    assert_eq!(
+        Harness::error_detail(&interrupted)["kind"],
+        "interrupted_by_restart"
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    apply_rollback(
+        &root,
+        &plan,
+        ResumeRollbackMode::NodeFiles,
+        &h.run_id,
+        PRE_ROLLBACK_NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            read(&root, "f1.txt"),
+            read(&root, "f2.txt"),
+            root.join("added.txt").exists()
+        ),
+        ("f1 orig\n".to_string(), "f2 orig\n".to_string(), false)
+    );
+}
+
+/// A run with only a parked task is still user-owned after restart; no false failure is created.
+#[test]
+fn orphan_restart_keeps_blocked_agent_without_interrupted_work() {
+    let config = serde_json::json!({"schemaVersion":5,"failureBlock":{"criteria":"checks pass"}});
+    let h = Harness::start(&linear(config));
+    let attempt = h.running("a");
+    let repository = h.repository();
+    repository.park_node_run(&attempt.id, &serde_json::json!({
+        "taskVerdict":{"status":"missing"},
+        "blockedOutcome":{"outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[{"path":"candidate.txt","additions":1,"deletions":0}]}
+    }), 50).unwrap();
+    let before_rows = repository.list_node_runs(&h.run_id).unwrap();
+    let before_run = h.run();
+    super::recovery::sweep_one_run(&repository, &h.run_id, 60).unwrap();
+    assert_eq!(repository.list_node_runs(&h.run_id).unwrap(), before_rows);
+    assert_eq!(h.run(), before_run);
+    assert_eq!(
+        h.rows_of("a").pop().unwrap().status,
+        ora_domain::WorkflowNodeStatus::Pending
+    );
+}
+
+/// Restart settlement retains the candidate but must not roll back a successful sibling's files.
+#[test]
+fn orphan_restart_cannot_roll_back_successful_sibling_files() {
+    assert_settled_blocked_agent_keeps_sibling(|h, interrupted| {
+        super::recovery::sweep_one_run(&h.repository(), &h.run_id, 70).unwrap();
+        assert_eq!(
+            Harness::error_detail(&h.rows_of(&interrupted.node_id).pop().unwrap())["kind"],
+            "interrupted_by_restart"
+        );
+    });
+}
+
+/// Ordinary parallel failure settlement has the same shared candidate ownership ambiguity.
+#[test]
+fn parallel_failure_cannot_roll_back_successful_sibling_files() {
+    assert_settled_blocked_agent_keeps_sibling(|h, interrupted| {
+        h.fail(&interrupted.id, NodeFailureKind::Session, 70);
+        assert_eq!(
+            Harness::error_detail(&h.rows_of("a").pop().unwrap())["kind"],
+            "task_verdict_failed"
+        );
+    });
+}
+
+/// A parked candidate may contain a kept sibling's file, whose ownership is ambiguous.
+fn assert_settled_blocked_agent_keeps_sibling(settle: impl FnOnce(&Harness, &WorkflowNodeRun)) {
+    let config = serde_json::json!({"schemaVersion":5,"failureBlock":{"criteria":"checks pass"}});
+    let mut graph: serde_json::Value =
+        serde_json::from_str(&siblings(config, retry(false, 0, 0))).unwrap();
+    let mut interrupted = graph["nodes"][2].clone();
+    interrupted["id"] = serde_json::json!("interrupted");
+    graph["nodes"].as_array_mut().unwrap().push(interrupted);
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"source":"start","target":"interrupted"}));
+    let h = Harness::start(&graph.to_string());
+    let root = seeded_workspace(&h);
+    let blocked = h.running("a");
+    let interrupted = h.running("interrupted");
+    checkpoint(&h, &root, &blocked);
+    checkpoint(&h, &root, &interrupted);
+    write(&root, "sibling.txt", "successful sibling\n");
+    // A sibling can finish at the same millisecond as the parked attempt's checkpoint.
+    h.complete(&h.running("b").id, "done", 40);
+    write(&root, "f1.txt", "blocked candidate\n");
+    let repository = h.repository();
+    repository.park_node_run(&blocked.id, &serde_json::json!({
+        "taskVerdict":{"status":"failed"},
+        "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn", "fileChanges":[
+            {"path":"f1.txt","additions":1,"deletions":1},
+            {"path":"sibling.txt","additions":1,"deletions":0}
+        ]}
+    }), 60).unwrap();
+    settle(&h, &interrupted);
+    assert_eq!(h.run().status, WorkflowRunStatus::Failed);
+
+    let preview = preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        (
+            preview.resumable,
+            preview.node_files_available,
+            preview.node_files_unavailable_reason.as_deref(),
+            preview.checkpoint_available
+        ),
+        (true, false, Some("ambiguous_parallel_file_changes"), false)
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    for mode in [
+        ResumeRollbackMode::NodeFiles,
+        ResumeRollbackMode::Checkpoint,
+    ] {
+        assert!(apply_rollback(&root, &plan, mode, &h.run_id, PRE_ROLLBACK_NOW).is_err());
+    }
+    assert_eq!(read(&root, "sibling.txt"), "successful sibling\n");
+    assert_eq!(read(&root, "f1.txt"), "blocked candidate\n");
+    assert_eq!(
+        h.rows_of("b").pop().unwrap().status,
+        ora_domain::WorkflowNodeStatus::Succeeded
+    );
+}
+
+/// A different successful run sharing this workspace may also contribute candidate paths.
+#[test]
+fn orphan_restart_cannot_roll_back_another_run_in_shared_workspace() {
+    use ora_application::WorkflowRunRepository;
+    let config = serde_json::json!({"schemaVersion":5,"failureBlock":{"criteria":"checks pass"}});
+    let h = Harness::start(&siblings(config, retry(false, 0, 0)));
+    let root = seeded_workspace(&h);
+    let blocked = h.running("a");
+    let interrupted = h.running("b");
+    checkpoint(&h, &root, &blocked);
+    checkpoint(&h, &root, &interrupted);
+    let repo = ora_db::SqliteWorkflowRunRepository::new(h.pool.clone());
+    let engine_repo = h.repository();
+    let mut other = h.run();
+    other.id = ora_domain::WorkflowRunId::new("other-run");
+    other.status = WorkflowRunStatus::Pending;
+    other.started_at = None;
+    other.finished_at = None;
+    other.state = Some("{\"current_nodes\":[]}".into());
+    repo.create_run(other.clone()).unwrap();
+    h.set_now(50);
+    h.engine.start(&other.id).unwrap();
+    let other_attempts = engine_repo.list_node_runs(&other.id).unwrap();
+    write(&root, "other-run.txt", "other run succeeded\n");
+    h.set_now(60);
+    for attempt in other_attempts
+        .iter()
+        .filter(|row| row.node_id == "a" || row.node_id == "b")
+    {
+        h.engine
+            .complete_node(
+                &other.id,
+                &attempt.id,
+                Some("done".into()),
+                /*structured_output*/ None,
+                /*stop_reason*/ None,
+                vec![],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        repo.find_run(&other.id).unwrap().unwrap().status,
+        WorkflowRunStatus::Succeeded
+    );
+    engine_repo.park_node_run(&blocked.id, &serde_json::json!({
+        "taskVerdict":{"status":"failed"},
+        "blockedOutcome":{"outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[{"path":"other-run.txt","additions":1,"deletions":0}]}
+    }), 70).unwrap();
+    super::recovery::sweep_one_run(&engine_repo, &h.run_id, 80).unwrap();
+    let before_delete = preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        (
+            before_delete.resumable,
+            before_delete.node_files_available,
+            before_delete.node_files_unavailable_reason.as_deref(),
+            before_delete.checkpoint_available
+        ),
+        (true, false, Some("ambiguous_parallel_file_changes"), false)
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    for mode in [
+        ResumeRollbackMode::NodeFiles,
+        ResumeRollbackMode::Checkpoint,
+    ] {
+        assert!(apply_rollback(&root, &plan, mode, &h.run_id, PRE_ROLLBACK_NOW).is_err());
+    }
+    assert_eq!(read(&root, "other-run.txt"), "other run succeeded\n");
+    assert_eq!(
+        repo.find_run(&other.id).unwrap().unwrap().status,
+        WorkflowRunStatus::Succeeded
+    );
+    // Removing history must not remove the other run's on-disk ownership restrictions.
+    repo.soft_delete_run(&other.id, 90).unwrap();
+    assert!(repo.find_run(&other.id).unwrap().is_none());
+    let after_delete = preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        (
+            after_delete.resumable,
+            after_delete.node_files_available,
+            after_delete.node_files_unavailable_reason.as_deref(),
+            after_delete.checkpoint_available
+        ),
+        (true, false, Some("ambiguous_parallel_file_changes"), false)
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    for mode in [
+        ResumeRollbackMode::NodeFiles,
+        ResumeRollbackMode::Checkpoint,
+    ] {
+        assert!(apply_rollback(&root, &plan, mode, &h.run_id, PRE_ROLLBACK_NOW).is_err());
+    }
+    assert_eq!(read(&root, "other-run.txt"), "other run succeeded\n");
 }
 
 /// `(node_id, started_at, checkpoint, node_file_changes paths)` of every failed node.
