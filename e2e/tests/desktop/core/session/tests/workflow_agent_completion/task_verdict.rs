@@ -244,7 +244,7 @@ fn task_verdict_missing_survives_restart_and_requires_explicit_force() -> TestRe
         let Err(error) = backend.workflow_runs().retry_blocked_node(RetryBlockedWorkflowNodeRequest {
             run_id: run_id.clone(), node_run_id: restored.id.clone(), additional_prompt: None,
         }).await else { return Err("retry overtook the debug fence".into()); };
-        assert_eq!(error.public_error(), &PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}));
+        assert!(matches!(error.public_error(), PublicError::WorkflowDebugOperationActive(_)), "{error:?}");
         let fenced = backend.workflow_runs().get(GetWorkflowRunRequest { run_id: run_id.clone() })?;
         assert!(fenced.nodes.iter().any(|row| row.id == restored.id && row.status == WorkflowNodeStatus::Pending));
         {
