@@ -381,23 +381,27 @@ fn enumerate_preview_scope(
                 && top_graph.region_owner(&target.node_id) == Some(owner)
                 && target.container_node_run_id.is_some();
             let position = if continuing_same_region {
-                target.container_node_run_id.as_deref().zip(
-                    target
-                        .index
-                        .map(|index| index.saturating_add(u32::from(kept.contains(&node_id)))),
-                )
+                target
+                    .container_node_run_id
+                    .as_deref()
+                    .zip(target.index)
+                    .map(|(container_id, index)| (container_id, index, kept.contains(&node_id)))
             } else {
                 parked.get(owner).map(|position| {
                     (
                         position.container_id.as_str(),
-                        position.start.saturating_add(u32::from(
-                            position.settled_at_start.contains(&node_id),
-                        )),
+                        position.start,
+                        position.settled_at_start.contains(&node_id),
                     )
                 })
             };
-            if let Some((container_id, start_index)) = position {
-                let count = foreach_item_counts.get(owner).copied();
+            if let Some((container_id, replay_index, settled)) = position {
+                // The runtime can finish an existing, unsettled item even after the source
+                // array shrinks. Its retained prefix still needs no confirmation.
+                let count = foreach_item_counts
+                    .get(owner)
+                    .map(|end| (*end).max(replay_index.saturating_add(1)));
+                let start_index = replay_index.saturating_add(u32::from(settled));
                 if count.is_some_and(|end| start_index >= end) {
                     continue;
                 }
@@ -939,6 +943,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bounded, entries[..1]);
+        let shortened_source = BTreeMap::from([("iter".into(), 1)]);
+        let existing_item = enumerate_preview_scope(
+            &base,
+            &ops,
+            &target,
+            &BTreeSet::from(["script"]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &shortened_source,
+        )
+        .unwrap();
+        assert_eq!(existing_item, bounded);
+        let parked_item = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked,
+            &BTreeSet::new(),
+            &shortened_source,
+        )
+        .unwrap();
+        assert_eq!(parked_item, bounded);
         let mut parked_last = parked;
         parked_last
             .get_mut("iter")
@@ -956,6 +983,17 @@ mod tests {
         )
         .unwrap();
         assert!(no_future.is_empty());
+        let kept_after_shrink = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked_last,
+            &BTreeSet::new(),
+            &shortened_source,
+        )
+        .unwrap();
+        assert!(kept_after_shrink.is_empty());
         let later_item = BTreeMap::from([("iter".into(), 4)]);
         let future = enumerate_preview_scope(
             &base,
