@@ -399,26 +399,42 @@ describe("attention reminders", () => {
   it("uses a blocked node's configured name and falls back for blank or missing names", async () => {
     const base = handlers();
     const graph = JSON.parse(GRAPH);
-    graph.nodes.push({
-      ...graph.nodes[1],
-      id: "unnamed",
-      data: { ...graph.nodes[1].data, title: "   " },
-    });
+    graph.nodes.push(
+      {
+        ...graph.nodes[1],
+        id: "unnamed",
+        data: { ...graph.nodes[1].data, title: "   " },
+      },
+      {
+        ...graph.nodes[1],
+        id: "no-title",
+        data: { kind: "agent", description: "" },
+      },
+    );
     const blocked: TestHandlers = {
       ...base,
       getWorkflowSnapshot: async (request) => {
         const response = await base.getWorkflowSnapshot!(request);
         return {
-          snapshot: { ...response.snapshot, graph: JSON.stringify(graph) },
+          snapshot: {
+            ...response.snapshot,
+            graph: JSON.stringify({ schemaVersion: 3, graph }),
+          },
         };
       },
     };
     const body = async (nodeId: string) =>
       (await remind(nodeFact("node_task_blocked", nodeId), blocked))?.body;
     expect(
-      await Promise.all([body("review"), body("unnamed"), body("missing")]),
+      await Promise.all([
+        body("review"),
+        body("unnamed"),
+        body("no-title"),
+        body("missing"),
+      ]),
     ).toEqual([
       "Node “Code review” did not pass its task verdict, blocking the workflow",
+      "A task verdict blocked the workflow",
       "A task verdict blocked the workflow",
       "A task verdict blocked the workflow",
     ]);
@@ -455,6 +471,7 @@ describe("attention reminders", () => {
           payload: JSON.stringify({
             taskVerdict: {
               status: "failed",
+              criteriaSnapshot: "The changes pass checks",
               reason: "secret reason",
               unmetCriteria: ["secret criterion"],
             },
