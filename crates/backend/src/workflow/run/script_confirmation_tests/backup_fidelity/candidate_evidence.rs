@@ -1,7 +1,7 @@
 use super::{Fixture, inline_script_graph, rollback, run_test};
 use ora_contracts::{
     PreviewRollbackRecoveryRequest, PublicError, RestoreRollbackRecoveryRequest,
-    ResumeRollbackMode, RollbackBackupFailureReason,
+    ResumeRollbackMode, RollbackBackupFailureReason, RollbackRecoveryOperation,
 };
 use pretty_assertions::assert_eq;
 
@@ -73,6 +73,96 @@ fn restore(
         })
 }
 
+/// Supplying the candidate's own valid confirmation must still fail its source eligibility check.
+///
+/// Encode the known fixture's exact restore operations before the candidate has ever been the
+/// latest source. Only after the refusal, temporarily point the real Git alias at the candidate
+/// to compare the attempted token with one produced by the public preview, then restore the alias.
+fn assert_unpublished_candidate_rejected(
+    f: &Fixture,
+    name: &str,
+    candidate: &str,
+    old: &str,
+    changed_paths: &[&str],
+) {
+    let fingerprints = changed_paths
+        .iter()
+        .map(|path| {
+            let file = f.root.join(path);
+            (
+                *path,
+                RollbackRecoveryOperation::Restore,
+                (
+                    Some(ora_utils::hash::sha256_hex(&std::fs::read(&file).unwrap())),
+                    Some(std::fs::metadata(&file).unwrap().permissions().readonly()),
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let identity = ora_utils::path::PhysicalDirectory::open(&f.root)
+        .unwrap()
+        .confirmation_identity();
+    let data = serde_json::to_vec(&(
+        ora_domain::WorkflowRunId::new(&f.id),
+        candidate,
+        identity,
+        fingerprints,
+    ))
+    .unwrap();
+    let confirmation = ora_utils::hash::sha256_hex(&data);
+    let refs = f.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/ora/checkpoints/rollback-recovery-latest-*",
+    ]);
+    let alias = refs
+        .lines()
+        .find_map(|line| line.strip_suffix(&format!(" {old}")))
+        .unwrap();
+    let previous_target = f.git(&["symbolic-ref", "--no-recurse", alias]);
+    let before = f.detail();
+    let index = std::fs::read(f.root.join(".git/index")).unwrap();
+    // Neither an exact candidate token nor the current old-source token can authorize a
+    // candidate restore. A later byte-verification or confirmation error would not prove
+    // that the source qualification gate actually rejected the request.
+    let old_confirmation = preview(f, old).unwrap().confirmation;
+    for attempted in [confirmation.clone(), old_confirmation] {
+        let error = restore(f, candidate, attempted).unwrap_err();
+        assert!(
+            matches!(
+                error.public_error(),
+                PublicError::WorkflowRunNotResumable(params) if params.pre_rollback_checkpoint.is_none()
+            ),
+            "{error:?}"
+        );
+    }
+    assert!(preview(f, candidate).is_err());
+    assert_eq!(f.detail(), before);
+    assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        f.git(&["symbolic-ref", "--no-recurse", alias]),
+        previous_target
+    );
+
+    // The temporary alias is only a positive control after the actual unpublished-source
+    // refusal. A valid token must not be confused with permission to restore from that source.
+    let candidate_ref = format!("refs/ora/checkpoints/{name}");
+    f.git(&["symbolic-ref", alias, &candidate_ref]);
+    let accepted = preview(f, candidate);
+    f.git(&["symbolic-ref", alias, previous_target.trim()]);
+    let accepted = accepted.unwrap();
+    assert_eq!(accepted.confirmation, confirmation);
+    assert_eq!(
+        accepted
+            .changes
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect::<Vec<_>>(),
+        changed_paths
+    );
+    assert!(preview(f, old).is_ok());
+}
+
 /// Real candidate creation is followed by an external save, before any rollback write.
 #[test]
 fn candidate_content_change_refuses_before_first_write_and_retains_old_source() {
@@ -117,8 +207,7 @@ fn candidate_content_change_refuses_before_first_write_and_retains_old_source() 
             assert_eq!(f.detail(), before);
             assert_single_dispatch(&f);
             let accepted = preview(&f, &old).unwrap();
-            assert!(preview(&f, candidate).is_err());
-            assert!(restore(&f, candidate, accepted.confirmation.clone()).is_err());
+            assert_unpublished_candidate_rejected(&f, &name, candidate, &old, &["README.md"]);
             assert_eq!(f.detail(), before);
             assert_single_dispatch(&f);
             assert_eq!(std::fs::read(&file).unwrap(), b"external save\n");
@@ -261,8 +350,7 @@ fn candidate_checkout_replacement_preserves_previous_source() {
         assert_eq!(f.detail(), before);
         assert_single_dispatch(&f);
         let accepted = preview(&f, &old).unwrap();
-        assert!(preview(&f, candidate).is_err());
-        assert!(restore(&f, candidate, accepted.confirmation.clone()).is_err());
+        assert_unpublished_candidate_rejected(&f, &name, candidate, &old, &[]);
         assert_eq!(f.detail(), before);
         assert_single_dispatch(&f);
         restore(&f, &old, accepted.confirmation).unwrap();
