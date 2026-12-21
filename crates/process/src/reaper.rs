@@ -603,6 +603,37 @@ mod tests {
         assert_eq!(output, expected);
     }
 
+    /// A host that closes its pipe after sending SHUTDOWN cannot turn successful cleanup into a
+    /// sidecar failure, while losing the initial readiness response still fails startup.
+    #[test]
+    fn shutdown_cleanup_succeeds_if_host_closes_response_pipe() {
+        use std::io::{self, Write};
+
+        struct CloseAfterReady {
+            output: Vec<u8>,
+        }
+
+        impl Write for CloseAfterReady {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.output.len() >= READY_FRAME.len() {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.output.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = CloseAfterReady { output: Vec::new() };
+        assert!(run_reaper_io(&targets(), request(SHUTDOWN, 0).as_slice(), &mut writer).is_ok());
+        assert_eq!(writer.output.as_slice(), READY_FRAME);
+        let error =
+            run_reaper_io(&targets(), request(SHUTDOWN, 0).as_slice(), &mut writer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
     /// Verifies the identifiers whose process-group signal would reach the reaper's own group,
     /// every process it may signal, or a wrapped `pid_t` are refused, and real ones are not.
     #[test]

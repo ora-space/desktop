@@ -85,9 +85,13 @@ async fn run_host(data: &Path) {
         .spawn(
             ProcessSpec::new("sh")
                 .args(["-c", "sleep 30 & child=$!; printf '%s' \"$child\" > \"$PID_FILE.tmp\"; mv \"$PID_FILE.tmp\" \"$PID_FILE\"; wait \"$child\""])
-                .env("PID_FILE", data.join("target-pid")),
+                .env("PID_FILE", data.join("script-child-pid")),
         )
         .unwrap();
+    // Publish the descendant PID only after the reaper acknowledges process registration.
+    let child_pid_file = data.join("script-child-pid");
+    wait_until(|| child_pid_file.exists().then_some(()));
+    fs::rename(child_pid_file, data.join("target-pid")).unwrap();
     wait_until(|| data.join("exit").exists().then_some(()));
     let started = Instant::now();
     let error = ora_process::shutdown_reaper_within(Duration::from_millis(200)).unwrap_err();
