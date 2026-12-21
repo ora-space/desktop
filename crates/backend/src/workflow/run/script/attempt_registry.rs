@@ -171,7 +171,12 @@ impl ActiveScriptAttempt {
         self.cancel.cancel();
         let outcome = self.done.wait_for(Option::is_some).await;
         match outcome {
-            Ok(state) => state.clone().expect("wait_for observed an outcome"),
+            Ok(state) => state.clone().unwrap_or_else(|| {
+                Err(ScriptStopFailure::new(
+                    "script attempt ended without teardown outcome".into(),
+                    /*confirmation*/ None,
+                ))
+            }),
             Err(_) => Err(ScriptStopFailure::new(
                 "script attempt driver dropped before confirming process tree exit".into(),
                 /*confirmation*/ None,
