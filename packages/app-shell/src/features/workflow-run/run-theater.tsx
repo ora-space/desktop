@@ -37,6 +37,7 @@ import {
 } from "./run-path-structure";
 import { resolveTheaterFocus } from "./run-focus";
 import { directSuccessorNodeTitles } from "./run-node-completion";
+import { downstreamReferencesNodeHandoff } from "./run-handoff-reference";
 import { isNodeWorking } from "./run-status-style";
 import {
   animateOverlayWidth,
@@ -207,6 +208,15 @@ export function RunTheater({
     () => directSuccessorNodeTitles(run),
     [run],
   );
+  const handoffReferencedByDownstream = useMemo(() => {
+    const referenced: Record<string, boolean> = {};
+    for (const node of run.definitionSnapshot.nodes) {
+      if (node.data.kind === "agent") {
+        referenced[node.id] = downstreamReferencesNodeHandoff(run, node.id);
+      }
+    }
+    return referenced;
+  }, [run]);
   const pathStructure = useMemo(
     () => projectRunPathStructure(run.definitionSnapshot),
     [run.definitionSnapshot],
@@ -479,6 +489,8 @@ export function RunTheater({
           state,
           artifactCount: artifactCountByNode[nodeId] ?? 0,
           nextNodeTitles: nextNodeTitlesByNodeId[nodeId] ?? [],
+          downstreamReferencesHandoff:
+            handoffReferencedByDownstream[nodeId] ?? false,
           conversation:
             state.conversation != null && state.conversation.length > 0
               ? state.conversation
@@ -494,6 +506,7 @@ export function RunTheater({
     artifactCountByNode,
     conversationByNodeId,
     nextNodeTitlesByNodeId,
+    handoffReferencedByDownstream,
   ]);
 
   useEffect(() => {
@@ -858,6 +871,9 @@ export function RunTheater({
                     }
                     nextNodeTitles={
                       nextNodeTitlesByNodeId[primaryNode.id] ?? []
+                    }
+                    downstreamReferencesHandoff={
+                      handoffReferencedByDownstream[primaryNode.id] ?? false
                     }
                     variant="stage"
                     showCompletedOutput={primaryLoopId !== null}

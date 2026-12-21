@@ -73,6 +73,8 @@ interface RunTheaterActCardProps {
   onNodeCompleted?: (nodeId: string) => void;
   /** Direct successor titles shown by the parked step card in the session dock. */
   nextNodeTitles?: string[];
+  /** Whether a transitive downstream node references this node's handoff. */
+  downstreamReferencesHandoff?: boolean;
 }
 
 /**
@@ -99,6 +101,7 @@ export function RunTheaterActCard({
   onNodeCompleted,
   showCompletedOutput = false,
   nextNodeTitles = [],
+  downstreamReferencesHandoff = false,
 }: RunTheaterActCardProps) {
   const { i18n, t } = useTranslation();
   const locale =
@@ -167,6 +170,10 @@ export function RunTheaterActCard({
             ? { completion: state.completion }
             : {}),
           nextNodeTitles,
+          ...(downstreamReferencesHandoff &&
+          state.handoff?.status !== "submitted"
+            ? { handoffPending: true }
+            : {}),
         }
       : undefined;
   const hasHitl = interaction !== undefined;

@@ -28,6 +28,7 @@ import type {
   PendingWorkflowDebugTarget,
 } from "@ora/contracts";
 import { RunActFileChanges } from "./run-act-file-changes";
+import { RunActHandoff } from "./run-act-handoff";
 import { RunLoopRoundHistory } from "./run-loop-round-history";
 import { RunRetryWaitLabel } from "./run-retry-wait-label";
 import { RunStatusBadge } from "./run-status-mark";
@@ -351,6 +352,9 @@ function RunActInspectorPanel({
   runSnapshotId?: string;
 }) {
   const { i18n, t } = useTranslation();
+  const [inspectorTab, setInspectorTab] = useState<"details" | "handoff">(
+    "details",
+  );
   const runId = useWorkspaceSelectionStore((s) => s.selection.workflowRunId);
   const diagnose = useDiagnoseWorkflowNodeFailure();
   const showContractError = useContractErrorToast();
@@ -505,416 +509,468 @@ function RunActInspectorPanel({
           )}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
-        <InspectorSection>
-          {nodeType.configFields.includes("agent") && agentConfig != null && (
-            <RunActAgentConfig config={agentConfig} />
-          )}
-          {state.taskVerdict && (
-            <RunTaskVerdict
-              key={state.nodeRunId}
-              runId={inspectedRunId ?? runId ?? undefined}
-              nodeId={nodeId}
-              nodeRunId={state.nodeRunId}
-              verdict={state.taskVerdict}
-              blocked={state.status === "task_blocked"}
-            />
-          )}
-          {data.inputVariables !== undefined &&
-            data.inputVariables.length > 0 &&
-            (canEdit ? (
-              <div className="space-y-2">
-                {data.inputVariables.map((variable) => {
-                  const drafted =
-                    variableDraft !== null &&
-                    variableDraft !== undefined &&
-                    Object.hasOwn(variableDraft, variable.name);
-                  const value = drafted
-                    ? variableDraft[variable.name]
-                    : variable.value;
-                  return (
-                    <EditableField
-                      key={variable.name}
-                      id={`run-start-variable-${variable.name}`}
-                      label={`${variable.name} (${variable.valueType})`}
-                      value={inputVariableDraftText(value)}
-                      onChange={(text) =>
-                        onVariableDraftChange?.(
-                          variable.name,
-                          parseInputVariableValue(text, variable.valueType),
-                        )
-                      }
-                    />
-                  );
-                })}
-              </div>
-            ) : (
-              <ReadOnlyField
-                label={t("settings.workflow.section.inputVariables")}
-                value={data.inputVariables
-                  .map(
-                    (variable) =>
-                      `${variable.name} (${variable.valueType}) = ${formatInputVariableValue(variable.value)}`,
-                  )
-                  .join(", ")}
-                mono
+      {data.kind === "agent" && (
+        <div
+          role="tablist"
+          aria-label={t("workflowRun.inspector.title")}
+          className="flex items-center gap-1 border-b border-border px-4 py-2"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="inspector-tab-details"
+            aria-selected={inspectorTab === "details"}
+            className={cn(
+              "rounded-md px-2 py-1 text-[11px] font-medium",
+              inspectorTab === "details"
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:bg-muted",
+            )}
+            onClick={() => setInspectorTab("details")}
+          >
+            {t("workflowRun.handoff.detailsTab")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="inspector-tab-handoff"
+            aria-selected={inspectorTab === "handoff"}
+            className={cn(
+              "rounded-md px-2 py-1 text-[11px] font-medium",
+              inspectorTab === "handoff"
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:bg-muted",
+            )}
+            onClick={() => setInspectorTab("handoff")}
+          >
+            {t("workflowRun.handoff.tab")}
+          </button>
+        </div>
+      )}
+      {data.kind === "agent" && inspectorTab === "handoff" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <RunActHandoff handoff={state.handoff} />
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+          <InspectorSection>
+            {nodeType.configFields.includes("agent") && agentConfig != null && (
+              <RunActAgentConfig config={agentConfig} />
+            )}
+            {state.taskVerdict && (
+              <RunTaskVerdict
+                key={state.nodeRunId}
+                runId={inspectedRunId ?? runId ?? undefined}
+                nodeId={nodeId}
+                nodeRunId={state.nodeRunId}
+                verdict={state.taskVerdict}
+                blocked={state.status === "task_blocked"}
               />
-            ))}
-          {nodeType.configFields.includes("tool") && (
-            <>
-              <ReadOnlyField
-                label={t("settings.workflow.field.tool")}
-                value={data.tool ?? "—"}
-                mono
-              />
-              {data.operation !== undefined && data.operation !== "" && (
+            )}
+            {data.inputVariables !== undefined &&
+              data.inputVariables.length > 0 &&
+              (canEdit ? (
+                <div className="space-y-2">
+                  {data.inputVariables.map((variable) => {
+                    const drafted =
+                      variableDraft !== null &&
+                      variableDraft !== undefined &&
+                      Object.hasOwn(variableDraft, variable.name);
+                    const value = drafted
+                      ? variableDraft[variable.name]
+                      : variable.value;
+                    return (
+                      <EditableField
+                        key={variable.name}
+                        id={`run-start-variable-${variable.name}`}
+                        label={`${variable.name} (${variable.valueType})`}
+                        value={inputVariableDraftText(value)}
+                        onChange={(text) =>
+                          onVariableDraftChange?.(
+                            variable.name,
+                            parseInputVariableValue(text, variable.valueType),
+                          )
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              ) : (
                 <ReadOnlyField
-                  label={t("settings.workflow.field.operation")}
-                  value={summaryLabels.operationLabel(data.operation)}
-                  mono
-                />
-              )}
-              {toolParameters.length > 0 && (
-                <ReadOnlyField
-                  label={t("settings.workflow.section.parameters")}
-                  value={toolParameters
-                    .map((parameter) => `${parameter.key} = ${parameter.value}`)
+                  label={t("settings.workflow.section.inputVariables")}
+                  value={data.inputVariables
+                    .map(
+                      (variable) =>
+                        `${variable.name} (${variable.valueType}) = ${formatInputVariableValue(variable.value)}`,
+                    )
                     .join(", ")}
                   mono
                 />
-              )}
-            </>
-          )}
-          {nodeType.configFields.includes("condition") && (
-            <ReadOnlyField
-              label={t("settings.workflow.field.condition")}
-              value={
-                conditionBranchesSummary(data, summaryLabels, locale) ?? "—"
-              }
-              mono
-            />
-          )}
-          {nodeType.configFields.includes("waitStrategy") &&
-            data.waitStrategy !== undefined && (
-              <ReadOnlyField
-                label={t("settings.workflow.field.waitStrategy")}
-                value={junctionWaitStrategyLabel(data.waitStrategy, t)}
-                mono
-              />
-            )}
-          {nodeType.configFields.includes("failureStrategy") &&
-            data.failureStrategy !== undefined && (
-              <ReadOnlyField
-                label={t("settings.workflow.field.failureStrategy")}
-                value={junctionFailureStrategyLabel(data.failureStrategy, t)}
-                mono
-              />
-            )}
-          {nodeType.configFields.includes("maxAttempts") &&
-            data.maxAttempts !== undefined && (
-              <ReadOnlyField
-                label={t("settings.workflow.field.maxAttempts")}
-                value={String(data.maxAttempts)}
-                mono
-              />
-            )}
-          {nodeType.configFields.includes("exitCondition") &&
-            data.exitCondition !== undefined &&
-            data.exitCondition !== "" && (
-              <ReadOnlyField
-                label={t("settings.workflow.field.exitCondition")}
-                value={data.exitCondition}
-                mono
-              />
-            )}
-          {nodeType.configFields.includes("maxIterations") &&
-            data.loopConfig !== undefined && (
-              <ReadOnlyField
-                label={t("settings.workflow.field.maxIterations")}
-                value={String(data.loopConfig.maxIterations)}
-                mono
-              />
-            )}
-          {nodeType.configFields.includes("loopInitialValue") &&
-            data.loopConfig?.variables[0]?.initial.kind === "constant" && (
-              <ReadOnlyField
-                label={t("settings.workflow.field.loopInitialValue")}
-                value={String(data.loopConfig.variables[0].initial.value ?? "")}
-                mono
-              />
-            )}
-          {promptLabel !== null &&
-            (canEdit ? (
-              <div className="space-y-1.5">
-                <EditableField
-                  id={`run-node-instruction-${nodeId}`}
-                  label={promptLabel}
-                  value={instructionDraft ?? promptValue}
-                  multiline
-                  onChange={(value) => {
-                    if (onSaveInstruction !== undefined) {
-                      onInstructionDraftChange?.(value);
-                    } else {
-                      onPatchNode(
-                        data.kind === "start"
-                          ? { input: value }
-                          : { instruction: value },
-                      );
-                    }
-                  }}
+              ))}
+            {nodeType.configFields.includes("tool") && (
+              <>
+                <ReadOnlyField
+                  label={t("settings.workflow.field.tool")}
+                  value={data.tool ?? "—"}
+                  mono
                 />
-                {(instructionDraft !== null &&
-                  instructionDraft !== undefined) ||
-                variableDraft !== null ? (
-                  <div className="flex items-center justify-end gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="cursor-pointer"
-                      onClick={onDiscardInstructionDraft}
-                    >
-                      {t("workflowRun.inspector.discardDraft")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="cursor-pointer"
-                      disabled={instructionSavePending}
-                      onClick={onSaveInstruction}
-                    >
-                      {instructionSavePending
-                        ? t("workflowRun.inspector.savingDraft")
-                        : t("workflowRun.inspector.saveDraft")}
-                    </Button>
+                {data.operation !== undefined && data.operation !== "" && (
+                  <ReadOnlyField
+                    label={t("settings.workflow.field.operation")}
+                    value={summaryLabels.operationLabel(data.operation)}
+                    mono
+                  />
+                )}
+                {toolParameters.length > 0 && (
+                  <ReadOnlyField
+                    label={t("settings.workflow.section.parameters")}
+                    value={toolParameters
+                      .map(
+                        (parameter) => `${parameter.key} = ${parameter.value}`,
+                      )
+                      .join(", ")}
+                    mono
+                  />
+                )}
+              </>
+            )}
+            {nodeType.configFields.includes("condition") && (
+              <ReadOnlyField
+                label={t("settings.workflow.field.condition")}
+                value={
+                  conditionBranchesSummary(data, summaryLabels, locale) ?? "—"
+                }
+                mono
+              />
+            )}
+            {nodeType.configFields.includes("waitStrategy") &&
+              data.waitStrategy !== undefined && (
+                <ReadOnlyField
+                  label={t("settings.workflow.field.waitStrategy")}
+                  value={junctionWaitStrategyLabel(data.waitStrategy, t)}
+                  mono
+                />
+              )}
+            {nodeType.configFields.includes("failureStrategy") &&
+              data.failureStrategy !== undefined && (
+                <ReadOnlyField
+                  label={t("settings.workflow.field.failureStrategy")}
+                  value={junctionFailureStrategyLabel(data.failureStrategy, t)}
+                  mono
+                />
+              )}
+            {nodeType.configFields.includes("maxAttempts") &&
+              data.maxAttempts !== undefined && (
+                <ReadOnlyField
+                  label={t("settings.workflow.field.maxAttempts")}
+                  value={String(data.maxAttempts)}
+                  mono
+                />
+              )}
+            {nodeType.configFields.includes("exitCondition") &&
+              data.exitCondition !== undefined &&
+              data.exitCondition !== "" && (
+                <ReadOnlyField
+                  label={t("settings.workflow.field.exitCondition")}
+                  value={data.exitCondition}
+                  mono
+                />
+              )}
+            {nodeType.configFields.includes("maxIterations") &&
+              data.loopConfig !== undefined && (
+                <ReadOnlyField
+                  label={t("settings.workflow.field.maxIterations")}
+                  value={String(data.loopConfig.maxIterations)}
+                  mono
+                />
+              )}
+            {nodeType.configFields.includes("loopInitialValue") &&
+              data.loopConfig?.variables[0]?.initial.kind === "constant" && (
+                <ReadOnlyField
+                  label={t("settings.workflow.field.loopInitialValue")}
+                  value={String(
+                    data.loopConfig.variables[0].initial.value ?? "",
+                  )}
+                  mono
+                />
+              )}
+            {promptLabel !== null &&
+              (canEdit ? (
+                <div className="space-y-1.5">
+                  <EditableField
+                    id={`run-node-instruction-${nodeId}`}
+                    label={promptLabel}
+                    value={instructionDraft ?? promptValue}
+                    multiline
+                    onChange={(value) => {
+                      if (onSaveInstruction !== undefined) {
+                        onInstructionDraftChange?.(value);
+                      } else {
+                        onPatchNode(
+                          data.kind === "start"
+                            ? { input: value }
+                            : { instruction: value },
+                        );
+                      }
+                    }}
+                  />
+                  {(instructionDraft !== null &&
+                    instructionDraft !== undefined) ||
+                  variableDraft !== null ? (
+                    <div className="flex items-center justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="cursor-pointer"
+                        onClick={onDiscardInstructionDraft}
+                      >
+                        {t("workflowRun.inspector.discardDraft")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="cursor-pointer"
+                        disabled={instructionSavePending}
+                        onClick={onSaveInstruction}
+                      >
+                        {instructionSavePending
+                          ? t("workflowRun.inspector.savingDraft")
+                          : t("workflowRun.inspector.saveDraft")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <ReadOnlyField
+                  label={promptLabel}
+                  value={promptValue}
+                  multiline
+                />
+              ))}
+          </InspectorSection>
+
+          <InspectorSection title={t("workflowRun.inspector.execution")}>
+            {onEdit && (
+              <Button size="sm" variant="outline" onClick={onEdit}>
+                {t("workflowRun.debug.edit")}
+              </Button>
+            )}
+            {state.nodeRunId &&
+              (inspectedRunId ? (
+                <RunDebugAttempt
+                  key={state.nodeRunId}
+                  runId={inspectedRunId}
+                  nodeRunId={state.nodeRunId}
+                />
+              ) : (
+                <ReadOnlyField
+                  label={t("workflowRun.inspector.attemptId")}
+                  value={state.nodeRunId}
+                  mono
+                />
+              ))}
+            {(data.kind === "output" || data.kind === "script") &&
+              state.output?.summary !== undefined && (
+                <ReadOnlyField
+                  label={t("workflowRun.inspector.output")}
+                  value={formatWorkflowNodeOutput(state.output.summary)}
+                  mono
+                  multiline
+                />
+              )}
+            {timingRange !== null && (
+              <p className="text-[10px] tabular-nums text-muted-foreground/80">
+                {timingRange}
+              </p>
+            )}
+            {state.retryAbandoned === true && (
+              <p className="text-[11px] leading-5 text-muted-foreground">
+                {t("workflowRun.retry.abandoned")}
+              </p>
+            )}
+            {state.retryAbandoned !== true &&
+              state.errorMessage !== undefined &&
+              state.errorMessage !== "" && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] leading-5 text-destructive"
+                >
+                  {state.errorDetail != null && (
+                    <RunSelectableText className="mb-2 space-y-1">
+                      <p className="font-medium">
+                        {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind)
+                          ? t(`workflowRun.errorKind.${state.errorDetail.kind}`)
+                          : state.errorDetail.kind}
+                      </p>
+                      {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind) && (
+                        <p>
+                          {t(
+                            injectionSwitchedOff &&
+                              HINT_PROMISES_INJECTION_KINDS.has(
+                                state.errorDetail.kind,
+                              )
+                              ? `workflowRun.errorHintWithoutInjection.${state.errorDetail.kind}`
+                              : `workflowRun.errorHint.${state.errorDetail.kind}`,
+                          )}
+                        </p>
+                      )}
+                      <p>
+                        {t("workflowRun.errorAttempt", {
+                          count: state.errorDetail.attempt,
+                        })}
+                      </p>
+                      {failureKindNotRetried && (
+                        <p>{t("workflowRun.retry.kindNotRetried")}</p>
+                      )}
+                      {state.errorDetail.resumable === false &&
+                        state.errorDetail.injectsPreviousFailure === true && (
+                          <p>{t("workflowRun.errorInjectedResumeHint")}</p>
+                        )}
+                      {injectionSwitchedOff && (
+                        <p>
+                          {t("workflowRun.errorResumeWithoutInjectionHint")}
+                        </p>
+                      )}
+                      {state.errorDetail.resumable === false &&
+                        state.errorDetail.injectsPreviousFailure !== true &&
+                        !injectionSwitchedOff && (
+                          <p>{t("workflowRun.errorNotResumableHint")}</p>
+                        )}
+                    </RunSelectableText>
+                  )}
+                  <RunTextBlock
+                    label={t("workflowRun.text.error")}
+                    showLabel={false}
+                    text={state.errorMessage}
+                    className="max-h-80"
+                  />
+                </div>
+              )}
+            {state.status === "failed" && startedAutoRetries > 0 && (
+              <p className="text-[11px] font-medium text-orange-700 dark:text-orange-300">
+                {t("workflowRun.retry.exhausted", {
+                  count: startedAutoRetries,
+                })}
+              </p>
+            )}
+            {retryNeverStarted && state.retryAbandoned !== true && (
+              <p className="text-[11px] leading-5 text-muted-foreground">
+                {t("workflowRun.retry.notStarted")}
+              </p>
+            )}
+            {(state.status === "failed" || state.status === "cancelled") &&
+              (runStatus === "failed" || runStatus === "cancelled") && (
+                <p className="text-[11px] text-muted-foreground">
+                  {t("workflowRun.resumeFromTopHint")}
+                </p>
+              )}
+            {state.injectedFailureContext !== undefined &&
+              state.injectedFailureContext !== "" && (
+                <details>
+                  <summary>{t("workflowRun.injectedFailure.title")}</summary>
+                  <RunTextBlock
+                    label={t("workflowRun.injectedFailure.title")}
+                    showLabel={false}
+                    text={state.injectedFailureContext}
+                    className="max-h-80 font-mono text-[11px] leading-5"
+                  />
+                </details>
+              )}
+            {state.status === "failed" &&
+            data.kind === "agent" &&
+            runId != null ? (
+              <div className="space-y-2">
+                {state.aiDiagnosis != null ? (
+                  <div className="rounded-lg border border-border px-3 py-2">
+                    <h5 className="text-[11px] font-medium">
+                      {t("workflowRun.aiDiagnosis.title", {
+                        model: state.aiDiagnosis.model,
+                      })}
+                    </h5>
+                    <RunTextBlock
+                      label={t("workflowRun.aiDiagnosis.title", {
+                        model: state.aiDiagnosis.model,
+                      })}
+                      showLabel={false}
+                      text={state.aiDiagnosis.text}
+                      className="mt-1 max-h-80 text-[11px] leading-5"
+                    />
+                    <p className="mt-2 text-[10px] text-muted-foreground">
+                      {t("workflowRun.aiDiagnosis.disclaimer")}
+                    </p>
                   </div>
                 ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="cursor-pointer"
+                  disabled={diagnose.isPending}
+                  onClick={() => {
+                    diagnose.mutate(
+                      { runId, nodeId },
+                      { onError: (error) => showContractError(error) },
+                    );
+                  }}
+                >
+                  {diagnose.isPending ? (
+                    <>
+                      <Spinner className="size-3.5" />
+                      {t("workflowRun.aiDiagnosis.running")}
+                    </>
+                  ) : state.aiDiagnosis != null ? (
+                    t("workflowRun.aiDiagnosis.rerun")
+                  ) : (
+                    t("workflowRun.aiDiagnosis.run")
+                  )}
+                </Button>
               </div>
-            ) : (
-              <ReadOnlyField
-                label={promptLabel}
-                value={promptValue}
-                multiline
-              />
-            ))}
-        </InspectorSection>
-
-        <InspectorSection title={t("workflowRun.inspector.execution")}>
-          {onEdit && (
-            <Button size="sm" variant="outline" onClick={onEdit}>
-              {t("workflowRun.debug.edit")}
-            </Button>
-          )}
-          {state.nodeRunId &&
-            (inspectedRunId ? (
-              <RunDebugAttempt
-                key={state.nodeRunId}
-                runId={inspectedRunId}
-                nodeRunId={state.nodeRunId}
-              />
-            ) : (
-              <ReadOnlyField
-                label={t("workflowRun.inspector.attemptId")}
-                value={state.nodeRunId}
-                mono
-              />
-            ))}
-          {(data.kind === "output" || data.kind === "script") &&
-            state.output?.summary !== undefined && (
-              <ReadOnlyField
-                label={t("workflowRun.inspector.output")}
-                value={formatWorkflowNodeOutput(state.output.summary)}
-                mono
-                multiline
-              />
-            )}
-          {timingRange !== null && (
-            <p className="text-[10px] tabular-nums text-muted-foreground/80">
-              {timingRange}
-            </p>
-          )}
-          {state.retryAbandoned === true && (
-            <p className="text-[11px] leading-5 text-muted-foreground">
-              {t("workflowRun.retry.abandoned")}
-            </p>
-          )}
-          {state.retryAbandoned !== true &&
-            state.errorMessage !== undefined &&
-            state.errorMessage !== "" && (
-              <div
-                role="alert"
-                className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] leading-5 text-destructive"
-              >
-                {state.errorDetail != null && (
-                  <RunSelectableText className="mb-2 space-y-1">
-                    <p className="font-medium">
-                      {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind)
-                        ? t(`workflowRun.errorKind.${state.errorDetail.kind}`)
-                        : state.errorDetail.kind}
-                    </p>
-                    {KNOWN_NODE_FAILURE_KINDS.has(state.errorDetail.kind) && (
-                      <p>
-                        {t(
-                          injectionSwitchedOff &&
-                            HINT_PROMISES_INJECTION_KINDS.has(
-                              state.errorDetail.kind,
-                            )
-                            ? `workflowRun.errorHintWithoutInjection.${state.errorDetail.kind}`
-                            : `workflowRun.errorHint.${state.errorDetail.kind}`,
-                        )}
-                      </p>
-                    )}
-                    <p>
-                      {t("workflowRun.errorAttempt", {
-                        count: state.errorDetail.attempt,
-                      })}
-                    </p>
-                    {failureKindNotRetried && (
-                      <p>{t("workflowRun.retry.kindNotRetried")}</p>
-                    )}
-                    {state.errorDetail.resumable === false &&
-                      state.errorDetail.injectsPreviousFailure === true && (
-                        <p>{t("workflowRun.errorInjectedResumeHint")}</p>
-                      )}
-                    {injectionSwitchedOff && (
-                      <p>{t("workflowRun.errorResumeWithoutInjectionHint")}</p>
-                    )}
-                    {state.errorDetail.resumable === false &&
-                      state.errorDetail.injectsPreviousFailure !== true &&
-                      !injectionSwitchedOff && (
-                        <p>{t("workflowRun.errorNotResumableHint")}</p>
-                      )}
-                  </RunSelectableText>
-                )}
-                <RunTextBlock
-                  label={t("workflowRun.text.error")}
-                  showLabel={false}
-                  text={state.errorMessage}
-                  className="max-h-80"
-                />
-              </div>
-            )}
-          {state.status === "failed" && startedAutoRetries > 0 && (
-            <p className="text-[11px] font-medium text-orange-700 dark:text-orange-300">
-              {t("workflowRun.retry.exhausted", {
-                count: startedAutoRetries,
-              })}
-            </p>
-          )}
-          {retryNeverStarted && state.retryAbandoned !== true && (
-            <p className="text-[11px] leading-5 text-muted-foreground">
-              {t("workflowRun.retry.notStarted")}
-            </p>
-          )}
-          {(state.status === "failed" || state.status === "cancelled") &&
-            (runStatus === "failed" || runStatus === "cancelled") && (
-              <p className="text-[11px] text-muted-foreground">
-                {t("workflowRun.resumeFromTopHint")}
-              </p>
-            )}
-          {state.injectedFailureContext !== undefined &&
-            state.injectedFailureContext !== "" && (
-              <details>
-                <summary>{t("workflowRun.injectedFailure.title")}</summary>
-                <RunTextBlock
-                  label={t("workflowRun.injectedFailure.title")}
-                  showLabel={false}
-                  text={state.injectedFailureContext}
-                  className="max-h-80 font-mono text-[11px] leading-5"
-                />
-              </details>
-            )}
-          {state.status === "failed" &&
-          data.kind === "agent" &&
-          runId != null ? (
-            <div className="space-y-2">
-              {state.aiDiagnosis != null ? (
-                <div className="rounded-lg border border-border px-3 py-2">
-                  <h5 className="text-[11px] font-medium">
-                    {t("workflowRun.aiDiagnosis.title", {
-                      model: state.aiDiagnosis.model,
-                    })}
-                  </h5>
-                  <RunTextBlock
-                    label={t("workflowRun.aiDiagnosis.title", {
-                      model: state.aiDiagnosis.model,
-                    })}
-                    showLabel={false}
-                    text={state.aiDiagnosis.text}
-                    className="mt-1 max-h-80 text-[11px] leading-5"
-                  />
-                  <p className="mt-2 text-[10px] text-muted-foreground">
-                    {t("workflowRun.aiDiagnosis.disclaimer")}
-                  </p>
-                </div>
-              ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="cursor-pointer"
-                disabled={diagnose.isPending}
-                onClick={() => {
-                  diagnose.mutate(
-                    { runId, nodeId },
-                    { onError: (error) => showContractError(error) },
-                  );
-                }}
-              >
-                {diagnose.isPending ? (
-                  <>
-                    <Spinner className="size-3.5" />
-                    {t("workflowRun.aiDiagnosis.running")}
-                  </>
-                ) : state.aiDiagnosis != null ? (
-                  t("workflowRun.aiDiagnosis.rerun")
-                ) : (
-                  t("workflowRun.aiDiagnosis.run")
-                )}
-              </Button>
-            </div>
-          ) : null}
-        </InspectorSection>
-
-        <RunActFailedAttempts attempts={state.failedAttempts} />
-
-        {data.kind === "loop" && (
-          <InspectorSection title={t("workflowRun.loopRounds.title")}>
-            <RunLoopRoundHistory
-              rounds={loopRounds}
-              nodeTitles={loopChildTitles}
-              selectedRoundId={selectedLoopRoundId}
-              onSelectedRoundChange={onSelectedLoopRoundChange}
-            />
+            ) : null}
           </InspectorSection>
-        )}
 
-        <InspectorSection title={t("workflowRun.artifacts.title")}>
-          {completedAgentOutput !== undefined && (
-            <RunTextBlock
-              label={t("workflowRun.inspector.output")}
-              showLabel={false}
-              text={formatWorkflowNodeOutput(completedAgentOutput)}
-              className="mb-3 max-h-80 rounded-lg border border-border/60 bg-muted/20 p-3 font-mono text-xs leading-5"
-            />
+          <RunActFailedAttempts attempts={state.failedAttempts} />
+
+          {data.kind === "loop" && (
+            <InspectorSection title={t("workflowRun.loopRounds.title")}>
+              <RunLoopRoundHistory
+                rounds={loopRounds}
+                nodeTitles={loopChildTitles}
+                selectedRoundId={selectedLoopRoundId}
+                onSelectedRoundChange={onSelectedLoopRoundChange}
+              />
+            </InspectorSection>
           )}
-          {fileChanges.length > 0 && <RunActFileChanges files={fileChanges} />}
-          {artifacts.length > 0 && (
-            <RunActArtifacts
-              artifacts={artifacts}
-              revealedId={revealedArtifactId}
-              embedded
-            />
-          )}
-          {fileChanges.length === 0 &&
-            artifacts.length === 0 &&
-            completedAgentOutput === undefined && (
-              <p className="text-[11px] leading-5 text-muted-foreground">
-                {t("workflowRun.artifacts.empty")}
-              </p>
+
+          <InspectorSection title={t("workflowRun.artifacts.title")}>
+            {completedAgentOutput !== undefined && (
+              <RunTextBlock
+                label={t("workflowRun.inspector.output")}
+                showLabel={false}
+                text={formatWorkflowNodeOutput(completedAgentOutput)}
+                className="mb-3 max-h-80 rounded-lg border border-border/60 bg-muted/20 p-3 font-mono text-xs leading-5"
+              />
             )}
-        </InspectorSection>
-      </div>
+            {fileChanges.length > 0 && (
+              <RunActFileChanges files={fileChanges} />
+            )}
+            {artifacts.length > 0 && (
+              <RunActArtifacts
+                artifacts={artifacts}
+                revealedId={revealedArtifactId}
+                embedded
+              />
+            )}
+            {fileChanges.length === 0 &&
+              artifacts.length === 0 &&
+              completedAgentOutput === undefined && (
+                <p className="text-[11px] leading-5 text-muted-foreground">
+                  {t("workflowRun.artifacts.empty")}
+                </p>
+              )}
+          </InspectorSection>
+        </div>
+      )}
     </aside>
   );
 }

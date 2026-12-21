@@ -1,4 +1,5 @@
 import { WorkflowAgentFailureBlockField } from "./workflow-agent-failure-block-field";
+import { WorkflowAgentHandoffField } from "./workflow-agent-handoff-field";
 import { WorkflowMcpFields } from "./workflow-mcp-fields";
 import { WorkflowAgentRetryFields } from "./workflow-agent-retry-fields";
 import { WorkflowAgentCompletionFields } from "./workflow-agent-completion-fields";
@@ -915,6 +916,7 @@ function AgentConfigurationFields({
         inContainer={failureBlockUnavailable}
         onChange={onChange}
       />
+      <WorkflowAgentHandoffField config={config} onChange={onChange} />
       <WorkflowAgentInactivityField config={config} onChange={onChange} />
       {config.interactive === true && (
         <WorkflowAgentCompletionField config={config} onChange={onChange} />

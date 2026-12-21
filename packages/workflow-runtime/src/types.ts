@@ -660,8 +660,29 @@ export interface WorkflowTaskVerdict {
   candidateValid: boolean;
 }
 
+/** One settled attempt's host-submitted node handoff observation. */
+export interface WorkflowNodeHandoff {
+  status: "submitted" | "missing" | "unsupported";
+  agentCli: string;
+  attempt: number;
+  attemptId: string;
+  storage?: "inline" | "spilled";
+  chars?: number;
+  sections?: {
+    decisions: string;
+    verified: string;
+    deadEnds: string;
+    assumptions: string;
+  };
+  spillPath?: string;
+  variableValue?: string;
+  excludedReason?: string;
+}
+
 export interface GraphWorkflowNodeState {
   taskVerdict?: WorkflowTaskVerdict;
+  /** Persisted handoff observation from `payload.handoff`; absent when never settled. */
+  handoff?: WorkflowNodeHandoff;
   /** Index currently bound by a running foreach container, including before member dispatch. */
   boundItemIndex?: number;
   /** Persisted attempt represented by this state, when backed by a real run. */

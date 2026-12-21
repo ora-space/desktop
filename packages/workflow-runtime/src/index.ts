@@ -34,6 +34,7 @@ export type {
   WorkflowNodeConversationItemStatus,
   WorkflowNodeConversationMessage,
   WorkflowNodeConversationMessageRole,
+  WorkflowNodeHandoff,
   WorkflowNodeCompletion,
   WorkflowNodeCompletionBlocker,
   WorkflowNodeCompletionBlockerKind,

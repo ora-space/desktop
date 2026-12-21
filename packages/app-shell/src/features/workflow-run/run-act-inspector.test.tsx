@@ -884,4 +884,62 @@ describe("RunActInspector AI diagnosis", () => {
       screen.getByLabelText("本次尝试注入的上次失败信息").textContent,
     ).toBe("## 上一次尝试（第 1 次）失败信息\n类型：会话失败");
   });
+
+  describe("RunActInspector handoff tab", () => {
+    it("projects submitted inline/spilled handoff facts without reading session history", async () => {
+      const { user } = renderInspector({
+        status: "succeeded",
+        handoff: {
+          status: "submitted",
+          agentCli: "claude_code",
+          attempt: 2,
+          attemptId: "attempt-2",
+          storage: "spilled",
+          chars: 2400,
+          spillPath: "/data/sessions/node-handoffs/run-1/node-1/sub.md",
+          variableValue: "pointer text",
+          sections: {
+            decisions: "选择方案 A",
+            verified: "测试通过",
+            deadEnds: "无",
+            assumptions: "尚未验证并发",
+          },
+        },
+      });
+      await user.click(screen.getByTestId("inspector-tab-handoff"));
+      const panel = screen.getByTestId("run-handoff-submitted");
+      expect(panel).toHaveTextContent("选择方案 A");
+      expect(panel).toHaveTextContent("测试通过");
+      expect(panel).toHaveTextContent("无");
+      expect(panel).toHaveTextContent("尚未验证并发");
+      expect(panel).toHaveTextContent(
+        "/data/sessions/node-handoffs/run-1/node-1/sub.md",
+      );
+      expect(panel).toHaveTextContent("claude_code");
+    });
+
+    it("shows a missing hint when the final parked attempt has no handoff payload", async () => {
+      const { user } = renderInspector({ status: "succeeded" });
+      await user.click(screen.getByTestId("inspector-tab-handoff"));
+      expect(screen.getByTestId("run-handoff-missing")).toBeInTheDocument();
+      await user.click(screen.getByTestId("inspector-tab-details"));
+      expect(screen.queryByTestId("run-handoff-missing")).toBeNull();
+    });
+
+    it("shows unsupported agents distinctly from missing submissions", async () => {
+      const { user } = renderInspector({
+        status: "succeeded",
+        handoff: {
+          status: "unsupported",
+          agentCli: "legacy_agent",
+          attempt: 1,
+          attemptId: "attempt-1",
+        },
+      });
+      await user.click(screen.getByTestId("inspector-tab-handoff"));
+      expect(screen.getByTestId("run-handoff-unsupported")).toHaveTextContent(
+        "legacy_agent",
+      );
+    });
+  });
 });
