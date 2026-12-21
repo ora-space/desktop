@@ -644,6 +644,7 @@ function WorkflowEditorContent({
    */
   const droppedNodesRef = useRef<WorkflowGraphParseResult | null>(null);
   const libraryActionsRef = useRef<WorkflowEditorLibraryActions | null>(null);
+  const leaveRegistrationRef = useRef<() => boolean>(() => false);
   const initialInspectorWidth = DEFAULT_WORKFLOW_INSPECTOR_WIDTH;
   const inspectorWidthRef = useRef(initialInspectorWidth);
   const inspectorCurrentWidthRef = useRef(0);
@@ -3197,7 +3198,7 @@ function WorkflowEditorContent({
 
   /** Flushes the open draft, then returns to the parked workspace surface. */
   async function leaveEditor(
-    isCurrent: () => boolean = () => true,
+    isCurrent: () => boolean = leaveRegistrationRef.current,
   ): Promise<void> {
     const saved = await autosave.flush({ force: true });
     if (!saved) {
@@ -3259,11 +3260,12 @@ function WorkflowEditorContent({
   // would otherwise close the pane flag and drop an unsaved draft to the unmount's
   // best-effort save.
   useLayoutEffect(() => {
-    registerWorkflowEditorLeave(
+    leaveRegistrationRef.current = registerWorkflowEditorLeave(
       (isCurrent) =>
         libraryActionsRef.current?.leave(isCurrent) ?? Promise.resolve(),
     );
     return () => {
+      leaveRegistrationRef.current = () => false;
       registerWorkflowEditorLeave(null);
     };
   }, []);

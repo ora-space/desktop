@@ -23,11 +23,22 @@ let mounted: Registration | null = null;
 let inFlight: { registration: Registration; promise: Promise<boolean> } | null =
   null;
 
-/** Records which mounted editor owns draft flushing, or clears it when the editor unmounts. */
+/**
+ * Records which mounted editor owns draft flushing, or clears it when the editor unmounts.
+ *
+ * Returns a predicate that reports whether this registration is still the mounted one, so the
+ * editor's own Back controls share the identity check the shared leave guard uses.
+ */
 export function registerWorkflowEditorLeave(
   leave: WorkflowEditorLeave | null,
-): void {
-  mounted = leave === null ? null : { leave };
+): () => boolean {
+  if (leave === null) {
+    mounted = null;
+    return () => false;
+  }
+  const registration: Registration = { leave };
+  mounted = registration;
+  return () => mounted === registration;
 }
 
 /** Runs one leave flow and reports whether navigation may proceed. */
