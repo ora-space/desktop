@@ -68,7 +68,7 @@ rustix = { workspace = true }
 gio = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp", "Win32_Globalization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Networking_WinHttp", "Win32_Globalization", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 flate2 = { workspace = true }
@@ -81,6 +81,10 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "process"] }
 tokio-rustls = { workspace = true }
 zip = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Only the Windows leak-check regression test snapshots thread counts with ToolHelp.
+windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The depth test raises its own soft descriptor limit up to the hard one.

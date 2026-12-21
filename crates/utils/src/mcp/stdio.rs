@@ -220,9 +220,14 @@ pub async fn probe_stdio_with_diagnostics(
 
         // Killing the probe's job closes stderr write ends inherited by descendants that outlived
         // the launcher, so the blocking Windows pipe reader can return instead of pinning its
-        // thread and read handle until the descendant eventually exits.
+        // thread and read handle until the descendant eventually exits. Consuming the job here
+        // closes its handle before the bounded drain: closing a kill-on-close job is itself a
+        // termination trigger, so a failed terminate request still reclaims descendants promptly
+        // instead of waiting out the drain grace.
         #[cfg(windows)]
-        if let Some(job) = &process_job {
+        let contained_in_job = process_job.is_some();
+        #[cfg(windows)]
+        if let Some(job) = process_job {
             let _ = job.terminate();
         }
 
@@ -231,7 +236,7 @@ pub async fn probe_stdio_with_diagnostics(
         // drain immediately; a failed job enrollment keeps the previous failure-only grace bound
         // so a successful probe is not delayed by an uncontained descendant.
         #[cfg(windows)]
-        let finish_drain = failure.is_some() || process_job.is_some();
+        let finish_drain = failure.is_some() || contained_in_job;
         #[cfg(not(windows))]
         let finish_drain = failure.is_some();
         if finish_drain && !stderr_done {

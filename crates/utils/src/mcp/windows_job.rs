@@ -29,7 +29,8 @@ unsafe impl Send for ProbeProcessJob {}
 impl ProbeProcessJob {
     /// Creates a kill-on-close job and enrolls the freshly spawned child process in it.
     ///
-    /// Descendants created afterwards inherit job membership unless they explicitly break away.
+    /// Descendants created after enrollment inherit job membership; the job sets no breakaway
+    /// flags, so a process can escape only by being spawned before its parent was assigned.
     pub(super) fn assign_child(child_pid: u32) -> io::Result<Self> {
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if job.is_null() {

@@ -103,9 +103,11 @@ fn fake_mcp_stdio_server() {
             std::process::exit(0);
         }
         "stderr-descendant-linger" => {
-            // Let the probe enroll this launcher in its Windows Job Object before spawning a
-            // descendant that outlives the launcher and inherits only the stderr write end.
-            std::thread::sleep(Duration::from_millis(100));
+            // Wait for initialize before spawning the descendant: the probe finishes Windows Job
+            // Object enrollment synchronously before writing that request, so the descendant is
+            // created after enrollment instead of racing a fixed sleep.
+            let request = read_message().expect("initialize");
+            assert_eq!(request["method"], "initialize");
             close_stdin();
             close_stdout();
             let descendant =
