@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { agentCommandIconName } from "./agent-command-icons";
 import {
   ancestorDirectories,
   buildComposerFileActions,
@@ -225,5 +226,16 @@ describe("visibleComposerActions", () => {
       })),
     );
     expect(visibleComposerActions(files, new Set())).toHaveLength(12);
+  });
+});
+
+describe("agent command icons", () => {
+  it("maps known command names exactly and safely falls back", () => {
+    expect(
+      ["plan", "mcp", "skills", "status", "review"].map(agentCommandIconName),
+    ).toEqual(["plan", "mcp", "skills", "status", "review"]);
+    expect(agentCommandIconName("skills-extra")).toBe("fallback");
+    expect(agentCommandIconName("constructor")).toBe("fallback");
+    expect(agentCommandIconName("toString")).toBe("fallback");
   });
 });

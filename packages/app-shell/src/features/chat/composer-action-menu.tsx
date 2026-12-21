@@ -6,13 +6,18 @@ import type {
 } from "react";
 import { useMemo, useRef } from "react";
 import {
+  IconActivity,
   IconBolt,
+  IconClipboardCheck,
   IconInfoCircle,
+  IconListDetails,
   IconLoader2,
   IconPhoto,
   IconPlug,
+  IconPlugConnected,
   IconRobot,
   IconSparkles,
+  IconTool,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ora/ui";
@@ -27,6 +32,7 @@ import {
   type ComposerAction,
   type ComposerActionGroup,
 } from "./composer-actions";
+import { agentCommandIconName } from "./agent-command-icons";
 
 interface ComposerActionMenuProps {
   id: string;
@@ -405,7 +411,25 @@ function ActionOption({
   );
 }
 
-/** Chooses a consistent line icon for each capability group; plugins show their own brand mark. */
+function commandIcon(commandName: string, className: string): ReactNode {
+  const iconProps = { className, "aria-hidden": "true" as const };
+  switch (agentCommandIconName(commandName)) {
+    case "plan":
+      return <IconListDetails {...iconProps} />;
+    case "mcp":
+      return <IconPlugConnected {...iconProps} />;
+    case "skills":
+      return <IconTool {...iconProps} />;
+    case "status":
+      return <IconActivity {...iconProps} />;
+    case "review":
+      return <IconClipboardCheck {...iconProps} />;
+    case "fallback":
+      return <IconBolt {...iconProps} />;
+  }
+}
+
+/** Chooses a consistent line icon for each capability group. Plugins show their own brand mark. */
 function actionIcon(
   action: Exclude<ComposerAction, { group: "files" }>,
 ): ReactNode {
@@ -415,7 +439,7 @@ function actionIcon(
     case "skills":
       return <IconSparkles className={commonClassName} aria-hidden="true" />;
     case "commands":
-      return <IconBolt className={commonClassName} aria-hidden="true" />;
+      return commandIcon(action.command.name, commonClassName);
     case "roles":
       return <IconRobot className={commonClassName} aria-hidden="true" />;
     case "plugins":
