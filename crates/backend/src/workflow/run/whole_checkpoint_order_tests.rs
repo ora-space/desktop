@@ -194,23 +194,26 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
             if !missing_checkpoint && !disjoint {
                 assert!(node_files_confirmation.is_some());
             }
-            db.execute(
-                "UPDATE workflow_node_runs SET started_at=?2 WHERE id=?1",
-                rusqlite::params![blocked[0].id.as_ref(), later_start],
-            )
-            .unwrap();
             if missing_checkpoint {
+                // Revoke only the missing candidate's order proof. The two recorded
+                // checkpoints remain strictly ordered, so they cannot cause refusal.
                 db.execute(
                     "UPDATE workflow_node_runs SET started_at=?2 WHERE id=?1",
                     rusqlite::params![interrupted.id.as_ref(), interrupted.started_at],
                 )
                 .unwrap();
+            } else {
+                db.execute(
+                    "UPDATE workflow_node_runs SET started_at=?2 WHERE id=?1",
+                    rusqlite::params![blocked[0].id.as_ref(), later_start],
+                )
+                .unwrap();
+                db.execute(
+                    "UPDATE workflow_node_runs SET finished_at=?2 WHERE id=?1",
+                    rusqlite::params![blocked[1].id.as_ref(), early_end],
+                )
+                .unwrap();
             }
-            db.execute(
-                "UPDATE workflow_node_runs SET finished_at=?2 WHERE id=?1",
-                rusqlite::params![blocked[1].id.as_ref(), early_end],
-            )
-            .unwrap();
             let preview = runs
                 .preview_resume(PreviewWorkflowRunResumeRequest {
                     run_id: run.to_string(),
