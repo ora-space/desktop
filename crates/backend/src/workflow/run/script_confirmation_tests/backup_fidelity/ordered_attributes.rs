@@ -203,6 +203,33 @@ fn node_files_checks_only_attribute_contexts_reached_by_rollback() {
     });
 }
 
+/// Repeated attribute entries still require the existing conservative rejection, even when
+/// the first occurrence alone would qualify as an absent-path no-op.
+#[test]
+fn node_files_rejects_repeated_absent_attribute_paths() {
+    run_test(async {
+        let f = two_failed_scripts().await;
+        f.record_changes(&[".gitattributes"]);
+        record_later(&f, &f.origin, &["README.md", ".gitattributes"]);
+        let file = f.root.join("README.md");
+        std::fs::write(&file, b"original user bytes\n").unwrap();
+        let before = f.detail();
+        let index = std::fs::read(f.root.join(".git/index")).unwrap();
+        let error = f.resume(ResumeRollbackMode::NodeFiles).unwrap_err();
+        assert!(
+            matches!(error.public_error(), ora_contracts::PublicError::InternalError(params)
+                if params.unbacked_path.as_deref() == Some(".gitattributes")
+                && params.unbacked_reason == Some(RollbackBackupFailureReason::AttributeContext)
+                && params.pre_rollback_checkpoint.is_none()),
+            "{error:?}"
+        );
+        assert!(!f.root.join(".gitattributes").exists());
+        assert_eq!(std::fs::read(&file).unwrap(), b"original user bytes\n");
+        assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+        assert_eq!(f.detail(), before);
+    });
+}
+
 /// A selected attribute deletion can expose a staged rule. A nested attribute
 /// change can independently create a mixed context after a partial rollback.
 #[test]

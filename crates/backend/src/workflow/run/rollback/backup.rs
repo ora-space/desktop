@@ -64,6 +64,17 @@ pub(super) fn candidate(
                     ));
                 }
                 attributes.push(path.as_str());
+                // A recorded node change may already have been undone by the user. An absent
+                // path that is also absent in its target cannot change the active attributes.
+                // Keep it in the repeated-path check and in the verified recovery scope.
+                if matches!(states.get(path), Some(RestorePathState::Missing))
+                    && !git
+                        .git
+                        .checkpoint_regular_file(&git.worktree, target, path)
+                        .map_err(|error| unbacked(path, Reason::UnsupportedPath, error))?
+                {
+                    continue;
+                }
                 step_attributes.push(path.as_str());
             }
         }

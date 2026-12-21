@@ -94,6 +94,70 @@ fn ordinary_rollbacks_publish_direct_recoverable_sources_and_refuse_alias_chains
     });
 }
 
+/// A recorded attribute creation that the user already removed is a no-op when it is also
+/// absent from the target. Existing index fallback rules must remain effective and unchanged.
+#[test]
+fn absent_recorded_attribute_allows_node_files_rollback_and_recovery() {
+    run_test(async {
+        for staged in [false, true] {
+            let mut f = Fixture::new().await;
+            let nested = f.root.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            let attrs = nested.join(".gitattributes");
+            let file = nested.join("file.txt");
+            std::fs::write(&file, b"checkpoint bytes\n").unwrap();
+            f.origin = checkpoint::take_checkpoint(
+                &f.root,
+                &WorkflowRunId::new(&f.id),
+                "s1",
+                &WorkflowNodeRunId::new("absent-attribute"),
+            )
+            .commit_oid
+            .unwrap();
+            f.record_changes(&["nested/.gitattributes", "nested/file.txt", "README.md"]);
+            std::fs::write(&attrs, b"file.txt text eol=crlf\n").unwrap();
+            if staged {
+                f.git(&["add", "nested/.gitattributes"]);
+            }
+            std::fs::remove_file(&attrs).unwrap();
+            let original = if staged {
+                b"original user bytes\r\n".as_slice()
+            } else {
+                b"original user bytes\n".as_slice()
+            };
+            std::fs::write(&file, original).unwrap();
+            std::fs::write(f.root.join("README.md"), b"other user bytes\n").unwrap();
+            let index = std::fs::read(f.root.join(".git/index")).unwrap();
+
+            let saved = interrupt_rollback(&f, ResumeRollbackMode::NodeFiles);
+            assert!(!attrs.exists());
+            assert_ne!(std::fs::read(&file).unwrap(), original);
+            assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+            let runs = f.backend.workflow_runs();
+            let preview = runs
+                .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                    run_id: f.id.clone(),
+                    checkpoint: saved.clone(),
+                })
+                .unwrap();
+            assert_eq!(preview.changes.len(), 2);
+            runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: f.id.clone(),
+                checkpoint: saved,
+                confirmation: preview.confirmation,
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), original);
+            assert_eq!(
+                std::fs::read(f.root.join("README.md")).unwrap(),
+                b"other user bytes\n"
+            );
+            assert!(!attrs.exists());
+            assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+        }
+    });
+}
+
 /// A rollback that only creates a previously absent attribute file still requires the ability
 /// to prove the future recovery (which will delete that rule), even without existing backup bytes.
 #[test]
