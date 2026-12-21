@@ -285,14 +285,11 @@ fn scan_window(
         }
     };
     // Charge a conservative upper bound of what the scan could have consumed: bytes returned
-    // plus skipped or budget-exhausted bytes. The file is re-statted at exit so concurrent
-    // growth never undercharges, while the budget caps the charge.
-    let len_exit = fs::symlink_metadata(path)
-        .map_err(|source| SessionStoreError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
-        .len();
+    // plus skipped or budget-exhausted bytes. The length is re-read from the open handle so
+    // concurrent growth never undercharges and an external agent deleting or renaming the file
+    // mid-scan cannot fail the list with a path lookup error while the handle stays readable
+    // (circus#2309). The budget caps the charge.
+    let len_exit = file.metadata_len(path)?;
     Ok(WindowScan {
         bytes: bytes.max(byte_budget.min(len_exit)),
         reached_eof,
@@ -348,6 +345,27 @@ pub fn list_sessions_with_budget(
     root: &Path,
     total_budget: u64,
 ) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget_inner(root, total_budget, |_| {})
+}
+
+/// Runs the list scan with `after_open` invoked once each session file's read window is open
+/// and before its scan finishes, so tests can race an external removal or rename against the
+/// scan (circus#2309).
+#[cfg(test)]
+fn list_sessions_with_budget_and_hook(
+    root: &Path,
+    total_budget: u64,
+    after_open: impl FnMut(&Path),
+) -> Result<SessionListRead, SessionStoreError> {
+    list_sessions_with_budget_inner(root, total_budget, after_open)
+}
+
+/// Scans files newest-mtime first, calling `after_open` once each file's read window is open.
+fn list_sessions_with_budget_inner<F: FnMut(&Path)>(
+    root: &Path,
+    total_budget: u64,
+    mut after_open: F,
+) -> Result<SessionListRead, SessionStoreError> {
     let mut files = session_files(root)?;
     crate::sort_by_mtime_desc(&mut files);
     let mut summaries = Vec::new();
@@ -361,7 +379,10 @@ pub fn list_sessions_with_budget(
             truncated = true;
             break;
         }
-        let (summary, consumed) = summarize(&path, total_budget.saturating_sub(spent))?;
+        let (summary, consumed) =
+            summarize_with_budget(&path, total_budget.saturating_sub(spent), || {
+                after_open(&path)
+            })?;
         spent = spent.saturating_add(consumed);
         if let Some(summary) = summary {
             summaries.push(summary);
@@ -755,8 +776,8 @@ mod tests {
         JsonlFile, list_sessions, read_file, read_transcript, scan_window, summarize_with_hook,
     };
     use crate::{
-        HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, NativePart, NativeSessionSummary,
-        NativeUsage,
+        HARNESS_CLAUDE_CODE, MAX_LIST_SCAN_FILE_BYTES, MAX_LIST_SCAN_TOTAL_BYTES, NativePart,
+        NativeSessionSummary, NativeUsage,
     };
     use pretty_assertions::assert_eq;
 
@@ -1177,6 +1198,67 @@ mod tests {
             read.truncation_reason,
             Some(crate::ListTruncationReason::ScanBudget)
         );
+    }
+
+    /// Removing or renaming a session file while its scan is running must not fail the list:
+    /// the exit size check reads the open handle, and the rest of the sessions still show.
+    #[test]
+    fn list_survives_session_files_deleted_or_renamed_mid_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-tmp-proj");
+        let deleted = project.join("deleted.jsonl");
+        let renamed = project.join("renamed.jsonl");
+        let survivor = project.join("survivor.jsonl");
+        let paths = [
+            (&deleted, "deleted"),
+            (&renamed, "renamed"),
+            (&survivor, "survivor"),
+        ];
+        for (path, id) in paths {
+            let line = format!(
+                r#"{{"type":"user","cwd":"/tmp/proj","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"{id} question"}}}}"#
+            );
+            write(path, &[&line]);
+        }
+        let moved = project.join("renamed.moved");
+        let deleted_hook = deleted.clone();
+        let renamed_hook = renamed.clone();
+        let moved_hook = moved.clone();
+        let read = super::list_sessions_with_budget_and_hook(
+            root.path(),
+            MAX_LIST_SCAN_TOTAL_BYTES,
+            move |path| {
+                if path == deleted_hook.as_path() {
+                    std::fs::remove_file(path).unwrap();
+                } else if path == renamed_hook.as_path() {
+                    std::fs::rename(path, &moved_hook).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert!(!read.truncated);
+        let mut ids: Vec<&str> = read
+            .sessions
+            .iter()
+            .map(|summary| summary.native_session_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["deleted", "renamed", "survivor"]);
+        for (_, id) in paths {
+            let summary = read
+                .sessions
+                .iter()
+                .find(|summary| summary.native_session_id == id)
+                .unwrap();
+            let prompt = format!("{id} question");
+            assert_eq!(summary.first_prompt.as_deref(), Some(prompt.as_str()));
+            assert_eq!(summary.cwd, "/tmp/proj");
+            assert_eq!(summary.message_count, 1);
+        }
+        assert!(!deleted.exists());
+        assert!(!renamed.exists());
+        assert!(moved.exists());
+        assert!(survivor.exists());
     }
 
     /// Timestamps with mixed timezone offsets normalize to UTC RFC 3339 and sort chronologically

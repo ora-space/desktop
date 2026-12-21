@@ -171,6 +171,20 @@ impl JsonlFile {
         ))
     }
 
+    /// Reports the file's current length from the open handle rather than the path, so an
+    /// external agent deleting or renaming the file mid-scan cannot fail the read with a path
+    /// lookup error while the open handle still holds the content (circus#2309).
+    pub(super) fn metadata_len(&self, path: &Path) -> Result<u64, SessionStoreError> {
+        self.reader
+            .get_ref()
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|source| SessionStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+    }
+
     /// Reads the next complete line into `buffer` and returns it with the number of bytes
     /// read to reach it, lines skipped on the way included, or `None` at end of file or once
     /// `max_bytes` would be exceeded. A final line without a newline is not returned: the
