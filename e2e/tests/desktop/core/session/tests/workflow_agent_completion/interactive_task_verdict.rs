@@ -14,14 +14,16 @@ fn interactive_verdict_graph(prompt: &str, auto_accept: bool) -> Value {
 }
 
 /// Reads the accepted signal from the exact settled turn the user is confirming.
-fn confirmation(node: &WorkflowNodeRun) -> ConfirmAgentCompletion {
+fn confirmation(
+    node: &WorkflowNodeRun,
+) -> Result<ConfirmAgentCompletion, Box<dyn std::error::Error>> {
     let p = payload(node);
-    ConfirmAgentCompletion {
+    Ok(ConfirmAgentCompletion {
         signal_id: p["agentSignal"]["signalId"]
             .as_str()
-            .expect("settled turn has a completion signal")
+            .ok_or("settled turn has a completion signal")?
             .into(),
-    }
+    })
 }
 
 /// Requires the pending row and no downstream attempt, even when auto-accept is configured.
@@ -53,13 +55,13 @@ fn interactive_verdict_failure_continues_the_same_session_and_auto_accepts_a_pas
         assert_eq!(payload(&parked)["completion"]["taskVerdict"]["status"], "failed");
         assert!(blocker_kinds(&payload(&parked)).contains(&"task_verdict_failed"));
         assert_blocked(&backend, &run_id, &parked)?;
-        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&parked))).await.expect_err("a confirmation must not override a failed verdict");
+        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&parked)?)).await.err().ok_or("a confirmation must not override a failed verdict")?;
         assert!(matches!(rejected.public_error(), PublicError::WorkflowNodeIncomplete(params) if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictFailed)));
-        let session = parked.session_id.as_deref().expect("original interactive session");
+        let session = parked.session_id.as_deref().ok_or("original interactive session")?;
         say(&backend, session, "[fake-pass-after-retry]").await?;
         let finished = wait_for_run_end(&backend, &run_id).await?;
         assert_eq!(finished.run.status, WorkflowRunStatus::Succeeded);
-        let node = finished.nodes.iter().find(|node| node.node_id == "agent").expect("completed agent");
+        let node = finished.nodes.iter().find(|node| node.node_id == "agent").ok_or("completed agent")?;
         assert_eq!(node.id, parked.id);
         assert_eq!(node.session_id, parked.session_id);
         let p = payload(node);
@@ -85,19 +87,19 @@ fn interactive_verdict_missing_first_turn_requires_audited_force() -> TestResult
         let parked_payload = payload(&parked);
         assert_eq!(parked_payload["completion"]["taskVerdict"]["status"], "missing");
         assert_blocked(&backend, &run_id, &parked)?;
-        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&parked))).await.expect_err("missing verdict must block ordinary confirmation");
+        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&parked)?)).await.err().ok_or("missing verdict must block ordinary confirmation")?;
         assert!(matches!(rejected.public_error(), PublicError::WorkflowNodeIncomplete(params) if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictMissing)));
         assert!(complete(&backend, &run_id, None, true, None).await.is_err());
         complete(&backend, &run_id, Some(true), true, None).await?;
         let finished = wait_for_run_end(&backend, &run_id).await?;
         assert_eq!(finished.run.status, WorkflowRunStatus::Succeeded);
-        let node = finished.nodes.iter().find(|node| node.id == parked.id).expect("same attempt");
+        let node = finished.nodes.iter().find(|node| node.id == parked.id).ok_or("same attempt")?;
         let p = payload(node);
         assert_eq!(p["requester"], "agent");
         assert_eq!(p["agentSignal"], parked_payload["agentSignal"]);
         assert!(p["confirmation"].is_null());
-        assert!(p["completion_forced"]["blockers"].as_array().unwrap().iter().any(|b| b["kind"] == "task_verdict_missing"));
-        assert!(!p["completion_forced"]["blockers"].as_array().unwrap().iter().any(|b| b["kind"] == "turn_unconfirmed"));
+        assert!(p["completion_forced"]["blockers"].as_array().ok_or("missing expected array")?.iter().any(|b| b["kind"] == "task_verdict_missing"));
+        assert!(!p["completion_forced"]["blockers"].as_array().ok_or("missing expected array")?.iter().any(|b| b["kind"] == "turn_unconfirmed"));
         Ok(())
     })
 }
@@ -183,7 +185,7 @@ fn interactive_verdict_declared_file_change_expires_after_restart() -> TestResul
             )?;
             let capabilities: String = database.query_row(
                 "SELECT host_capabilities FROM sessions WHERE id=?1",
-                [parked.session_id.as_deref().expect("parked session")],
+                [parked.session_id.as_deref().ok_or("parked session")?],
                 |row| row.get(0),
             )?;
             let expected = if handoff { "workflow_completion,workflow_handoff,workflow_task_verdict" } else { "workflow_completion,workflow_task_verdict" };
@@ -195,10 +197,10 @@ fn interactive_verdict_declared_file_change_expires_after_restart() -> TestResul
         assert_eq!(restored.id, parked.id);
         assert_eq!(payload(&restored)["completion"]["taskVerdict"], payload(&parked)["completion"]["taskVerdict"]);
         std::fs::write(&report, "user changed the report")?;
-        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&restored))).await.expect_err("a previously passed verdict must expire when its file changes");
+        let rejected = complete(&backend, &run_id, Some(true), false, Some(confirmation(&restored)?)).await.err().ok_or("a previously passed verdict must expire when its file changes")?;
         assert!(matches!(rejected.public_error(), PublicError::WorkflowNodeIncomplete(params) if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::TaskVerdictExpired)));
         assert_blocked(&backend, &run_id, &restored)?;
-        let session = restored.session_id.as_deref().expect("restored session");
+        let session = restored.session_id.as_deref().ok_or("restored session")?;
         drain_load(backend.sessions().load(LoadSessionRequest { session_id: session.to_owned() })).await?;
         say(&backend, session, "recheck the updated report").await?;
         for method in ["session/new", "session/load"] {
@@ -213,7 +215,7 @@ fn interactive_verdict_declared_file_change_expires_after_restart() -> TestResul
         assert_eq!(updated.id, restored.id);
         assert_eq!(updated.session_id, restored.session_id);
         assert_eq!(payload(&updated)["completion"]["taskVerdict"]["status"], "passed");
-        complete(&backend, &run_id, None, false, Some(confirmation(&updated))).await?;
+        complete(&backend, &run_id, None, false, Some(confirmation(&updated)?)).await?;
         assert_eq!(wait_for_run_end(&backend, &run_id).await?.run.status, WorkflowRunStatus::Succeeded);
         }
         Ok(())
@@ -245,12 +247,12 @@ fn interactive_verdict_force_covers_structured_invalid_with_a_failed_report() ->
         complete(&backend, &run_id, confirm_initial, true, None).await?;
         let finished = wait_for_run_end(&backend, &run_id).await?;
         assert_eq!(finished.run.status, WorkflowRunStatus::Succeeded);
-        let agent = finished.nodes.iter().find(|node| node.id == parked.id).expect("original row");
+        let agent = finished.nodes.iter().find(|node| node.id == parked.id).ok_or("original row")?;
         assert!(agent.output.is_some());
         assert!(finished.variables.iter().filter(|variable| variable.source_node_id == "agent" && variable.selector.last().is_some_and(|part| part == "structured_output")).all(|variable| variable.value.is_none()));
         let audit = payload(agent);
-        assert!(audit["completion_forced"]["blockers"].as_array().unwrap().iter().any(|b| b["kind"] == "structured_invalid"));
-        assert!(audit["completion_forced"]["blockers"].as_array().unwrap().iter().any(|b| b["kind"] == "task_verdict_failed"));
+        assert!(audit["completion_forced"]["blockers"].as_array().ok_or("missing expected array")?.iter().any(|b| b["kind"] == "structured_invalid"));
+        assert!(audit["completion_forced"]["blockers"].as_array().ok_or("missing expected array")?.iter().any(|b| b["kind"] == "task_verdict_failed"));
         Ok(())
     })
 }
@@ -297,10 +299,10 @@ fn interactive_verdict_real_mcp_tokens_are_isolated_and_cancelled_together() -> 
         let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
         let verdict_tools = probe_mcp(&verdict_endpoint, &list).await?;
         let completion_tools = probe_mcp(&completion_endpoint, &list).await?;
-        assert_eq!(verdict_tools["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["ora_report_task_verdict"]);
-        assert_eq!(completion_tools["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["ora_complete_workflow_step"]);
+        assert_eq!(verdict_tools["result"]["tools"].as_array().ok_or("missing tool list")?.iter().map(|tool| tool["name"].as_str()).collect::<Vec<_>>(), vec![Some("ora_report_task_verdict")]);
+        assert_eq!(completion_tools["result"]["tools"].as_array().ok_or("missing tool list")?.iter().map(|tool| tool["name"].as_str()).collect::<Vec<_>>(), vec![Some("ora_complete_workflow_step")]);
         let handoff_tools = probe_mcp(&handoff_endpoint, &list).await?;
-        assert_eq!(handoff_tools["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["ora_submit_node_handoff"]);
+        assert_eq!(handoff_tools["result"]["tools"].as_array().ok_or("missing tool list")?.iter().map(|tool| tool["name"].as_str()).collect::<Vec<_>>(), vec![Some("ora_submit_node_handoff")]);
         let handoff_call = |token: &str| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ora_submit_node_handoff","arguments":{"attemptToken":token,"decisions":"review","verified":"checks pass","deadEnds":"none","assumptions":"none"}}});
         let verdict_call = |token: &str| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ora_report_task_verdict","arguments":{"attemptToken":token,"passed":true,"reason":"checks pass"}}});
         let completion_call = |token: &str| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ora_complete_workflow_step","arguments":{"attemptToken":token}}});
@@ -429,7 +431,7 @@ fn interactive_verdict_replaces_declared_paths_and_clears_old_report() -> TestRe
         assert_eq!(
             first_payload["completion"]["taskVerdict"]["declaredFiles"]
                 .as_array()
-                .unwrap()
+                .ok_or("missing expected array")?
                 .len(),
             2
         );
@@ -447,7 +449,7 @@ fn interactive_verdict_replaces_declared_paths_and_clears_old_report() -> TestRe
         );
         let paths = second_payload["completion"]["taskVerdict"]["declaredFiles"]
             .as_array()
-            .unwrap();
+            .ok_or("missing expected array")?;
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0][0], "reports/a.txt");
         say(&backend, session, "[fake-skip-verdict]").await?;
@@ -471,7 +473,7 @@ fn interactive_verdict_replaces_declared_paths_and_clears_old_report() -> TestRe
                 && payload(node)["completion"]["turnKey"] != third_payload["completion"]["turnKey"]
         })
         .await?;
-        complete(&backend, &run_id, None, false, Some(confirmation(&fourth))).await?;
+        complete(&backend, &run_id, None, false, Some(confirmation(&fourth)?)).await?;
         assert_eq!(
             wait_for_run_end(&backend, &run_id).await?.run.status,
             WorkflowRunStatus::Succeeded
