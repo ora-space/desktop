@@ -1446,7 +1446,9 @@ describe("RunNodeSessionChat", () => {
     );
   });
   it("explains a missing verdict and its forced completion in English", async () => {
-    await appI18n.changeLanguage("en-US");
+    await act(async () => {
+      await appI18n.changeLanguage("en-US");
+    });
     try {
       renderDock(
         "task_blocked",
@@ -1469,7 +1471,9 @@ describe("RunNodeSessionChat", () => {
       );
       expect(dialog).not.toHaveTextContent("did not end normally");
     } finally {
-      await appI18n.changeLanguage("zh-CN");
+      await act(async () => {
+        await appI18n.changeLanguage("zh-CN");
+      });
     }
   });
   it("shows the abnormal exit instead of a confirmation for a precise stop with a signal", () => {
