@@ -47,8 +47,11 @@ cleanup runs waits for it and leaves the exit to the protocol loop, and repeated
 signal-started cleanup are ignored, so nothing aborts it halfway. A signal that wins against an
 explicit `SHUTDOWN` exits without acknowledging it; `shutdown_reaper` counts a closed pipe followed
 by a successful exit as a completed shutdown, since the reaper exits successfully only after its
-cleanup succeeded. The cleanup only submits
-`SIGKILL`s, so it is bounded. SIGKILL cannot be intercepted and still strands registered groups.
+cleanup succeeded. Final cleanup submits `SIGKILL` to the registered process groups and waits for
+the OS to confirm that they have no live members. The sidecar retains its generation lock during
+that potentially unbounded wait; Desktop waits for cleanup for at most five seconds before exiting.
+Force-killing the reaper itself with SIGKILL bypasses its cleanup and can strand registered groups
+after releasing the generation lock.
 A signal the parent set to `SIG_IGN` still reaches the reaper: POSIX leaves unspecified whether a
 blocked, ignored signal is discarded, and Linux keeps it pending, so the reaper still cleans up,
 for example with SIGINT inherited by a non-interactive shell's background job or SIGHUP under

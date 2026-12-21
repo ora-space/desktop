@@ -13,7 +13,7 @@
 
 ## 进程清理
 
-`ora-reaper` 是用同一份源码构建的 sidecar。生产环境 `TokioProcessSpawner` 创建的每个进程都会通过私有的父进程存活管道登记到它。正常关闭时先释放进程所有者，再让 reaper 强制结束残留进程并等待确认；如果 Desktop 崩溃，管道关闭会触发同样的清理。进程树在 Unix 上是进程组，在 Windows 上是 Job Object。见 [`crates/process/README.md`](../../crates/process/README.md)。
+`ora-reaper` 是用同一份源码构建的 sidecar。生产环境 `TokioProcessSpawner` 创建的每个进程都会通过私有的父进程存活管道登记到它。正常关闭时先释放进程所有者，再让 reaper 强制结束残留进程，最多等待五秒确认清理。如果 Desktop 在确认前退出或崩溃，独立 reaper 会继续清理并持有代次锁，直到已登记的进程树停稳。新实例可以开始普通工作，旧代次锁仍存在时拒绝破坏性工作树操作。进程树在 Unix 上是进程组，在 Windows 上是 Job Object。见 [`crates/process/README.md`](../../crates/process/README.md)。
 
 ## 命令层
 
