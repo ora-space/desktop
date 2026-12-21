@@ -448,6 +448,46 @@ mod script_patch_tests {
     use super::*;
     use serde_json::json;
 
+    /// Preview and replay can edit only an existing task gate's criteria leaf.
+    #[test]
+    fn task_verdict_debug_patch_requires_existing_criteria_leaf() {
+        let original = json!({"kind":"agent","agentConfig":{"schemaVersion":5,"failureBlock":{"criteria":"old"}}});
+        for source in [PatchSource::Preview, PatchSource::Recorded] {
+            let mut data = original.clone();
+            let leaf = WorkflowDebugPatch::Replace {
+                path: "/agentConfig/failureBlock/criteria".into(),
+                value: json!("new"),
+            };
+            apply_patch(&mut data, "agent", &[leaf], source).unwrap();
+            assert_eq!(
+                data["agentConfig"]["failureBlock"],
+                json!({"criteria":"new"})
+            );
+            for (path, value) in [
+                ("/agentConfig/failureBlock", json!(null)),
+                ("/agentConfig/failureBlock", json!({"criteria":"another"})),
+                ("/agentConfig/failureBlock/criteria", json!(null)),
+            ] {
+                let before = data.clone();
+                let patch = WorkflowDebugPatch::Replace {
+                    path: path.into(),
+                    value,
+                };
+                assert!(apply_patch(&mut data, "agent", &[patch], source).is_err());
+                assert_eq!(data, before);
+            }
+            let mut disabled = json!({"kind":"agent","agentConfig":{"schemaVersion":3}});
+            let patch = WorkflowDebugPatch::Replace {
+                path: "/agentConfig/failureBlock/criteria".into(),
+                value: json!("new"),
+            };
+            assert!(matches!(
+                apply_patch(&mut disabled, "agent", &[patch], source),
+                Err(DebugRejection::InvalidPatch { .. })
+            ));
+        }
+    }
+
     /// Both patch paths accept parser-sized scripts and reject invalid intermediate revisions.
     #[test]
     fn preview_and_recorded_script_patches_use_the_graph_parsers_value_rules() {

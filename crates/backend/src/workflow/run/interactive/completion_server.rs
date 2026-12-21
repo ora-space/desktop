@@ -418,6 +418,47 @@ mod tests {
         assert_eq!(tools["result"]["tools"][0]["name"], json!(COMPLETION_TOOL));
     }
 
+    /// The completion and verdict endpoints expose mutually exclusive host capabilities.
+    #[test]
+    fn task_verdict_endpoint_lists_only_its_own_tool() {
+        let server = CompletionMcpServer::start(Arc::new(AgentSignalStore::new())).unwrap();
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        for (endpoint, expected, forbidden) in [
+            (
+                server.endpoint(),
+                COMPLETION_TOOL,
+                "ora_report_task_verdict",
+            ),
+            (
+                server.verdict_endpoint(),
+                "ora_report_task_verdict",
+                COMPLETION_TOOL,
+            ),
+        ] {
+            let (status, response) = post(&endpoint, &list);
+            assert_eq!(status, 200);
+            let names = response["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(names, vec![expected]);
+            let (status, wrong) = post(
+                &endpoint,
+                &json!({
+                    "jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":forbidden,"arguments":{}}
+                }),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(
+                wrong["error"],
+                json!({"code": -32602, "message": "unknown tool"})
+            );
+        }
+    }
+
     #[test]
     fn a_tool_call_accepts_the_attempt_token_and_binds_to_its_turn() {
         let store = Arc::new(AgentSignalStore::new());

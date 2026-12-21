@@ -48,6 +48,24 @@ describe("node status projection", () => {
     expect(projectNodeStatus({ status: "pending" })).toBe("awaiting_input");
   });
 
+  it("projects only pending failed or missing task verdicts as task_blocked", () => {
+    for (const taskVerdict of ["failed", "missing"] as const) {
+      expect(projectNodeStatus({ status: "pending", taskVerdict })).toBe(
+        "task_blocked",
+      );
+      expect(projectNodeStatus({ status: "failed", taskVerdict })).toBe(
+        "failed",
+      );
+      expect(projectNodeStatus({ status: "cancelled", taskVerdict })).toBe(
+        "cancelled",
+      );
+    }
+    expect(
+      projectNodeStatus({ status: "pending", taskVerdict: "passed" }),
+    ).toBe("awaiting_input");
+    expect(projectRunStatus("awaitingInput", [])).toBe("awaiting_input");
+  });
+
   it("maps the remaining node-run states one-to-one", () => {
     expect(projectNodeStatus({ status: "running" })).toBe("running");
     expect(projectNodeStatus({ status: "succeeded" })).toBe("succeeded");

@@ -59,6 +59,38 @@ function persistedConfig(): Record<string, unknown> {
 }
 
 describe("Agent completion files", () => {
+  it("persists enabled task criteria and removes the gate without dropping v4 declarations", async () => {
+    await appI18n.changeLanguage("en-US");
+    const user = userEvent.setup();
+    const completion = { files: [{ path: "report.md", mustChange: true }] };
+    render(
+      <Harness
+        node={agentNode({ interactive: false, schemaVersion: 4, completion })}
+      />,
+    );
+    const gate = screen.getByRole("switch", {
+      name: "Block the workflow if the task fails its criteria",
+    });
+    await user.click(gate);
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 5,
+      failureBlock: { criteria: "" },
+      completion,
+    });
+    await user.type(
+      screen.getByLabelText("Success criteria"),
+      "All tests pass",
+    );
+    expect(persistedConfig()).toMatchObject({
+      schemaVersion: 5,
+      failureBlock: { criteria: "All tests pass" },
+      completion,
+    });
+    await user.click(gate);
+    expect(persistedConfig()).not.toHaveProperty("failureBlock");
+    expect(persistedConfig()).toMatchObject({ schemaVersion: 4, completion });
+  });
+
   it("adds paths and writes version 4 with the first declaration", async () => {
     await appI18n.changeLanguage("en-US");
     const user = userEvent.setup();

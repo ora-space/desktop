@@ -530,9 +530,16 @@ impl FakeAcpAgent {
             "method": CLIENT_METHOD_NAMES.session_update,
             "params": notification,
         }));
+        let stop_reason = if prompt.contains("[fake-max-tokens]") {
+            StopReason::MaxTokens
+        } else if prompt.contains("[fake-max-turn-requests]") {
+            StopReason::MaxTurnRequests
+        } else {
+            StopReason::EndTurn
+        };
         Ok(AcpCallResult {
             notifications,
-            result: serde_json::to_value(PromptResponse::new(StopReason::EndTurn))
+            result: serde_json::to_value(PromptResponse::new(stop_reason))
                 .map_err(|error| AcpError::invalid_params(method, error))?,
         })
     }
