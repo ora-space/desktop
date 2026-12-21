@@ -167,6 +167,7 @@ pub(crate) struct WorkflowRunInvalidations {
 
 impl WorkflowRunInvalidations {
     /// Bridges the engine's invalidation port onto the application event hub.
+    #[cfg(test)]
     pub(super) fn new(events: AppEventPublisher) -> Self {
         Self {
             events,

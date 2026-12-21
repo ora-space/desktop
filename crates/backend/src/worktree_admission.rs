@@ -186,6 +186,10 @@ pub(crate) struct WorktreeAdmission {
 impl WorktreeAdmission {
     /// An unresolved persisted execution may belong to any worktree. Preserve that obligation
     /// rather than allowing an unverifiable root to silently bypass destructive admission.
+    #[allow(
+        clippy::expect_used,
+        reason = "Ticket generations must never wrap or overwrite live ownership"
+    )]
     pub(crate) fn reserve_unknown(&self, holder: Holder) -> UnknownTicket {
         let mut state = self.state();
         let id = state.next_ticket;
@@ -271,6 +275,10 @@ impl WorktreeAdmission {
     }
 
     /// Atomically checks all overlapping entries and registers a unique lifetime ticket.
+    #[allow(
+        clippy::expect_used,
+        reason = "One requested region produces exactly one ticket on success"
+    )]
     fn try_acquire(
         &self,
         region: WorktreeRegion,
@@ -281,6 +289,10 @@ impl WorktreeAdmission {
             .map(|mut tickets| tickets.pop().expect("one ticket acquired"))
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "Ticket generations must never wrap or overwrite live ownership"
+    )]
     fn try_acquire_all(
         &self,
         regions: Vec<(WorktreeRegion, Access)>,
@@ -419,6 +431,10 @@ impl ExclusiveTicket {
     }
     /// Transfers exclusive authorization to execution eligibility under the same table lock, so no
     /// competing destructive operation can enter between committing recovery and dispatching it.
+    #[allow(
+        clippy::expect_used,
+        reason = "The consumed live exclusive ticket keeps its table entry until drop"
+    )]
     pub(crate) fn downgrade(self, holder: Holder) -> SharedTicket {
         {
             let mut state = self.0.admission.state();

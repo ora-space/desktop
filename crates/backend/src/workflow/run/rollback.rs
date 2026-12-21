@@ -395,7 +395,9 @@ fn apply_prepared_rollback(
     };
     let confirmation = confirmation.ok_or_else(not_resumable)?;
     let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, generation, now)?;
-    let after_snapshot = prepared.confirm_files(run_id, generation)?;
+    let after_snapshot = prepared
+        .confirm_files(run_id, generation)
+        .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?;
     if after_snapshot.preview.confirmation != confirmation.preview.confirmation {
         return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
     }
@@ -405,10 +407,11 @@ fn apply_prepared_rollback(
     for (checkpoint, paths) in &prepared.steps {
         for path in paths {
             let state = states.get(path).ok_or_else(not_resumable)?.clone();
-            if prepared::capture_rollback_path(git, path)? != state {
-                return Err(
-                    not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
-                );
+            if prepared::capture_rollback_path(git, path)
+                .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?
+                != state
+            {
+                return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
             }
             let response = git
                 .git
@@ -428,7 +431,12 @@ fn apply_prepared_rollback(
                 })?;
             restored += response.restored.len();
             deleted += response.deleted.len();
-            states.insert(path.clone(), prepared::capture_rollback_path(git, path)?);
+            states.insert(
+                path.clone(),
+                prepared::capture_rollback_path(git, path).map_err(|error| {
+                    error.with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                })?,
+            );
         }
     }
     ora_info!(
@@ -444,6 +452,7 @@ fn apply_prepared_rollback(
 ///
 /// A resume checks dependencies for the target snapshot's remaining dispatch obligations.
 /// The precheck runs before any worktree mutation.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resume_from_failure(
     dependencies: super::precheck::DependencySources<'_>,
     agent_runtime: &AgentRuntimeManager,
