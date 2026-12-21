@@ -970,3 +970,5 @@ fn continue_strategy_success_is_not_resumable() {
         assert_eq!(response.resumable, false);
     });
 }
+
+mod composite_checkpoint_order;
