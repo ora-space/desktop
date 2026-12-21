@@ -78,10 +78,44 @@ fn single_stop_failed_then_real_exit_allows_public_resume_recovery_restart_and_d
             "workflow_run_cancel_teardown_unconfirmed"
         );
         terminate(first).await;
-        terminate(second).await;
         wait_open(&runs, &restart).await;
+        let db = fixture.temp.path().join("ora.sqlite3");
+        let recovery = prepare_cancelled_recovery(&fixture.root, &db, &runs, &restart);
+        let before = detail(&runs, &restart);
+        let refs = git_refs(&fixture.root);
+        let bytes = std::fs::read(fixture.root.join("README.md")).unwrap();
+        let rejected = runs.resume_from_failure(recovery.clone()).unwrap_err();
+        assert!(
+            matches!(rejected.public_error(), PublicError::WorkspaceBusy(params)
+                if params.holders.iter().any(|holder| holder.id == resume))
+        );
+        assert_eq!(detail(&runs, &restart), before);
+        assert_eq!(git_refs(&fixture.root), refs);
+        assert_eq!(
+            std::fs::read(fixture.root.join("README.md")).unwrap(),
+            bytes
+        );
+        terminate(second).await;
         wait_open(&runs, &resume).await;
-        recover_cancelled_files(&fixture, &runs, &restart).await;
+        let region = crate::worktree_admission::WorktreeRegion::resolve(&fixture.root).unwrap();
+        let observer = crate::worktree_admission::Holder {
+            kind: "run".into(),
+            id: "probe".into(),
+            name: "Recovery".into(),
+            status: "recovering".into(),
+        };
+        tokio::time::timeout(TIMEOUT, async {
+            while runs
+                .worktree_admission_for_test()
+                .try_exclusive(region.clone(), observer.clone())
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        rollback_and_restore(&fixture.root, &db, &runs, recovery);
         runs.debug_preview(script_debug_request(&runs, &restart))
             .unwrap();
         runs.script_attempts_for_test().set_backend_override(None);
