@@ -857,7 +857,7 @@ fn resume_from_failure_restarts_the_iteration_from_round_one() {
             |node| node.node_id == "fix" && node.resume_unit_node_id.as_deref() == Some("iter")
         ));
 
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         apply_rollback(
             &workspace_root,
             &plan,

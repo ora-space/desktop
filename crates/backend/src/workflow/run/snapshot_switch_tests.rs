@@ -686,7 +686,7 @@ fn snapshot_resume_rejects_stale_payload_after_rollback_and_keeps_recovery_check
                 |_, _| Ok(Default::default()),
             )
             .unwrap();
-            let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+            let plan = plan_rollback(&fixture.pool, &fixture.run_id, Some(&workspace)).unwrap();
             let recover = apply_rollback(
                 &workspace,
                 &plan,
@@ -794,7 +794,7 @@ fn archive_after_rollback_reports_checkpoint_and_rejects_snapshot_commit() {
                 |_, _| Ok(Default::default()),
             )
             .unwrap();
-            let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+            let plan = plan_rollback(&fixture.pool, &fixture.run_id, Some(&workspace)).unwrap();
             let checkpoint = apply_rollback(
                 &workspace,
                 &plan,
@@ -860,7 +860,7 @@ fn compatible_snapshot_switch_with_checkpoint_records_new_id_only_on_rerun_rows(
         .unwrap();
         std::fs::write(workspace.join("from-c.txt"), "dirty\n").unwrap();
         publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
-        let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+        let plan = plan_rollback(&fixture.pool, &fixture.run_id, Some(&workspace)).unwrap();
         apply_rollback(
             &workspace,
             &plan,

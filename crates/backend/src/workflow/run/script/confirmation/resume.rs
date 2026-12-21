@@ -183,7 +183,7 @@ pub(super) fn preview_sources(
     context: &ExecutionContext,
 ) -> Result<Option<PreparedRollback>, BackendError> {
     mode.map(|mode| {
-        let plan = rollback::plan_rollback(pool, &WorkflowRunId::new(run_id))?;
+        let plan = rollback::plan_rollback(pool, &WorkflowRunId::new(run_id), root)?;
         if root.is_none() && mode != ResumeRollbackMode::Keep {
             return Err(origin_blocked(context));
         }

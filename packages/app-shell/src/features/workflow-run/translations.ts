@@ -203,6 +203,8 @@ export const workflowRunTranslations = {
     "workflowRun.resume.reason.siblings_ran_after_checkpoint":
       "检查点之后有其他节点跑过，整体回滚会抹掉它们的成果",
     "workflowRun.resume.reason.not_resumable": "当前运行不能续跑",
+    "workflowRun.resume.reason.ambiguous_checkpoint_order":
+      "无法可靠确定并行节点最早的检查点，整体回滚可能恢复到中间版本",
     "workflowRun.resume.rollbackUnavailable.composite_region":
       "失败发生在迭代节点内部，只能保留现状或整体回滚到迭代开始前的检查点",
     "workflowRun.resume.rollbackUnavailable.no_file_changes":
@@ -1027,6 +1029,8 @@ export const workflowRunTranslations = {
     "workflowRun.resume.reason.siblings_ran_after_checkpoint":
       "Other nodes ran after the checkpoint; a full rollback would erase their work",
     "workflowRun.resume.reason.not_resumable": "This run cannot be resumed",
+    "workflowRun.resume.reason.ambiguous_checkpoint_order":
+      "The earliest checkpoint among parallel nodes cannot be determined; full rollback could restore an intermediate version",
     "workflowRun.resume.rollbackUnavailable.composite_region":
       "The failure is inside an iteration; keep the worktree or roll back to the checkpoint taken before the iteration started",
     "workflowRun.resume.rollbackUnavailable.no_file_changes":

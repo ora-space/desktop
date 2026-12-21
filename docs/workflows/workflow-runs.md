@@ -375,11 +375,13 @@ the latest rollback of the same execution generation and worktree, including for
 runs. Any changed file state requires a new preview. Before writing, recovery saves a separate
 `pre-restore` checkpoint and verifies that it can reproduce the confirmed file contents. When the recovery changes Git attributes, it first checks that both checkpoint trees represent the actual ancestor attribute files and that the restore cannot pass through an unverified combination of changing attributes (including a Git index fallback). It then checks the backup against both trees. Recovery refuses all writes if Git ignores a file, an attribute context cannot be verified, or checkout filters cannot reproduce the confirmed bytes. Files with multiple hard links and ambiguous Windows directory-entry or attribute spellings are also refused, because the confirmed path may not identify an independent file. Recovery never schedules execution.
 
-| Mode         | Effect                                                      | Unavailable when                                                  |
-| ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------- |
-| `keep`       | Leave the Workspace as is                                   | Never                                                             |
-| `node_files` | Restore only the paths the failed nodes changed             | `no_file_changes`; `composite_region` for a container resume unit |
-| `checkpoint` | Restore the whole Workspace to the resume unit's checkpoint | `no_checkpoint`, `siblings_ran_after_checkpoint`, `not_resumable` |
+| Mode         | Effect                                                      | Unavailable when                                                                                |
+| ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `keep`       | Leave the Workspace as is                                   | Never                                                                                           |
+| `node_files` | Restore only the paths the failed nodes changed             | `no_file_changes`; `composite_region` for a container resume unit                               |
+| `checkpoint` | Restore the whole Workspace to the resume unit's checkpoint | `no_checkpoint`, `siblings_ran_after_checkpoint`, `ambiguous_checkpoint_order`, `not_resumable` |
+
+Whole-worktree rollback requires a checkpoint with the same Git tree as, or a proven earlier capture than, each participating execution. A started node without a checkpoint also needs a proven earlier capture. For retry chains, the first attempt's end time bounds its checkpoint capture.
 
 A node replaced by automatic retries rolls back as one unit with every attempt of its retry chain
 (`payload.retry_chain`). On-demand AI diagnosis writes `payload.ai_diagnosis`, labelled as a guess and
