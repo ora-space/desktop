@@ -1253,6 +1253,8 @@ fn snapshot_switch_resume_preserves_unconfirmed_changed_inline_prefix() {
             .id;
         let fingerprint = confirm_preview(Resume, Some(snapshot_id.clone()), &["s2"]);
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             script_confirmation_fingerprint: fingerprint,
 
             run_id: run_id.clone(),
@@ -1342,6 +1344,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
 
         let resume_err = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 script_confirmation_fingerprint: None,
 
                 run_id: run_id.clone(),
@@ -1381,6 +1385,8 @@ fn resume_from_failure_blocks_unconfirmed_script_and_succeeds_after_confirmation
         .expect("confirm fixed script");
 
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             script_confirmation_fingerprint: None,
 
             run_id: run_id.clone(),
@@ -1704,6 +1710,8 @@ fn archived_failed_run_refuses_both_rollback_modes_without_worktree_changes() {
         ] {
             let error = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs.confirm_resume_for_test(&run_id, mode),
+
                     script_confirmation_fingerprint: None,
                     run_id: run_id.clone(),
                     rollback: Some(mode),
@@ -1863,6 +1871,9 @@ fn deleting_workflow_removes_script_confirmations() {
             })
             .unwrap_err(),
             runs.resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: runs
+                    .confirm_resume_for_test(&run_id, ora_contracts::ResumeRollbackMode::NodeFiles),
+
                 script_confirmation_fingerprint: None,
                 run_id: run_id.clone(),
                 rollback: Some(ora_contracts::ResumeRollbackMode::NodeFiles),

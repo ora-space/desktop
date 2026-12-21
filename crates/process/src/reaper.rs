@@ -1,9 +1,10 @@
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
 
 use ora_logging::ora_trace;
+use ora_utils::fs::{ExclusiveFileLock, ExclusiveLockError};
 
 use crate::tree::ReaperTargets;
 
@@ -17,8 +18,11 @@ const UNREGISTER: u8 = 2;
 const SHUTDOWN: u8 = 3;
 const ACKNOWLEDGED: u8 = 0;
 const FAILED: u8 = 1;
+const GENERATION_ENV: &str = "ORA_REAPER_GENERATION_LOCK";
+const GENERATIONS_DIR: &str = "reaper-generations";
 
 static REAPER: Mutex<ReaperState> = Mutex::new(ReaperState::Uninitialized);
+static GENERATION_SCAN: Mutex<()> = Mutex::new(());
 
 enum ReaperState {
     Uninitialized,
@@ -31,11 +35,114 @@ enum ReaperState {
 /// Initialization is process-global because all production spawners belong to one Desktop
 /// process and must share the same parent-liveness pipe. Repeated initialization is idempotent.
 pub fn initialize_reaper(program: impl AsRef<Path>) -> io::Result<()> {
+    initialize_reaper_at(program.as_ref(), None)
+}
+
+/// Starts a Desktop reaper with a distinct generation lock in the data directory. The current
+/// instance has already acquired its instance lock; older reapers can continue cleaning up.
+pub fn initialize_reaper_with_generation(
+    program: impl AsRef<Path>,
+    data_directory: &Path,
+) -> io::Result<()> {
+    let directory = data_directory.join(GENERATIONS_DIR);
+    std::fs::create_dir_all(&directory)?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let path = directory.join(format!(
+        "generation-{}-{timestamp}.lock",
+        std::process::id()
+    ));
+    // Never share a generation name with another sidecar, even on clock or PID reuse.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    initialize_reaper_at(program.as_ref(), Some(path))
+}
+
+/// Returns every prior Desktop generation that has not yet released its cleanup lock. The
+/// current generation is excluded because it remains locked throughout normal execution.
+pub fn previous_reaper_generations(data_directory: &Path) -> io::Result<Vec<String>> {
+    let current = {
+        let reaper = REAPER.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*reaper {
+            ReaperState::Running(client) => client.generation.clone(),
+            _ => None,
+        }
+    };
+    unfinished_generations(&data_directory.join(GENERATIONS_DIR), current.as_deref())
+}
+
+/// Checks all generations, including one that survived more than one subsequent Desktop startup.
+fn unfinished_generations(directory: &Path, current: Option<&Path>) -> io::Result<Vec<String>> {
+    // Do not mistake another caller's transient probe lock for a live prior reaper.
+    let _scan = GENERATION_SCAN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut unfinished = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("generation-")
+            || !name.ends_with(".lock")
+            || current == Some(path.as_path())
+        {
+            continue;
+        }
+        match ExclusiveFileLock::try_acquire(&path) {
+            Ok(lock) => drop(lock),
+            Err(ExclusiveLockError::Busy { .. }) => unfinished.push(name),
+            Err(error) => return Err(io::Error::other(error)),
+        }
+    }
+    unfinished.sort();
+    Ok(unfinished)
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    /// A second restart must still observe the earliest generation, independently of the latest
+    /// one. The current generation never blocks its own recovery operations.
+    #[test]
+    fn all_unfinished_previous_reaper_generations_are_checked() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let first = temp.path().join("generation-first.lock");
+        let second = temp.path().join("generation-second.lock");
+        let current = temp.path().join("generation-current.lock");
+        let first_lock = ExclusiveFileLock::try_acquire(&first).map_err(io::Error::other)?;
+        let second_lock = ExclusiveFileLock::try_acquire(&second).map_err(io::Error::other)?;
+        let _current_lock = ExclusiveFileLock::try_acquire(&current).map_err(io::Error::other)?;
+        assert_eq!(
+            unfinished_generations(temp.path(), Some(&current))?,
+            vec!["generation-first.lock", "generation-second.lock"]
+        );
+        drop(second_lock);
+        assert_eq!(
+            unfinished_generations(temp.path(), Some(&current))?,
+            vec!["generation-first.lock"]
+        );
+        drop(first_lock);
+        assert!(unfinished_generations(temp.path(), Some(&current))?.is_empty());
+        Ok(())
+    }
+}
+
+fn initialize_reaper_at(program: &Path, generation: Option<PathBuf>) -> io::Result<()> {
     let mut reaper = REAPER.lock().unwrap_or_else(PoisonError::into_inner);
     match &*reaper {
         ReaperState::Uninitialized => {
-            ora_trace!(program = %program.as_ref().display(), "starting process reaper");
-            *reaper = ReaperState::Running(ReaperClient::spawn(program.as_ref())?);
+            ora_trace!(program = %program.display(), "starting process reaper");
+            *reaper = ReaperState::Running(ReaperClient::spawn(program, generation)?);
             Ok(())
         }
         ReaperState::Running(_) => {
@@ -92,6 +199,12 @@ pub fn reaper_has_exited() -> bool {
 /// Unix, SIGTERM, SIGINT and SIGHUP run that cleanup too before the sidecar exits successfully.
 /// The caller must not have started other threads, so that they inherit the blocked signal mask.
 pub fn run_reaper() -> io::Result<()> {
+    // Acquire before the ready frame: a parent can only start registering children after its
+    // own sidecar holds this generation's lock. Signal exits release it through process exit.
+    let _generation = std::env::var_os(GENERATION_ENV)
+        .map(PathBuf::from)
+        .map(|path| ExclusiveFileLock::try_acquire(&path).map_err(io::Error::other))
+        .transpose()?;
     let targets = SharedTargets::new(ReaperTargets::new()?);
     // Installed before readiness is announced, so no registered tree can predate it.
     #[cfg(unix)]
@@ -127,17 +240,23 @@ struct ReaperClient {
     child: Child,
     writer: BufWriter<ChildStdin>,
     reader: BufReader<ChildStdout>,
+    generation: Option<PathBuf>,
 }
 
 impl ReaperClient {
     /// Starts one sidecar and waits for readiness before exposing the connection to spawners.
-    fn spawn(program: &Path) -> io::Result<Self> {
+    fn spawn(program: &Path, generation: Option<PathBuf>) -> io::Result<Self> {
         let mut command = std::process::Command::new(program);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         configure_reaper_command(&mut command);
+        if let Some(path) = &generation {
+            command.env(GENERATION_ENV, path);
+        } else {
+            command.env_remove(GENERATION_ENV);
+        }
 
         let mut child = command.spawn()?;
         let stdin = child
@@ -152,6 +271,7 @@ impl ReaperClient {
             child,
             writer: BufWriter::new(stdin),
             reader: BufReader::new(stdout),
+            generation,
         };
         ora_trace!("waiting for process reaper readiness");
         let mut ready = [0_u8; READY_FRAME.len()];

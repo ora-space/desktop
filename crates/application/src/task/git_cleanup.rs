@@ -40,6 +40,8 @@ pub enum WorktreeRemoval {
     Removed,
     AlreadyAbsent,
     OwnershipLost,
+    /// A live physical reservation prevented removal; the worker retries without charging an attempt.
+    Deferred,
 }
 
 /// Captures a cleanup operation failure with its stage and typed source chain.
@@ -115,6 +117,16 @@ pub trait TaskGitResourceCleaner {
         request: RemoveTaskWorktreeRequest,
     ) -> Result<WorktreeRemoval, GitCleanupError>;
 
+    /// Checks the actual resolved checkout immediately before deletion. The guard stays alive
+    /// through deletion; `None` defers the queue entry without any worktree mutation.
+    fn remove_worktree_admitted<G>(
+        &self,
+        request: RemoveTaskWorktreeRequest,
+        _admit: impl FnOnce(&std::path::Path) -> Option<G>,
+    ) -> Result<WorktreeRemoval, GitCleanupError> {
+        self.remove_worktree(request)
+    }
+
     /// Force-deletes the task's Ora-owned local branch.
     fn remove_branch(
         &self,
@@ -126,6 +138,7 @@ pub trait TaskGitResourceCleaner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CleanupJobDisposition {
     Completed,
+    Deferred,
     Retry { error: String },
     ManualAttention { reason: String },
 }
@@ -162,6 +175,9 @@ pub fn reduce_cleanup_outcomes(
     worktree: &Result<WorktreeRemoval, GitCleanupError>,
     branch: &Result<ResourceRemoval, GitCleanupError>,
 ) -> CleanupJobDisposition {
+    if let Ok(WorktreeRemoval::Deferred) = worktree {
+        return CleanupJobDisposition::Deferred;
+    }
     if let Ok(WorktreeRemoval::OwnershipLost) = worktree {
         let mut reason =
             "non-empty checkout exists but Git metadata cannot prove Ora ownership".to_string();

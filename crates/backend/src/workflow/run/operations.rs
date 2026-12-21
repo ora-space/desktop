@@ -74,6 +74,7 @@ pub struct WorkflowRuns {
     #[allow(dead_code)]
     agent_signals: Arc<AgentSignalStore>,
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    run_admissions: Arc<super::admission::RunAdmissions>,
     script_dry_runs: Arc<super::script::ScriptDryRunRegistry>,
     cancel_fences: RunCancelFences,
     #[cfg(test)]
@@ -177,6 +178,7 @@ impl WorkflowRuns {
             owner_stream_drop: setup.owner_stream_drop,
             agent_signals: setup.agent_signals,
             script_attempts: setup.script_attempts,
+            run_admissions: setup.run_admissions,
             script_dry_runs: Arc::new(super::script::ScriptDryRunRegistry::default()),
             cancel_fences,
             #[cfg(test)]
@@ -218,6 +220,14 @@ impl WorkflowRuns {
         &self.pool
     }
 
+    /// Exposes the shared physical coordinator for deterministic public-entry concurrency tests.
+    #[cfg(test)]
+    pub(crate) fn worktree_admission_for_test(
+        &self,
+    ) -> &crate::worktree_admission::WorktreeAdmission {
+        self.run_admissions.coordinator_for_test()
+    }
+
     #[cfg(test)]
     pub(super) fn run_locks_for_test(&self) -> &Arc<KeyedResourceLocks> {
         &self.run_locks
@@ -254,9 +264,15 @@ impl WorkflowRuns {
         self.ensure_workflow_live(&request.run_id)?;
         self.ensure_no_cancel_fence(&request.run_id)?;
         self.precheck_dependencies(&request.run_id, StartOperation::Start)?;
-        self.engine
+        let run_id = ora_domain::WorkflowRunId::new(&request.run_id);
+        self.run_admissions
+            .reserve(&self.pool, &self.agent_runtime, &run_id)?;
+        let result = self
+            .engine
             .start(request)
-            .map_err(BackendError::from_run_use_case)
+            .map_err(BackendError::from_run_use_case);
+        self.run_admissions.release_if_inactive(&self.pool, &run_id);
+        result
     }
 
     /// Rejects scheduling operations while a previous cancel is still stopping pinned script

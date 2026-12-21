@@ -17,6 +17,7 @@ pub(crate) struct RecordedTurn {
     /// recorded user block so the file itself says which turn a message was.
     pub(crate) message_id: Option<MessageId>,
     pub(crate) attempt_instruction: Option<AttemptInstruction>,
+    pub(crate) reservation: Option<Arc<dyn crate::PromptReservation>>,
 }
 
 impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
@@ -121,10 +122,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
             ));
         }
         let prompt = request.prompt;
-        let record_prompt = RecordedTurn {
+        let mut record_prompt = RecordedTurn {
             blocks: request.record_prompt,
             message_id,
             attempt_instruction,
+            reservation: None,
         };
         let model = request.model;
         if prompt.is_empty()
@@ -159,7 +161,21 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         if let HistoryState::Degraded { .. } = session.history_state {
             return Err(history_degraded());
         }
+        record_prompt.reservation = self.inner.directory.admit_prompt(&session)?;
         let handle = self.actor_for(session)?;
+        if let Some(reservation) = &record_prompt.reservation {
+            let physical =
+                ora_utils::path::PhysicalDirectory::open(&handle.cwd).map_err(|error| {
+                    RuntimeError::internal("cannot verify existing session cwd", error)
+                })?;
+            if handle.physical_cwd.as_ref() != Some(&physical) {
+                return Err(RuntimeError::internal(
+                    "existing session cwd changed",
+                    std::io::Error::other("reopen the session before sending a new prompt"),
+                ));
+            }
+            reservation.verify_cwd(&handle.cwd)?;
+        }
         let operation_id = self.inner.next_operation_id.fetch_add(1, Ordering::Relaxed);
         let (events_sender, events) = mpsc::channel(CONTRACT_QUEUE_CAPACITY);
         let (accepted_sender, accepted) = oneshot::channel();

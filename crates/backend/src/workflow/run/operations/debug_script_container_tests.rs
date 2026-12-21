@@ -282,6 +282,8 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
         assert_eq!(item.timeout_ms, 60_000);
         let resume = || {
             runs.resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 script_confirmation_fingerprint: None,
                 run_id: run_id.clone(),
                 rollback: None,

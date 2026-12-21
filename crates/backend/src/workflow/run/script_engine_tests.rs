@@ -809,6 +809,8 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
         );
         let resume_err = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run2_id.clone(),
                 rollback: None,
                 snapshot_id: None,
@@ -2093,6 +2095,8 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
 
         let stopping_resume = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run_id.clone(),
                 rollback: None,
                 snapshot_id: None,
@@ -2181,6 +2185,8 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
             (
                 "resume",
                 runs.resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: None,
+
                     run_id: run_id.clone(),
                     rollback: None,
                     snapshot_id: None,
@@ -2500,5 +2506,355 @@ fn real_executor_loop_exit_fails_when_sibling_script_stop_is_unconfirmed() {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    });
+}
+
+/// Witnesses two real script executions sharing one Git checkout, with a file-controlled
+/// release and a cancellation that must affect only its own run.
+#[test]
+fn real_shared_checkout_runs_have_independent_script_lifetimes() {
+    shared_checkout_script_lifetimes(false, CheckoutLayout::Ordinary);
+}
+
+/// Exercises separate SQLite workspace records pointing to the same physical directory.
+#[test]
+fn separate_workspace_ids_can_reach_the_same_checkout() {
+    shared_checkout_script_lifetimes(true, CheckoutLayout::Ordinary);
+}
+
+#[test]
+fn separate_git_directory_workflow_runs_share_checkout_admission() {
+    shared_checkout_script_lifetimes(false, CheckoutLayout::SeparateGitDirectory);
+}
+
+#[test]
+fn submodule_workflow_runs_share_checkout_admission() {
+    shared_checkout_script_lifetimes(false, CheckoutLayout::Submodule);
+}
+
+enum CheckoutLayout {
+    Ordinary,
+    SeparateGitDirectory,
+    Submodule,
+}
+
+/// Runs the same observed process lifecycle for each database identity and checkout layout.
+fn shared_checkout_script_lifetimes(distinct_workspace_ids: bool, layout: CheckoutLayout) {
+    run_test(async {
+        use crate::Backend;
+        use crate::test_backend::backend_paths;
+        use crate::workflow::run::test_fixture::{init_git_workspace, seeded_workflow};
+        use ora_contracts::{
+            CancelWorkflowRunRequest, CreateWorkflowRunRequest, GetWorkflowRunRequest,
+            StartWorkflowRunRequest, WorkflowRunLocale, WorkflowRunStatus as PublicStatus,
+        };
+        use std::time::Duration;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = init_git_workspace(&temp);
+        use crate::workflow::run::test_fixture::run_git;
+        let ordinary_checkout = matches!(layout, CheckoutLayout::Ordinary);
+        match layout {
+            CheckoutLayout::Ordinary => {}
+            CheckoutLayout::SeparateGitDirectory => {
+                let metadata = temp.path().join("separate-metadata");
+                run_git(
+                    &root,
+                    &["init", "--separate-git-dir", metadata.to_str().unwrap()],
+                );
+            }
+            CheckoutLayout::Submodule => {
+                let source = temp.path().join("module-source");
+                std::fs::rename(&root, &source).unwrap();
+                run_git(temp.path(), &["init", "--initial-branch=main"]);
+                run_git(
+                    temp.path(),
+                    &[
+                        "-c",
+                        "protocol.file.allow=always",
+                        "submodule",
+                        "add",
+                        source.to_str().unwrap(),
+                        "fixture-project",
+                    ],
+                );
+            }
+        }
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let code = r#"
+const fs = require('fs');
+const path = require('path');
+async function main() {
+    const root = process.cwd();
+    // The Rust test observes these markers at the intended checkout path.
+    const marker = name => path.join(root, name);
+    // The test waits for first-entered before starting the second run.
+    const slot = fs.existsSync(marker('first-entered')) ? 'second' : 'first';
+    fs.writeFileSync(marker(slot + '-entered.tmp'), String(process.pid));
+    fs.renameSync(marker(slot + '-entered.tmp'), marker(slot + '-entered'));
+    while (!fs.existsSync(marker('release'))) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    fs.writeFileSync(marker(slot + '-finished'), String(process.pid));
+    return {};
+}
+"#;
+        let graph = json!({
+            "nodes": [
+                {"id":"start","data":{"kind":"start"}},
+                {"id":"s1","data":{"kind":"script","scriptConfig":{
+                    "runtime":"javascript",
+                    "source":{"kind":"inline","code":code},
+                    "outputs":[],
+                    "timeoutMs":180000,
+                    "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+                }}},
+                {"id":"out","data":{"kind":"output"}}
+            ],
+            "edges":[{"source":"start","target":"s1"},{"source":"s1","target":"out"}]
+        })
+        .to_string();
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let create = |workspace_id: &str| {
+            runs.create(CreateWorkflowRunRequest {
+                workspace_id: workspace_id.to_owned(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id
+        };
+        let first = create(&seeded.workspace_id);
+        let second_workspace_id = if distinct_workspace_ids {
+            use ora_application::ProjectRepository;
+            use ora_domain::{AuditFields, Project, ProjectId, WorkspaceLocation};
+            let project_id = ProjectId::new("second-project");
+            ora_db::SqliteProjectRepository::new(runs.pool_for_test().clone())
+                .create_project(
+                    Project::new(
+                        project_id.clone(),
+                        "Aliased project",
+                        AuditFields::new(1, 1, false),
+                    ),
+                    WorkspaceLocation::local_filesystem(root.to_string_lossy()),
+                )
+                .unwrap();
+            ora_db::SqliteWorkspaceRepository::new(runs.pool_for_test().clone())
+                .find_main_workspace(&project_id)
+                .unwrap()
+                .unwrap()
+                .id
+                .to_string()
+        } else {
+            seeded.workspace_id.clone()
+        };
+        // Script nodes do not currently persist a pre-node checkpoint. Create a real checkpoint
+        // before either process is dispatched, then bind it to the cancelled row so the public
+        // checkpoint-resume path is exercised against actual concurrent writes.
+        let baseline = ordinary_checkout.then(|| {
+            super::checkpoint::take_checkpoint(
+                &root,
+                &ora_domain::WorkflowRunId::new(&first),
+                "s1",
+                &ora_domain::WorkflowNodeRunId::new("shared-checkout-baseline"),
+            )
+            .commit_oid
+            .unwrap()
+        });
+        let second = create(&second_workspace_id);
+        assert_ne!(first, second);
+        let detail = |id: &str| {
+            runs.get(GetWorkflowRunRequest {
+                run_id: id.to_owned(),
+            })
+            .unwrap()
+        };
+        assert_eq!(detail(&first).workspace_id, seeded.workspace_id);
+        assert_eq!(detail(&second).workspace_id, second_workspace_id);
+        assert_eq!(
+            detail(&first).workspace_id != detail(&second).workspace_id,
+            distinct_workspace_ids
+        );
+
+        let region = crate::worktree_admission::WorktreeRegion::resolve(&root).unwrap();
+        let recovery_holder = crate::worktree_admission::Holder {
+            kind: "run",
+            id: "other-recovery".to_owned(),
+            name: "Recovery".to_owned(),
+            status: "recovering",
+        };
+        let admission = runs.worktree_admission_for_test();
+        let exclusive = admission
+            .try_exclusive(region.clone(), recovery_holder.clone())
+            .unwrap();
+        let before = detail(&first);
+        let blocked = runs
+            .start(StartWorkflowRunRequest {
+                run_id: first.clone(),
+            })
+            .unwrap_err();
+        assert!(matches!(
+            blocked.public_error(),
+            ora_contracts::PublicError::WorkspaceBusy(_)
+        ));
+        assert_eq!(detail(&first), before);
+        assert!(!root.join("first-entered").exists());
+        drop(exclusive);
+
+        for (id, entered) in [(&first, "first-entered"), (&second, "second-entered")] {
+            runs.start(StartWorkflowRunRequest { run_id: id.clone() })
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while !root.join(entered).exists() {
+                    let state = detail(id);
+                    assert_eq!(
+                        state.run.status,
+                        PublicStatus::Running,
+                        "script ended before file barrier: {state:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("script did not reach {entered}: {:?}", detail(id)));
+        }
+        assert_eq!(
+            [detail(&first).run.status, detail(&second).run.status],
+            [PublicStatus::Running, PublicStatus::Running],
+        );
+        let first_pid = std::fs::read_to_string(root.join("first-entered")).unwrap();
+        let second_pid = std::fs::read_to_string(root.join("second-entered")).unwrap();
+        assert_ne!(first_pid, second_pid);
+        assert!(!root.join("release").exists());
+
+        let cancelled = runs
+            .cancel(CancelWorkflowRunRequest {
+                run_id: first.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(cancelled.run.status, PublicStatus::Cancelled);
+        assert_eq!(detail(&second).run.status, PublicStatus::Running);
+        // The existing checkpoint service cannot create a checkpoint for these Git layouts.
+        // Admission must still reject the real public recovery request before entering that service.
+        let Some(baseline) = baseline else {
+            let before = detail(&first);
+            let blocked = runs
+                .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                    run_id: first.clone(),
+                    rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
+                    rollback_confirmation: None,
+                    snapshot_id: None,
+                    script_confirmation_fingerprint: None,
+                })
+                .unwrap_err();
+            assert!(
+                matches!(blocked.public_error(), ora_contracts::PublicError::WorkspaceBusy(params) if params.holders.iter().any(|holder| holder.id == second))
+            );
+            assert_eq!(detail(&first), before);
+            assert_eq!(detail(&second).run.status, PublicStatus::Running);
+            std::fs::write(root.join("release"), "").unwrap();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while detail(&second).run.status == PublicStatus::Running {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(detail(&second).run.status, PublicStatus::Succeeded);
+            return;
+        };
+        assert_eq!(rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap().execute(
+            "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
+            rusqlite::params![first, baseline],
+        ).unwrap(), 1);
+        let before = detail(&first);
+        let first_before = std::fs::read(root.join("first-entered")).unwrap();
+        let second_before = std::fs::read(root.join("second-entered")).unwrap();
+        let initial_preview = runs
+            .preview_resume(ora_contracts::PreviewWorkflowRunResumeRequest {
+                run_id: first.clone(),
+            })
+            .unwrap();
+        let stale_confirmation = initial_preview
+            .checkpoint_confirmation
+            .as_ref()
+            .unwrap_or_else(|| panic!("live rollback preview: {initial_preview:?}"))
+            .confirmation
+            .clone();
+        let blocked = runs
+            .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                rollback_confirmation: Some(stale_confirmation.clone()),
+
+                run_id: first.clone(),
+                rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(blocked.public_error(), ora_contracts::PublicError::WorkspaceBusy(params) if params.holders.iter().any(|holder| holder.id == second))
+        );
+        assert_eq!(detail(&first), before);
+        assert_eq!(
+            std::fs::read(root.join("first-entered")).unwrap(),
+            first_before
+        );
+        assert_eq!(
+            std::fs::read(root.join("second-entered")).unwrap(),
+            second_before
+        );
+        std::fs::write(root.join("release"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while detail(&second).run.status == PublicStatus::Running {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("surviving run did not finish");
+
+        assert_eq!(
+            [detail(&first).run.status, detail(&second).run.status],
+            [PublicStatus::Cancelled, PublicStatus::Succeeded],
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("second-finished")).unwrap(),
+            second_pid
+        );
+        assert!(!root.join("first-finished").exists());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while admission
+                .try_exclusive(region.clone(), recovery_holder.clone())
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("terminal and stopped runs did not release worktree eligibility");
+        let stale = runs
+            .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                run_id: first.clone(),
+                rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
+                rollback_confirmation: Some(stale_confirmation),
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert!(matches!(
+            stale.public_error(),
+            ora_contracts::PublicError::WorkflowRunNotResumable(_)
+        ));
+        assert_eq!(detail(&first), before);
+        assert_eq!(
+            std::fs::read_to_string(root.join("second-finished")).unwrap(),
+            second_pid
+        );
     });
 }

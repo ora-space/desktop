@@ -80,9 +80,15 @@ impl WakeSignal {
 pub(crate) struct GitCleanupHandle {
     wake: Arc<WakeSignal>,
     worktree_use: Arc<KeyedResourceLocks>,
+    admission: crate::worktree_admission::WorktreeAdmission,
 }
 
 impl GitCleanupHandle {
+    /// Shares the physical worktree coordinator with every filesystem-facing use case.
+    pub(crate) fn admission(&self) -> &crate::worktree_admission::WorktreeAdmission {
+        &self.admission
+    }
+
     /// Wakes the worker after a deletion committed cleanup jobs.
     pub(crate) fn notify(&self) {
         self.wake.notify();
@@ -132,6 +138,7 @@ pub(crate) struct GitCleanupWorker<Cleaner> {
     wake: Arc<WakeSignal>,
     worktree_use: Arc<KeyedResourceLocks>,
     repository_gates: Arc<KeyedResourceLocks>,
+    admission: crate::worktree_admission::WorktreeAdmission,
 }
 
 impl GitCleanupWorker<GitTaskResourceCleaner> {
@@ -149,6 +156,12 @@ impl<Cleaner> GitCleanupWorker<Cleaner>
 where
     Cleaner: TaskGitResourceCleaner + Send + Sync + 'static,
 {
+    /// Enables prior-process cleanup evidence for every destructive caller of the shared gate.
+    pub(crate) fn with_previous_generations(mut self, directory: PathBuf) -> Self {
+        self.admission = self.admission.with_previous_generations(directory);
+        self
+    }
+
     /// Builds a worker with an injected cleaner (tests use fakes here).
     pub(crate) fn with_cleaner(
         pool: RepositoryPool,
@@ -164,6 +177,7 @@ where
             wake: Arc::new(WakeSignal::default()),
             worktree_use: KeyedResourceLocks::new(),
             repository_gates: KeyedResourceLocks::new(),
+            admission: crate::worktree_admission::WorktreeAdmission::default(),
         }
     }
 
@@ -172,6 +186,7 @@ where
         GitCleanupHandle {
             wake: Arc::clone(&self.wake),
             worktree_use: Arc::clone(&self.worktree_use),
+            admission: self.admission.clone(),
         }
     }
 
@@ -358,12 +373,43 @@ where
             Err(_poisoned) => None,
         };
         let executed = catch_unwind(AssertUnwindSafe(|| {
-            let worktree = self.cleaner.remove_worktree(RemoveTaskWorktreeRequest {
-                repository_root: PathBuf::from(&job.repository_root),
-                branch_name: job.branch_name.clone(),
-                checkout_root: job.checkout_root.clone().map(PathBuf::from),
-                legacy_checkout_probe: legacy_probe,
-            });
+            let worktree = self.cleaner.remove_worktree_admitted(
+                RemoveTaskWorktreeRequest {
+                    repository_root: PathBuf::from(&job.repository_root),
+                    branch_name: job.branch_name.clone(),
+                    checkout_root: job.checkout_root.clone().map(PathBuf::from),
+                    legacy_checkout_probe: legacy_probe,
+                },
+                |path| {
+                    use crate::worktree_admission::{Holder, WorktreeRegion};
+                    self.admission.ensure_previous_generations_stopped().ok()?;
+                    match std::fs::symlink_metadata(path) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+                        Err(_) => None,
+                        Ok(_) => self
+                            .admission
+                            .try_exclusive(
+                                WorktreeRegion::subtree(path).ok()?,
+                                Holder {
+                                    kind: "cleanup",
+                                    id: job.workspace_id.to_string(),
+                                    name: job.branch_name.clone(),
+                                    status: "recovering",
+                                },
+                            )
+                            .ok()
+                            .map(Some),
+                    }
+                },
+            );
+            if matches!(worktree, Ok(ora_application::WorktreeRemoval::Deferred)) {
+                // Preserve the whole queued operation while a checkout is in use. No retry
+                // attempt or branch deletion should be charged to a temporary conflict.
+                return (
+                    worktree,
+                    Ok(ora_application::ResourceRemoval::AlreadyAbsent),
+                );
+            }
             let branch = self.cleaner.remove_branch(RemoveTaskBranchRequest {
                 repository_root: PathBuf::from(&job.repository_root),
                 branch_name: job.branch_name.clone(),
@@ -379,6 +425,10 @@ where
         };
 
         match disposition {
+            CleanupJobDisposition::Deferred => {
+                ora_info!(job_id = %job.id, "worktree cleanup deferred while reservation is active");
+                self.record(|now| repository.defer_pending(&job.id, now + 60_000, now));
+            }
             CleanupJobDisposition::Completed => {
                 ora_info!(
                     operation = "git_cleanup",

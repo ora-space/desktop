@@ -8,6 +8,7 @@ export const RESUME_ROLLBACK_UNAVAILABLE_REASONS = [
   "no_checkpoint",
   "siblings_ran_after_checkpoint",
   "not_resumable",
+  "files_unconfirmed",
 ] as const;
 
 export type ResumeRollbackUnavailableReason =
@@ -23,6 +24,7 @@ export const ROLLBACK_UNAVAILABLE_KEYS = {
   siblings_ran_after_checkpoint:
     "workflowRun.resume.reason.siblings_ran_after_checkpoint",
   not_resumable: "workflowRun.resume.reason.not_resumable",
+  files_unconfirmed: "workflowRun.resume.reason.files_unconfirmed",
 } as const;
 
 /** Maps a rollback unavailability reason onto the matching translated explanation. */

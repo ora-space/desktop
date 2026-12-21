@@ -138,6 +138,8 @@ fn rollback_resume_previews_restored_entry_and_rejects_stale_plan_before_writing
             let before_refs = refs();
             let rejected = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs.confirm_resume_for_test(&run_id, wrong_mode),
+
                     run_id: run_id.clone(),
                     rollback: Some(wrong_mode),
                     snapshot_id: None,
@@ -165,6 +167,8 @@ fn rollback_resume_previews_restored_entry_and_rejects_stale_plan_before_writing
                 .unwrap();
             let rejected = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs.confirm_resume_for_test(&run_id, mode),
+
                     run_id: run_id.clone(),
                     rollback: Some(mode),
                     snapshot_id: Some("snapshot-2".into()),
@@ -179,6 +183,8 @@ fn rollback_resume_previews_restored_entry_and_rejects_stale_plan_before_writing
             assert_eq!(std::fs::read_to_string(&entry).unwrap(), "changed");
             let resumed = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
+                    rollback_confirmation: runs.confirm_resume_for_test(&run_id, mode),
+
                     run_id: run_id.clone(),
                     rollback: Some(mode),
                     snapshot_id: None,
@@ -287,6 +293,8 @@ fn keep_resume_ignores_missing_retained_upstream_entry() {
         assert!(preview.scripts[0].fingerprint.is_none());
         let error = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run_id.clone(),
                 rollback: Some(ResumeRollbackMode::Keep),
                 snapshot_id: None,
@@ -327,6 +335,8 @@ fn keep_resume_ignores_missing_retained_upstream_entry() {
         std::fs::write(&lower, "process.exit(2);").unwrap();
         let error = runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run_id.clone(),
                 rollback: Some(ResumeRollbackMode::Keep),
                 snapshot_id: None,
@@ -343,6 +353,8 @@ fn keep_resume_ignores_missing_retained_upstream_entry() {
         );
         std::fs::write(&lower, fixed).unwrap();
         runs.resume_from_failure(ResumeWorkflowRunRequest {
+            rollback_confirmation: None,
+
             run_id: run_id.clone(),
             rollback: Some(ResumeRollbackMode::Keep),
             snapshot_id: None,

@@ -112,6 +112,7 @@ fn assert_unavailable_start_retries(criteria: Option<&str>) {
         );
         let scheduler = Scheduler::new(chrono_tz::Asia::Shanghai);
         let runtime = open_agent_runtime(AgentRuntimeSetup {
+            admission: crate::worktree_admission::WorktreeAdmission::default(),
             plugin_host: plugin,
             pool: pool.clone(),
             home_directory: temp.path().to_path_buf(),

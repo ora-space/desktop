@@ -11,11 +11,11 @@ import type {
 } from "@ora/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import {
+  type GraphWorkflowRun,
   latestMemberRoundId,
   locateNodeRun,
   memberLoopId,
   workflowGraphRecord,
-  type GraphWorkflowRun,
 } from "@ora/workflow-runtime";
 import { appI18n } from "../../i18n/i18n-instance";
 import { sessionKeys } from "../data/sessions";
@@ -23,8 +23,8 @@ import { settingsKeys } from "../data/settings";
 import { findSessionPlacement, workspaceKeys } from "../data/workspace";
 import {
   fetchRealWorkflowRunDetail,
-  workflowRunKeys,
   type RealWorkflowRunDetail,
+  workflowRunKeys,
 } from "../data/workflow-runs";
 import { useRunNodeFocusStore } from "../stores/run-node-focus-store";
 import { useUiStore } from "../stores/ui-store";
@@ -199,16 +199,12 @@ async function sessionReminder(
 ): Promise<Reminder> {
   const t = appI18n.t.bind(appI18n);
   const placement = await sessionPlacement(deps, sessionId);
-  const projects =
-    placement === null
-      ? []
-      : await list<Project>(
-          deps.queryClient,
-          workspaceKeys.projects,
-          () =>
-            deps.client.project.list({}).then((response) => response.projects),
-          (project) => project.id === placement.projectId,
-        );
+  const projects = placement === null ? [] : await list<Project>(
+    deps.queryClient,
+    workspaceKeys.projects,
+    () => deps.client.project.list({}).then((response) => response.projects),
+    (project) => project.id === placement.projectId,
+  );
   const projectName = projects.find(
     (project) => project.id === placement?.projectId,
   )?.name;
@@ -275,6 +271,31 @@ async function openRun(
   useWorkspaceSelectionStore
     .getState()
     .selectWorkflowRun(runId, current.projectId, taskId);
+  return true;
+}
+
+/** Resolves a live worktree conflict holder and navigates through the usual workspace leave guard. */
+export async function openWorktreeHolder(
+  deps: AttentionDeps,
+  kind: "run" | "session",
+  id: string,
+  isLatestClick: () => boolean,
+): Promise<boolean> {
+  if (kind === "run") {
+    return openRun(deps, id, isLatestClick, () => {});
+  }
+  const current = await leaveForTarget(
+    () => sessionPlacement(deps, id),
+    isLatestClick,
+  );
+  if (current === null) return false;
+  revealWorkspace(current.projectId, current.taskId);
+  const selection = useWorkspaceSelectionStore.getState();
+  if (current.taskId === null) {
+    selection.selectSessionBeforeTask(id, current.projectId);
+  } else {
+    selection.selectSession(id, current.taskId, current.projectId);
+  }
   return true;
 }
 
@@ -347,8 +368,9 @@ async function nodeReminder(
   // round is read fresh: the cached run may predate it.
   const inLoop = cached !== null && memberLoopId(cached.run, nodeId) !== null;
   const detail = inLoop ? await runDetail(deps, runId, "fresh") : cached;
-  const roundId =
-    detail === null ? null : latestMemberRoundId(detail.run, nodeId);
+  const roundId = detail === null
+    ? null
+    : latestMemberRoundId(detail.run, nodeId);
   const title = nodeTitle(detail, nodeId);
   const awaiting = kind === "node_awaiting_input";
   const body =
@@ -393,8 +415,7 @@ async function nodeReminder(
       openRun(deps, runId, isLatestClick, (run) =>
         // The round the reminder named, as `isViewing` compares it: the loop may have moved on
         // before the click. Unknown only when the run could not be read back then.
-        requestNode(run, nodeId, roundId ?? latestMemberRoundId(run, nodeId)),
-      ),
+        requestNode(run, nodeId, roundId ?? latestMemberRoundId(run, nodeId))),
   };
 }
 

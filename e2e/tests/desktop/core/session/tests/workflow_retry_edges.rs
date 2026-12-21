@@ -84,6 +84,8 @@ fn an_exhausted_retry_fails_the_run_and_a_resume_keeps_counting_attempts() -> Te
         published
             .runs
             .resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: None,
+
                 run_id: run_id.clone(),
                 rollback: Some(ResumeRollbackMode::Keep),
                 snapshot_id: None,

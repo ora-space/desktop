@@ -266,9 +266,13 @@ fn create_workspace_entry_backend(
     request: CreateWorkspaceEntryRequest,
 ) -> Result<WorkspaceEntry, BackendError> {
     let root = backend.resolve_task_cwd(&request.task_id)?;
-    workspace_files
-        .create_entry(&root, Path::new(&request.path), request.kind)
-        .map_err(workspace_file_backend_error)
+    workspace_files.create_entry(
+        backend,
+        &request.task_id,
+        &root,
+        Path::new(&request.path),
+        request.kind,
+    )
 }
 
 /// Resolves a project checkout and creates the requested relative file or directory.
@@ -278,9 +282,13 @@ fn create_project_entry_backend(
     request: CreateProjectEntryRequest,
 ) -> Result<WorkspaceEntry, BackendError> {
     let root = backend.resolve_project_cwd(&request.project_id)?;
-    workspace_files
-        .create_entry(&root, Path::new(&request.path), request.kind)
-        .map_err(workspace_file_backend_error)
+    workspace_files.create_entry(
+        backend,
+        &request.project_id,
+        &root,
+        Path::new(&request.path),
+        request.kind,
+    )
 }
 
 /// Copies one empty-or-existing path onto a missing destination in the selected task workspace.
@@ -350,9 +358,13 @@ fn copy_workspace_entry_backend(
     request: CopyWorkspaceEntryRequest,
 ) -> Result<WorkspaceEntry, BackendError> {
     let root = backend.resolve_task_cwd(&request.task_id)?;
-    workspace_files
-        .copy_entry(&root, Path::new(&request.from), Path::new(&request.path))
-        .map_err(workspace_file_backend_error)
+    workspace_files.copy_entry(
+        backend,
+        &request.task_id,
+        &root,
+        Path::new(&request.from),
+        Path::new(&request.path),
+    )
 }
 
 /// Resolves a project checkout and copies the requested relative path.
@@ -362,9 +374,13 @@ fn copy_project_entry_backend(
     request: CopyProjectEntryRequest,
 ) -> Result<WorkspaceEntry, BackendError> {
     let root = backend.resolve_project_cwd(&request.project_id)?;
-    workspace_files
-        .copy_entry(&root, Path::new(&request.from), Path::new(&request.path))
-        .map_err(workspace_file_backend_error)
+    workspace_files.copy_entry(
+        backend,
+        &request.project_id,
+        &root,
+        Path::new(&request.from),
+        Path::new(&request.path),
+    )
 }
 
 /// Resolves a task workspace and moves or renames the requested relative path.
@@ -374,9 +390,13 @@ fn move_workspace_entry_backend(
     request: MoveWorkspaceEntryRequest,
 ) -> Result<WorkspaceEntry, BackendError> {
     let root = backend.resolve_task_cwd(&request.task_id)?;
-    workspace_files
-        .move_entry(&root, Path::new(&request.from), Path::new(&request.path))
-        .map_err(workspace_file_backend_error)
+    workspace_files.move_entry(
+        backend,
+        &request.task_id,
+        &root,
+        Path::new(&request.from),
+        Path::new(&request.path),
+    )
 }
 
 /// Resolves a project checkout and moves or renames the requested relative path.
@@ -386,9 +406,13 @@ fn move_project_entry_backend(
     request: MoveProjectEntryRequest,
 ) -> Result<WorkspaceEntry, BackendError> {
     let root = backend.resolve_project_cwd(&request.project_id)?;
-    workspace_files
-        .move_entry(&root, Path::new(&request.from), Path::new(&request.path))
-        .map_err(workspace_file_backend_error)
+    workspace_files.move_entry(
+        backend,
+        &request.project_id,
+        &root,
+        Path::new(&request.from),
+        Path::new(&request.path),
+    )
 }
 
 /// Deletes one path in the selected task workspace.
@@ -428,9 +452,7 @@ fn delete_workspace_entry_backend(
     request: DeleteWorkspaceEntryRequest,
 ) -> Result<DeleteFileSystemEntryResponse, BackendError> {
     let root = backend.resolve_task_cwd(&request.task_id)?;
-    workspace_files
-        .delete_entry(&root, Path::new(&request.path))
-        .map_err(workspace_file_backend_error)?;
+    workspace_files.delete_entry(backend, &request.task_id, &root, Path::new(&request.path))?;
     Ok(DeleteFileSystemEntryResponse {})
 }
 
@@ -441,8 +463,11 @@ fn delete_project_entry_backend(
     request: DeleteProjectEntryRequest,
 ) -> Result<DeleteFileSystemEntryResponse, BackendError> {
     let root = backend.resolve_project_cwd(&request.project_id)?;
-    workspace_files
-        .delete_entry(&root, Path::new(&request.path))
-        .map_err(workspace_file_backend_error)?;
+    workspace_files.delete_entry(
+        backend,
+        &request.project_id,
+        &root,
+        Path::new(&request.path),
+    )?;
     Ok(DeleteFileSystemEntryResponse {})
 }

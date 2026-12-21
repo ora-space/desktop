@@ -31,4 +31,5 @@ pub(crate) struct WorkflowRunSetup {
     pub agent_signals: Arc<AgentSignalStore>,
     /// Active script attempts shared with the node executor for run cancel and debug stop.
     pub script_attempts: Arc<super::super::script::ScriptAttemptRegistry>,
+    pub run_admissions: Arc<super::super::admission::RunAdmissions>,
 }

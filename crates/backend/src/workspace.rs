@@ -34,6 +34,32 @@ mod local_directory;
 use git_capability::{probe_workspace_git, require_workspace_git};
 pub(crate) use local_directory::{LocalDirectory, probe_local_directory};
 
+/// Filesystem operations pass paths already resolved by the contained filesystem implementation.
+pub enum WorkspaceFileMutation<'a> {
+    Create {
+        destination: &'a Path,
+    },
+    Copy {
+        source: &'a Path,
+        destination: &'a Path,
+        directory: bool,
+    },
+    Move {
+        source: &'a Path,
+        destination: &'a Path,
+        directory: bool,
+    },
+    Delete {
+        source: &'a Path,
+        directory: bool,
+    },
+}
+
+/// Holds the complete set of reservations until a contained file mutation finishes.
+pub struct WorkspaceFileMutationGuard {
+    _ticket: crate::worktree_admission::FileMutationTicket,
+}
+
 /// Owns workspace queries, live checkout resolution, root configuration, and Git review.
 ///
 /// Serves both an isolated task worktree and a project's main checkout — both are `Workspace`
@@ -50,6 +76,87 @@ pub struct WorkspaceApi {
 }
 
 impl WorkspaceApi {
+    /// Admits a file mutation at the host filesystem boundary using its already-contained paths.
+    /// Directory moves/deletions reserve all nested worktree roots, not merely the caller's workspace.
+    pub fn admit_file_mutation(
+        &self,
+        mutation: WorkspaceFileMutation<'_>,
+        id: &str,
+    ) -> Result<WorkspaceFileMutationGuard, BackendError> {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+
+        let parent_region = |path: &Path| {
+            let parent = path.parent().ok_or_else(|| {
+                BackendError::new(
+                    ErrorClassification::InvalidRequest,
+                    PublicError::InvalidRequest(EmptyErrorParams {}),
+                    "file mutation has no parent directory",
+                )
+            })?;
+            WorktreeRegion::resolve_shared(parent).map_err(|error| {
+                BackendError::internal("cannot verify file operation worktree identity", error)
+            })
+        };
+        let (shared, removed, name) = match mutation {
+            WorkspaceFileMutation::Create { destination } => {
+                (vec![parent_region(destination)?], None, "create")
+            }
+            WorkspaceFileMutation::Copy {
+                source,
+                destination,
+                directory,
+            } => {
+                let source_region = if directory {
+                    WorktreeRegion::directory(source).map_err(|error| {
+                        BackendError::internal("cannot verify copied directory identity", error)
+                    })?
+                } else {
+                    parent_region(source)?
+                };
+                (
+                    vec![source_region, parent_region(destination)?],
+                    None,
+                    "copy",
+                )
+            }
+            WorkspaceFileMutation::Move {
+                source,
+                destination,
+                directory,
+            } => (
+                vec![parent_region(source)?, parent_region(destination)?],
+                directory
+                    .then(|| WorktreeRegion::subtree(source))
+                    .transpose()
+                    .map_err(|error| {
+                        BackendError::internal("cannot verify moved directory identity", error)
+                    })?,
+                "move",
+            ),
+            WorkspaceFileMutation::Delete { source, directory } => (
+                vec![parent_region(source)?],
+                directory
+                    .then(|| WorktreeRegion::subtree(source))
+                    .transpose()
+                    .map_err(|error| {
+                        BackendError::internal("cannot verify deleted directory identity", error)
+                    })?,
+                "delete",
+            ),
+        };
+        let ticket = self.git_cleanup.admission().try_file_mutation(
+            shared,
+            removed,
+            Holder {
+                kind: "file",
+                id: id.to_owned(),
+                name: name.to_owned(),
+                status: "running",
+            },
+        )?;
+        Ok(WorkspaceFileMutationGuard { _ticket: ticket })
+    }
+
     /// Returns the active root used for new task worktrees.
     pub fn worktree_root(&self) -> Result<PathBuf, BackendError> {
         self.worktree_root
@@ -261,6 +368,7 @@ impl WorkspaceApi {
         // Shared use lease: see get_diff; commits must not lose the checkout mid-write.
         let _worktree_use = self.git_cleanup.shared_worktree_use(workspace_id.as_ref());
         let (repository_root, worktree_path) = self.worktree_context(&workspace, &workspace_id)?;
+        let _admission = self.admit_git_write(&worktree_path, &workspace_id, "commit")?;
         CommitWorkspaceChangesHandler::new(
             SqliteWorktreeRepository::new(self.pool.clone()),
             GitWorkspaceGitWriter::new(repository_root),
@@ -327,6 +435,7 @@ impl WorkspaceApi {
         // Shared use lease: see get_diff; staging mutates the checkout's index.
         let _worktree_use = self.git_cleanup.shared_worktree_use(workspace_id.as_ref());
         let (repository_root, worktree_path) = self.worktree_context(&workspace, &workspace_id)?;
+        let _admission = self.admit_git_write(&worktree_path, &workspace_id, "stage")?;
         StageWorkspaceChangesHandler::new(
             SqliteWorktreeRepository::new(self.pool.clone()),
             GitWorkspaceGitWriter::new(repository_root),
@@ -347,6 +456,7 @@ impl WorkspaceApi {
         // Shared use lease: see get_diff; unstaging mutates the checkout's index.
         let _worktree_use = self.git_cleanup.shared_worktree_use(workspace_id.as_ref());
         let (repository_root, worktree_path) = self.worktree_context(&workspace, &workspace_id)?;
+        let _admission = self.admit_git_write(&worktree_path, &workspace_id, "unstage")?;
         UnstageWorkspaceChangesHandler::new(
             SqliteWorktreeRepository::new(self.pool.clone()),
             GitWorkspaceGitWriter::new(repository_root),
@@ -354,6 +464,32 @@ impl WorkspaceApi {
         )
         .handle(request)
         .map_err(BackendError::from)
+    }
+
+    /// Reserves the physical checkout before any index or commit mutation.
+    fn admit_git_write(
+        &self,
+        path: &Path,
+        workspace: &WorkspaceId,
+        operation: &str,
+    ) -> Result<crate::worktree_admission::SharedTicket, BackendError> {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+
+        let region = WorktreeRegion::resolve_shared(path).map_err(|error| {
+            BackendError::internal("cannot verify Git checkout identity", error)
+        })?;
+        self.git_cleanup
+            .admission()
+            .try_shared(
+                region,
+                Holder {
+                    kind: "git",
+                    id: workspace.to_string(),
+                    name: operation.to_owned(),
+                    status: "running",
+                },
+            )
+            .map_err(BackendError::from)
     }
 
     /// Loads one visible workspace while keeping storage diagnostics behind the backend contract.

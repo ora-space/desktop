@@ -48,6 +48,20 @@ const PREVIEW: PreviewWorkflowRunResumeResponse = {
   nodeFilesUnavailableReason: null,
   checkpointAvailable: true,
   checkpointUnavailableReason: null,
+  nodeFilesConfirmation: {
+    confirmation: "node-confirmation",
+    changes: [{ path: "f1", operation: "restore" }, {
+      path: "f2",
+      operation: "delete",
+    }],
+  },
+  checkpointConfirmation: {
+    confirmation: "checkpoint-confirmation",
+    changes: [{ path: "f1", operation: "restore" }, {
+      path: "f2",
+      operation: "delete",
+    }, { path: "f3", operation: "restore" }],
+  },
   currentSnapshotId: "snap-1",
   currentSnapshotVersion: "v1",
   publishedSnapshotId: null,
@@ -252,6 +266,8 @@ describe("ResumeRunDialog", () => {
     await user.click(
       screen.getByRole("radio", { name: /只回滚失败节点改过的文件/ }),
     );
+    expect(screen.getByText("恢复 f1")).toBeInTheDocument();
+    expect(screen.getByText("删除 f2")).toBeInTheDocument();
     const dialog = screen.getByRole("alertdialog");
     await user.click(
       within(dialog).getByRole("button", { name: "从失败处继续" }),
@@ -262,6 +278,7 @@ describe("ResumeRunDialog", () => {
     expect(resumeFromFailure.mock.calls[0]?.[0]).toEqual({
       runId: "run-1",
       rollback: "node_files",
+      rollbackConfirmation: "node-confirmation",
     });
     expect(onResumed).toHaveBeenCalledTimes(1);
     runtime.dispose();
@@ -416,8 +433,9 @@ describe("ResumeRunDialog", () => {
       nodeFilesAvailable: false,
       nodeFilesUnavailableReason: "composite_region",
     };
-    const { resumeFromFailure, onResumed, runtime } =
-      renderDialog(compositePreview);
+    const { resumeFromFailure, onResumed, runtime } = renderDialog(
+      compositePreview,
+    );
     expect(
       await screen.findByText("迭代节点「iter」将从第一轮重新开始"),
     ).toBeInTheDocument();
@@ -486,10 +504,12 @@ describe("ResumeRunDialog", () => {
     for (const locale of ["zh-CN", "en-US"] as const) {
       const table = translationResources[locale] as Record<string, string>;
       for (const kind of NODE_FAILURE_KINDS) {
-        for (const prefix of [
-          "workflowRun.errorKind",
-          "workflowRun.errorHint",
-        ]) {
+        for (
+          const prefix of [
+            "workflowRun.errorKind",
+            "workflowRun.errorHint",
+          ]
+        ) {
           const key = `${prefix}.${kind}`;
           expect(table[key], `${locale} ${key}`).toEqual(expect.any(String));
           expect(table[key]?.length, `${locale} ${key}`).toBeGreaterThan(0);

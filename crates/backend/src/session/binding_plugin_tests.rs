@@ -24,8 +24,9 @@ async function read(size) {
   return bytes;
 }
 const seen = [];
+let heldPrompt;
 send({jsonrpc: "2.0", method: "ora/register", params: {
-  methods: ["probe/control", "probe/snapshot", "agent/start", "agent/stop", "agent/list_models"],
+  methods: ["probe/control", "probe/snapshot", "probe/release", "agent/start", "agent/stop", "agent/list_models"],
   emits: ["agent/acp"]
 }});
 while (true) {
@@ -38,9 +39,24 @@ while (true) {
     send({jsonrpc: "2.0", id: message.id, result: seen});
     continue;
   }
+  if (message.method === "probe/release") {
+    if (heldPrompt !== undefined) {
+      send({jsonrpc: "2.0", method: "agent/acp", params: {
+        jsonrpc: "2.0", id: heldPrompt, result: {stopReason: "cancelled"}
+      }});
+      heldPrompt = undefined;
+    }
+    send({jsonrpc: "2.0", id: message.id, result: {}});
+    continue;
+  }
   seen.push(message);
   if (message.method === "agent/acp") {
     const request = message.params;
+    if (request.method === "session/prompt" &&
+        request.params.prompt.some(block => block.text === "hold until explicitly released")) {
+      heldPrompt = request.id;
+      continue;
+    }
     if (request.id !== undefined) send({jsonrpc: "2.0", method: "agent/acp", params: {
       jsonrpc: "2.0", id: request.id, result: request.method === "initialize"
         ? {protocolVersion: 1, agentCapabilities: {loadSession: true}}
@@ -262,5 +278,211 @@ fn diagnostic_queries_do_not_start_stopped_plugins_or_call_a_running_generation(
         assert!(
             matches!(&observations[3].sessions[1], SessionBindings::Available { segments, .. } if segments.is_empty())
         );
+    });
+}
+
+/// Sends an actual ACP prompt through the composed Desktop runtime and defers its correlated
+/// terminal response after cancellation. The physical gate must track the provider, not the UI.
+#[test]
+fn real_agent_prompt_reserves_worktree_until_late_cancelled_response() {
+    run_test(async {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+        let fixture = Fixture::stopped();
+        use crate::workflow::run::test_fixture::{CONTROL_GRAPH, seeded_workflow};
+        let pool = DatabaseBootstrapper::system()
+            .bootstrap_repository_pool(
+                &DatabaseLocation::path(&fixture.database),
+                &default_migration_catalog().unwrap(),
+            )
+            .unwrap();
+        let seeded = seeded_workflow(&fixture._temporary, &pool, CONTROL_GRAPH);
+        let run_id = fixture
+            .runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id,
+                workflow_id: seeded.workflow_id,
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        // This fixture records a cancelled run before any file-plan evaluation. Its public
+        // recovery call must reach the same worktree gate as the actual Desktop session.
+        rusqlite::Connection::open(&fixture.database)
+            .unwrap()
+            .execute(
+                "UPDATE workflow_runs SET run_status=?1 WHERE id=?2",
+                rusqlite::params![
+                    ora_domain::WorkflowRunStatus::Cancelled.database_value(),
+                    &run_id
+                ],
+            )
+            .unwrap();
+        let resume = || {
+            fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                run_id: run_id.clone(),
+                rollback: Some(ResumeRollbackMode::Checkpoint),
+                rollback_confirmation: None,
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+        };
+        let package = fixture
+            ._temporary
+            .path()
+            .join("plugins/installed/official/ora-space.observer/1.0.0");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("main.js"), OBSERVER).unwrap();
+        std::fs::write(package.join("orax.toml"), "resolver = 1\nidentifier = \"ora-space.observer\"\nnamespace = \"official\"\nkind = \"agent\"\nversion = \"1.0.0\"\ndescription = \"Admission wire observer\"\n").unwrap();
+        fixture.plugins.scan(ScanPluginsRequest {}).await.unwrap();
+        fixture.sessions.agent_runtime.sync_plugin_agents();
+        let runtime =
+            crate::agent_runtime::AgentRuntime::new(fixture.sessions.agent_runtime.clone());
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if runtime
+                    .status(GetAgentRuntimeStatusRequest {})
+                    .unwrap()
+                    .statuses
+                    .iter()
+                    .any(|status| {
+                        status.agent_ref == "official/ora-space.observer"
+                            && status.status == AgentStatus::Ready
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let workspace_id = fixture
+            .sessions
+            .get(GetSessionRequest {
+                session_id: "session-1".into(),
+            })
+            .unwrap()
+            .session
+            .workspace_id;
+        let started = fixture
+            .sessions
+            .start(StartSessionRequest {
+                workspace_id,
+                agent_ref: "official/ora-space.observer".into(),
+                model: None,
+            })
+            .await
+            .unwrap();
+        let id = started.session.id;
+        let gateway = fixture.plugins.gateway();
+        let plugin = ora_domain::PluginId::parse("official/ora-space.observer").unwrap();
+        let lease = gateway
+            .ensure_running(&plugin, Duration::from_secs(15))
+            .await
+            .unwrap();
+        let mut stream = fixture
+            .sessions
+            .prompt(PromptSessionRequest {
+                session_id: id.clone(),
+                prompt: vec![agent_client_protocol_schema::v1::ContentBlock::Text(
+                    agent_client_protocol_schema::v1::TextContent::new(
+                        "hold until explicitly released",
+                    ),
+                )],
+                model: None,
+                record_prompt: None,
+                selected_skills: vec![],
+            })
+            .await
+            .unwrap();
+
+        let observe = |method: &'static str| {
+            let lease = &lease;
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let seen = lease
+                            .invoke("probe/snapshot", serde_json::json!({}))
+                            .await
+                            .unwrap();
+                        if seen
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|frame| frame["params"]["method"] == method)
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+        };
+        observe("session/prompt").await;
+        let admission = fixture.runs.worktree_admission_for_test();
+        let region = WorktreeRegion::resolve(fixture._temporary.path()).unwrap();
+        let recovery = Holder {
+            kind: "run",
+            id: "recovery".into(),
+            name: "Recovery".into(),
+            status: "recovering",
+        };
+        let assert_busy = || {
+            let busy = admission
+                .try_exclusive(region.clone(), recovery.clone())
+                .unwrap_err();
+            assert!(busy.holders.iter().any(|holder| holder.id == id));
+            let rejected = resume().unwrap_err();
+            assert!(
+                matches!(rejected.public_error(), PublicError::WorkspaceBusy(params)
+                if params.holders.iter().any(|holder| holder.id == id))
+            );
+        };
+        assert_busy();
+        fixture
+            .sessions
+            .cancel_prompt(CancelSessionPromptRequest {
+                session_id: id.clone(),
+            })
+            .unwrap();
+        observe("session/cancel").await;
+        // A cancellation can finish the UI stream after the bounded grace period, but the
+        // missing provider response still owns the physical reservation.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while stream.recv().await.is_some() {}
+        })
+        .await
+        .unwrap();
+        assert_busy();
+        lease
+            .invoke("probe/release", serde_json::json!({}))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if admission
+                    .try_exclusive(region.clone(), recovery.clone())
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if let Err(error) = resume() {
+            assert!(!matches!(
+                error.public_error(),
+                PublicError::WorkspaceBusy(_)
+            ));
+        }
     });
 }

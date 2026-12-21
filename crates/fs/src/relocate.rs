@@ -14,7 +14,7 @@ impl<S> WorkspaceFileSystem<S> {
         from: &Path,
         to: &Path,
     ) -> Result<DirectoryEntry, WorkspaceFileSystemError> {
-        relocate_entry(root, from, to, RelocateMode::Copy)
+        self.copy_entry_admitted(root, from, to, |_, _, _| Ok(()))
     }
 
     /// Moves or renames one contained path onto a missing destination path.
@@ -24,7 +24,29 @@ impl<S> WorkspaceFileSystem<S> {
         from: &Path,
         to: &Path,
     ) -> Result<DirectoryEntry, WorkspaceFileSystemError> {
-        relocate_entry(root, from, to, RelocateMode::Move)
+        self.move_entry_admitted(root, from, to, |_, _, _| Ok(()))
+    }
+
+    /// Admits a copy after resolving both contained paths and before creating anything.
+    pub fn copy_entry_admitted<G, E: From<WorkspaceFileSystemError>>(
+        &self,
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        admit: impl FnOnce(&Path, &Path, DirectoryEntryKind) -> Result<G, E>,
+    ) -> Result<DirectoryEntry, E> {
+        relocate_entry(root, from, to, RelocateMode::Copy, admit)
+    }
+
+    /// Admits a move after resolving both contained paths and before changing either path.
+    pub fn move_entry_admitted<G, E: From<WorkspaceFileSystemError>>(
+        &self,
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        admit: impl FnOnce(&Path, &Path, DirectoryEntryKind) -> Result<G, E>,
+    ) -> Result<DirectoryEntry, E> {
+        relocate_entry(root, from, to, RelocateMode::Move, admit)
     }
 }
 
@@ -34,12 +56,13 @@ enum RelocateMode {
 }
 
 /// Copies or moves one existing workspace path onto a new contained destination.
-fn relocate_entry(
+fn relocate_entry<G, E: From<WorkspaceFileSystemError>>(
     root: &Path,
     from: &Path,
     to: &Path,
     mode: RelocateMode,
-) -> Result<DirectoryEntry, WorkspaceFileSystemError> {
+    admit: impl FnOnce(&Path, &Path, DirectoryEntryKind) -> Result<G, E>,
+) -> Result<DirectoryEntry, E> {
     let (root, destination) = join_new_destination_under(root, to)?;
     let source = resolve_existing(&root, from)?;
     reject_nested_destination(&source, &destination.path)?;
@@ -48,13 +71,15 @@ fn relocate_entry(
             WorkspaceFileSystemError::from_path_io(destination.path.clone(), source_io)
         })?;
         if existing == source {
-            return describe_existing(&root, source);
+            return describe_existing(&root, source).map_err(E::from);
         }
         return Err(WorkspaceFileSystemError::AlreadyExists {
             path: destination.path,
-        });
+        }
+        .into());
     }
     let kind = entry_kind(&source)?;
+    let _guard = admit(&source, &destination.path, kind)?;
     match mode {
         RelocateMode::Copy => copy_path(&source, &destination.path, kind)?,
         RelocateMode::Move => {

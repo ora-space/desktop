@@ -66,6 +66,16 @@ impl<Response> PendingSessionRequest<Response>
 where
     Response: DeserializeOwned,
 {
+    /// Observes the exact typed terminal response even after the request owner stops waiting.
+    /// Register this before writing the prepared request frame.
+    pub fn observe_terminal_response(
+        &self,
+    ) -> tokio::sync::watch::Receiver<crate::ResponseObservation> {
+        lock_pending(&self.pending).observe(self.request_id.clone(), |response| match response {
+            Ok(value) => serde_json::from_value::<Response>(value.clone()).is_ok(),
+            Err(_) => true,
+        })
+    }
     /// Returns whether this handle owns the terminating response.
     pub fn matches_response(&self, response: &SessionResponse) -> bool {
         response.request_id == self.request_id && response.session_id == self.session_id

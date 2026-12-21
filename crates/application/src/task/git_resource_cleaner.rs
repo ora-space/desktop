@@ -115,6 +115,14 @@ impl TaskGitResourceCleaner for GitTaskResourceCleaner {
         &self,
         request: RemoveTaskWorktreeRequest,
     ) -> Result<WorktreeRemoval, GitCleanupError> {
+        self.remove_worktree_admitted(request, |_| Some(()))
+    }
+
+    fn remove_worktree_admitted<G>(
+        &self,
+        request: RemoveTaskWorktreeRequest,
+        admit: impl FnOnce(&Path) -> Option<G>,
+    ) -> Result<WorktreeRemoval, GitCleanupError> {
         let repository = self.discover(&request.repository_root, CleanupStage::Worktree)?;
 
         match self
@@ -123,7 +131,12 @@ impl TaskGitResourceCleaner for GitTaskResourceCleaner {
                 repository: &repository,
                 branch_name: &request.branch_name,
             }) {
-            Ok(worktree) => return self.delete_resolved_worktree(&repository, &worktree),
+            Ok(worktree) => {
+                let Some(_guard) = admit(worktree.worktree_root().as_path()) else {
+                    return Ok(WorktreeRemoval::Deferred);
+                };
+                return self.delete_resolved_worktree(&repository, &worktree);
+            }
             // No worktree is attached to the branch; fall through to the
             // recorded-checkout resolution for detached worktrees.
             Err(GitlancerError::Domain(DomainError::NotAWorktree(_))) => {}
@@ -147,6 +160,9 @@ impl TaskGitResourceCleaner for GitTaskResourceCleaner {
         };
 
         if let Some(worktree) = self.find_linked_worktree_by_root(&repository, probe)? {
+            let Some(_guard) = admit(worktree.worktree_root().as_path()) else {
+                return Ok(WorktreeRemoval::Deferred);
+            };
             return self.delete_resolved_worktree(&repository, &worktree);
         }
         // Git no longer claims the recorded path. An empty directory there is a
@@ -162,6 +178,9 @@ impl TaskGitResourceCleaner for GitTaskResourceCleaner {
         })? {
             ProbeLeftover::Absent => Ok(WorktreeRemoval::AlreadyAbsent),
             ProbeLeftover::EmptyDirectory => {
+                let Some(_guard) = admit(probe) else {
+                    return Ok(WorktreeRemoval::Deferred);
+                };
                 std::fs::remove_dir(probe).map_err(|source| {
                     GitCleanupError::new(
                         CleanupStage::Worktree,

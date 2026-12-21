@@ -4,10 +4,9 @@ use super::checkpoint::changes_since_checkpoint;
 use super::engine::ConcreteWorkflowRunControl;
 use crate::agent_runtime::AgentRuntimeManager;
 use crate::error::{BackendError, ErrorClassification};
+use gitlancer::git::checkpoint_confirmation::ConfirmedRestorePath;
 use gitlancer::git::worktree::FindWorktreeRequest;
-use gitlancer::{
-    CliGitRunner, Git, GitlancerError, RepoRoot, RestorePathsRequest, SnapshotWorktreeRequest,
-};
+use gitlancer::{CliGitRunner, Git, GitlancerError, RepoRoot, SnapshotWorktreeRequest};
 use ora_application::{
     ApplicationError, BlockedTaskVerdict, FileChange, NodeType, WorkflowGraph,
     WorkflowRunEngineRepository, WorkflowRunRepository, resume_unit_member_ids,
@@ -342,13 +341,42 @@ pub(super) fn preview(
             resume_unit_node_id: node.resume_unit_node_id.clone(),
         })
         .collect();
+    let confirmation = |mode| {
+        prepare_rollback(Some(workspace_root), &plan, mode)
+            .and_then(|prepared| prepared.confirm_files(run_id, &plan.recovery_generation))
+            .map(|confirmed| confirmed.preview)
+            .inspect_err(|error| ora_logging::ora_warn!(run_id = %run_id, error = %error, "rollback preview could not confirm worktree files"))
+            .ok()
+    };
+    let node_files_confirmation = plan
+        .node_files_available()
+        .then(|| confirmation(ResumeRollbackMode::NodeFiles))
+        .flatten();
+    let checkpoint_confirmation = plan
+        .checkpoint_available
+        .then(|| confirmation(ResumeRollbackMode::Checkpoint))
+        .flatten();
     Ok(PreviewWorkflowRunResumeResponse {
         resumable: plan.resumable(),
         failed_nodes,
-        node_files_available: plan.node_files_available(),
-        node_files_unavailable_reason: plan.node_files_unavailable_reason.map(str::to_string),
-        checkpoint_available: plan.checkpoint_available,
-        checkpoint_unavailable_reason: plan.checkpoint_unavailable_reason.map(str::to_string),
+        node_files_available: node_files_confirmation.is_some(),
+        node_files_unavailable_reason: plan
+            .node_files_unavailable_reason
+            .or_else(|| {
+                (plan.node_files_available() && node_files_confirmation.is_none())
+                    .then_some("files_unconfirmed")
+            })
+            .map(str::to_string),
+        checkpoint_available: checkpoint_confirmation.is_some(),
+        checkpoint_unavailable_reason: plan
+            .checkpoint_unavailable_reason
+            .or_else(|| {
+                (plan.checkpoint_available && checkpoint_confirmation.is_none())
+                    .then_some("files_unconfirmed")
+            })
+            .map(str::to_string),
+        node_files_confirmation,
+        checkpoint_confirmation,
         current_snapshot_id: String::new(),
         current_snapshot_version: String::new(),
         published_snapshot_id: None,
@@ -368,12 +396,18 @@ pub(super) fn apply_rollback(
     now: i64,
 ) -> Result<Option<String>, BackendError> {
     let prepared = prepare_rollback(Some(workspace_root), plan, mode)?;
+    let confirmation = if mode == ResumeRollbackMode::Keep {
+        None
+    } else {
+        Some(prepared.confirm_files(run_id, &plan.recovery_generation)?)
+    };
     apply_prepared_rollback(
         workspace_root,
         &prepared,
         run_id,
         &plan.recovery_generation,
         now,
+        confirmation,
     )
 }
 
@@ -384,29 +418,65 @@ fn apply_prepared_rollback(
     run_id: &WorkflowRunId,
     generation: &str,
     now: i64,
+    confirmation: Option<prepared::FileConfirmation>,
 ) -> Result<Option<String>, BackendError> {
     let Some(git) = prepared.git.as_ref() else {
         return Ok(None);
     };
+    let confirmation = confirmation.ok_or_else(not_resumable)?;
     let pre_rollback = snapshot_pre_rollback(workspace_root, run_id, generation, now)?;
+    let after_snapshot = prepared
+        .confirm_files(run_id, generation)
+        .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?;
+    if after_snapshot.preview.confirmation != confirmation.preview.confirmation {
+        return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+    }
+    let mut states = confirmation.paths;
     let mut restored = 0usize;
     let mut deleted = 0usize;
     for (checkpoint, paths) in &prepared.steps {
-        let response = git
-            .git
-            .restore_paths(RestorePathsRequest {
-                worktree: &git.worktree,
-                commit_oid: checkpoint,
-                paths,
-            })
-            .map_err(|error| {
-                git_failure(format!(
-                    "failed to restore checkpoint files for run {run_id}: {error}"
-                ))
-                .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
-            })?;
-        restored += response.restored.len();
-        deleted += response.deleted.len();
+        for path in paths {
+            let current =
+                ora_utils::path::PhysicalDirectory::open(git.worktree.worktree_root().as_path())
+                    .map_err(|error| {
+                        git_failure(error.to_string())
+                            .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                    })?;
+            if current != confirmation.physical {
+                return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+            }
+            let state = states.get(path).ok_or_else(not_resumable)?.clone();
+            if prepared::capture_rollback_path(git, path)
+                .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?
+                != state
+            {
+                return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+            }
+            let response = git
+                .git
+                .restore_confirmed_paths(
+                    &git.worktree,
+                    checkpoint,
+                    &[ConfirmedRestorePath {
+                        path: path.clone(),
+                        state,
+                    }],
+                )
+                .map_err(|error| {
+                    git_failure(format!(
+                        "failed to restore checkpoint files for run {run_id}: {error}"
+                    ))
+                    .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                })?;
+            restored += response.restored.len();
+            deleted += response.deleted.len();
+            states.insert(
+                path.clone(),
+                prepared::capture_rollback_path(git, path).map_err(|error| {
+                    error.with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                })?,
+            );
+        }
     }
     ora_info!(
         run_id = %run_id,
@@ -421,6 +491,7 @@ fn apply_prepared_rollback(
 ///
 /// A resume checks dependencies for the target snapshot's remaining dispatch obligations.
 /// The precheck runs before any worktree mutation.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resume_from_failure(
     dependencies: super::precheck::DependencySources<'_>,
     agent_runtime: &AgentRuntimeManager,
@@ -428,6 +499,8 @@ pub(super) fn resume_from_failure(
     transitions: &super::transitions::WorkflowRunTransitions,
     request: ResumeWorkflowRunRequest,
     now: i64,
+    admissions: &super::admission::RunAdmissions,
+    recovery: Option<super::admission::RecoveryReservation>,
 ) -> Result<ResumeWorkflowRunResponse, BackendError> {
     let mode = request.rollback.unwrap_or(ResumeRollbackMode::Keep);
     let run_id = WorkflowRunId::new(&request.run_id);
@@ -462,10 +535,30 @@ pub(super) fn resume_from_failure(
         prepared.effective_scripts(),
         &rollback,
     )?;
+    if let (Some(root), Some(recovery)) = (workspace_root.as_deref(), recovery.as_ref()) {
+        recovery.verify(root)?;
+    }
+    let confirmation = if mode == ResumeRollbackMode::Keep {
+        None
+    } else {
+        let confirmed = rollback.confirm_files(&run_id, &plan.recovery_generation)?;
+        if Some(confirmed.preview.confirmation.as_str()) != request.rollback_confirmation.as_deref()
+        {
+            return Err(not_resumable());
+        }
+        Some(confirmed)
+    };
     let pre_rollback_checkpoint = workspace_root
         .as_deref()
         .map(|root| {
-            apply_prepared_rollback(root, &rollback, &run_id, &plan.recovery_generation, now)
+            apply_prepared_rollback(
+                root,
+                &rollback,
+                &run_id,
+                &plan.recovery_generation,
+                now,
+                confirmation,
+            )
         })
         .transpose()?
         .flatten();
@@ -474,6 +567,9 @@ pub(super) fn resume_from_failure(
         hook();
     }
     apply_resume_after_rollback(prepared, pool, now, &pre_rollback_checkpoint)?;
+    if let Some(recovery) = recovery {
+        admissions.resume_committed(run_id.clone(), recovery);
+    }
     transitions.publish_run_invalidated(&run_id);
     let resumed = engine.schedule_resumed_run(&run_id);
     let ResumeWorkflowRunResponse { run, .. } = resumed
@@ -635,7 +731,7 @@ fn sibling_was_active_after(node_run: &WorkflowNodeRun, earliest: i64) -> bool {
             .is_some_and(|started_at| started_at > earliest)
 }
 
-fn not_resumable() -> BackendError {
+pub(super) fn not_resumable() -> BackendError {
     BackendError::from(ApplicationError::WorkflowRunNotResumable)
 }
 
@@ -710,6 +806,8 @@ fn snapshot_pre_rollback(
                 "failed to record latest rollback checkpoint: {error}"
             ))
         })?;
+    #[cfg(test)]
+    recovery::notify_snapshot_hook(&name, false);
     let response = git
         .git
         .snapshot_worktree(SnapshotWorktreeRequest {
@@ -722,6 +820,8 @@ fn snapshot_pre_rollback(
                 "failed to write pre-rollback checkpoint for run {run_id}: {error}"
             ))
         })?;
+    #[cfg(test)]
+    recovery::notify_snapshot_hook(&name, true);
     Ok(response.commit_oid)
 }
 

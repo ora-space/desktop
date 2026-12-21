@@ -81,6 +81,7 @@ pub struct WorkflowRunNodeExecutor {
     agent_signals: Arc<AgentSignalStore>,
     /// Active script attempts shared with run cancel, loop-exit drain, and debug quiescence.
     script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+    admissions: Arc<super::admission::RunAdmissions>,
     /// Execution backend for Script nodes; defaults to `LocalProcessBackend`, injectable in tests.
     script_backend: Arc<dyn super::script::ScriptExecutionBackend>,
     loop_exit_tasks: Arc<loop_exit::LoopExitTasks>,
@@ -105,6 +106,7 @@ impl WorkflowRunNodeExecutor {
         transitions: Arc<WorkflowRunTransitions>,
         agent_signals: Arc<AgentSignalStore>,
         script_attempts: Arc<super::script::ScriptAttemptRegistry>,
+        admissions: Arc<super::admission::RunAdmissions>,
     ) -> Self {
         Self {
             agent_runtime,
@@ -118,6 +120,7 @@ impl WorkflowRunNodeExecutor {
             transitions,
             agent_signals,
             script_attempts,
+            admissions,
             script_backend: Arc::new(super::script::LocalProcessBackend),
             loop_exit_tasks: Arc::default(),
             #[cfg(feature = "test-support")]
@@ -146,6 +149,25 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         scope_id: &ora_domain::WorkflowScopeId,
         variable_pool: &ora_application::WorkflowVariablePool,
     ) {
+        let ticket = match self
+            .admissions
+            .reserve_context(&self.agent_runtime, context)
+        {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let callback = self.callback.clone();
+                let run_id = context.run.id.clone();
+                let node_run_id = node_run_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    callback.fail_node(
+                        &run_id,
+                        &node_run_id,
+                        NodeExecutionError::Session(error).into_failure_report(),
+                    )
+                });
+                return;
+            }
+        };
         let agent_runtime = self.agent_runtime.clone();
         let pool = self.pool.clone();
         let agent_repository = self.agent_repository.clone();
@@ -166,7 +188,10 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         let variable_pool = variable_pool.clone();
         let driver = self.loop_exit_tasks.register(node_run_id.clone());
         if node.node_type == ora_application::NodeType::Script {
-            let attempt_guard = self.script_attempts.register(node_run_id.clone());
+            let attempt_guard = self
+                .script_attempts
+                .register(node_run_id.clone())
+                .with_admission(self.admissions.clone(), ticket);
             #[cfg(test)]
             let script_backend = self
                 .script_attempts
@@ -193,7 +218,10 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
         }
         tokio::spawn(async move {
             let _driver = driver;
-            match drive_agent_node(
+            // The run reservation covers session setup, file provenance and settlement. The
+            // runtime separately pins the actual prompt through its correlated response/exit.
+            let _ticket = ticket;
+            let outcome = drive_agent_node(
                 &agent_runtime,
                 &pool,
                 &agent_repository,
@@ -212,8 +240,8 @@ impl NodeExecutor for WorkflowRunNodeExecutor {
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )
-            .await
-            {
+            .await;
+            match outcome {
                 Ok(outcome) => {
                     // The callback enters the per-run blocking lock and rusqlite, so it must run
                     // on the blocking pool rather than this tokio worker.

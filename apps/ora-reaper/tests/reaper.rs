@@ -58,6 +58,53 @@ fn parent_eof_reaps_registered_process() {
     wait_for_exit(&mut target, "registered target");
 }
 
+/// Two separately running sidecars model two prior Desktop generations. Closing the more recent
+/// generation must not hide the oldest still-owning sidecar; each lock is released only after
+/// its actual managed target is stopped.
+#[test]
+fn real_reaper_generations_remain_visible_until_managed_processes_exit() {
+    let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("generation-test-{}", std::process::id()));
+    let generations = data.join("reaper-generations");
+    std::fs::create_dir_all(&generations).unwrap();
+    let spawn_generation = |name: &str| {
+        let mut sidecar = Command::new(env!("CARGO_BIN_EXE_ora-reaper"))
+            .env("ORA_REAPER_GENERATION_LOCK", generations.join(name))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert_ready(&mut sidecar);
+        sidecar
+    };
+    let mut oldest = spawn_generation("generation-first.lock");
+    let mut oldest_target = spawn_long_running_target();
+    register(&mut oldest, oldest_target.id());
+    let mut newer = spawn_generation("generation-second.lock");
+    let mut newer_target = spawn_long_running_target();
+    register(&mut newer, newer_target.id());
+    assert_eq!(
+        ora_process::previous_reaper_generations(&data).unwrap(),
+        vec!["generation-first.lock", "generation-second.lock"]
+    );
+    drop(newer.stdin.take());
+    wait_for_successful_exit(&mut newer, "newer generation");
+    wait_for_exit(&mut newer_target, "newer target");
+    assert_eq!(
+        ora_process::previous_reaper_generations(&data).unwrap(),
+        vec!["generation-first.lock"]
+    );
+    assert!(oldest_target.try_wait().unwrap().is_none());
+    drop(oldest.stdin.take());
+    wait_for_successful_exit(&mut oldest, "oldest generation");
+    wait_for_exit(&mut oldest_target, "oldest target");
+    assert!(
+        ora_process::previous_reaper_generations(&data)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Verifies explicit shutdown acknowledges cleanup even when a registration already exited.
 #[test]
 fn shutdown_is_idempotent_for_an_exited_process() {

@@ -11,6 +11,7 @@ import {
   createTestQueryClient,
 } from "../../test/hook-harness";
 import { RollbackRecoveryDialog } from "./rollback-recovery-dialog";
+import * as attentionReminders from "../../state/notifications/attention-reminders";
 
 describe("RollbackRecoveryDialog", () => {
   beforeEach(async () => {
@@ -127,5 +128,70 @@ describe("RollbackRecoveryDialog", () => {
       screen.getByRole("button", { name: "Preview file changes" }),
     ).toBeEnabled();
     expect(screen.getByText("Resume changed")).toBeVisible();
+  });
+  it("shows busy holder details, requires a fresh preview, and opens the conflicting run", async () => {
+    const navigate = vi.spyOn(attentionReminders, "openWorktreeHolder")
+      .mockResolvedValue(true);
+    try {
+      const client = createTestClient({
+        previewRollbackRecovery: async () => ({
+          confirmation: "confirmation",
+          changes: [{ path: "file.txt", operation: "restore" }],
+        }),
+        restoreRollbackRecovery: async () => {
+          throw new RemoteContractError({
+            code: "workspace_busy",
+            params: {
+              holders: [{
+                kind: "run",
+                id: "other-run",
+                name: "Other run",
+                status: "waiting_input",
+              }],
+            },
+            requestId: "550e8400-e29b-41d4-a716-446655440001",
+          }, null);
+        },
+      });
+      const onClose = vi.fn();
+      const Wrapper = createHookWrapper(
+        client,
+        createTestQueryClient(),
+        createChatStore(client.session),
+        createMemoryWorkflowRuntime(),
+      );
+      render(
+        <Wrapper>
+          <RollbackRecoveryDialog
+            runId="run-1"
+            checkpoint="checkpoint"
+            resumeError="Resume changed"
+            onClose={onClose}
+          />
+        </Wrapper>,
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Preview file changes" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Restore confirmed files" }),
+      );
+      expect(await screen.findByText(/Other run.*other-run.*Waiting for input/))
+        .toBeVisible();
+      expect(screen.getByRole("button", { name: "Preview file changes" }))
+        .toBeEnabled();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Open Other run" }),
+      );
+      expect(navigate).toHaveBeenCalledWith(
+        expect.anything(),
+        "run",
+        "other-run",
+        expect.any(Function),
+      );
+      expect(onClose).toHaveBeenCalledWith(false);
+    } finally {
+      navigate.mockRestore();
+    }
   });
 });
