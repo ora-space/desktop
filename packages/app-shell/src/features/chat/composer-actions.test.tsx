@@ -232,18 +232,23 @@ describe("visibleComposerActions", () => {
 });
 
 describe("agent command icons", () => {
-  it("renders distinct SVG paths for known commands and a fallback", () => {
-    const names = ["plan", "mcp", "skills", "status", "review", "unknown"];
-    const paths = names.map((commandName) => {
-      const { container, unmount } = render(
-        <AgentCommandIcon commandName={commandName} className="size-4" />,
-      );
-      const path = container.querySelector("svg path")?.getAttribute("d");
-      unmount();
-      return path;
-    });
-    expect(new Set(paths)).toHaveLength(6);
-    expect(paths[5]).toBe(paths[5]);
+  it.each([
+    ["plan", "list-details"],
+    ["mcp", "plug-connected"],
+    ["skills", "tool"],
+    ["status", "activity"],
+    ["review", "clipboard-check"],
+    ["unknown", "bolt"],
+    ["constructor", "bolt"],
+    ["toString", "bolt"],
+  ])("renders the %s Tabler icon", (commandName, iconName) => {
+    const { container } = render(
+      <AgentCommandIcon commandName={commandName} className="size-4" />,
+    );
+
+    expect(container.querySelector("svg")).toHaveClass(
+      `tabler-icon-${iconName}`,
+    );
   });
 
   it("maps known command names exactly and safely falls back", () => {

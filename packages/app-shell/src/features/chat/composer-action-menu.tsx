@@ -25,7 +25,7 @@ import {
   visibleComposerActions,
   type ComposerAction,
   type ComposerActionGroup,
-} from "./composer-actions.tsx";
+} from "./composer-actions";
 import { AgentCommandIcon } from "./agent-command-icons.tsx";
 
 interface ComposerActionMenuProps {
