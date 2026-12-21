@@ -31,7 +31,6 @@ mod cancel_fences;
 mod restart_resume;
 mod script_confirmation;
 
-#[cfg(test)]
 pub(crate) use cancel_fences::RunCancelFences;
 
 #[cfg(test)]
