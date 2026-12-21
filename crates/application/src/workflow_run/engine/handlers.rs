@@ -63,9 +63,15 @@ where
         request: CancelWorkflowRunRequest,
     ) -> Result<CancelWorkflowRunResponse, ApplicationError> {
         let run_id = WorkflowRunId::new(&request.run_id);
+        self.cancel_transition(&run_id)?;
+        self.cancel_response(&run_id)
+    }
+
+    /// Commits cancellation before callers perform mandatory teardown of live attempts.
+    pub fn cancel_transition(&self, run_id: &WorkflowRunId) -> Result<(), ApplicationError> {
         match self
             .engine
-            .cancel(&run_id)
+            .cancel(run_id)
             .map_err(ApplicationError::from_workflow_engine_error)?
         {
             CancelWorkflowRunResult::Cancelled
@@ -73,11 +79,19 @@ where
             | CancelWorkflowRunResult::NotActive => {}
             CancelWorkflowRunResult::NotFound => {
                 return Err(ApplicationError::WorkflowRunNotFound {
-                    run_id: request.run_id,
+                    run_id: run_id.to_string(),
                 });
             }
         }
-        let run = self.find_run(&run_id)?;
+        Ok(())
+    }
+
+    /// Reads the response separately because a failed read cannot undo the committed transition.
+    pub fn cancel_response(
+        &self,
+        run_id: &WorkflowRunId,
+    ) -> Result<CancelWorkflowRunResponse, ApplicationError> {
+        let run = self.find_run(run_id)?;
         Ok(CancelWorkflowRunResponse { run: map_run(run) })
     }
 

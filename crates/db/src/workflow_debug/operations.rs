@@ -51,7 +51,8 @@ impl WorkflowDebugStore {
             let tx = db.transaction()?;
             let preview = pending_preview(&tx, request)?;
             let (_, input) = Self::confirmed_debug_input(&tx, &preview)?;
-            let node_ids = potential_dispatch_nodes(&tx, &preview.preview_id)?;
+            let node_ids =
+                potential_dispatch_scope(&tx, &preview.preview_id)?.potential_dispatch_nodes;
             Ok(DebugClaimDependencies {
                 graph: input.candidate,
                 node_ids,
@@ -390,21 +391,28 @@ pub(super) fn pending_preview_by_id(
     Ok(serde_json::from_value(stored)?)
 }
 
+/// Internal persisted preview scope. Earlier previews lack the optional array bounds and
+/// retain conservative script enumeration until refreshed.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PotentialDispatchScope {
+    pub potential_dispatch_nodes: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub foreach_item_counts: std::collections::BTreeMap<String, u32>,
+}
+
 /// Reads the shared potential-dispatch scope of a validated pending preview.
-pub(super) fn potential_dispatch_nodes(
+pub(super) fn potential_dispatch_scope(
     db: &Connection,
     preview_id: &str,
-) -> Result<std::collections::BTreeSet<String>, DatabaseError> {
+) -> Result<PotentialDispatchScope, DatabaseError> {
     let plan: String = db.query_row(
         "SELECT plan FROM workflow_debug_previews WHERE id=?1",
         [preview_id],
         |row| row.get(0),
     )?;
-    let stored: Value = serde_json::from_str(&plan)?;
-    serde_json::from_value(stored["potentialDispatchNodes"].clone())
-        .map_err(|_| DebugRejection::StalePreview.into())
+    serde_json::from_str(&plan).map_err(|_| DebugRejection::StalePreview.into())
 }
-
 /// Decodes typed JSON from a text column, naming the column when the stored value is corrupt.
 fn decoded<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     let raw: String = row.get(index)?;

@@ -3,8 +3,11 @@
 mod cache;
 pub(crate) mod declaration;
 mod error;
+mod local;
 pub(crate) mod package;
 mod recovery;
+
+pub use local::PreparedLocalInstall;
 
 pub use declaration::{ExpectedAgentDeclaration, read_agent_declaration, verify_agent_declaration};
 
@@ -12,13 +15,8 @@ pub use error::InstallError;
 use error::configured_path;
 
 use crate::discovery::installed_root;
-use crate::limits::package_extract_limits;
 use ora_domain::{PluginId, PluginNamespace};
-use ora_plugin_manifest::{
-    HookTarget, PluginKind, PluginManifest, PluginReleaseSource, ReleaseLocator,
-};
-use ora_utils::archive::{ArchiveFormat, extract_archive};
-use ora_utils::hash;
+use ora_plugin_manifest::{HookTarget, PluginManifest, PluginReleaseSource, ReleaseLocator};
 use ora_utils::http::{
     Checksum, DownloadOptions, DownloadRequest, DownloadSource, HttpDownload, ProgressCallback,
 };
@@ -372,7 +370,9 @@ where
             .join(&relative_parent)
             .join(&version);
         let data_dir = trusted_root;
-        cache::sweep_leftovers(data_dir)?;
+        let archive_path =
+            cache::release_archive_path(data_dir, namespace, name.as_str(), &version);
+        let _cache = cache::CacheGuard::begin(data_dir, archive_path.clone())?;
         let package_parent = installed_root(data_dir).join(relative_parent);
         let package_dir = package_parent.join(&version);
         if recovery::reuse_target(&package_dir, data_dir, namespace, manifest)? {
@@ -384,18 +384,8 @@ where
             installed_id(namespace, name.as_str()),
             manifest.version().clone(),
         );
-        let archive_path =
-            cache::release_archive_path(data_dir, namespace, name.as_str(), &version);
-        if let Err(error) = self
-            .download_package(&archive_path, source.clone(), progress)
-            .await
-        {
-            // A verified archive is renamed into place only after its digest matches, so a failed
-            // transfer normally leaves nothing behind; the removal covers the window between that
-            // rename and the failure.
-            cache::discard_downloaded_archive(&archive_path);
-            return Err(error);
-        }
+        self.download_package(&archive_path, source.clone(), progress)
+            .await?;
         let outcome = package::materialize_package(
             &archive_path,
             &package_dir,
@@ -405,7 +395,6 @@ where
             source.target(),
             expected_agent_declaration(manifest).as_ref(),
         );
-        cache::discard_downloaded_archive(&archive_path);
         match outcome {
             Ok(()) => Ok(PackageInstallOutcome::Installed(receipt)),
             Err(error) => {
@@ -514,163 +503,6 @@ where
             ora_logging::ora_warn!(plugin_id = %id, %error, "updated plugin; old release cleanup failed");
         }
         Ok(InstalledPackage { package_dir, id })
-    }
-
-    /// Imports an already-downloaded release archive from `archive_path` into the installed tree.
-    ///
-    /// A locally imported package has no marketplace source, so there is no URL to derive an
-    /// identity from and it is installed under the reserved `local` namespace.
-    ///
-    /// Unlike a marketplace install, the manifest lives inside the archive, so this extracts into
-    /// a disposable staging directory first, reads and validates the in-archive `orax.toml`, and
-    /// only then moves the verified tree into
-    /// `<data-dir>/plugins/installed/local/<name>/<version>`. A `sha256` declared by the
-    /// in-archive manifest is checked against the archive before anything is committed. A Hook
-    /// archive must self-declare `[artifact]` and that target must match `host_target`; other
-    /// kinds ignore the host. [`HostTarget::Unsupported`] refuses Hook imports and leaves
-    /// universal packages installable.
-    pub fn install_local(
-        &self,
-        archive_path: &Path,
-        data_dir: &Path,
-        host_target: HostTarget<'_>,
-    ) -> Result<InstalledPackage, InstallError> {
-        self.install_local_with_outcome(archive_path, data_dir, host_target)
-            .map(|(package, _)| package)
-    }
-
-    /// Imports a local package and records a rollback receipt only for a newly committed version.
-    pub fn install_local_with_outcome(
-        &self,
-        archive_path: &Path,
-        data_dir: &Path,
-        host_target: HostTarget<'_>,
-    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
-        let trusted_root = prepare_data_root(data_dir)?;
-        self.install_local_at(archive_path, data_dir, &trusted_root, host_target)
-            .map_err(|error| error.with_configured_path(&trusted_root, data_dir))
-    }
-
-    /// Imports below the trusted root while reporting paths relative to the configured root.
-    fn install_local_at(
-        &self,
-        archive_path: &Path,
-        data_dir: &Path,
-        trusted_root: &Path,
-        host_target: HostTarget<'_>,
-    ) -> Result<(InstalledPackage, Option<CommittedPluginVersion>), InstallError> {
-        let plugins_dir = trusted_root.join("plugins");
-        // Importing may target a profile that never synced the marketplace, so the plugins
-        // root is created here; a missing `plugins/` directory would otherwise fail the
-        // staging temp-dir reservation below with a confusing NotFound.
-        std::fs::create_dir_all(&plugins_dir).map_err(|source| InstallError::Io {
-            path: plugins_dir.clone(),
-            source,
-        })?;
-        let staging = tempfile::tempdir_in(&plugins_dir).map_err(|source| InstallError::Io {
-            path: plugins_dir.clone(),
-            source,
-        })?;
-        extract_archive(
-            ArchiveFormat::Zip,
-            archive_path,
-            staging.path(),
-            &package_extract_limits(),
-        )
-        .map_err(|source| InstallError::Extract {
-            path: staging.path().to_path_buf(),
-            source,
-        })?;
-
-        let manifest_path = staging.path().join("orax.toml");
-        if !manifest_path.is_file() {
-            return Err(InstallError::MissingManifest);
-        }
-        let manifest_source =
-            std::fs::read_to_string(&manifest_path).map_err(|source| InstallError::Io {
-                path: manifest_path,
-                source,
-            })?;
-        let manifest = PluginManifest::parse_installed(&manifest_source)?;
-
-        // The digest is self-declared by the package, so verifying it here only catches a
-        // corrupt or degraded archive during transit or storage; it provides no anti-tamper
-        // guarantee, since the digest and the package ship together.
-        if let Some(digest) = manifest.sha256() {
-            let expected = digest.to_string();
-            let actual = hash::sha256_file(archive_path).map_err(|source| InstallError::Io {
-                path: archive_path.to_path_buf(),
-                source,
-            })?;
-            if actual != expected {
-                return Err(InstallError::ChecksumMismatch { expected, actual });
-            }
-        }
-
-        let namespace = PluginNamespace::local();
-        let name = manifest.name();
-        let version = manifest.version().to_string();
-        let relative_dir = PathBuf::from(namespace.as_str())
-            .join(name.as_str())
-            .join(&version);
-        let reported_dir = installed_root(data_dir).join(&relative_dir);
-        let data_dir = trusted_root;
-        let destination = installed_root(data_dir).join(relative_dir);
-        crate::validation::validate(staging.path(), &manifest, &namespace, /*logo*/ None)
-            .map_err(InstallError::invalid_package)?;
-        // Any package that self-declares a target must match the host it is imported onto, and an
-        // unverifiable host fails closed rather than skipping the match. Requiring the declaration
-        // stays Hook-only: a Hook is its native binary, while an Agent that resolves its CLI from
-        // PATH is a legitimate universal package with no target to check.
-        if let Some(artifact) = manifest.artifact() {
-            let HostTarget::Triple(host_target) = host_target else {
-                return Err(InstallError::UnsupportedHost);
-            };
-            if artifact.target() != host_target {
-                return Err(InstallError::TargetMismatch {
-                    release: host_target.to_string(),
-                    artifact: artifact.target().to_string(),
-                });
-            }
-        } else if matches!(manifest.kind(), PluginKind::Hook) {
-            return Err(InstallError::MissingArtifactTarget);
-        }
-        let id = installed_id(&namespace, name.as_str());
-        let receipt = CommittedPluginVersion::capture(
-            data_dir,
-            reported_dir.clone(),
-            id.clone(),
-            manifest.version().clone(),
-        );
-        if let Some(parent) = destination.parent() {
-            ora_utils::path::create_directories_without_symlinks(parent).map_err(|source| {
-                InstallError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                }
-            })?;
-        }
-        // The staged tree is fully materialized and validated, so one rename commits the package
-        // atomically; the disposable staging root is cleaned up when it drops afterwards.
-        let receipt = if recovery::reuse_target(&destination, data_dir, &namespace, &manifest)? {
-            None
-        } else {
-            recovery::commit(
-                staging.path(),
-                &destination,
-                data_dir,
-                &namespace,
-                &manifest,
-            )?;
-            Some(receipt)
-        };
-        Ok((
-            InstalledPackage {
-                package_dir: reported_dir,
-                id,
-            },
-            receipt,
-        ))
     }
 
     /// Fetches and verifies one release archive into `archive_path`.
@@ -1300,6 +1132,93 @@ mod tests {
                 .exists(),
             "the emptied namespace directory leaves the cache holding only the registry index"
         );
+    }
+
+    /// A second install must preserve the first verified archive and both packages must commit.
+    #[test]
+    fn disjoint_releases_install_concurrently() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        const WAIT_LIMIT: Duration = Duration::from_secs(15);
+
+        struct InstallGate {
+            verified: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        struct CoordinatedDownloader(Option<InstallGate>);
+
+        impl HttpDownload for CoordinatedDownloader {
+            fn download(
+                &self,
+                request: DownloadRequest,
+            ) -> impl Future<Output = Result<DownloadOutcome, DownloadError>> + Send {
+                async move {
+                    let outcome = LocalFileDownloader.download(request).await?;
+                    if let Some(gate) = &self.0 {
+                        gate.verified
+                            .send(())
+                            .expect("test stopped waiting for verification");
+                        gate.resume
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(WAIT_LIMIT)
+                            .expect("second install did not finish in time");
+                    }
+                    Ok(outcome)
+                }
+            }
+        }
+
+        let temp_dir = TempDir::new().unwrap();
+        let install = |name: &str, downloader| {
+            let archive = temp_dir.path().join(format!("{name}.orax"));
+            write_orax_zip(
+                &archive,
+                &[
+                    (
+                        "orax.toml",
+                        installed_agent_manifest(name, "1.0.0").as_bytes(),
+                    ),
+                    ("main.js", b"export {};\n"),
+                    ("logo.svg", b"<svg/>"),
+                ],
+            );
+            let digest = sha256_file(&archive);
+            let manifest =
+                PluginManifest::parse(&manifest_with_kind_digest(name, "1.0.0", "agent", digest))
+                    .unwrap();
+            block_on(Installer::new(downloader).install(
+                &manifest,
+                &PluginNamespace::official(),
+                ResolvedReleaseSource::universal(DownloadSource::Local(archive), digest),
+                temp_dir.path(),
+            ))
+        };
+        std::thread::scope(|scope| {
+            let (verified, wait_for_verification) = mpsc::channel();
+            let (resume_first, resume) = mpsc::channel();
+            let first = scope.spawn(|| {
+                install(
+                    "weather",
+                    CoordinatedDownloader(Some(InstallGate {
+                        verified,
+                        resume: Mutex::new(resume),
+                    })),
+                )
+            });
+            wait_for_verification
+                .recv_timeout(WAIT_LIMIT)
+                .expect("first archive was not verified in time");
+            let second = install("calendar", CoordinatedDownloader(None));
+            resume_first
+                .send(())
+                .expect("first install stopped waiting");
+            assert!(first.join().unwrap().unwrap().join("orax.toml").is_file());
+            assert!(second.unwrap().join("orax.toml").is_file());
+        });
+        assert!(!temp_dir.path().join("plugins/cache/official").exists());
     }
 
     /// A marketplace release whose archive ships no `orax.toml` is refused while it is still

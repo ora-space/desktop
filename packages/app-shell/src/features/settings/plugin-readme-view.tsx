@@ -1,3 +1,7 @@
+import {
+  packOperationIds,
+  usePluginOperationConflict,
+} from "../../state/stores/plugin-operation-store";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { OverflowText } from "../../components/overflow-text";
@@ -231,7 +235,9 @@ function PluginDetailAction({
 }) {
   const { t } = useTranslation();
   const showContractError = useContractErrorToast();
-  const install = useInstallPlugin(plugin.id);
+  const members = packOperationIds(plugin.id, plugin.packMembers ?? []);
+  const conflictingOperation = usePluginOperationConflict(plugin.id, members);
+  const install = useInstallPlugin(plugin.id, members);
   const update = useUpdatePlugin(plugin.id);
   const mutations = usePluginMutations(
     plugin.id,
@@ -372,7 +378,7 @@ function PluginDetailAction({
           <Button
             variant="outline"
             className="shrink-0"
-            disabled={incompatible}
+            disabled={incompatible || conflictingOperation}
             onClick={() => start("install")}
           >
             <IconDownload />
@@ -385,7 +391,7 @@ function PluginDetailAction({
               open={confirmAction !== null}
               onOpenChange={(open) => setConfirmAction(open ? "install" : null)}
               onConfirm={() => confirm("install")}
-              busy={install.isPending}
+              busy={conflictingOperation}
             />
           )}
         </>
@@ -394,7 +400,11 @@ function PluginDetailAction({
     if (hasUpdate) {
       return (
         <>
-          <Button className="shrink-0" onClick={() => start("update")}>
+          <Button
+            className="shrink-0"
+            disabled={conflictingOperation}
+            onClick={() => start("update")}
+          >
             <IconArrowBigUpLines />
             {t("settings.plugins.update")}
           </Button>
@@ -405,7 +415,7 @@ function PluginDetailAction({
               open={confirmAction !== null}
               onOpenChange={(open) => setConfirmAction(open ? "update" : null)}
               onConfirm={() => confirm("update")}
-              busy={update.isPending}
+              busy={conflictingOperation}
             />
           )}
         </>
@@ -417,7 +427,7 @@ function PluginDetailAction({
         <Button
           variant="outline"
           className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
-          disabled={uninstalling}
+          disabled={conflictingOperation}
           onClick={() => setUninstallOpen(true)}
         >
           {uninstalling ? (
@@ -467,7 +477,7 @@ function PluginDetailAction({
               </AlertDialogCancel>
               <Button
                 variant="destructive"
-                disabled={uninstalling || uninstallImpact.checking}
+                disabled={conflictingOperation || uninstallImpact.checking}
                 onClick={() =>
                   mutations.uninstall.mutate(
                     {
