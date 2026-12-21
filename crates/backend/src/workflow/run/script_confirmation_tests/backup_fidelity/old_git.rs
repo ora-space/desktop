@@ -131,7 +131,12 @@ fn absent_recorded_attribute_allows_node_files_rollback_and_recovery() {
 
             let saved = interrupt_rollback(&f, ResumeRollbackMode::NodeFiles);
             assert!(!attrs.exists());
-            assert_ne!(std::fs::read(&file).unwrap(), original);
+            let expected = if staged {
+                b"checkpoint bytes\r\n".as_slice()
+            } else {
+                b"checkpoint bytes\n".as_slice()
+            };
+            assert_eq!(std::fs::read(&file).unwrap(), expected);
             assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
             let runs = f.backend.workflow_runs();
             let preview = runs
