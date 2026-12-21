@@ -30,12 +30,14 @@ mod loop_limit_tests;
 mod loop_resume_tests;
 #[cfg(test)]
 mod mixed_scope_tests;
+mod objective_facts;
 mod operations;
 #[cfg(feature = "test-support")]
 mod owner_stream_drop;
 mod precheck;
 pub(super) mod prerequisites;
 mod prompt;
+mod prompt_provenance;
 mod recovery;
 #[cfg(test)]
 mod resume_gap_tests;
