@@ -252,6 +252,29 @@ describe("agent completion declarations", () => {
     expect(
       workflowAgentFailureBlockIssue(config, /* inContainer */ true),
     ).toContain("outside containers");
+    for (const containment of ["parentId", "containerId"] as const) {
+      const workflow = workflowWithAgentConfig(disabled);
+      const nodes = workflow.nodes.map((node) => {
+        if (node.data.kind !== "agent") return node;
+        return containment === "parentId"
+          ? { ...node, parentId: "foreach" }
+          : { ...node, data: { ...node.data, containerId: "loop" } };
+      });
+      expect(isDemoWorkflow({ ...workflow, nodes })).toBe(true);
+      expect(
+        isDemoWorkflow({
+          ...workflow,
+          nodes: nodes.map((node) =>
+            node.data.kind === "agent"
+              ? {
+                  ...node,
+                  data: { ...node.data, agentConfig: config },
+                }
+              : node,
+          ),
+        }),
+      ).toBe(false);
+    }
   });
 
   it("does not throw when a malformed completion is normalized for display", () => {
