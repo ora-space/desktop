@@ -186,19 +186,10 @@ pub(super) fn plan_rollback(
     let another_run_ran_after =
         if let (true, Some(earliest)) = (cancelled_blocked_agent, unit_started_at) {
             SqliteWorkflowRunRepository::new(pool.clone())
-                .list_runs_by_project(&context.workspace.project_id)
+                .other_run_ran_since(&context.workspace.id, run_id, earliest)
                 .map_err(|error| {
                     BackendError::internal("failed to check shared workflow rollback", error)
                 })?
-                .iter()
-                .any(|other| {
-                    other.id != *run_id
-                        && other.workspace_id == context.workspace.id
-                        && other.started_at.is_some()
-                        && other
-                            .finished_at
-                            .is_none_or(|finished_at| finished_at >= earliest)
-                })
         } else {
             false
         };

@@ -23,6 +23,28 @@ impl SqliteWorkflowRunRepository {
     pub fn new(pool: RepositoryPool) -> Self {
         Self { pool }
     }
+
+    /// Checks historical execution overlap, including deleted runs whose files remain on disk.
+    pub fn other_run_ran_since(
+        &self,
+        workspace_id: &WorkspaceId,
+        run_id: &WorkflowRunId,
+        earliest: i64,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM workflow_runs
+                 WHERE workspace_id = ?1 AND id <> ?2 AND started_at IS NOT NULL
+                   AND (finished_at IS NULL OR finished_at >= ?3))",
+                        params![workspace_id.as_ref(), run_id.as_ref(), earliest],
+                        |row| row.get(0),
+                    )
+                    .map_err(Into::into)
+            })
+            .map_err(workflow_run_repository_error_from_database)
+    }
 }
 
 impl WorkflowRunRepository for SqliteWorkflowRunRepository {

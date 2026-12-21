@@ -708,6 +708,29 @@ fn cancelled_blocked_agent_cannot_roll_back_another_run_in_shared_workspace() {
         repo.find_run(&other.id).unwrap().unwrap().status,
         WorkflowRunStatus::Succeeded
     );
+    // Removing the other run from the UI does not remove the files it wrote.
+    assert_eq!(
+        repo.soft_delete_run(&other.id, 90).unwrap(),
+        ora_application::DeleteWorkflowRunResult::Deleted
+    );
+    assert!(repo.find_run(&other.id).unwrap().is_none());
+    let refreshed = super::rollback::preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        (
+            refreshed.node_files_available,
+            refreshed.node_files_unavailable_reason.as_deref(),
+            refreshed.checkpoint_available
+        ),
+        (false, Some("ambiguous_parallel_file_changes"), false)
+    );
+    let refreshed_plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    for mode in [
+        ResumeRollbackMode::NodeFiles,
+        ResumeRollbackMode::Checkpoint,
+    ] {
+        assert!(apply_rollback(&root, &refreshed_plan, mode, &h.run_id, PRE_ROLLBACK_NOW).is_err());
+    }
+    assert_eq!(read(&root, "other-run.txt"), "other run succeeded\n");
 }
 
 /// Every retry appends the attempt it replaces to `payload.retry_chain`, oldest first, and the
