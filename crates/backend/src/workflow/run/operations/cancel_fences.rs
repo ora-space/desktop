@@ -249,6 +249,7 @@ mod tests {
     use crate::workflow::run::test_fixture::{AGENT_GRAPH, bootstrap, started_run};
     use ora_application::WorkflowRunRepository;
 
+    /// Read the test generation without introducing a separate production projection.
     fn generation(fences: &RunCancelFences, run_id: &str) -> Uuid {
         fences
             .states

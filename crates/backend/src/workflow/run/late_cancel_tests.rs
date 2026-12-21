@@ -31,8 +31,15 @@ struct ControlledAttempt {
     exited: watch::Receiver<bool>,
 }
 
+#[derive(Clone, Copy)]
+enum EvidenceDelivery {
+    Available,
+    Closed,
+}
+
 struct LateTreeBackend {
     entered: mpsc::UnboundedSender<ControlledAttempt>,
+    delivery: EvidenceDelivery,
 }
 
 impl ScriptExecutionBackend for LateTreeBackend {
@@ -71,7 +78,14 @@ setInterval(()=>{},1000);
             let (report, report_rx) = oneshot::channel();
             let (terminate, terminate_rx) = oneshot::channel();
             let (confirmed, exited) = watch::channel(false);
-            let confirmation = exited.clone();
+            let confirmation = match self.delivery {
+                EvidenceDelivery::Available => exited.clone(),
+                EvidenceDelivery::Closed => {
+                    let (sender, receiver) = watch::channel(false);
+                    drop(sender);
+                    receiver
+                }
+            };
             let _ = self.entered.send(ControlledAttempt {
                 report,
                 terminate,
@@ -109,6 +123,11 @@ struct Fixture {
 impl Fixture {
     /// Seed the normal SQLite/real Git workflow and inject the managed-process stop deadline.
     fn new(count: usize) -> Self {
+        Self::with_evidence(count, EvidenceDelivery::Available)
+    }
+
+    /// Choose whether the real exit fact is delivered to the script owner.
+    fn with_evidence(count: usize, delivery: EvidenceDelivery) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = init_git_workspace(&temp);
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
@@ -130,7 +149,10 @@ impl Fixture {
         let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
         let (sender, entered) = mpsc::unbounded_channel();
         runs.script_attempts_for_test()
-            .set_backend_override(Some(Arc::new(LateTreeBackend { entered: sender })));
+            .set_backend_override(Some(Arc::new(LateTreeBackend {
+                entered: sender,
+                delivery,
+            })));
         Self {
             temp,
             backend,
@@ -174,11 +196,13 @@ impl Fixture {
     }
 }
 
+/// Read the public run projection, including the ordinary cancellation fence.
 fn detail(runs: &WorkflowRuns, run: &str) -> GetWorkflowRunResponse {
     runs.get(GetWorkflowRunRequest { run_id: run.into() })
         .unwrap()
 }
 
+/// Wait on the actual detail projection rather than inferring settlement from the process exit.
 async fn wait_open(runs: &WorkflowRuns, run: &str) {
     tokio::time::timeout(TIMEOUT, async {
         while detail(runs, run).cancel_teardown.is_some() {
@@ -206,6 +230,7 @@ async fn terminate((release, mut exited): (oneshot::Sender<()>, watch::Receiver<
         .unwrap();
 }
 
+/// Record checkpoint refs to detect unintended recovery or dispatch work during settlement.
 fn git_refs(root: &std::path::Path) -> Vec<u8> {
     let output = std::process::Command::new("git")
         .current_dir(root)
@@ -463,5 +488,68 @@ fn tree_exit_before_first_cancel_cleanup_finishes_is_not_lost() {
         runs.script_attempts_for_test().set_backend_override(None);
         runs.restart(RestartWorkflowRunRequest { run_id: run })
             .unwrap();
+    });
+}
+
+/// The common one-script case releases promptly on late evidence and permits an explicit delete.
+#[test]
+fn single_late_tree_releases_stop_failed_fence() {
+    run_test(async {
+        let mut fixture = Fixture::new(1);
+        let (run, mut controls) = fixture.start(1).await;
+        let control = controls.pop().unwrap().report();
+        let runs = fixture.backend.workflow_runs();
+        runs.cancel(CancelWorkflowRunRequest {
+            run_id: run.clone(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            detail(&runs, &run).cancel_teardown,
+            Some(WorkflowRunCancelTeardown::StopUnconfirmed)
+        );
+        terminate(control).await;
+        wait_open(&runs, &run).await;
+        runs.delete(DeleteWorkflowRunRequest { run_id: run })
+            .unwrap();
+    });
+}
+
+/// False channel closure cannot replace proof, even after the driver retires and the real tree
+/// eventually dies. The test observes that exit through its separate fixture-only receiver.
+#[test]
+fn real_tree_exit_with_lost_evidence_keeps_stop_failed_fence() {
+    run_test(async {
+        let mut fixture = Fixture::with_evidence(1, EvidenceDelivery::Closed);
+        let (run, mut controls) = fixture.start(1).await;
+        let control = controls.pop().unwrap().report();
+        let runs = fixture.backend.workflow_runs();
+        runs.cancel(CancelWorkflowRunRequest {
+            run_id: run.clone(),
+        })
+        .await
+        .unwrap();
+        assert!(!*control.1.borrow(), "the real process tree is still alive");
+        assert_eq!(
+            detail(&runs, &run).cancel_teardown,
+            Some(WorkflowRunCancelTeardown::StopUnconfirmed)
+        );
+        runs.cancel(CancelWorkflowRunRequest {
+            run_id: run.clone(),
+        })
+        .await
+        .unwrap();
+        terminate(control).await;
+        assert_eq!(
+            detail(&runs, &run).cancel_teardown,
+            Some(WorkflowRunCancelTeardown::StopUnconfirmed)
+        );
+        assert_eq!(
+            runs.restart(RestartWorkflowRunRequest { run_id: run })
+                .unwrap_err()
+                .public_error()
+                .code(),
+            "workflow_run_cancel_teardown_unconfirmed"
+        );
     });
 }
