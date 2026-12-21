@@ -64,14 +64,13 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         let workspace = init_git_workspace(&temp);
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
         let runs = backend.workflow_runs();
-        let graph = inline_script_graph(
-            "javascript",
-            "process.exit(1);",
-            None,
-            json!({}),
-            15000,
-            false,
+        // Keep the actual script execution witness outside the checkout so rollback cannot erase it.
+        let dispatch_log = temp.path().join("recovery-dispatches.log");
+        let script = format!(
+            "require('fs').appendFileSync({}, 'dispatch\\n'); process.exit(1);",
+            json!(dispatch_log)
         );
+        let graph = inline_script_graph("javascript", &script, None, json!({}), 15000, false);
         let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
         let run_id = runs
             .create(CreateWorkflowRunRequest {
@@ -94,6 +93,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             wait_for_run_terminal(&backend, &run_id).await,
             WorkflowRunStatus::Failed
         );
+        assert_eq!(std::fs::read(&dispatch_log).unwrap(), b"dispatch\n");
         let id = WorkflowRunId::new(&run_id);
         let file = workspace.join("README.md");
         let origin = checkpoint::take_checkpoint(
@@ -349,6 +349,30 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         runs.delete(ora_contracts::DeleteWorkflowRunRequest { run_id: pending })
             .unwrap();
         assert_eq!(std::fs::read(&intermediate).unwrap(), b"new earlier file\n");
+        // Recovery after a real partial write must require a fresh confirmation.
+        git_config(&["config", "filter.rollback-write-failure.smudge", "cat"]);
+        let retry = runs
+            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: run_id.clone(),
+                checkpoint: partial_checkpoint.clone(),
+            })
+            .unwrap();
+        assert!(retry.changes.iter().all(|change| change.path != "AAA.txt"));
+        runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+            run_id: run_id.clone(),
+            checkpoint: partial_checkpoint.clone(),
+            confirmation: retry.confirmation,
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"failed resume file\n");
+        assert_eq!(std::fs::read(&intermediate).unwrap(), b"new earlier file\n");
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: run_id.clone()
+            })
+            .unwrap(),
+            before_partial
+        );
         // Subsequent whole-diff scenarios exercise historical sources, not the new fixed scope.
         legacy_source(&workspace, &run_id, &partial_checkpoint);
         std::fs::remove_file(&intermediate).unwrap();
@@ -665,6 +689,8 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
         };
         assert!(preview(&first).is_err());
         assert!(preview("unrelated-oid").is_err());
+        // No rejected resume or explicit recovery above may execute the script again.
+        assert_eq!(std::fs::read(&dispatch_log).unwrap(), b"dispatch\n");
         let other = runs
             .create(CreateWorkflowRunRequest {
                 workspace_id: seeded.workspace_id.clone(),
@@ -692,6 +718,10 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
                 checkpoint: latest.clone()
             })
             .is_err()
+        );
+        assert_eq!(
+            std::fs::read(&dispatch_log).unwrap(),
+            b"dispatch\ndispatch\n"
         );
         let refs = std::process::Command::new("git")
             .current_dir(&workspace)
@@ -1195,6 +1225,203 @@ fn shared_worktree_recovery_excludes_other_public_admissions() {
         assert_eq!(
             wait_for_run_terminal(&backend, &second).await,
             WorkflowRunStatus::Failed
+        );
+    });
+}
+
+/// Rejects a recovery point belonging to a different real checkout, a deleted run,
+/// and a workspace that disappears after a valid preview.
+#[test]
+fn recovery_rejects_foreign_checkout_and_deleted_sources() {
+    run_test(async {
+        use ora_application::ProjectRepository;
+        use ora_contracts::{
+            DeleteWorkflowRunRequest, PreviewRollbackRecoveryRequest,
+            RestoreRollbackRecoveryRequest, ResumeRollbackMode,
+        };
+        use ora_domain::{AuditFields, Project, ProjectId, WorkspaceLocation};
+        let temp = tempfile::TempDir::new().unwrap();
+        let foreign_temp = tempfile::TempDir::new().unwrap();
+        let workspace = init_git_workspace(&temp);
+        let foreign_workspace = init_git_workspace(&foreign_temp);
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let graph = inline_script_graph(
+            "javascript",
+            "process.exit(1);",
+            None,
+            json!({}),
+            15000,
+            false,
+        );
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let foreign_project = ProjectId::new("foreign-project");
+        ora_db::SqliteProjectRepository::new(runs.pool_for_test().clone())
+            .create_project(
+                Project::new(
+                    foreign_project.clone(),
+                    "Foreign project",
+                    AuditFields::new(1, 1, false),
+                ),
+                WorkspaceLocation::local_filesystem(foreign_workspace.to_string_lossy()),
+            )
+            .unwrap();
+        let foreign_id = ora_db::SqliteWorkspaceRepository::new(runs.pool_for_test().clone())
+            .find_main_workspace(&foreign_project)
+            .unwrap()
+            .unwrap()
+            .id
+            .to_string();
+        let create = |workspace_id: &str| {
+            runs.create(CreateWorkflowRunRequest {
+                workspace_id: workspace_id.to_string(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id
+        };
+        let own = create(&seeded.workspace_id);
+        let foreign = create(&foreign_id);
+        let db_path = temp.path().join("ora.sqlite3");
+        let saved = |run_id: &str, root: &std::path::Path| {
+            let origin = checkpoint::take_checkpoint(
+                root,
+                &WorkflowRunId::new(run_id),
+                "s1",
+                &ora_domain::WorkflowNodeRunId::new("identity-origin"),
+            )
+            .commit_oid
+            .unwrap();
+            assert_eq!(rusqlite::Connection::open(&db_path).unwrap().execute(
+                "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2,'$.file_changes',json(?3)) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0",
+                rusqlite::params![run_id, origin, r#"[{"path":"README.md","additions":1,"deletions":1}]"#],
+            ).unwrap(), 1);
+            std::fs::write(root.join("README.md"), format!("original {run_id}\n")).unwrap();
+            let confirmation = runs.confirm_resume_for_test(run_id, ResumeRollbackMode::NodeFiles);
+            let path = db_path.clone();
+            let id = run_id.to_string();
+            let rejected = rollback::with_after_rollback_for_test(move || {
+                assert_eq!(rusqlite::Connection::open(path).unwrap().execute(
+                    "UPDATE workflow_runs SET payload=json_set(COALESCE(payload,'{}'),'$.identityTestMarker',1) WHERE id=?1", [&id],
+                ).unwrap(), 1);
+            }, || runs.resume_from_failure(ResumeWorkflowRunRequest {
+                rollback_confirmation: confirmation, run_id: run_id.to_string(),
+                rollback: Some(ResumeRollbackMode::NodeFiles), snapshot_id: None, script_confirmation_fingerprint: None,
+            })).unwrap_err();
+            let PublicError::WorkflowSnapshotIncompatibleWithResume(params) =
+                rejected.public_error()
+            else {
+                panic!("{rejected:?}");
+            };
+            params.pre_rollback_checkpoint.clone().unwrap()
+        };
+        for run_id in [&own, &foreign] {
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+            assert_eq!(
+                wait_for_run_terminal(&backend, run_id).await,
+                WorkflowRunStatus::Failed
+            );
+        }
+        let own_checkpoint = saved(&own, &workspace);
+        let foreign_checkpoint = saved(&foreign, &foreign_workspace);
+        let preview = |id: &str, oid: &str| {
+            runs.preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+                run_id: id.to_string(),
+                checkpoint: oid.to_string(),
+            })
+        };
+        let restore = |id: &str, oid: &str, confirmation: String| {
+            runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+                run_id: id.to_string(),
+                checkpoint: oid.to_string(),
+                confirmation,
+            })
+        };
+        let own_preview = preview(&own, &own_checkpoint).unwrap();
+        assert!(preview(&foreign, &foreign_checkpoint).is_ok());
+        std::fs::write(workspace.join("README.md"), "own manual edit\n").unwrap();
+        std::fs::write(foreign_workspace.join("README.md"), "foreign manual edit\n").unwrap();
+        assert!(preview(&foreign, &own_checkpoint).is_err());
+        assert!(restore(&foreign, &own_checkpoint, own_preview.confirmation).is_err());
+        assert_eq!(
+            std::fs::read(workspace.join("README.md")).unwrap(),
+            b"own manual edit\n"
+        );
+        assert_eq!(
+            std::fs::read(foreign_workspace.join("README.md")).unwrap(),
+            b"foreign manual edit\n"
+        );
+        // An operation disappearing from the real diff invalidates the original confirmation.
+        let changed = preview(&own, &own_checkpoint).unwrap();
+        assert!(
+            changed
+                .changes
+                .iter()
+                .any(|change| change.path == "README.md")
+        );
+        let recovered_bytes = format!("original {own}\n");
+        std::fs::write(workspace.join("README.md"), &recovered_bytes).unwrap();
+        let already_recovered = preview(&own, &own_checkpoint).unwrap();
+        assert!(
+            !already_recovered
+                .changes
+                .iter()
+                .any(|change| change.path == "README.md")
+        );
+        assert!(restore(&own, &own_checkpoint, changed.confirmation).is_err());
+        assert_eq!(
+            std::fs::read(workspace.join("README.md")).unwrap(),
+            recovered_bytes.as_bytes()
+        );
+        std::fs::write(workspace.join("README.md"), "own manual edit\n").unwrap();
+        // Obtain a fresh confirmation so rejection after deletion cannot be caused by stale files.
+        let own_preview = preview(&own, &own_checkpoint).unwrap();
+        runs.delete(DeleteWorkflowRunRequest {
+            run_id: own.clone(),
+        })
+        .unwrap();
+        assert!(preview(&own, &own_checkpoint).is_err());
+        assert!(restore(&own, &own_checkpoint, own_preview.confirmation).is_err());
+        assert_eq!(
+            std::fs::read(workspace.join("README.md")).unwrap(),
+            b"own manual edit\n"
+        );
+        let foreign_preview = preview(&foreign, &foreign_checkpoint).unwrap();
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        // Isolate workspace deletion from a cascading project deletion, which also deletes the run.
+        assert_eq!(
+            connection
+                .execute(
+                    "UPDATE workspaces SET is_deleted=1 WHERE id=?1",
+                    [&foreign_id]
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT is_deleted FROM workflow_runs WHERE id=?1",
+                    [&foreign],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert!(preview(&foreign, &foreign_checkpoint).is_err());
+        assert!(restore(&foreign, &foreign_checkpoint, foreign_preview.confirmation).is_err());
+        assert_eq!(
+            std::fs::read(foreign_workspace.join("README.md")).unwrap(),
+            b"foreign manual edit\n"
         );
     });
 }
