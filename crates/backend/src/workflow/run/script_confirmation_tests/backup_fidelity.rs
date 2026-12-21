@@ -1,6 +1,7 @@
 //! Public resume and explicit recovery against real Git snapshots and SQLite run state.
 
 mod admission_evidence;
+mod candidate_evidence;
 
 use super::super::test_fixture::{init_git_workspace, run_test, seeded_workflow};
 use super::super::{checkpoint, rollback};
