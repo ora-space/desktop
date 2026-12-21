@@ -407,6 +407,15 @@ fn apply_prepared_rollback(
     let mut deleted = 0usize;
     for (checkpoint, paths) in &prepared.steps {
         for path in paths {
+            let current =
+                ora_utils::path::PhysicalDirectory::open(git.worktree.worktree_root().as_path())
+                    .map_err(|error| {
+                        git_failure(error.to_string())
+                            .with_pre_rollback_checkpoint(Some(pre_rollback.clone()))
+                    })?;
+            if current != confirmation.physical {
+                return Err(not_resumable().with_pre_rollback_checkpoint(Some(pre_rollback)));
+            }
             let state = states.get(path).ok_or_else(not_resumable)?.clone();
             if prepared::capture_rollback_path(git, path)
                 .map_err(|error| error.with_pre_rollback_checkpoint(Some(pre_rollback.clone())))?

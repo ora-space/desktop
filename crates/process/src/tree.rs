@@ -149,7 +149,7 @@ impl ProcessTree {
             let pgid = u32::try_from(self.pgid).map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid process group id")
             })?;
-            process_group_exists(pgid)
+            process_group_has_live_members(pgid)
         }
 
         #[cfg(windows)]
@@ -200,7 +200,7 @@ impl ReaperTargets {
         {
             // A shell can exit while a background descendant remains in its inherited process
             // group. Retain that group for final cleanup until the complete tree is gone.
-            if !process_group_exists(process_id)? {
+            if !process_group_has_live_members(process_id)? {
                 self.registered.remove(&process_id);
             }
         }

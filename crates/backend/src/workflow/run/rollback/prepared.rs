@@ -23,6 +23,7 @@ pub(in crate::workflow::run) struct PreparedRollback {
 pub(super) struct FileConfirmation {
     pub(super) preview: PreviewRollbackRecoveryResponse,
     pub(super) paths: HashMap<String, RestorePathState>,
+    pub(super) physical: ora_utils::path::PhysicalDirectory,
 }
 
 impl PreparedRollback {
@@ -90,6 +91,7 @@ impl PreparedRollback {
                 confirmation: ora_utils::hash::sha256_hex(&data),
             },
             paths,
+            physical,
         })
     }
 
@@ -231,21 +233,5 @@ pub(super) fn capture_rollback_path(
     git: &OpenGit,
     path: &str,
 ) -> Result<RestorePathState, BackendError> {
-    let state = RestorePathState::capture(&git.worktree, path)
-        .map_err(|error| git_failure(error.to_string()))?;
-    let root = git.worktree.worktree_root().as_path();
-    let parent = root.join(path);
-    let directory = parent
-        .ancestors()
-        .skip(1)
-        .find(|path| path.is_dir())
-        .ok_or_else(not_resumable)?;
-    let root_region = crate::worktree_admission::WorktreeRegion::resolve(root)
-        .map_err(|error| git_failure(error.to_string()))?;
-    let target_region = crate::worktree_admission::WorktreeRegion::resolve(directory)
-        .map_err(|error| git_failure(error.to_string()))?;
-    if !root_region.same_checkout(&target_region) {
-        return Err(not_resumable());
-    }
-    Ok(state)
+    RestorePathState::capture(&git.worktree, path).map_err(|error| git_failure(error.to_string()))
 }

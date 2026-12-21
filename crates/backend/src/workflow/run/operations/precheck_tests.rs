@@ -705,6 +705,31 @@ async fn target_dependencies_are_checked_before_checkpoint_rollback() {
         let workspace = crate::workflow::run::test_fixture::init_git_workspace(&fixture.temporary);
         let run_id = fixture.create_run();
         fixture.start_and_settle(&run_id).await;
+        let region = crate::worktree_admission::WorktreeRegion::resolve(&workspace).unwrap();
+        let gate = fixture.runs.worktree_admission_for_test();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if gate
+                    .try_exclusive(
+                        region.clone(),
+                        crate::worktree_admission::Holder {
+                            kind: "run",
+                            id: "precheck-test".into(),
+                            name: "precheck-test".into(),
+                            status: "recovering",
+                        },
+                    )
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect(
+            "cancelled agent driver must settle before testing independent dependency precheck",
+        );
         let before = fixture.get(&run_id);
         let node = before
             .nodes
@@ -725,7 +750,9 @@ async fn target_dependencies_are_checked_before_checkpoint_rollback() {
         std::fs::write(&file, "unsaved work").unwrap();
         fixture.publish_target(target);
         let request = ResumeWorkflowRunRequest {
-            rollback_confirmation: None,
+            rollback_confirmation: fixture
+                .runs
+                .confirm_resume_for_test(&run_id, ora_contracts::ResumeRollbackMode::Checkpoint),
 
             run_id: run_id.clone(),
             rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),

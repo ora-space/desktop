@@ -87,10 +87,6 @@ impl WorktreeRegion {
         Ok(region)
     }
 
-    pub(crate) fn same_checkout(&self, other: &Self) -> bool {
-        self.root == other.root && self.repository == other.repository
-    }
-
     /// Finds an ancestor's distance using physical file identity, including the root itself.
     fn distance_to(&self, directory: &PhysicalDirectory) -> Option<usize> {
         if &self.root == directory {
