@@ -69,7 +69,7 @@ fn exercise_get_io() -> TestResult {
             !reads.is_empty(),
             "the genuine repository read must be observable"
         );
-        assert_eq!(unexpected_reads(&reads), Vec::new());
+        assert_eq!(unexpected_reads(&reads), Vec::<&(String, String)>::new());
         assert_eq!(journals()?, before_calls);
 
         // Positive control: insert ignored catalog and filesystem lookups beside the same get.
@@ -122,7 +122,7 @@ fn exercise_get_io() -> TestResult {
         mark(setup.root(), "ora-probe-completed-end")?;
         assert_eq!(observed?, completed);
         assert!(!reads.is_empty());
-        assert_eq!(unexpected_reads(&reads), Vec::new());
+        assert_eq!(unexpected_reads(&reads), Vec::<&(String, String)>::new());
         assert_eq!(journals()?, completed_calls);
         Ok(())
     })
