@@ -195,3 +195,73 @@ fn debug_recompute_delivers_no_blocked_attempt_failure_prompt() -> TestResult {
         Ok(())
     })
 }
+
+/// A v5 completion file requiring a change rejects an unchanged tracked deliverable.
+#[test]
+fn v5_interactive_completion_requires_declared_file_change() -> TestResult {
+    current_thread_runtime()?.block_on(async {
+        let setup = DesktopTestSetup::new()?;
+        install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
+        let backend = open_ready_backend(&setup)?;
+        let workspace = seeded_workspace(&setup, &backend)?;
+        let workspace_path = setup.root().join("workspace");
+        let report = workspace_path.join("report.txt");
+        std::fs::write(&report, "original")?;
+        for args in [
+            vec!["add", "report.txt"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "-m",
+                "baseline",
+            ],
+        ] {
+            let result = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&workspace_path)
+                .output()?;
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let mut graph = completion_graph("review the report", "end_turn", false);
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["schemaVersion"] = json!(5);
+        config["completion"] = json!({"files":[{"path":"report.txt","mustChange":true}]});
+        let run_id = start_run_graph(&backend, &workspace, graph)?;
+        wait_for_node(&backend, &run_id, "agent", |node| {
+            node.status == WorkflowNodeStatus::Pending && node.session_id.is_some()
+        })
+        .await?;
+
+        let error = complete(&backend, &run_id, Some(true), false, None)
+            .await
+            .err()
+            .ok_or("unchanged report did not block completion")?;
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkflowNodeIncomplete(WorkflowNodeIncompleteParams {
+                node_id: "agent".into(),
+                blockers: vec![WorkflowNodeCompletionBlocker {
+                    kind: WorkflowNodeCompletionBlockerKind::FileUnchanged,
+                    message: None,
+                    params: Some(WorkflowNodeCompletionBlockerParams {
+                        path: Some("report.txt".into())
+                    }),
+                }],
+            })
+        );
+        std::fs::write(&report, "updated")?;
+        complete(&backend, &run_id, Some(true), false, None).await?;
+        assert_eq!(
+            wait_for_run_end(&backend, &run_id).await?.run.status,
+            WorkflowRunStatus::Succeeded
+        );
+        Ok(())
+    })
+}
