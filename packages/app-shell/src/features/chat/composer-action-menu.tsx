@@ -6,7 +6,6 @@ import type {
 } from "react";
 import { useMemo, useRef } from "react";
 import {
-  IconBolt,
   IconInfoCircle,
   IconLoader2,
   IconPhoto,
@@ -27,6 +26,7 @@ import {
   type ComposerAction,
   type ComposerActionGroup,
 } from "./composer-actions";
+import { AgentCommandIcon } from "./agent-command-icons.tsx";
 
 interface ComposerActionMenuProps {
   id: string;
@@ -405,7 +405,7 @@ function ActionOption({
   );
 }
 
-/** Chooses a consistent line icon for each capability group; plugins show their own brand mark. */
+/** Chooses a consistent line icon for each capability group. Plugins show their own brand mark. */
 function actionIcon(
   action: Exclude<ComposerAction, { group: "files" }>,
 ): ReactNode {
@@ -415,7 +415,12 @@ function actionIcon(
     case "skills":
       return <IconSparkles className={commonClassName} aria-hidden="true" />;
     case "commands":
-      return <IconBolt className={commonClassName} aria-hidden="true" />;
+      return (
+        <AgentCommandIcon
+          commandName={action.command.name}
+          className={commonClassName}
+        />
+      );
     case "roles":
       return <IconRobot className={commonClassName} aria-hidden="true" />;
     case "plugins":

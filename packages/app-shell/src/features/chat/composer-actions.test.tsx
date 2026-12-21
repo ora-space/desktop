@@ -1,7 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { render } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { appI18n } from "../../i18n/i18n-instance";
+import { AgentCommandIcon } from "./agent-command-icons.tsx";
+import { agentCommandIconName } from "./agent-command-icon-name";
+import { ComposerActionMenu } from "./composer-action-menu";
+
+vi.mock("../../state/hooks/use-installed-plugins", () => ({
+  usePluginSourceName: () => () => "local",
+}));
 import {
   ancestorDirectories,
   buildComposerFileActions,
+  buildComposerActions,
   fileBasename,
   fileParentPath,
   filterComposerActions,
@@ -13,6 +23,8 @@ import {
   takeComposerFilePaths,
   visibleComposerActions,
 } from "./composer-actions";
+
+void appI18n;
 
 describe("takeComposerFilePaths", () => {
   it("stops after the menu cap without requiring a full array first", () => {
@@ -225,5 +237,114 @@ describe("visibleComposerActions", () => {
       })),
     );
     expect(visibleComposerActions(files, new Set())).toHaveLength(12);
+  });
+});
+
+describe("agent command icons", () => {
+  it.each([
+    ["plan", "list-details"],
+    ["mcp", "plug-connected"],
+    ["skills", "tool"],
+    ["status", "activity"],
+    ["review", "clipboard-check"],
+    ["review-branch", "git-branch"],
+    ["review-commit", "git-commit"],
+    ["compact", "layout-list"],
+    ["goal", "target"],
+    ["rename", "edit"],
+    ["logout", "logout"],
+    ["$circus", "topology-star"],
+    ["$computer-use:computer-use", "device-desktop"],
+    ["$documents:documents", "file-text"],
+    ["$pdf:pdf", "file-type-pdf"],
+    ["$plan:plan", "map"],
+    ["$presentations:Presentations", "presentation"],
+    ["$spreadsheets:Spreadsheets", "table"],
+    ["$spreadsheets:excel-live-control", "file-spreadsheet"],
+    ["$template-creator:template-creator", "template"],
+    ["$visualize:visualize", "chart-dots-3"],
+    ["$imagegen", "photo"],
+    ["$openai-docs", "book"],
+    ["$review-agent", "clipboard-search"],
+    ["$skill-creator", "sparkles"],
+    ["$skill-installer", "download"],
+    ["unknown", "bolt"],
+    ["constructor", "bolt"],
+    ["toString", "bolt"],
+  ])("renders the %s Tabler icon", (commandName, iconName) => {
+    const { container } = render(
+      <AgentCommandIcon commandName={commandName} className="size-4" />,
+    );
+
+    expect(container.querySelector("svg")).toHaveClass(
+      `tabler-icon-${iconName}`,
+    );
+  });
+
+  it("maps known command names exactly and safely falls back", () => {
+    expect(
+      ["plan", "mcp", "skills", "status", "review"].map(agentCommandIconName),
+    ).toEqual(["plan", "mcp", "skills", "status", "review"]);
+    expect(agentCommandIconName("skills-extra")).toBe("fallback");
+    expect(agentCommandIconName("constructor")).toBe("fallback");
+    expect(agentCommandIconName("toString")).toBe("fallback");
+  });
+
+  it("keeps command icon wiring distinct from a same-name Skill row", () => {
+    const actions = buildComposerActions({
+      skills: [
+        {
+          id: "skill-review",
+          namespace: "local",
+          name: "review",
+          description: "A Skill with the same name",
+          source: { kind: "local" },
+          availability: "available",
+        },
+      ],
+      commands: [
+        { name: "review", description: "Review changes" },
+        { name: "mystery", description: "Unknown command" },
+      ],
+      roles: [],
+      plugins: [],
+      translatePluginSummary: (key) => key,
+      includeAttachments: false,
+      attachmentLabel: "",
+      attachmentDescription: "",
+    });
+    const { container } = render(
+      <ComposerActionMenu
+        id="integration-menu"
+        actions={actions}
+        activeIndex={0}
+        expandedGroups={new Set(["skills", "commands"])}
+        optionRefs={{ current: [] }}
+        onActiveIndexChange={() => {}}
+        onToggleGroup={() => {}}
+        onSelect={() => {}}
+      />,
+    );
+
+    const reviewRows = Array.from(
+      container.querySelectorAll('[role="option"]'),
+    ).filter((row) => row.textContent?.includes("review"));
+    expect(reviewRows).toHaveLength(2);
+    expect(
+      reviewRows.map((row) => row.querySelector("svg")?.getAttribute("class")),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("tabler-icon-clipboard-check"),
+        expect.stringContaining("tabler-icon-sparkles"),
+      ]),
+    );
+    expect(container.querySelector('[role="option"] svg')).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    const mysteryRow = Array.from(
+      container.querySelectorAll('[role="option"]'),
+    ).find((row) => row.textContent?.includes("mystery"));
+    expect(mysteryRow?.querySelector("svg")).toHaveClass("tabler-icon-bolt");
   });
 });
