@@ -516,7 +516,9 @@ fn task_verdict_pass_with_invalid_output_fails_normally() -> TestResult {
             .find(|node| node.node_id == "agent")
             .ok_or("missing failed Agent")?;
         assert_eq!(agent.status, WorkflowNodeStatus::Failed);
-        assert!(payload(agent).get("blockedOutcome").is_none());
+        let agent_payload = payload(agent);
+        assert_eq!(agent_payload["error_detail"]["kind"], "structured_output");
+        assert!(agent_payload.get("blockedOutcome").is_none());
         assert!(!finished.nodes.iter().any(|node| node.node_id == "output"));
         Ok(())
     })

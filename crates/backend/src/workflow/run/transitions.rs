@@ -620,6 +620,81 @@ mod tests {
         });
     }
 
+    /// A sibling's completion after the gate parks still dispatches its own successor.
+    #[test]
+    fn task_verdict_independent_successor_dispatches_after_gate_parks() {
+        use crate::workflow::run::test_fixture::{NoopExecutor, TWO_AGENT_GRAPH, started_run_with};
+        use ora_application::WorkflowRunEngineRepository;
+        use ora_db::SqliteWorkflowRunEngineRepository;
+        use serde_json::json;
+
+        let (temp, pool) = bootstrap();
+        let mut graph: serde_json::Value = serde_json::from_str(TWO_AGENT_GRAPH).unwrap();
+        let config = &mut graph["nodes"][1]["data"]["agentConfig"];
+        config["schemaVersion"] = json!(5);
+        config["failureBlock"] = json!({"criteria":"checks pass"});
+        let mut successor = graph["nodes"][2].clone();
+        successor["id"] = json!("successor");
+        graph["nodes"].as_array_mut().unwrap().push(successor);
+        graph["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":"r","target":"successor"}));
+        let (run, rows, engine) = started_run_with(&temp, &pool, &graph.to_string(), NoopExecutor);
+        let blocked = rows.iter().find(|row| row.node_id == "l").unwrap();
+        let sibling = rows.iter().find(|row| row.node_id == "r").unwrap();
+        let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+        let (transitions, _) = attention_transitions(&pool);
+        transitions.park_node_run(&run, &blocked.id, &json!({
+            "taskVerdict":{"status":"failed","reason":"checks failed"},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+        }), ParkAttention::Publish).unwrap();
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&blocked.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Pending
+        );
+        assert!(
+            !repository
+                .list_node_runs(&run)
+                .unwrap()
+                .iter()
+                .any(|row| row.node_id == "successor")
+        );
+        engine
+            .complete_node(&run, &sibling.id, Some("done".into()), None, None, vec![])
+            .unwrap();
+        let successor = repository
+            .list_node_runs(&run)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.node_id == "successor")
+            .unwrap();
+        assert_eq!(successor.status, WorkflowNodeStatus::Running);
+        engine
+            .complete_node(&run, &successor.id, Some("done".into()), None, None, vec![])
+            .unwrap();
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&successor.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Succeeded
+        );
+        assert_eq!(
+            repository
+                .find_node_run_by_id(&blocked.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            WorkflowNodeStatus::Pending
+        );
+    }
+
     /// Both callback orders converge the blocked verdict and suppress late attention.
     #[test]
     fn task_verdict_parallel_failure_converges_in_both_orders() {

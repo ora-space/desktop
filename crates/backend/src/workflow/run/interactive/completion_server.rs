@@ -452,7 +452,10 @@ mod tests {
                 }),
             );
             assert_eq!(status, 200);
-            assert!(wrong.get("error").is_some() || wrong["result"]["isError"] == true);
+            assert_eq!(
+                wrong["error"],
+                json!({"code": -32602, "message": "unknown tool"})
+            );
         }
     }
 
