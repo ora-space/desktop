@@ -119,7 +119,8 @@ fn plan_root(
     }
     let target = &input.target.node_id;
     let affected = downstream_closure(&input.candidate, target);
-    let schedule = reroute_schedule(input, &affected);
+    let predicted_branch = proven_root_branch(input, &affected);
+    let schedule = reroute_schedule(input, &affected, predicted_branch.as_deref());
     let is_affected = |node_id: &str| affected.iter().any(|node| node == node_id);
 
     let mut stop = Vec::new();
@@ -155,16 +156,88 @@ fn plan_root(
             invalidate,
             stop,
             schedule,
-            predicted_branch: input.predicted_branch.clone(),
+            predicted_branch,
         },
         affected,
     ))
 }
 
+/// A recorded Condition input describes its old execution. The scheduler re-evaluates
+/// the edited condition against the live root pool, after retiring affected writers.
+/// Only a settled, retained producer with identical values can prove the prediction.
+fn proven_root_branch(input: &DebugPlanningInput, affected: &[String]) -> Option<String> {
+    let branch = input.predicted_branch.as_ref()?;
+    let payload = input.current_payload.as_ref()?;
+    let graph = &input.candidate;
+    let target = graph.execution_node(&input.target.node_id)?;
+    // Parked reopens can withdraw root projections before the edited condition runs.
+    // Their prerequisites have to remain conservative, even for a recorded branch.
+    if !payload.debug_parked_withdrawals.is_empty()
+        || input.current_attempts.iter().any(|attempt| {
+            matches!(attempt.node_type.as_str(), "iteration" | "loop")
+                && attempt.payload.as_deref().is_some_and(|raw| {
+                    serde_json::from_str::<serde_json::Value>(raw).map_or(true, |value| {
+                        value.get("debugForeachReplay").is_some()
+                            || value.get("debugWhileReplays").is_some()
+                    })
+                })
+        })
+    {
+        return None;
+    }
+    let producers = graph.input_producers(target);
+    for producer in producers {
+        if affected.contains(&producer)
+            || graph.region_owner(&producer).is_some()
+            || graph.loop_owner(&producer).is_some()
+            || !input.current_attempts.iter().any(|attempt| {
+                attempt.node_id == producer
+                    && attempt.scope_id.as_ref() == input.target.scope_id
+                    && attempt.iteration.is_none()
+                    && attempt.status == WorkflowNodeStatus::Succeeded
+            })
+        {
+            return None;
+        }
+        // Compare the complete declared producer projection, including absent values.
+        // This covers selectors nested inside objects and template operands alike.
+        let historical = input
+            .pool
+            .catalog
+            .iter()
+            .filter(|(_, definition)| definition.writer == producer);
+        let current = payload
+            .variable_pool
+            .catalog
+            .iter()
+            .filter(|(_, definition)| definition.writer == producer);
+        if !historical.eq(current)
+            || input.pool.catalog.iter().any(|(key, definition)| {
+                definition.writer == producer
+                    && input.pool.values.get(key) != payload.variable_pool.values.get(key)
+            })
+        {
+            return None;
+        }
+    }
+    // The scheduler's current evaluation must agree as well; this also rejects any
+    // unexpected missing or invalid live variable rather than pruning on old evidence.
+    let condition = target.condition_config.as_ref()?;
+    (condition
+        .preview_branch(&payload.variable_pool)
+        .ok()
+        .as_ref()
+        == Some(branch))
+    .then(|| branch.clone())
+}
 /// Re-projects the DAG after withdrawing affected attempts. A join on the discarded
 /// branch can still receive an active edge from an independent predecessor.
-fn reroute_schedule(input: &DebugPlanningInput, affected: &[String]) -> Vec<String> {
-    let Some(branch) = &input.predicted_branch else {
+fn reroute_schedule(
+    input: &DebugPlanningInput,
+    affected: &[String],
+    branch: Option<&str>,
+) -> Vec<String> {
+    let Some(branch) = branch else {
         return affected.to_vec();
     };
     let graph = &input.candidate;
@@ -174,7 +247,7 @@ fn reroute_schedule(input: &DebugPlanningInput, affected: &[String]) -> Vec<Stri
         .as_ref()
         .map(WorkflowRunPayload::resolved_condition_decisions)
         .unwrap_or_default();
-    decisions.insert(target.clone(), branch.clone());
+    decisions.insert(target.clone(), branch.to_owned());
     let kept = input
         .current_attempts
         .iter()

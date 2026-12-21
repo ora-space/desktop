@@ -188,6 +188,21 @@ impl WorkflowDebugStore {
             let (mut impact, fence_nodes) = plan(&input)?;
             foreach_replay::include_parked_schedule(&tx, &request.run_id, &mut impact, &mut input.read_nodes)?;
             while_round::include_parked_schedule(&tx, &request.run_id, &mut impact, &mut input.read_nodes)?;
+            // The final schedule includes parked member replays. Expand composite owners
+            // separately from the stop fence, which also contains discarded branches.
+            let mut potential_dispatch_nodes: std::collections::BTreeSet<String> =
+                impact.schedule.iter().cloned().collect();
+            for node_id in &impact.schedule {
+                let owner = input.candidate.region_owner(node_id).unwrap_or(node_id);
+                if let Some(region) = input.candidate.region(owner) {
+                    potential_dispatch_nodes.extend(region.member_ids.iter().cloned());
+                }
+                if let Some((_, body)) = input.candidate.loop_body(node_id) {
+                    potential_dispatch_nodes.extend(body.nodes().map(|node| node.id.clone()));
+                }
+            }
+            potential_dispatch_nodes.retain(|id| input.candidate.execution_node(id).is_some());
+            input.read_nodes.extend(potential_dispatch_nodes.iter().cloned());
             let nodes = serde_json::to_string(&input.read_nodes)?;
             let facts = read_set::facts(&tx, &request.run_id, &nodes)?;
             let kind = input.candidate.execution_node(&input.target.node_id).ok_or(DebugRejection::InvalidTarget)?.node_type.as_str();
@@ -203,6 +218,7 @@ impl WorkflowDebugStore {
             };
             let mut stored = serde_json::to_value(&preview)?;
             stored["fenceNodes"] = serde_json::to_value(fence_nodes)?;
+            stored["potentialDispatchNodes"] = serde_json::to_value(potential_dispatch_nodes)?;
             tx.execute(
                 "INSERT INTO workflow_debug_previews(id,run_id,base_revision,patch,plan,snapshot_id,root_scope,node_type,read_nodes,read_facts)
                  SELECT ?1,r.id,?3,?4,?5,r.snapshot_id,root.scope_id,?6,?7,?8 FROM workflow_runs r
