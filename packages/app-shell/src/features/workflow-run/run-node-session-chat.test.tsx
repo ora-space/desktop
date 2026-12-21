@@ -1323,6 +1323,11 @@ describe("RunNodeSessionChat", () => {
     expect(screen.getByTestId("complete-current-node")).toBeDisabled();
     expect(completeSpy).not.toHaveBeenCalled();
     await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("本轮任务判定未通过");
+    expect(dialog).toHaveTextContent("本次强制放行");
+    expect(dialog).not.toHaveTextContent("记录这次确认");
+    expect(dialog).not.toHaveTextContent("本轮没有正常结束");
     await userEvent.click(screen.getByTestId("confirm-force-complete"));
     await waitFor(() =>
       expect(completeSpy).toHaveBeenCalledWith({
@@ -1377,6 +1382,10 @@ describe("RunNodeSessionChat", () => {
     expect(screen.getByTestId("continue-current-step")).toBeEnabled();
     expect(screen.getByTestId("complete-current-node")).toBeDisabled();
     await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("本轮任务判定已过期");
+    expect(dialog).toHaveTextContent("本次强制放行");
+    expect(dialog).not.toHaveTextContent("本轮没有正常结束");
     await userEvent.click(screen.getByTestId("confirm-force-complete"));
     await waitFor(() =>
       expect(completeSpy).toHaveBeenLastCalledWith({
@@ -1386,6 +1395,82 @@ describe("RunNodeSessionChat", () => {
         force: true,
       }),
     );
+  });
+  it("shows independent output blockers and their consequences before forcing a later failed verdict", async () => {
+    const { client, handlers } = renderDock(
+      "task_blocked",
+      false,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      blockedCompletion("task_verdict_failed", false, {
+        turnOrigin: "human",
+        parkKind: "abnormal",
+        completionPolicy: "agent",
+        blockers: [
+          { kind: "task_verdict_failed", params: {} },
+          { kind: "structured_invalid", params: {} },
+          { kind: "output_missing", params: {} },
+        ],
+      }),
+    );
+    vi.spyOn(handlers, "completeWorkflowNode").mockResolvedValue(
+      completedRunResponse(),
+    );
+    const completeSpy = vi.spyOn(client.workflowRun, "completeNode");
+    const card = screen.getByTestId("node-step-card");
+    expect(card).toHaveTextContent("任务未达标");
+    expect(card).toHaveTextContent("结构化输出不符合");
+    expect(card).toHaveTextContent("没有输出");
+    expect(card).toHaveTextContent("结构化输出缺失，引用它的下游节点可能失败");
+    expect(screen.getByTestId("continue-current-step")).toBeEnabled();
+    expect(screen.queryByTestId("confirm-agent-completion")).toBeNull();
+    await userEvent.click(screen.getByTestId("force-complete-node"));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("本轮任务判定未通过");
+    expect(dialog).toHaveTextContent("本次强制放行");
+    expect(dialog).toHaveTextContent(
+      "结构化输出缺失，引用它的下游节点可能失败",
+    );
+    expect(dialog).not.toHaveTextContent("本轮没有正常结束");
+    expect(completeSpy).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByTestId("confirm-force-complete"));
+    await waitFor(() =>
+      expect(completeSpy).toHaveBeenCalledWith({
+        runId,
+        nodeId,
+        nodeRunId: "shown-attempt",
+        force: true,
+      }),
+    );
+  });
+  it("explains a missing verdict and its forced completion in English", async () => {
+    await appI18n.changeLanguage("en-US");
+    try {
+      renderDock(
+        "task_blocked",
+        false,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        blockedCompletion("task_verdict_missing", false, {
+          turnOrigin: "human",
+          parkKind: "awaiting_user",
+          completionPolicy: "agent",
+        }),
+      );
+      await userEvent.click(screen.getByTestId("force-complete-node"));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent("This turn has no valid task verdict");
+      expect(dialog).toHaveTextContent(
+        "records the forced completion in the run history",
+      );
+      expect(dialog).not.toHaveTextContent("did not end normally");
+    } finally {
+      await appI18n.changeLanguage("zh-CN");
+    }
   });
   it("shows the abnormal exit instead of a confirmation for a precise stop with a signal", () => {
     const { client } = renderDock(

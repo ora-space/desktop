@@ -208,9 +208,36 @@ export function RunNodeSessionChat({
       "task_verdict_expired",
     ].includes(blocker.kind),
   );
-  /** A verdict blocker overrides the existing ready or confirmation action. */
+  // Keep the verdict visible first, alongside the independent gates that force would bypass.
+  const otherVerdictBlockers = taskVerdictBlocker
+    ? [...completion.blockers, ...rejectionBlockers].filter(
+        (blocker, index, blockers) =>
+          ![
+            "turn_unconfirmed",
+            "agent_confirmation_pending",
+            "agent_signal_pending",
+            "task_verdict_failed",
+            "task_verdict_missing",
+            "task_verdict_expired",
+          ].includes(blocker.kind) &&
+          blockers.findIndex(
+            (other) =>
+              other.kind === blocker.kind &&
+              other.params?.path === blocker.params?.path,
+          ) === index,
+      )
+    : [];
+  const verdictForceLosesStructuredOutput = otherVerdictBlockers.some(
+    (blocker) => blocker.kind === "structured_invalid",
+  );
   const otherRejectionBlockers = rejectionBlockers.filter(
-    (blocker) => blocker.kind !== taskVerdictBlocker?.kind,
+    (blocker) =>
+      blocker.kind !== taskVerdictBlocker?.kind &&
+      !otherVerdictBlockers.some(
+        (other) =>
+          other.kind === blocker.kind &&
+          other.params?.path === blocker.params?.path,
+      ),
   );
   const completionActionable =
     !taskVerdictBlocker &&
@@ -556,6 +583,31 @@ export function RunNodeSessionChat({
             {interaction?.taskVerdict?.criteria && (
               <p className="break-words text-muted-foreground">
                 {interaction.taskVerdict.criteria}
+              </p>
+            )}
+            {otherVerdictBlockers.length > 0 && (
+              <ul className="space-y-0.5">
+                {otherVerdictBlockers.map((blocker, index) => (
+                  <li
+                    key={`${blocker.kind}:${index}`}
+                    className="flex items-start gap-1.5 text-xs text-muted-foreground"
+                  >
+                    <IconAlertTriangle
+                      className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {t(completionBlockerReasonKey(blocker.kind), {
+                        path: blocker.params?.path ?? "",
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {verdictForceLosesStructuredOutput && (
+              <p className="text-muted-foreground">
+                {t("workflowRun.stepCard.verdictForceStructuredOutputMissing")}
               </p>
             )}
           </div>
@@ -1085,11 +1137,22 @@ export function RunNodeSessionChat({
                 {t("workflowRun.stepCard.forceTitle")}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {openingTurnUnconfirmed
-                  ? t("workflowRun.stepCard.forceDescriptionUnconfirmed")
-                  : completionUserStopped && !taskVerdictBlocker
-                    ? t("workflowRun.stepCard.forceDescriptionUserStopped")
-                    : t("workflowRun.stepCard.forceDescription")}
+                {taskVerdictBlocker
+                  ? t(
+                      `workflowRun.stepCard.forceDescriptionVerdict.${taskVerdictBlocker.kind}`,
+                    )
+                  : openingTurnUnconfirmed
+                    ? t("workflowRun.stepCard.forceDescriptionUnconfirmed")
+                    : completionUserStopped
+                      ? t("workflowRun.stepCard.forceDescriptionUserStopped")
+                      : t("workflowRun.stepCard.forceDescription")}
+                {verdictForceLosesStructuredOutput && (
+                  <span className="mt-2 block">
+                    {t(
+                      "workflowRun.stepCard.verdictForceStructuredOutputMissing",
+                    )}
+                  </span>
+                )}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

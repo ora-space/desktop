@@ -521,6 +521,14 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.forceTitle": "仍然完成当前步骤？",
     "workflowRun.stepCard.forceDescription":
       "本轮没有正常结束，当前产出可能不完整。完成后工作流会进入下一步，并记录这次强制完成。",
+    "workflowRun.stepCard.forceDescriptionVerdict.task_verdict_failed":
+      "本轮任务判定未通过。仍然完成将采用当前产出推进工作流，并在运行记录中保留本次强制放行。",
+    "workflowRun.stepCard.forceDescriptionVerdict.task_verdict_missing":
+      "本轮没有收到有效的任务判定。仍然完成将采用当前产出推进工作流，并在运行记录中保留本次强制放行。",
+    "workflowRun.stepCard.forceDescriptionVerdict.task_verdict_expired":
+      "本轮任务判定已过期，当前产出物无法按原判定复核。仍然完成将采用当前产出推进工作流，并在运行记录中保留本次强制放行。",
+    "workflowRun.stepCard.verdictForceStructuredOutputMissing":
+      "仍然完成将保留原始产出。结构化输出缺失，引用它的下游节点可能失败。",
     "workflowRun.stepCard.forceDescriptionUnconfirmed":
       "本轮已正常结束，但还没有你的确认。完成后会采用当前产出并进入下一步，并记录这次确认。",
     "workflowRun.stepCard.forceDescriptionUserStopped":
@@ -1405,6 +1413,14 @@ export const workflowRunTranslations = {
     "workflowRun.stepCard.forceTitle": "Complete this step anyway?",
     "workflowRun.stepCard.forceDescription":
       "This turn did not end normally and its output may be incomplete. Completing it advances the workflow and records the forced completion.",
+    "workflowRun.stepCard.forceDescriptionVerdict.task_verdict_failed":
+      "This turn did not meet the task criteria. Completing anyway advances the workflow using the current output and records the forced completion in the run history.",
+    "workflowRun.stepCard.forceDescriptionVerdict.task_verdict_missing":
+      "This turn has no valid task verdict. Completing anyway advances the workflow using the current output and records the forced completion in the run history.",
+    "workflowRun.stepCard.forceDescriptionVerdict.task_verdict_expired":
+      "This turn's task verdict has expired. Completing anyway advances the workflow using the current output and records the forced completion in the run history.",
+    "workflowRun.stepCard.verdictForceStructuredOutputMissing":
+      "Completing anyway keeps the raw output. Structured output will be missing, and downstream steps that reference it may fail.",
     "workflowRun.stepCard.forceDescriptionUnconfirmed":
       "The turn ended normally, but you have not confirmed this step. Completing it adopts the current output, advances the workflow, and records this confirmation.",
     "workflowRun.stepCard.forceDescriptionUserStopped":
