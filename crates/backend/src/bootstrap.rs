@@ -244,6 +244,15 @@ impl Backend {
             let runtime = agent_runtime.clone();
             Arc::new(move || runtime.notify_mcp_desired_changed())
         });
+        // Compose one physical worktree admission owner before recovery can dispatch any run.
+        let git_cleanup_worker =
+            crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock);
+        let run_admissions = Arc::new(crate::workflow::run::RunAdmissions::new(
+            git_cleanup_worker.handle().admission().clone(),
+        ));
+        let restored_admissions = run_admissions
+            .restore_running(&pool, &agent_runtime)
+            .unwrap_or_default();
         // Build the run engine before the crash sweep so recovery can resume stalled runs.
         let workflow_run_assembly = build_workflow_run_engine(
             agent_runtime.clone(),
@@ -254,6 +263,7 @@ impl Backend {
             clock,
             app_events.publisher(),
             agent_signals.clone(),
+            run_admissions.clone(),
         );
         let workflow_run_engine = workflow_run_assembly.control;
         let run_locks = workflow_run_assembly.run_locks;
@@ -267,13 +277,14 @@ impl Backend {
         // previous process before serving new commands (best-effort; a failure must not block
         // startup).
         run_workflow_run_boot_sweep(&pool, &workflow_engine, &run_locks, clock);
+        for run_id in restored_admissions {
+            run_admissions.release_if_inactive(&pool, &run_id);
+        }
         // Reclaim orphaned worktree-baseline side files left by a previous process.
         prune_orphaned_baselines(&pool, &baselines_root);
 
         // Durable Git cleanup: the worker's first pass replays every cleanup job
         // and expired provisioning lease a previous process left behind.
-        let git_cleanup_worker =
-            crate::git_cleanup::GitCleanupWorker::new(pool.clone(), worktree_root.clone(), clock);
         let repository_gates = git_cleanup_worker.repository_gates();
         let git_cleanup = git_cleanup_worker.spawn();
 
@@ -293,6 +304,7 @@ impl Backend {
             owner_stream_drop,
             agent_signals,
             script_attempts,
+            run_admissions,
         }));
 
         let session = Arc::new(Sessions::new(

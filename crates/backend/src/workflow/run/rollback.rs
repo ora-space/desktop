@@ -351,6 +351,7 @@ pub(super) fn resume_from_failure(
     transitions: &super::transitions::WorkflowRunTransitions,
     request: ResumeWorkflowRunRequest,
     now: i64,
+    before_dispatch: impl FnOnce(),
 ) -> Result<ResumeWorkflowRunResponse, BackendError> {
     let mode = request.rollback.unwrap_or(ResumeRollbackMode::Keep);
     let run_id = WorkflowRunId::new(&request.run_id);
@@ -391,6 +392,7 @@ pub(super) fn resume_from_failure(
         .transpose()?
         .flatten();
     apply_resume_after_rollback(prepared, pool, now, &pre_rollback_checkpoint)?;
+    before_dispatch();
     transitions.publish_run_invalidated(&run_id);
     let resumed = engine.schedule_resumed_run(&run_id);
     let ResumeWorkflowRunResponse { run, .. } = resumed

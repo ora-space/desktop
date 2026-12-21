@@ -162,12 +162,16 @@ pub(crate) struct WorkflowRunEngineAssembly {
 /// attention" D2); this bridge never second-guesses that decision.
 pub(crate) struct WorkflowRunInvalidations {
     events: AppEventPublisher,
+    admissions: Option<Arc<super::admission::RunAdmissions>>,
 }
 
 impl WorkflowRunInvalidations {
     /// Bridges the engine's invalidation port onto the application event hub.
     pub(super) fn new(events: AppEventPublisher) -> Self {
-        Self { events }
+        Self {
+            events,
+            admissions: None,
+        }
     }
 }
 
@@ -181,6 +185,9 @@ impl WorkflowRunInvalidationPublisher for WorkflowRunInvalidations {
     }
 
     fn publish_run_ended(&self, ended: &WorkflowRunEnded) {
+        if let Some(admissions) = &self.admissions {
+            admissions.end(&ended.run_id);
+        }
         self.events
             .try_publish(AppEvent::AttentionRequired(run_end_attention(ended)));
     }
@@ -197,6 +204,7 @@ pub(crate) fn build_workflow_run_engine(
     clock: SystemClock,
     app_events: AppEventPublisher,
     agent_signals: Arc<super::interactive::AgentSignalStore>,
+    admissions: Arc<super::admission::RunAdmissions>,
 ) -> WorkflowRunEngineAssembly {
     let run_locks = KeyedResourceLocks::new();
     let callback = Arc::new(WorkflowRunEngineCallback::new(run_locks.clone()));
@@ -204,7 +212,10 @@ pub(crate) fn build_workflow_run_engine(
     // transitions, and the interactive chain's direct commits (parking an awaiting node,
     // human turns beginning and ending) publish through the same bridge via the transitions
     // sink (ADR "node runtime orchestration" D7).
-    let invalidations = Arc::new(WorkflowRunInvalidations::new(app_events.clone()));
+    let invalidations = Arc::new(WorkflowRunInvalidations {
+        events: app_events.clone(),
+        admissions: Some(admissions.clone()),
+    });
     let transitions = Arc::new(
         WorkflowRunTransitions::new(pool.clone(), invalidations.clone(), run_locks.clone())
             .with_attention(Arc::new(app_events)),
@@ -224,6 +235,7 @@ pub(crate) fn build_workflow_run_engine(
         transitions.clone(),
         agent_signals,
         script_attempts.clone(),
+        admissions,
     );
     #[cfg(feature = "test-support")]
     let executor = executor.with_test_owner_stream_drop(owner_stream_drop.clone());

@@ -2622,6 +2622,31 @@ async function main() {{
             distinct_workspace_ids
         );
 
+        let region = crate::worktree_admission::WorktreeRegion::resolve(&root).unwrap();
+        let recovery_holder = crate::worktree_admission::Holder {
+            kind: "run",
+            id: "other-recovery".to_owned(),
+            name: "Recovery".to_owned(),
+            status: "recovering",
+        };
+        let admission = runs.worktree_admission_for_test();
+        let exclusive = admission
+            .try_exclusive(region.clone(), recovery_holder.clone())
+            .unwrap();
+        let before = detail(&first);
+        let blocked = runs
+            .start(StartWorkflowRunRequest {
+                run_id: first.clone(),
+            })
+            .unwrap_err();
+        assert!(matches!(
+            blocked.public_error(),
+            ora_contracts::PublicError::WorkspaceBusy(_)
+        ));
+        assert_eq!(detail(&first), before);
+        assert!(!root.join("first-entered").exists());
+        drop(exclusive);
+
         for (id, entered) in [(&first, "first-entered"), (&second, "second-entered")] {
             runs.start(StartWorkflowRunRequest { run_id: id.clone() })
                 .unwrap();
@@ -2650,6 +2675,29 @@ async function main() {{
             .unwrap();
         assert_eq!(cancelled.run.status, PublicStatus::Cancelled);
         assert_eq!(detail(&second).run.status, PublicStatus::Running);
+        let before = detail(&first);
+        let first_before = std::fs::read(root.join("first-entered")).unwrap();
+        let second_before = std::fs::read(root.join("second-entered")).unwrap();
+        let blocked = runs
+            .resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                run_id: first.clone(),
+                rollback: Some(ora_contracts::ResumeRollbackMode::Checkpoint),
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(blocked.public_error(), ora_contracts::PublicError::WorkspaceBusy(params) if params.holders.iter().any(|holder| holder.id == second))
+        );
+        assert_eq!(detail(&first), before);
+        assert_eq!(
+            std::fs::read(root.join("first-entered")).unwrap(),
+            first_before
+        );
+        assert_eq!(
+            std::fs::read(root.join("second-entered")).unwrap(),
+            second_before
+        );
         std::fs::write(root.join("release"), "").unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             while detail(&second).run.status == PublicStatus::Running {
@@ -2668,5 +2716,15 @@ async function main() {{
             second_pid
         );
         assert!(!root.join("first-finished").exists());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while admission
+                .try_exclusive(region.clone(), recovery_holder.clone())
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("terminal and stopped runs did not release worktree eligibility");
     });
 }

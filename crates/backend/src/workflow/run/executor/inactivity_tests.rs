@@ -143,6 +143,7 @@ fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries(
                 &context,
                 &node_run.scope_id,
                 &payload.variable_pool,
+                &mut false,
                 #[cfg(feature = "test-support")]
                 &owner_stream_drop,
             )

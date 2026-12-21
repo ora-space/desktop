@@ -61,9 +61,22 @@ pub(crate) struct ScriptAttemptGuard {
     cancel: CancellationToken,
     done_tx: watch::Sender<Option<Result<(), String>>>,
     outcome: Option<Result<(), String>>,
+    admission: Option<(
+        Arc<super::admission::RunAdmissions>,
+        Arc<crate::worktree_admission::SharedTicket>,
+    )>,
 }
 
 impl ScriptAttemptGuard {
+    /// Keeps the run's physical reservation until this attempt has confirmed its process-tree exit.
+    pub(super) fn with_admission(
+        mut self,
+        owner: Arc<super::admission::RunAdmissions>,
+        ticket: Arc<crate::worktree_admission::SharedTicket>,
+    ) -> Self {
+        self.admission = Some((owner, ticket));
+        self
+    }
     pub(crate) fn cancel_token(&self) -> CancellationToken {
         self.cancel.clone()
     }
@@ -80,6 +93,11 @@ impl Drop for ScriptAttemptGuard {
         let outcome = self.outcome.take().unwrap_or_else(|| {
             Err("script attempt driver exited without confirming process tree teardown".to_string())
         });
+        if outcome.is_err()
+            && let Some((owner, ticket)) = self.admission.take()
+        {
+            owner.retain_unconfirmed(ticket);
+        }
         let _ = self.done_tx.send(Some(outcome));
         self.registry
             .active
@@ -128,6 +146,7 @@ impl ScriptAttemptRegistry {
             cancel,
             done_tx,
             outcome: None,
+            admission: None,
         }
     }
 
