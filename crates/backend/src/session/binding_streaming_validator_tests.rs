@@ -550,10 +550,12 @@ fn oversized_validator_caps_are_exact_at_the_declared_boundaries() {
     });
 }
 
-/// The oversized streaming validator enforces the `at` timestamp cap exactly at 128 bytes: a
-/// 128-byte `at` stays Readable, while 129 bytes fails the line closed and blocks native resume.
-/// Trailing whitespace pushes both lines past the 512 B single-line cap without adding any other
-/// token, so `validator_peak_bytes` reflects the `at` string itself.
+/// The oversized streaming validator enforces the `at` timestamp cap exactly at 128 bytes using a
+/// multi-byte sample that distinguishes bytes from characters: 64 two-byte characters are exactly
+/// 128 bytes and stay Readable, while appending one ASCII byte reaches 129 bytes with only 65
+/// characters and fails the line closed, blocking native resume. Trailing whitespace pushes both
+/// lines past the 512 B single-line cap without adding any other token, so `validator_peak_bytes`
+/// reflects the `at` string itself.
 #[test]
 fn oversized_validator_enforces_at_timestamp_boundary() {
     run_test(async {
@@ -564,10 +566,9 @@ fn oversized_validator_enforces_at_timestamp_boundary() {
             .find_session(&SessionId::new("session-1"))
             .unwrap()
             .unwrap();
-        let at_line = |at_len: usize| {
+        let at_line = |at: &str| {
             format!(
-                "{{\"at\":\"{}\",\"seq\":1,\"type\":\"update\"}}{}\n",
-                "t".repeat(at_len),
+                "{{\"at\":\"{at}\",\"seq\":1,\"type\":\"update\"}}{}\n",
                 " ".repeat(400)
             )
             .into_bytes()
@@ -579,7 +580,10 @@ fn oversized_validator_enforces_at_timestamp_boundary() {
             scan_history_file(&path, &session_row, TIGHT_LINE_LIMITS)
         };
 
-        let at_cap_line = at_line(HEADER_TIMESTAMP_CAP_BYTES);
+        let at_cap_sample = "é".repeat(64);
+        assert_eq!(at_cap_sample.len(), HEADER_TIMESTAMP_CAP_BYTES);
+        assert_eq!(at_cap_sample.chars().count(), 64);
+        let at_cap_line = at_line(&at_cap_sample);
         assert!(at_cap_line.len() > TIGHT_LINE_LIMITS.max_line_bytes);
         let at_cap = scan_bytes(&at_cap_line);
         assert_eq!(at_cap.state, BindingHistoryState::Readable);
@@ -591,7 +595,10 @@ fn oversized_validator_enforces_at_timestamp_boundary() {
         );
         assert!(at_cap.stats.validator_peak_bytes <= VALIDATOR_PEAK_BOUND);
 
-        let past_cap_line = at_line(HEADER_TIMESTAMP_CAP_BYTES + 1);
+        let past_cap_sample = format!("{at_cap_sample}a");
+        assert_eq!(past_cap_sample.len(), HEADER_TIMESTAMP_CAP_BYTES + 1);
+        assert_eq!(past_cap_sample.chars().count(), 65);
+        let past_cap_line = at_line(&past_cap_sample);
         assert!(past_cap_line.len() > TIGHT_LINE_LIMITS.max_line_bytes);
         let past_cap = scan_bytes(&past_cap_line);
         assert_eq!(past_cap.state, BindingHistoryState::Incomplete);
