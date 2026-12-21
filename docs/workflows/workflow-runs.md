@@ -379,7 +379,7 @@ runs. Any changed file state requires a new preview. Before writing, recovery sa
 | ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------- |
 | `keep`       | Leave the Workspace as is                                   | Never                                                             |
 | `node_files` | Restore only the paths the failed nodes changed             | `no_file_changes`; `composite_region` for a container resume unit |
-| `checkpoint` | Restore the whole Workspace to the resume unit's checkpoint | `no_checkpoint`, `siblings_ran_after_checkpoint`, `not_resumable` |
+| `checkpoint` | Restore the whole Workspace to the resume unit's checkpoint | `no_checkpoint`, `siblings_ran_after_checkpoint`, `ambiguous_checkpoint_order`, `not_resumable` |
 
 A node replaced by automatic retries rolls back as one unit with every attempt of its retry chain
 (`payload.retry_chain`). On-demand AI diagnosis writes `payload.ai_diagnosis`, labelled as a guess and

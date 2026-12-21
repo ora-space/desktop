@@ -152,7 +152,7 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 | ------------ | --------------------------------------- | ----------------------------------------------------------------- |
 | `keep`       | 保持 Workspace 不变                     | 从不                                                              |
 | `node_files` | 只恢复失败节点改动的路径                | `no_file_changes`；恢复单位是容器时为 `composite_region`          |
-| `checkpoint` | 把整个 Workspace 恢复到恢复单位的检查点 | `no_checkpoint`、`siblings_ran_after_checkpoint`、`not_resumable` |
+| `checkpoint` | 把整个 Workspace 恢复到恢复单位的检查点 | `no_checkpoint`、`siblings_ran_after_checkpoint`、`ambiguous_checkpoint_order`、`not_resumable` |
 
 被自动重试替代的节点与它重试链上的每次尝试（`payload.retry_chain`）作为一个单位回滚。按需的 AI 诊断写入 `payload.ai_diagnosis`，标注为推测，调度、恢复、回滚和快照切换从不读取它。
 

@@ -6,6 +6,7 @@ export const RESUME_ROLLBACK_UNAVAILABLE_REASONS = [
   "composite_region",
   "ambiguous_parallel_file_changes",
   "no_checkpoint",
+  "ambiguous_checkpoint_order",
   "siblings_ran_after_checkpoint",
   "not_resumable",
   "files_unconfirmed",
@@ -21,6 +22,8 @@ export const ROLLBACK_UNAVAILABLE_KEYS = {
   ambiguous_parallel_file_changes:
     "workflowRun.resume.rollbackUnavailable.ambiguous_parallel_file_changes",
   no_checkpoint: "workflowRun.resume.reason.no_checkpoint",
+  ambiguous_checkpoint_order:
+    "workflowRun.resume.reason.ambiguous_checkpoint_order",
   siblings_ran_after_checkpoint:
     "workflowRun.resume.reason.siblings_ran_after_checkpoint",
   not_resumable: "workflowRun.resume.reason.not_resumable",

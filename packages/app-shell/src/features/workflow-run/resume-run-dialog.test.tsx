@@ -259,6 +259,26 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
+  it("explains why an unordered checkpoint prevents whole-worktree rollback", async () => {
+    const { runtime } = renderDialog({
+      ...PREVIEW,
+      checkpointAvailable: false,
+      checkpointUnavailableReason: "ambiguous_checkpoint_order",
+    });
+    expect(
+      await screen.findByText(
+        "无法可靠确定并行节点最早的检查点，整体回滚可能恢复到中间版本",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("radio", { name: /整体回滚到检查点/ }),
+    ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByRole("radio", { name: /只回滚失败节点改过的文件/ }),
+    ).not.toHaveAttribute("aria-disabled", "true");
+    runtime.dispose();
+  });
+
   it("submits node_files when that option is chosen", async () => {
     const user = userEvent.setup();
     const { resumeFromFailure, onResumed, runtime } = renderDialog(PREVIEW);
