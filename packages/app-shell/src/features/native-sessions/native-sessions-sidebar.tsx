@@ -72,10 +72,10 @@ function SidebarStatusNotices({
     .filter((h) => h.status === "unsupported_layout")
     .map((h) => h.displayName);
   const sessionCapAgents = harnesses
-    .filter((h) => h.truncated && h.truncationReason !== "scan_budget")
+    .filter((h) => h.truncationReason === "session_cap")
     .map((h) => h.displayName);
   const scanBudgetAgents = harnesses
-    .filter((h) => h.truncated && h.truncationReason === "scan_budget")
+    .filter((h) => h.truncationReason === "scan_budget")
     .map((h) => h.displayName);
 
   if (

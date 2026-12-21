@@ -531,10 +531,10 @@ fn locate_session_file(
     Ok(None)
 }
 
-/// Finds the session file for `native_session_id`, or reports `UnsupportedLayout` when no
+/// Finds the session file for `native_session_id`, or reports `SessionNotFound` when no
 /// project directory carries it.
 fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, SessionStoreError> {
-    locate_session_file(root, native_session_id)?.ok_or(SessionStoreError::UnsupportedLayout {
+    locate_session_file(root, native_session_id)?.ok_or(SessionStoreError::SessionNotFound {
         path: root.join(native_session_id),
     })
 }
@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(sessions[1].native_session_id, "local");
     }
 
-    /// An unknown id lists nothing and reads as `UnsupportedLayout`, never a panic.
+    /// An unknown id lists nothing and reads as `SessionNotFound`, never a panic.
     #[test]
     fn unknown_session_id_is_not_found() {
         let root = tempfile::tempdir().unwrap();
@@ -899,7 +899,7 @@ mod tests {
         );
         assert!(session_summary(root.path(), "missing").unwrap().is_none());
         let error = read_transcript(root.path(), "missing", 0, 50).unwrap_err();
-        assert!(matches!(error, SessionStoreError::UnsupportedLayout { .. }));
+        assert!(matches!(error, SessionStoreError::SessionNotFound { .. }));
     }
 
     /// The full alias in `_cac_modelId` outranks the short `message.model`; without it the
@@ -1184,7 +1184,7 @@ mod tests {
         // The symlinked session file never resolves through lookup either.
         assert!(session_summary(root.path(), "linked").unwrap().is_none());
         let error = read_transcript(root.path(), "linked", 0, 50).unwrap_err();
-        assert!(matches!(error, SessionStoreError::UnsupportedLayout { .. }));
+        assert!(matches!(error, SessionStoreError::SessionNotFound { .. }));
     }
 
     /// A metadata-only FIRST chunk carrying the full alias still names the entry a later
@@ -1339,7 +1339,7 @@ mod tests {
             );
             let error = read_transcript(root.path(), id, 0, 50).unwrap_err();
             assert!(
-                matches!(error, SessionStoreError::UnsupportedLayout { .. }),
+                matches!(error, SessionStoreError::SessionNotFound { .. }),
                 "id {id:?}"
             );
         }

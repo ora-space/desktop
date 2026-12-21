@@ -14,6 +14,8 @@ use ts_rs::TS;
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "native-session.ts")]
 pub enum NativeListTruncationReason {
+    /// Every session in this harness's store is present in the list.
+    None,
     /// Older sessions were dropped to stay within the per-harness row cap.
     SessionCap,
     /// Older session files were skipped after exhausting the per-harness scan byte budget.
@@ -34,11 +36,10 @@ pub struct NativeHarnessDescriptor {
     pub session_count: usize,
     /// Availability state: `"available"`, `"not_installed"`, `"unsupported_layout"`, or `"read_failed"`.
     pub status: String,
-    /// True when older sessions were dropped to stay within the per-harness list cap or scan budget;
-    /// the UI shows a truncation notice and `sessionCount` is the number of rows actually returned.
-    pub truncated: bool,
-    /// Why older sessions were dropped when `truncated` is true; `None` when the list is complete.
-    pub truncation_reason: Option<NativeListTruncationReason>,
+    /// Why older sessions were dropped to stay within the per-harness list cap or scan budget;
+    /// `none` when the list is complete. The UI shows a truncation notice for the other reasons
+    /// and `sessionCount` is the number of rows actually returned.
+    pub truncation_reason: NativeListTruncationReason,
 }
 
 /// Token and cost counters an agent persisted for one session.
@@ -281,8 +282,7 @@ mod tests {
                     display_name: "OpenCode".to_owned(),
                     session_count: 0,
                     status: "not_installed".to_owned(),
-                    truncated: false,
-                    truncation_reason: None,
+                    truncation_reason: NativeListTruncationReason::None,
                 }],
             })
             .expect("response"),
@@ -311,8 +311,7 @@ mod tests {
                     "displayName": "OpenCode",
                     "sessionCount": 0,
                     "status": "not_installed",
-                    "truncated": false,
-                    "truncationReason": null
+                    "truncationReason": "none"
                 }],
             })
         );
@@ -415,6 +414,10 @@ mod tests {
                 "truncated": false,
                 "generation": "pi:128:99:leaf_1",
             })
+        );
+        assert_eq!(
+            serde_json::to_value(NativeListTruncationReason::None).unwrap(),
+            json!("none")
         );
         assert_eq!(
             serde_json::to_value(NativeListTruncationReason::SessionCap).unwrap(),

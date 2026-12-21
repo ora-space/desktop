@@ -726,6 +726,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("native_session_not_found"),
         "params": emptyErrorParamsSchema
     }), z.object({
+        "code": z.literal("native_session_unsupported_layout"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
         "code": z.literal("native_session_store_too_large"),
         "params": emptyErrorParamsSchema
     }), z.object({
@@ -1229,6 +1232,9 @@ export const contractErrorSchema = z.object({
         "params": workflowDebugTargetRejectedParamsSchema
     }), z.object({
         "code": z.literal("native_session_not_found"),
+        "params": emptyErrorParamsSchema
+    }), z.object({
+        "code": z.literal("native_session_unsupported_layout"),
         "params": emptyErrorParamsSchema
     }), z.object({
         "code": z.literal("native_session_store_too_large"),

@@ -297,6 +297,10 @@ export type ContractError =
       "params": WorkflowDebugTargetRejectedParams;
     }
     | { "code": "native_session_not_found"; "params": EmptyErrorParams }
+    | {
+      "code": "native_session_unsupported_layout";
+      "params": EmptyErrorParams;
+    }
     | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
     | { "code": "native_session_unprocessable"; "params": EmptyErrorParams }
   );
@@ -629,6 +633,7 @@ export type PublicError =
     "params": WorkflowDebugTargetRejectedParams;
   }
   | { "code": "native_session_not_found"; "params": EmptyErrorParams }
+  | { "code": "native_session_unsupported_layout"; "params": EmptyErrorParams }
   | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
   | { "code": "native_session_unprocessable"; "params": EmptyErrorParams };
 
