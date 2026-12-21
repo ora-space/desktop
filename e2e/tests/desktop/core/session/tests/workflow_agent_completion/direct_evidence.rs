@@ -30,6 +30,16 @@ fn v5_interactive_completion_checks_files_and_accepts_human_signal() -> TestResu
         assert!(matches!(error.public_error(), PublicError::WorkflowNodeIncomplete(params)
             if params.blockers.iter().any(|blocker| blocker.kind == WorkflowNodeCompletionBlockerKind::FileMissing)));
         std::fs::write(setup.root().join("workspace").join("required.txt"), "ready")?;
+        let error = complete(&backend, &run_id, Some(true), false, None)
+            .await
+            .err()
+            .ok_or("completion succeeded without confirming the agent signal")?;
+        assert!(matches!(
+            error.public_error(),
+            PublicError::WorkflowNodeIncomplete(params)
+                if params.blockers.iter().any(|blocker|
+                    blocker.kind == WorkflowNodeCompletionBlockerKind::AgentConfirmationPending)
+        ));
         complete(&backend, &run_id, Some(true), false, confirm()).await?;
         assert_eq!(wait_for_run_end(&backend, &run_id).await?.run.status, WorkflowRunStatus::Succeeded);
         Ok(())
