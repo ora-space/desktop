@@ -83,7 +83,9 @@ pub(super) fn candidate(
     super::recovery::notify_snapshot_hook(&name, true);
 
     let mut attributes = Vec::new();
-    for (_, paths) in steps {
+    let mut contexts = Vec::new();
+    for (target, paths) in steps {
+        let mut step_attributes = Vec::new();
         for path in paths {
             if is_recovery_attribute_path(path)
                 .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?
@@ -98,17 +100,19 @@ pub(super) fn candidate(
                     ));
                 }
                 attributes.push(path.as_str());
+                step_attributes.push(path.as_str());
             }
         }
+        if !step_attributes.is_empty() {
+            contexts.push((target.as_str(), step_attributes));
+        }
     }
-    let mut targets = steps
+    let targets = contexts
         .iter()
-        .map(|(target, _)| target.as_str())
+        .map(|(target, attributes)| (*target, attributes.as_slice()))
         .collect::<Vec<_>>();
-    targets.sort_unstable();
-    targets.dedup();
     for (path, state) in ordered {
-        verify_path(git, &oid, &targets, path, state, &attributes)?;
+        verify_path(git, &oid, &targets, path, state)?;
     }
     // Prove the metadata is readable from the actual commit before publishing its alias.
     if read_scope(git, run_id, &name, &oid)?.as_ref() != Some(&metadata.paths) {
@@ -124,10 +128,9 @@ pub(super) fn candidate(
 pub(super) fn verify_path(
     git: &OpenGit,
     backup: &str,
-    targets: &[&str],
+    targets: &[(&str, &[&str])],
     path: &str,
     state: &RestorePathState,
-    changed_attributes: &[&str],
 ) -> Result<bool, BackendError> {
     let expected = match state {
         RestorePathState::Missing => None,
@@ -148,13 +151,22 @@ pub(super) fn verify_path(
         return Ok(false);
     }
     let mut sources = vec![None];
-    for target in targets {
+    for &(target, changed_attributes) in targets {
         if git
             .git
             .verify_recovery_attributes(&git.worktree, target, backup, path, changed_attributes)
             .map_err(|error| unbacked(path, Reason::AttributeContext, error.to_string()))?
         {
-            sources.extend([Some(*target), Some(backup)]);
+            // Only a step that writes a governing attribute can change this path's
+            // checkout context. A second such step can create an unverified mixture.
+            if sources.len() > 1 {
+                return Err(unbacked(
+                    path,
+                    Reason::AttributeContext,
+                    "multiple rollback steps change governing attribute files",
+                ));
+            }
+            sources.extend([Some(target), Some(backup)]);
         }
     }
     sources.sort_unstable();

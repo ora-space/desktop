@@ -17,6 +17,8 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::path::PathBuf;
 
+mod ordered_attributes;
+
 struct Fixture {
     temp: tempfile::TempDir,
     root: PathBuf,

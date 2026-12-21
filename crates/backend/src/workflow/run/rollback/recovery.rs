@@ -121,7 +121,7 @@ fn prepare(
                 },
                 None => RestorePathState::Missing,
             };
-            super::backup::verify_path(&git, &latest, &[], &path, &expected, &[])?;
+            super::backup::verify_path(&git, &latest, &[], &path, &expected)?;
         }
         let restore = git
             .git
@@ -221,10 +221,9 @@ pub(in crate::workflow::run) fn restore(
         let changes_context = super::backup::verify_path(
             &plan.git,
             &checkpoint,
-            &[request.checkpoint.as_str()],
+            &[(request.checkpoint.as_str(), &changed_attributes)],
             &item.path,
             &item.state,
-            &changed_attributes,
         )?;
         if let Some(scope) = &plan.scope {
             let entry = scope
