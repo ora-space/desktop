@@ -150,6 +150,24 @@ fn node_files_checks_only_attribute_contexts_reached_by_rollback() {
             }
             std::fs::write(&file, b"original user bytes\n").unwrap();
             std::fs::write(f.root.join("AAA.bin"), [0, 255, 1]).unwrap();
+            if !f.supports_attribute_source() && !matches!(plan, AttributePlan::RepeatedAttribute) {
+                let attribute = if matches!(plan, AttributePlan::SeparateAncestors) {
+                    "nested/.gitattributes"
+                } else {
+                    ".gitattributes"
+                };
+                f.assert_unsupported_attributes(
+                    ResumeRollbackMode::NodeFiles,
+                    attribute,
+                    &[
+                        ".gitattributes",
+                        "nested/.gitattributes",
+                        "README.md",
+                        "AAA.bin",
+                    ],
+                );
+                continue;
+            }
             if matches!(plan, AttributePlan::SeparateAncestors) {
                 f.assert_refused(
                     ResumeRollbackMode::NodeFiles,
@@ -196,6 +214,14 @@ fn node_files_refuses_unverified_ancestor_combinations_and_index_fallback() {
         std::fs::write(f.root.join("AAA.bin"), [0, 255, 1]).unwrap();
         f.git(&["add", ".gitattributes"]);
         f.record_changes(&["AAA.bin", ".gitattributes", "README.md"]);
+        if !f.supports_attribute_source() {
+            f.assert_unsupported_attributes(
+                ResumeRollbackMode::NodeFiles,
+                ".gitattributes",
+                &[".gitattributes", "README.md", "AAA.bin"],
+            );
+            return;
+        }
         f.assert_refused(
             ResumeRollbackMode::NodeFiles,
             ".gitattributes",
@@ -271,6 +297,19 @@ fn node_files_accepts_independent_attribute_writes_in_different_steps() {
         std::fs::write(&second_attrs, current).unwrap();
         std::fs::write(&first_file, b"first user bytes\n").unwrap();
         std::fs::write(&second_file, b"second user bytes\n").unwrap();
+        if !f.supports_attribute_source() {
+            f.assert_unsupported_attributes(
+                ResumeRollbackMode::NodeFiles,
+                "second/.gitattributes",
+                &[
+                    "first/.gitattributes",
+                    "second/.gitattributes",
+                    "first/file.txt",
+                    "second/file.txt",
+                ],
+            );
+            return;
+        }
         let index = std::fs::read(f.root.join(".git/index")).unwrap();
         let result = f.resume(ResumeRollbackMode::NodeFiles).unwrap();
         assert!(result.pre_rollback_checkpoint.is_some());

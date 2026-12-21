@@ -34,6 +34,15 @@ pub enum GitlancerError {
         byte_count: usize,
         max_byte_count: usize,
     },
+
+    /// The installed Git cannot provide a required recovery proof.
+    #[error(
+        "Git {version} cannot verify this recovery operation; Git {minimum_version} or newer is required"
+    )]
+    RecoveryCapabilityUnavailable {
+        version: String,
+        minimum_version: &'static str,
+    },
 }
 
 /// Represents invalid repository and worktree states detected before execution.

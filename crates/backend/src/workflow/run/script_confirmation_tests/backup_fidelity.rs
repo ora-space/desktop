@@ -18,6 +18,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::path::PathBuf;
 
+mod old_git;
 mod ordered_attributes;
 
 struct Fixture {
@@ -113,6 +114,63 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Determines which real Git behavior the fixture must expect, independently of Ora's gate.
+    fn supports_attribute_source(&self) -> bool {
+        std::process::Command::new("git")
+            .args(["--attr-source=HEAD", "--version"])
+            .current_dir(&self.root)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    /// Tests the exact capability error and preservation of files, real index, run and latest ref.
+    fn assert_unsupported_attributes(
+        &self,
+        mode: ResumeRollbackMode,
+        attribute: &str,
+        paths: &[&str],
+    ) {
+        let capture = || {
+            paths
+                .iter()
+                .map(|path| match std::fs::read(self.root.join(path)) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => panic!("{path}: {error}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let files = capture();
+        let index = std::fs::read(self.root.join(".git/index")).unwrap();
+        let before = self.detail();
+        let refs = || {
+            self.git(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/ora/checkpoints/",
+            ])
+        };
+        let previous = refs();
+        let version = self.git(&["--version"]);
+        let error = self.resume(mode).unwrap_err();
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkflowRecoveryGitUnsupported(Box::new(
+                ora_contracts::RecoveryGitUnsupportedParams {
+                    git_version: version.trim().strip_prefix("git version ").unwrap().into(),
+                    minimum_version: "2.41".into(),
+                    path: Some(attribute.to_owned()),
+                }
+            ))
+        );
+        assert_eq!(capture(), files);
+        assert_eq!(std::fs::read(self.root.join(".git/index")).unwrap(), index);
+        assert_eq!(self.detail(), before);
+        assert_eq!(refs(), previous);
     }
 
     /// Submits the public confirmation for the chosen rollback mode.
@@ -631,6 +689,67 @@ fn candidate_creation_and_publication_failures_preserve_latest_source() {
             std::fs::read(f.root.join("README.md")).unwrap(),
             b"new reversible bytes\n"
         );
+        // A candidate is backed up but its direct recovery-source proof cannot be published.
+        // Failure to establish the probe must precede overwriting files or replacing the old alias.
+        let index = std::fs::read(f.root.join(".git/index")).unwrap();
+        let root = f.root.clone();
+        let lock_slot = location.clone();
+        let failure = rollback::recovery::with_snapshot_hook(
+            move |name, after| {
+                if after {
+                    let lock = root
+                        .join(".git/refs/ora/checkpoints")
+                        .join(format!("recovery-probe-{name}.lock"));
+                    std::fs::write(&lock, b"locked").unwrap();
+                    lock_slot.replace(Some(lock));
+                }
+            },
+            || f.resume(ResumeRollbackMode::Checkpoint),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failure.public_error(),PublicError::InternalError(params) if params.pre_rollback_checkpoint.is_none())
+        );
+        std::fs::remove_file(location.borrow_mut().take().unwrap()).unwrap();
+        assert!(preview().is_ok());
+        assert_eq!(f.detail(), before);
+        assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read(f.root.join("README.md")).unwrap(),
+            b"new reversible bytes\n"
+        );
+        // The candidate commit may still exist as a Git object even if another process changes
+        // or deletes its ref. A readable symbolic alias alone is insufficient in either case.
+        for replacement in [None, Some(f.origin.clone())] {
+            let root = f.root.clone();
+            let failure = rollback::recovery::with_snapshot_hook(
+                move |name, after| {
+                    if after {
+                        let reference = format!("refs/ora/checkpoints/{name}");
+                        let mut command = std::process::Command::new("git");
+                        command.current_dir(&root).arg("update-ref");
+                        if let Some(oid) = &replacement {
+                            command.args([&reference, oid]);
+                        } else {
+                            command.args(["-d", &reference]);
+                        }
+                        assert!(command.status().unwrap().success());
+                    }
+                },
+                || f.resume(ResumeRollbackMode::Checkpoint),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(failure.public_error(),PublicError::InternalError(params) if params.pre_rollback_checkpoint.is_none())
+            );
+            assert!(preview().is_ok());
+            assert_eq!(f.detail(), before);
+            assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+            assert_eq!(
+                std::fs::read(f.root.join("README.md")).unwrap(),
+                b"new reversible bytes\n"
+            );
+        }
         let alias_lock = f.root.join(".git").join(format!("{name}.lock"));
         std::fs::write(&alias_lock, b"locked").unwrap();
         let failure = f.resume(ResumeRollbackMode::Checkpoint).unwrap_err();
@@ -659,6 +778,14 @@ fn initial_rollback_rejects_unverified_future_attribute_context() {
         std::fs::write(f.root.join(".gitattributes"), b"README.md filter=context\n").unwrap();
         std::fs::write(f.root.join("README.md"), b"local=modified\n").unwrap();
         std::fs::write(f.root.join("AAA.bin"), [0, 255, 1]).unwrap();
+        if !f.supports_attribute_source() {
+            f.assert_unsupported_attributes(
+                ResumeRollbackMode::Checkpoint,
+                ".gitattributes",
+                &[".gitattributes", "README.md", "AAA.bin"],
+            );
+            return;
+        }
         f.assert_refused(
             ResumeRollbackMode::Checkpoint,
             "README.md",
@@ -684,6 +811,14 @@ fn recovery_checks_future_attributes_before_recreating_a_missing_file() {
         f.git(&["config", "filter.scope.required", "true"]);
         std::fs::write(&attrs, b"sample.txt filter=scope\n").unwrap();
         std::fs::write(&file, b"original\n").unwrap();
+        if !f.supports_attribute_source() {
+            f.assert_unsupported_attributes(
+                ResumeRollbackMode::Checkpoint,
+                ".gitattributes",
+                &[".gitattributes", "sample.txt"],
+            );
+            return;
+        }
         let db = f.temp.path().join("ora.sqlite3");
         let id = f.id.clone();
         let error=rollback::with_after_rollback_for_test(move || {

@@ -486,6 +486,7 @@ fn resolve_worktree_error(source: GitlancerError) -> BackendError {
         | GitlancerError::Parse(_)
         | GitlancerError::Io(_)
         | GitlancerError::CommitMetadataUnavailable { .. }
+        | GitlancerError::RecoveryCapabilityUnavailable { .. }
         | GitlancerError::DiffTooLarge { .. } => {
             BackendError::internal("task worktree resolution failed", source)
         }

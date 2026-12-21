@@ -119,7 +119,10 @@ fn assert_unpublished_candidate_rejected(
         .lines()
         .find_map(|line| line.strip_suffix(&format!(" {old}")))
         .unwrap();
-    let previous_target = f.git(&["symbolic-ref", "--no-recurse", alias]);
+    // A raw loose ref is the independent observation even on Git without --no-recurse.
+    let alias_path = f.root.join(".git").join(alias);
+    let previous_ref = std::fs::read_to_string(&alias_path).unwrap();
+    let previous_target = previous_ref.strip_prefix("ref: ").unwrap().trim_end();
     let before = f.detail();
     let index = std::fs::read(f.root.join(".git/index")).unwrap();
     // Neither an exact candidate token nor the current old-source token can authorize a
@@ -139,17 +142,14 @@ fn assert_unpublished_candidate_rejected(
     assert!(preview(f, candidate).is_err());
     assert_eq!(f.detail(), before);
     assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
-    assert_eq!(
-        f.git(&["symbolic-ref", "--no-recurse", alias]),
-        previous_target
-    );
+    assert_eq!(std::fs::read_to_string(&alias_path).unwrap(), previous_ref);
 
     // The temporary alias is only a positive control after the actual unpublished-source
     // refusal. A valid token must not be confused with permission to restore from that source.
     let candidate_ref = format!("refs/ora/checkpoints/{name}");
     f.git(&["symbolic-ref", alias, &candidate_ref]);
     let accepted = preview(f, candidate);
-    f.git(&["symbolic-ref", alias, previous_target.trim()]);
+    f.git(&["symbolic-ref", alias, previous_target]);
     let accepted = accepted.unwrap();
     assert_eq!(accepted.confirmation, confirmation);
     assert_eq!(

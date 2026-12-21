@@ -1,10 +1,12 @@
 //! Creates a byte-verified pre-rollback checkpoint before publishing it as a recovery source.
 
 use super::{OpenGit, git_failure, not_resumable};
-use crate::error::BackendError;
-use gitlancer::SnapshotWorktreeRequest;
+use crate::error::{BackendError, ErrorClassification};
 use gitlancer::git::checkpoint_confirmation::{RestorePathState, is_recovery_attribute_path};
-use ora_contracts::RollbackBackupFailureReason as Reason;
+use gitlancer::{GitlancerError, SnapshotWorktreeRequest};
+use ora_contracts::{
+    PublicError, RecoveryGitUnsupportedParams, RollbackBackupFailureReason as Reason,
+};
 use ora_domain::WorkflowRunId;
 use std::collections::{BTreeMap, HashMap};
 
@@ -44,6 +46,40 @@ pub(super) fn candidate(
     steps: &[(String, Vec<String>)],
     states: &HashMap<String, RestorePathState>,
 ) -> Result<(String, String), BackendError> {
+    let mut attributes = Vec::new();
+    let mut contexts = Vec::new();
+    for (target, paths) in steps {
+        let mut step_attributes = Vec::new();
+        for path in paths {
+            if is_recovery_attribute_path(path)
+                .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?
+            {
+                if path.rsplit('/').next() != Some(".gitattributes")
+                    || attributes.contains(&path.as_str())
+                {
+                    return Err(unbacked(
+                        path,
+                        Reason::AttributeContext,
+                        "attribute path aliases or is rewritten in multiple rollback steps",
+                    ));
+                }
+                attributes.push(path.as_str());
+                step_attributes.push(path.as_str());
+            }
+        }
+        if !step_attributes.is_empty() {
+            contexts.push((target.as_str(), step_attributes));
+        }
+    }
+    let targets = contexts
+        .iter()
+        .map(|(target, attributes)| (*target, attributes.as_slice()))
+        .collect::<Vec<_>>();
+    // Even a currently absent attribute file can require a future recovery to remove the
+    // newly-created rule. Do not take a destructive plan on a Git that cannot prove that context.
+    if let Some((target, [attribute, ..])) = targets.first() {
+        require_attribute_source(git, target, attribute)?;
+    }
     let ordered = states.iter().collect::<BTreeMap<_, _>>();
     let scope = ordered
         .iter()
@@ -82,35 +118,6 @@ pub(super) fn candidate(
     #[cfg(test)]
     super::recovery::notify_snapshot_hook(&name, true);
 
-    let mut attributes = Vec::new();
-    let mut contexts = Vec::new();
-    for (target, paths) in steps {
-        let mut step_attributes = Vec::new();
-        for path in paths {
-            if is_recovery_attribute_path(path)
-                .map_err(|error| unbacked(path, Reason::UnsupportedPath, error.to_string()))?
-            {
-                if path.rsplit('/').next() != Some(".gitattributes")
-                    || attributes.contains(&path.as_str())
-                {
-                    return Err(unbacked(
-                        path,
-                        Reason::AttributeContext,
-                        "attribute path aliases or is rewritten in multiple rollback steps",
-                    ));
-                }
-                attributes.push(path.as_str());
-                step_attributes.push(path.as_str());
-            }
-        }
-        if !step_attributes.is_empty() {
-            contexts.push((target.as_str(), step_attributes));
-        }
-    }
-    let targets = contexts
-        .iter()
-        .map(|(target, attributes)| (*target, attributes.as_slice()))
-        .collect::<Vec<_>>();
     for (path, state) in ordered {
         verify_path(git, &oid, &targets, path, state)?;
     }
@@ -120,7 +127,60 @@ pub(super) fn candidate(
             "checkpoint recovery scope could not be verified".into(),
         ));
     }
+    let observed_oid = git
+        .git
+        .verify_checkpoint_alias(&git.worktree, &name)
+        .and_then(|()| git.git.read_checkpoint_ref(&git.worktree, &name))
+        .map_err(|error| {
+            recovery_capability_error(&error, None).unwrap_or_else(|| {
+                git_failure(format!(
+                    "cannot verify recovery source readability: {error}"
+                ))
+            })
+        })?;
+    if observed_oid != oid {
+        return Err(git_failure(
+            "recovery source no longer points to the verified checkpoint".into(),
+        ));
+    }
     Ok((name, oid))
+}
+
+/// A changed attribute plan needs Git's actual tree-attribute capability before it may write.
+pub(super) fn require_attribute_source(
+    git: &OpenGit,
+    tree: &str,
+    attribute: &str,
+) -> Result<(), BackendError> {
+    git.git
+        .require_checkpoint_attribute_source(&git.worktree, tree)
+        .map_err(|error| {
+            recovery_capability_error(&error, Some(attribute))
+                .unwrap_or_else(|| unbacked(attribute, Reason::AttributeContext, error))
+        })
+}
+
+/// Keeps unsupported Git distinct from missing, stale, or corrupted recovery sources.
+pub(super) fn recovery_capability_error(
+    error: &GitlancerError,
+    path: Option<&str>,
+) -> Option<BackendError> {
+    let GitlancerError::RecoveryCapabilityUnavailable {
+        version,
+        minimum_version,
+    } = error
+    else {
+        return None;
+    };
+    Some(BackendError::new(
+        ErrorClassification::Conflict,
+        PublicError::WorkflowRecoveryGitUnsupported(Box::new(RecoveryGitUnsupportedParams {
+            git_version: version.clone(),
+            minimum_version: (*minimum_version).to_owned(),
+            path: path.map(str::to_owned),
+        })),
+        error.to_string(),
+    ))
 }
 
 /// Verifies the snapshot for a file, using the same Git attribute and byte checks for both

@@ -74,7 +74,9 @@ fn prepare(
     let source = git
         .git
         .checkpoint_alias_target(&git.worktree, &alias)
-        .map_err(|_| not_resumable())?;
+        .map_err(|error| {
+            super::backup::recovery_capability_error(&error, None).unwrap_or_else(not_resumable)
+        })?;
     if !source.starts_with(&format!("pre-rollback-{run_id}-")) {
         return Err(not_resumable());
     }
@@ -201,6 +203,9 @@ pub(in crate::workflow::run) fn restore(
             }
             changed_attributes.push(item.path.as_str());
         }
+    }
+    if let Some(attribute) = changed_attributes.first() {
+        super::backup::require_attribute_source(&plan.git, &request.checkpoint, attribute)?;
     }
     let attempt = uuid::Uuid::new_v4();
     let name = format!("pre-restore-{run_id}-{attempt}");

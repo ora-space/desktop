@@ -103,6 +103,9 @@ export const workflowRunTranslations = {
       "尚未确认上次取消的脚本进程树已全部退出，暂时无法重启、续跑或调试。确认停止后可重试；若始终无法确认，请检查残留进程并重启 Desktop。",
     "errors.workflow_run_not_restartable": "该工作流运行无法重新启动。",
     "errors.workflow_run_not_resumable": "该工作流运行当前无法从失败处继续。",
+    "errors.workflow_recovery_git_unsupported":
+      "当前 Git（{{gitVersion}}）无法安全验证本次文件恢复。请升级到 Git {{minimumVersion}} 或更高版本后重试。",
+    "workflowRun.recovery.gitUnsupportedPath": "受影响的文件：{{path}}",
     "errors.workflow_snapshot_incompatible_with_resume":
       "新版本与本次运行不兼容，无法换版本续跑：{{reason}}",
     "errors.workflow_run_not_editable": "该工作流运行当前不可编辑。",
@@ -919,6 +922,9 @@ export const workflowRunTranslations = {
       "The workflow run cannot be restarted.",
     "errors.workflow_run_not_resumable":
       "The workflow run cannot be resumed from failure right now.",
+    "errors.workflow_recovery_git_unsupported":
+      "The current Git ({{gitVersion}}) cannot safely verify this file recovery. Upgrade to Git {{minimumVersion}} or newer and try again.",
+    "workflowRun.recovery.gitUnsupportedPath": "Affected file: {{path}}",
     "errors.workflow_snapshot_incompatible_with_resume":
       "The new version is incompatible with this run and cannot be used to resume: {{reason}}",
     "errors.workflow_run_not_editable":

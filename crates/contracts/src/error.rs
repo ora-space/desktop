@@ -1,5 +1,7 @@
 mod recovery;
-pub use recovery::{RecoveryCheckpointParams, RollbackBackupFailureReason};
+pub use recovery::{
+    RecoveryCheckpointParams, RecoveryGitUnsupportedParams, RollbackBackupFailureReason,
+};
 mod workflow_debug_reason;
 pub use workflow_debug_reason::WorkflowDebugReason;
 
@@ -570,6 +572,7 @@ pub enum PublicError {
     WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
     WorkflowRunNotResumable(Box<RecoveryCheckpointParams>),
+    WorkflowRecoveryGitUnsupported(Box<RecoveryGitUnsupportedParams>),
     WorkflowSnapshotIncompatibleWithResume(WorkflowSnapshotIncompatibleWithResumeParams),
     WorkflowRunNotEditable(EmptyErrorParams),
     WorkflowNodeNotFound(EmptyErrorParams),
@@ -763,6 +766,7 @@ impl PublicError {
             }
             Self::WorkflowRunNotRestartable(_) => "workflow_run_not_restartable",
             Self::WorkflowRunNotResumable(_) => "workflow_run_not_resumable",
+            Self::WorkflowRecoveryGitUnsupported(_) => "workflow_recovery_git_unsupported",
             Self::WorkflowSnapshotIncompatibleWithResume(_) => {
                 "workflow_snapshot_incompatible_with_resume"
             }
@@ -831,16 +835,16 @@ mod tests {
         ContractError, EmptyErrorParams, MarketplaceArtifactRetrievalFieldInvalidParams,
         OpenLocationFailedParams, OpenLocationTarget, PackMemberParams,
         PluginConfigurationValidationParams, PluginLogLevelsFileParams, PluginPackageInvalidParams,
-        PublicError, RequestId, SelectedSkillUnavailableParams, SessionMcpSetupFailedParams,
-        SkillFolderConflictParams, TaskBaseBranchNotFoundParams, WorkflowDebugPatchInvalidParams,
-        WorkflowDebugTargetRejectedParams, WorkflowMcpNotFoundParams,
-        WorkflowNodeCompletionBlocker, WorkflowNodeCompletionBlockerKind,
-        WorkflowNodeIncompleteParams, WorkflowNodeOutputChangedParams,
-        WorkflowNodeSignalChangedParams, WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey,
-        WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
-        WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
-        WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
-        WorkspaceBusyParams, WorktreeHolder,
+        PublicError, RecoveryGitUnsupportedParams, RequestId, SelectedSkillUnavailableParams,
+        SessionMcpSetupFailedParams, SkillFolderConflictParams, TaskBaseBranchNotFoundParams,
+        WorkflowDebugPatchInvalidParams, WorkflowDebugTargetRejectedParams,
+        WorkflowMcpNotFoundParams, WorkflowNodeCompletionBlocker,
+        WorkflowNodeCompletionBlockerKind, WorkflowNodeIncompleteParams,
+        WorkflowNodeOutputChangedParams, WorkflowNodeSignalChangedParams,
+        WorkflowNodeTurnChangedParams, WorkflowNodeTurnKey, WorkflowRunInputInvalidParams,
+        WorkflowRunWorkflowDeletedParams, WorkflowScriptInterpreterNotFoundParams,
+        WorkflowSkillAmbiguousParams, WorkflowSkillNotFoundParams,
+        WorkflowSnapshotIncompatibleWithResumeParams, WorkspaceBusyParams, WorktreeHolder,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -1058,6 +1062,11 @@ mod tests {
                 pre_rollback_checkpoint: None,
             }),
             PublicError::WorkflowRunNotResumable(Box::default()),
+            PublicError::WorkflowRecoveryGitUnsupported(Box::new(RecoveryGitUnsupportedParams {
+                git_version: "2.34.1".into(),
+                minimum_version: "2.41".into(),
+                path: Some(".gitattributes".into()),
+            })),
             PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
                     reason: "node_missing:b".to_string(),
@@ -1303,6 +1312,7 @@ mod tests {
                 | PublicError::WorkflowRunCancelTeardownUnconfirmed(_)
                 | PublicError::WorkflowRunNotRestartable(_)
                 | PublicError::WorkflowRunNotResumable(_)
+                | PublicError::WorkflowRecoveryGitUnsupported(_)
                 | PublicError::WorkflowSnapshotIncompatibleWithResume(_)
                 | PublicError::WorkflowRunNotEditable(_)
                 | PublicError::WorkflowNodeNotFound(_)
@@ -1331,7 +1341,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 163);
+        assert_eq!(samples.len(), 164);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();
