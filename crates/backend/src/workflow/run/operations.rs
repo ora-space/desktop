@@ -27,7 +27,7 @@ use std::sync::Arc;
 mod asset_impact;
 mod blocked_retry;
 mod cancel_fences;
-mod resume;
+mod restart_resume;
 mod script_confirmation;
 
 use cancel_fences::CancelFenceState;
@@ -699,30 +699,6 @@ impl WorkflowRuns {
             Ok(())
         })
         .await;
-    }
-
-    /// Restarts a finished workflow run.
-    ///
-    /// A restart re-executes the frozen graph, so it re-validates the same dependencies a start
-    /// does and cannot be used to bypass the precheck.
-    pub fn restart(
-        &self,
-        request: RestartWorkflowRunRequest,
-    ) -> Result<RestartWorkflowRunResponse, BackendError> {
-        let _gate = self.run_locks.acquire_exclusive(request.run_id.clone());
-        self.ensure_workflow_live(&request.run_id)?;
-        self.ensure_no_cancel_fence(&request.run_id)?;
-        self.debug.ensure_no_fence(&request.run_id)?;
-        self.precheck_dependencies(&request.run_id, StartOperation::Restart)?;
-        let run_id = ora_domain::WorkflowRunId::new(&request.run_id);
-        self.run_admissions
-            .reserve(&self.pool, &self.agent_runtime, &run_id)?;
-        let result = self
-            .engine
-            .restart(request)
-            .map_err(BackendError::from_run_use_case);
-        self.run_admissions.release_if_inactive(&self.pool, &run_id);
-        result
     }
 
     /// Asks the node's own agent to guess why it failed. The answer is stored as provenance only.

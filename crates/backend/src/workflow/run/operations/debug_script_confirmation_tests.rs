@@ -57,6 +57,22 @@ impl ScriptDebugFixture {
     /// Opens a real backend, seeds a non-local workflow with `scripts/task.js`, confirms v1, and
     /// runs it to completion so debug previews can target the completed condition node.
     async fn start_confirmed_run() -> Self {
+        Self::start_confirmed_run_with_source(
+            json!({
+                "kind": "workspaceFile",
+                "path": "scripts/task.js",
+                "args": ["--mode", "safe"]
+            }),
+            "skip",
+        )
+        .await
+    }
+
+    /// Starts the same condition workflow with the supplied script source.
+    async fn start_confirmed_run_with_source(
+        source: serde_json::Value,
+        kickoff_input: &str,
+    ) -> Self {
         let temp = TempDir::new().expect("debug script confirmation tempdir");
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).expect("open backend");
         let runs = backend.workflow_runs();
@@ -90,11 +106,7 @@ impl ScriptDebugFixture {
                         "title": "Workspace Script",
                         "scriptConfig": {
                             "runtime": "javascript",
-                            "source": {
-                                "kind": "workspaceFile",
-                                "path": "scripts/task.js",
-                                "args": ["--mode", "safe"]
-                            },
+                            "source": source,
                             "outputs": [{ "name": "val", "valueType": "string" }],
                             "timeoutMs": 15000,
                             "env": {},
@@ -136,8 +148,7 @@ impl ScriptDebugFixture {
                 workflow_id: seeded.workflow_id,
                 locale: WorkflowRunLocale::EnUs,
                 snapshot_id: None,
-                // Complete the condition without dispatching the script or resolving Node.js.
-                kickoff_input: Some("skip".to_string()),
+                kickoff_input: Some(kickoff_input.to_string()),
                 name: None,
                 inject_last_failure: None,
             })
@@ -407,6 +418,145 @@ fn debug_commit_enforces_script_confirmation_under_run_gate_and_replays_after_in
             "workflow_script_origin_blocked"
         );
         assert_eq!(fixture.history_len(), 1);
+    });
+}
+
+/// A missing inline confirmation on a discarded branch must not fail an accepted debug run.
+#[test]
+fn condition_debug_run_wave_excludes_unconfirmed_inline_script() {
+    run_test(async {
+        let fixture = ScriptDebugFixture::start_confirmed_run_with_source(
+            json!({
+                "kind": "inline", "code": "function main() { return { val: 'script' }; }"
+            }),
+            "go",
+        )
+        .await;
+        let original = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .unwrap();
+        assert!(original.nodes.iter().any(|node| node.node_id == "s1"
+            && node.status == ora_contracts::WorkflowNodeStatus::Succeeded));
+        // Simulate a historical run whose inline trust record is missing. No public
+        // operation revokes an inline fingerprint while leaving the workflow live.
+        let db = rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
+        assert_eq!(
+            db.execute(
+                "DELETE FROM workflow_script_confirmations WHERE node_id='s1'",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        drop(db);
+
+        let excluded = fixture.preview_condition_edit(0, "stop");
+        assert!(excluded.impact.predicted_branch.is_some());
+        let material = fixture
+            .runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(excluded.preview_id.clone()),
+                rollback: None,
+            })
+            .unwrap();
+        assert!(material.scripts.is_empty());
+        let accepted = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&excluded, "excluded-inline"))
+            .await
+            .unwrap();
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 1 });
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        let detail = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .unwrap();
+        assert!(
+            !detail
+                .nodes
+                .iter()
+                .any(|node| node.node_id == "s1" && node.started_at.is_some())
+        );
+
+        // Selecting the same script again must restore its confirmation obligation.
+        let selected = fixture.preview_condition_edit(1, "go");
+        let blocked = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&selected, "selected-inline"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            blocked.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        assert_eq!(fixture.history_len(), 1);
+        let restart = fixture
+            .runs
+            .restart(ora_contracts::RestartWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(
+            restart.public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        let material = fixture
+            .runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(selected.preview_id.clone()),
+                rollback: None,
+            })
+            .unwrap();
+        assert_eq!(material.scripts.len(), 1);
+        assert_eq!(material.scripts[0].node_id, "s1");
+        assert!(!material.scripts[0].confirmed);
+        fixture
+            .runs
+            .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: fixture.run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(selected.preview_id.clone()),
+                rollback: None,
+                resume_plan_fingerprint: None,
+                confirmations: vec![WorkflowScriptNodeConfirmation {
+                    node_id: "s1".into(),
+                    fingerprint: material.scripts[0].fingerprint.clone().unwrap(),
+                }],
+            })
+            .unwrap();
+        let accepted = fixture
+            .runs
+            .debug_commit(fixture.commit_request(&selected, "selected-inline"))
+            .await
+            .unwrap();
+        assert_eq!(accepted.phase, WorkflowDebugPhase::Applied { revision: 2 });
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        let rerouted = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .unwrap();
+        assert!(rerouted.nodes.iter().any(|node| node.node_id == "s1"
+            && node.status == ora_contracts::WorkflowNodeStatus::Succeeded));
     });
 }
 
