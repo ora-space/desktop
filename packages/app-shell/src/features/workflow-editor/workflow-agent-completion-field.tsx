@@ -7,7 +7,10 @@ import {
   SelectValue,
   Switch,
 } from "@ora/ui";
-import type { WorkflowAgentConfig } from "@ora/workflow-mock";
+import {
+  workflowAgentConfigVersion,
+  type WorkflowAgentConfig,
+} from "@ora/workflow-mock";
 import { InspectorField } from "./workflow-node-details";
 
 /** Chooses how an interactive node decides its settled turn is complete. */
@@ -33,18 +36,20 @@ export function WorkflowAgentCompletionField({
           value={value}
           onValueChange={(completionSignal) => {
             if (completionSignal === "agent") {
+              const next = { ...config, completionSignal: "agent" as const };
               onChange({
-                ...config,
-                // Writing the policy requires the newer schema version.
-                schemaVersion: 4,
-                completionSignal: "agent",
+                ...next,
+                schemaVersion: workflowAgentConfigVersion(next),
               });
             } else if (completionSignal === "end_turn") {
-              onChange({
+              const next = {
                 ...config,
-                schemaVersion: 4,
-                completionSignal: "end_turn",
+                completionSignal: "end_turn" as const,
                 autoAcceptAgentCompletion: false,
+              };
+              onChange({
+                ...next,
+                schemaVersion: workflowAgentConfigVersion(next),
               });
             }
           }}
@@ -88,16 +93,19 @@ export function WorkflowAgentCompletionField({
             id="workflow-agent-auto-accept-completion"
             className="shrink-0"
             checked={config.autoAcceptAgentCompletion ?? false}
-            onCheckedChange={(autoAcceptAgentCompletion) =>
-              onChange({
+            onCheckedChange={(autoAcceptAgentCompletion) => {
+              // The switch is only rendered for the agent policy; make that policy explicit when
+              // the node relied on the default so the saved graph stays self-describing.
+              const next = {
                 ...config,
-                schemaVersion: 4,
-                // The switch is only rendered for the agent policy; make that policy explicit when
-                // the node relied on the default so the saved graph stays self-describing.
-                completionSignal: config.completionSignal ?? "agent",
+                completionSignal: config.completionSignal ?? ("agent" as const),
                 autoAcceptAgentCompletion,
-              })
-            }
+              };
+              onChange({
+                ...next,
+                schemaVersion: workflowAgentConfigVersion(next),
+              });
+            }}
           />
         </div>
       )}

@@ -919,7 +919,19 @@ describe("RunActInspector AI diagnosis", () => {
     });
 
     it("shows a missing hint when the final parked attempt has no handoff payload", async () => {
-      const { user } = renderInspector({ status: "succeeded" });
+      const { user } = renderInspector(
+        { status: "succeeded" },
+        {
+          data: {
+            ...AGENT_DATA,
+            agentConfig: {
+              ...AGENT_DATA.agentConfig!,
+              schemaVersion: 6,
+              handoff: true,
+            },
+          },
+        },
+      );
       await user.click(screen.getByTestId("inspector-tab-handoff"));
       expect(screen.getByTestId("run-handoff-missing")).toBeInTheDocument();
       await user.click(screen.getByTestId("inspector-tab-details"));

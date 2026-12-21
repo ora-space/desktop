@@ -407,6 +407,9 @@ function RunActInspectorPanel({
     state.errorDetail != null &&
     PROMPT_INJECTED_FAILURE_KINDS.has(state.errorDetail.kind) &&
     state.errorDetail.injectsPreviousFailure === false;
+  const hasHandoffTab =
+    data.kind === "agent" &&
+    (state.handoff !== undefined || data.agentConfig?.handoff === true);
   const canEdit = editable && onPatchNode !== undefined;
   const promptLabel = nodeType.configFields.includes("initialPrompt")
     ? t("settings.workflow.field.initialPrompt")
@@ -509,7 +512,7 @@ function RunActInspectorPanel({
           )}
       </div>
 
-      {data.kind === "agent" && (
+      {hasHandoffTab && (
         <div
           role="tablist"
           aria-label={t("workflowRun.inspector.title")}
@@ -547,7 +550,7 @@ function RunActInspectorPanel({
           </button>
         </div>
       )}
-      {data.kind === "agent" && inspectorTab === "handoff" ? (
+      {hasHandoffTab && inspectorTab === "handoff" ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <RunActHandoff handoff={state.handoff} />
         </div>
