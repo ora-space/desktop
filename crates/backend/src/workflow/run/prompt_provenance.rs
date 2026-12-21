@@ -68,7 +68,9 @@ pub(crate) fn render_prompt_with_provenance(
             });
         };
         let value = render_value(value);
-        let owner = graph.node(&selector.node_id);
+        // The owner may live inside a container body: a Loop member referencing a sibling member
+        // resolves against the root execution graph, not only its own scope (ADR D5.1).
+        let owner = graph.execution_node(&selector.node_id);
         let node_owned = owner.is_some_and(|node| node.node_type != NodeType::Start)
             && pool
                 .catalog
@@ -139,6 +141,12 @@ fn render_value(value: &Value) -> String {
     }
 }
 
+/// Reads the attempt number a persisted row already states, without inferring one.
+///
+/// The number follows the failure-detail `attempt` convention (ADR D5.2); when no persisted record
+/// states it, the shell names the node only. `retry_chain` length cannot stand in for it: a chain
+/// does not cover attempts an earlier resume replaced, so inferring from it would write a wrong
+/// number instead of omitting one.
 fn attempt_number_from_payload(row: &WorkflowNodeRun) -> Option<u32> {
     let payload: Value = serde_json::from_str(row.payload.as_deref()?).ok()?;
     payload
@@ -150,12 +158,6 @@ fn attempt_number_from_payload(row: &WorkflowNodeRun) -> Option<u32> {
                 .and_then(|handoff| handoff.get("attempt"))
         })
         .and_then(Value::as_u64)
-        .or_else(|| {
-            payload
-                .get("retry_chain")
-                .and_then(Value::as_array)
-                .map(|chain| chain.len() as u64 + 1)
-        })
         .and_then(|attempt| u32::try_from(attempt).ok())
 }
 
@@ -658,5 +660,70 @@ mod tests {
         assert!(rendered.contains(": plan-out〕"), "{rendered}");
         assert!(rendered.contains("from node \"Loop\" (loop)"), "{rendered}");
         assert!(rendered.contains(": draft-out〕"), "{rendered}");
+    }
+
+    /// A Loop member referencing a sibling member in the same body is still cross-node content.
+    #[test]
+    fn loop_members_referencing_each_other_are_wrapped() {
+        let graph_json = r#"{"schemaVersion":2,"nodes":[
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"loop","data":{"kind":"loop","title":"Loop","loopConfig":{
+                "maxIterations":2,
+                "variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":""},"feedback":["writer","output"]}],
+                "until":{"logic":"and","conditions":[{"variableSelector":["writer","output"],"operator":"equals","value":"done"}]},
+                "outputs":[{"name":"answer","variableSelector":["writer","output"]}]
+            }}},
+            {"id":"entry","parentId":"loop","data":{"kind":"start","containerId":"loop"}},
+            {"id":"writer","data":{"kind":"agent","containerId":"loop","title":"Writer","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"write"}}},
+            {"id":"critic","data":{"kind":"agent","containerId":"loop","title":"Critic","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"review {{#writer.output#}}"}}}
+        ],"edges":[
+            {"source":"start","target":"loop"},
+            {"source":"entry","target":"writer"},
+            {"source":"writer","target":"critic"}
+        ]}"#;
+        let graph = WorkflowGraph::parse(graph_json).unwrap();
+        let mut pool = WorkflowVariablePool::from_graph(&graph);
+        pool.declare("writer.output", "string", "writer");
+        pool.set("writer.output", "writer", json!("draft body"))
+            .unwrap();
+        let rendered = render_prompt_with_provenance(
+            "review {{#writer.output#}}",
+            &pool,
+            &graph,
+            "critic",
+            &[],
+            WorkflowRunLocale::EnUs,
+        )
+        .unwrap();
+        assert!(
+            rendered.contains("from node \"Writer\" (writer)"),
+            "a sibling Loop member must carry its provenance shell: {rendered}"
+        );
+        assert!(rendered.contains("draft body"), "{rendered}");
+    }
+
+    /// A row that states no attempt number gets node identity only; `retry_chain` is not a source.
+    #[test]
+    fn attempt_is_omitted_instead_of_inferred_from_the_retry_chain() {
+        let graph = WorkflowGraph::parse(GRAPH).unwrap();
+        let pool = pool();
+        let runs = vec![run(
+            "research",
+            json!({"retry_chain": ["nr-old-1", "nr-old-2"]}),
+        )];
+        let rendered = render_prompt_with_provenance(
+            "{{#research.output#}}",
+            &pool,
+            &graph,
+            "review",
+            &runs,
+            WorkflowRunLocale::ZhCn,
+        )
+        .unwrap();
+        assert!(rendered.contains("来自节点"), "{rendered}");
+        assert!(
+            !rendered.contains("次尝试") && !rendered.contains("attempt="),
+            "an unstated attempt number must not be invented: {rendered}"
+        );
     }
 }
