@@ -169,10 +169,35 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 checkpoint: partial_checkpoint.clone(),
             })
             .unwrap();
+        // A separate pending run must be refused even while this explicit recovery has only
+        // saved its pre-restore checkpoint and has not made its first file write.
+        let pending = runs
+            .create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id.clone(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id;
+        let pending_before = runs
+            .get(GetWorkflowRunRequest {
+                run_id: pending.clone(),
+            })
+            .unwrap();
+        let pending_for_hook = pending.clone();
+        let recovering_id = run_id.clone();
+        let runs_for_hook = runs.clone();
         let root = workspace.clone();
         let write_failed = rollback::recovery::with_snapshot_hook(
             move |_, after| {
                 if after {
+                    let blocked = runs_for_hook.start(StartWorkflowRunRequest { run_id: pending_for_hook.clone() }).unwrap_err();
+                    assert!(matches!(blocked.public_error(), PublicError::WorkspaceBusy(params) if params.holders.iter().any(|holder| holder.id == recovering_id)));
                     let output = std::process::Command::new("git")
                         .current_dir(&root)
                         .args(["config", "filter.rollback-write-failure.smudge", "false"])
@@ -193,6 +218,15 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         assert!(
             matches!(write_failed.public_error(), PublicError::InternalError(params) if params.pre_restore_checkpoint.is_some())
         );
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: pending.clone()
+            })
+            .unwrap(),
+            pending_before
+        );
+        runs.delete(ora_contracts::DeleteWorkflowRunRequest { run_id: pending })
+            .unwrap();
         assert_eq!(std::fs::read(&intermediate).unwrap(), b"new earlier file\n");
         std::fs::remove_file(&intermediate).unwrap();
         git_config(&[
@@ -741,6 +775,235 @@ rollback_confirmation: runs.confirm_resume_for_test(&run_id, ResumeRollbackMode:
         assert_eq!(
             runs.get(GetWorkflowRunRequest { run_id }).unwrap(),
             archived
+        );
+    });
+}
+
+/// Two public destructive requests contend over a real shared checkout while the winning
+/// request is stopped at its actual checkpoint boundary. Starts, Keep and restart refuse too.
+#[test]
+fn shared_worktree_recovery_excludes_other_public_admissions() {
+    run_test(async {
+        use crate::worktree_admission::{Holder, WorktreeRegion};
+        use ora_contracts::{PreviewWorkflowRunResumeRequest, ResumeRollbackMode};
+        use std::time::Duration;
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = init_git_workspace(&temp);
+        let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
+        let runs = backend.workflow_runs();
+        let graph = inline_script_graph(
+            "javascript",
+            "process.exit(1);",
+            None,
+            json!({}),
+            15000,
+            false,
+        );
+        let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
+        let create = || {
+            runs.create(CreateWorkflowRunRequest {
+                workspace_id: seeded.workspace_id.clone(),
+                workflow_id: seeded.workflow_id.clone(),
+                locale: WorkflowRunLocale::EnUs,
+                snapshot_id: None,
+                kickoff_input: None,
+                name: None,
+                inject_last_failure: None,
+            })
+            .unwrap()
+            .run
+            .id
+        };
+        let first = create();
+        let second = create();
+        let pending = create();
+        let origin = checkpoint::take_checkpoint(
+            &workspace,
+            &WorkflowRunId::new(&first),
+            "s1",
+            &ora_domain::WorkflowNodeRunId::new("two-recoveries-origin"),
+        )
+        .commit_oid
+        .unwrap();
+        for run_id in [&first, &second] {
+            runs.start(StartWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+            assert_eq!(
+                wait_for_run_terminal(&backend, run_id).await,
+                WorkflowRunStatus::Failed
+            );
+            // Existing script nodes do not record their own pre-node checkpoint. Bind the real
+            // pre-execution checkpoint so this test can exercise the public rollback contract.
+            assert_eq!(rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap().execute("UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2,'$.file_changes',json(?3)) WHERE run_id=?1 AND node_id='s1' AND is_deleted=0", rusqlite::params![run_id, origin, r#"[{"path":"README.md","additions":1,"deletions":1}]"#]).unwrap(), 1);
+        }
+        let region = WorktreeRegion::resolve(&workspace).unwrap();
+        let gate = runs.worktree_admission_for_test();
+        let holder = Holder {
+            kind: "run",
+            id: "test-probe".into(),
+            name: "test-probe".into(),
+            status: "recovering",
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while gate.try_exclusive(region.clone(), holder.clone()).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let file = workspace.join("README.md");
+        std::fs::write(&file, b"modified bytes").unwrap();
+        let request = |id: &str, mode: ResumeRollbackMode| {
+            let preview = runs
+                .preview_resume(PreviewWorkflowRunResumeRequest {
+                    run_id: id.to_owned(),
+                })
+                .unwrap();
+            let confirmation = match mode {
+                ResumeRollbackMode::Checkpoint => preview.checkpoint_confirmation,
+                ResumeRollbackMode::NodeFiles => preview.node_files_confirmation,
+                ResumeRollbackMode::Keep => None,
+            };
+            ResumeWorkflowRunRequest {
+                run_id: id.to_owned(),
+                rollback: Some(mode),
+                snapshot_id: None,
+                script_confirmation_fingerprint: None,
+                rollback_confirmation: confirmation.map(|value| value.confirmation),
+            }
+        };
+        let first_request = request(&first, ResumeRollbackMode::Checkpoint);
+        let second_request = request(&second, ResumeRollbackMode::Checkpoint);
+        let node_files_request = request(&second, ResumeRollbackMode::NodeFiles);
+        assert!(node_files_request.rollback_confirmation.is_some());
+        let second_before = runs
+            .get(GetWorkflowRunRequest {
+                run_id: second.clone(),
+            })
+            .unwrap();
+        let pending_before = runs
+            .get(GetWorkflowRunRequest {
+                run_id: pending.clone(),
+            })
+            .unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let winner = tokio::task::spawn_blocking({
+            let runs = runs.clone();
+            move || {
+                let mut entered_tx = Some(entered_tx);
+                rollback::recovery::with_snapshot_hook(
+                    move |_, after| {
+                        if !after {
+                            entered_tx.take().unwrap().send(()).unwrap();
+                            release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+                        }
+                    },
+                    || runs.resume_from_failure(first_request),
+                )
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let refs = || {
+            std::process::Command::new("git")
+                .current_dir(&workspace)
+                .args([
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/ora/checkpoints",
+                ])
+                .output()
+                .unwrap()
+                .stdout
+        };
+        let refs_before = refs();
+        let keep = ResumeWorkflowRunRequest {
+            rollback: Some(ResumeRollbackMode::Keep),
+            rollback_confirmation: None,
+            ..second_request.clone()
+        };
+        let attempts = [
+            runs.resume_from_failure(second_request.clone()).map(drop),
+            runs.resume_from_failure(node_files_request.clone())
+                .map(drop),
+            runs.resume_from_failure(keep).map(drop),
+            runs.restart(RestartWorkflowRunRequest {
+                run_id: second.clone(),
+            })
+            .map(drop),
+            runs.start(StartWorkflowRunRequest {
+                run_id: pending.clone(),
+            })
+            .map(drop),
+        ];
+        for attempt in attempts {
+            assert!(
+                matches!(attempt.unwrap_err().public_error(), PublicError::WorkspaceBusy(params) if params.holders.iter().any(|h| h.id == first))
+            );
+        }
+        assert_eq!(refs(), refs_before);
+        assert_eq!(std::fs::read(&file).unwrap(), b"modified bytes");
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: second.clone()
+            })
+            .unwrap(),
+            second_before
+        );
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: pending.clone()
+            })
+            .unwrap(),
+            pending_before
+        );
+        release_tx.send(()).unwrap();
+        assert!(
+            winner
+                .await
+                .unwrap()
+                .unwrap()
+                .pre_rollback_checkpoint
+                .is_some()
+        );
+        assert_eq!(
+            wait_for_run_terminal(&backend, &first).await,
+            WorkflowRunStatus::Failed
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while gate.try_exclusive(region.clone(), holder.clone()).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        for stale in [second_request, node_files_request] {
+            let error = runs.resume_from_failure(stale).unwrap_err();
+            assert!(matches!(
+                error.public_error(),
+                PublicError::WorkflowRunNotResumable(_)
+            ));
+        }
+        assert_eq!(
+            runs.get(GetWorkflowRunRequest {
+                run_id: second.clone()
+            })
+            .unwrap(),
+            second_before
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "seed");
+        assert!(
+            runs.resume_from_failure(request(&second, ResumeRollbackMode::NodeFiles))
+                .is_ok()
+        );
+        assert_eq!(
+            wait_for_run_terminal(&backend, &second).await,
+            WorkflowRunStatus::Failed
         );
     });
 }

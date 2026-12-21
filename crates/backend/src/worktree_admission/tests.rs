@@ -100,6 +100,27 @@ fn real_worktree_identity_and_ancestor_removal_conflict() {
         vec![holder("a"), holder("b")]
     );
     drop((a, b));
+    let plain_parent = admission
+        .try_shared(
+            WorktreeRegion::resolve(temp.path()).unwrap(),
+            holder("plain-parent"),
+        )
+        .unwrap();
+    assert_eq!(
+        admission
+            .try_exclusive(WorktreeRegion::resolve(&root).unwrap(), holder("recovery"))
+            .unwrap_err()
+            .holders,
+        vec![holder("plain-parent")]
+    );
+    assert_eq!(
+        admission
+            .try_exclusive(WorktreeRegion::subtree(&nested).unwrap(), holder("remove"))
+            .unwrap_err()
+            .holders,
+        vec![holder("plain-parent")]
+    );
+    drop(plain_parent);
     assert!(
         admission
             .try_exclusive(WorktreeRegion::directory(&root).unwrap(), holder("remove"))

@@ -850,7 +850,7 @@ mod tests {
         WorkflowRunInputInvalidParams, WorkflowRunWorkflowDeletedParams,
         WorkflowScriptInterpreterNotFoundParams, WorkflowSkillAmbiguousParams,
         WorkflowSkillNotFoundParams, WorkflowSnapshotIncompatibleWithResumeParams,
-        WorkspaceBusyParams,
+        WorkspaceBusyParams, WorktreeHolder,
     };
     use pretty_assertions::assert_eq;
     use serde_json::json;
@@ -969,7 +969,12 @@ mod tests {
             PublicError::WorkspaceDiffTooLarge(empty),
             PublicError::WorkspaceNotGitRepository(empty),
             PublicError::WorkspaceBusy(WorkspaceBusyParams {
-                holders: Vec::new(),
+                holders: vec![WorktreeHolder {
+                    kind: "run".into(),
+                    id: "blocking-run".into(),
+                    name: "Blocking run".into(),
+                    status: "waiting_input".into(),
+                }],
             }),
             PublicError::SessionNotFound(empty),
             PublicError::AgentNotInstalled(empty),
@@ -1332,7 +1337,7 @@ mod tests {
     #[test]
     fn public_error_codes_match_serde_tags_for_every_variant() {
         let samples = public_error_samples();
-        assert_eq!(samples.len(), 160);
+        assert_eq!(samples.len(), 161);
 
         for error in samples {
             let serialized = serde_json::to_value(&error).unwrap();

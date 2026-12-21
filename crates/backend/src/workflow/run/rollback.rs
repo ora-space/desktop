@@ -777,6 +777,8 @@ fn snapshot_pre_rollback(
                 "failed to record latest rollback checkpoint: {error}"
             ))
         })?;
+    #[cfg(test)]
+    recovery::notify_snapshot_hook(&name, false);
     let response = git
         .git
         .snapshot_worktree(SnapshotWorktreeRequest {
@@ -789,6 +791,8 @@ fn snapshot_pre_rollback(
                 "failed to write pre-rollback checkpoint for run {run_id}: {error}"
             ))
         })?;
+    #[cfg(test)]
+    recovery::notify_snapshot_hook(&name, true);
     Ok(response.commit_oid)
 }
 

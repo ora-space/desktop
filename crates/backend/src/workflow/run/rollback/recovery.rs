@@ -37,6 +37,15 @@ pub(in crate::workflow::run) fn with_snapshot_hook<T>(
     result
 }
 
+#[cfg(test)]
+pub(super) fn notify_snapshot_hook(name: &str, after: bool) {
+    SNAPSHOT_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(name, after);
+        }
+    });
+}
+
 struct RecoveryPlan {
     git: OpenGit,
     preview: PreviewRollbackRecoveryResponse,
@@ -170,11 +179,7 @@ pub(in crate::workflow::run) fn restore(
     let attempt = uuid::Uuid::new_v4();
     let name = format!("pre-restore-{run_id}-{attempt}");
     #[cfg(test)]
-    SNAPSHOT_HOOK.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().as_mut() {
-            hook(&name, false);
-        }
-    });
+    notify_snapshot_hook(&name, false);
     let checkpoint = plan
         .git
         .git
@@ -231,11 +236,7 @@ pub(in crate::workflow::run) fn restore(
         }
     }
     #[cfg(test)]
-    SNAPSHOT_HOOK.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().as_mut() {
-            hook(&name, true);
-        }
-    });
+    notify_snapshot_hook(&name, true);
     reservation.verify(plan.git.worktree.worktree_root().as_path())?;
     plan.git
         .git

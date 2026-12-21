@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   type PreviewWorkflowRunResumeResponse,
   RemoteContractError,
@@ -35,7 +34,7 @@ import {
 } from "../../state/data/workflow-runs";
 import { rollbackUnavailableReasonText } from "./resume-rollback";
 import { ScriptConfirmationDialog } from "./script-confirmation-dialog";
-import { openWorktreeHolder } from "../../state/notifications/attention-reminders";
+import { WorktreeHolderLinks } from "./worktree-holder-links";
 
 interface ResumeRunDialogProps {
   open: boolean;
@@ -78,7 +77,6 @@ export function ResumeRunDialog({
 }: ResumeRunDialogProps) {
   const { t } = useTranslation();
   const client = useContractsClient();
-  const queryClient = useQueryClient();
   const preview = usePreviewWorkflowRunResume();
   const resume = useResumeWorkflowRun();
   const [rollback, setRollback] = useState<ResumeRollbackMode>("keep");
@@ -501,28 +499,10 @@ export function ResumeRunDialog({
           )
           : null}
 
-        {busyHolders.filter((holder) =>
-          holder.kind === "run" || holder.kind === "session"
-        ).map((holder, index) => (
-          <Button
-            key={`${holder.kind}:${holder.id}:${index}`}
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void openWorktreeHolder(
-                { client, queryClient },
-                holder.kind as "run" | "session",
-                holder.id,
-                () => open,
-              )
-                .then((opened) => {
-                  if (opened) onOpenChange(false);
-                });
-            }}
-          >
-            {t("workspace.busy.openHolder", { name: holder.name })}
-          </Button>
-        ))}
+        <WorktreeHolderLinks
+          holders={busyHolders}
+          onOpened={() => onOpenChange(false)}
+        />
 
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>

@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   type PreviewRollbackRecoveryResponse,
@@ -18,7 +17,7 @@ import {
 } from "@ora/ui";
 import { useContractsClient } from "../../contracts-client-context";
 import { localizeContractError } from "../../i18n/contract-error";
-import { openWorktreeHolder } from "../../state/notifications/attention-reminders";
+import { WorktreeHolderLinks } from "./worktree-holder-links";
 
 interface Props {
   runId: string;
@@ -35,7 +34,6 @@ export function RollbackRecoveryDialog({
 }: Props) {
   const { t } = useTranslation();
   const client = useContractsClient();
-  const queryClient = useQueryClient();
   const [preview, setPreview] = useState<
     PreviewRollbackRecoveryResponse | null
   >(null);
@@ -167,27 +165,11 @@ export function RollbackRecoveryDialog({
             {error}
           </p>
         )}
-        {holders.filter((holder) =>
-          holder.kind === "run" || holder.kind === "session"
-        ).map((holder) => (
-          <Button
-            key={`${holder.kind}:${holder.id}`}
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void openWorktreeHolder(
-                { client, queryClient },
-                holder.kind as "run" | "session",
-                holder.id,
-                () => true,
-              ).then((opened) => {
-                if (opened) onClose(false);
-              });
-            }}
-          >
-            {t("workspace.busy.openHolder", { name: holder.name })}
-          </Button>
-        ))}
+        <WorktreeHolderLinks
+          holders={holders}
+          onOpened={() => onClose(false)}
+        />
+
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>
             {t(saved === null ? "common.cancel" : "workflowRun.recovery.close")}

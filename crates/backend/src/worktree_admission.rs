@@ -81,8 +81,12 @@ impl WorktreeRegion {
 
     /// Removing an ordinary directory inside a checkout is compatible with that checkout's
     /// shared execution, but every worktree rooted in the removed subtree needs exclusive access.
-    pub(crate) fn subtree(directory: &Path) -> io::Result<Self> {
+    pub(crate) fn subtree(directory: &Path) -> Result<Self, gitlancer::GitlancerError> {
         let mut region = Self::directory(directory)?;
+        let checkout = Self::resolve(directory)?;
+        if checkout.root == region.root {
+            region.repository = checkout.repository;
+        }
         region.subtree_removal = true;
         Ok(region)
     }
@@ -105,12 +109,18 @@ impl WorktreeRegion {
             return true;
         }
         if self.subtree_removal || other.subtree_removal {
-            return (self.subtree_removal && other.ancestors.contains(&self.root))
-                || (other.subtree_removal && self.ancestors.contains(&other.root));
+            let contains = |removed: &Self, holder: &Self| {
+                removed.subtree_removal
+                    && (holder.ancestors.contains(&removed.root)
+                        || (removed.repository.is_some()
+                            && removed.repository != holder.repository
+                            && removed.ancestors.contains(&holder.root)))
+            };
+            return contains(self, other) || contains(other, self);
         }
         if self.repository.is_some() && self.repository == other.repository {
             // Independently managed checkouts of the same repository may be nested. Git treats
-            // the nested checkout as a gitlink; operations on an ancestor directory use `directory`.
+            // the nested checkout as a gitlink; removing a checkout subtree is handled separately.
             return false;
         }
         self.ancestors.contains(&other.root) || other.ancestors.contains(&self.root)
