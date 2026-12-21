@@ -230,7 +230,11 @@ fn resume_from_failure(
     let pre_rollback_checkpoint = if mode == ResumeRollbackMode::Keep {
         None
     } else {
-        let plan = plan_rollback(&fixture.pool, &fixture.run_id)?;
+        let plan = plan_rollback(
+            &fixture.pool,
+            &fixture.run_id,
+            Some(&fixture.workspace_root),
+        )?;
         if !plan.resumable() {
             return Err(BackendError::from(
                 ora_application::ApplicationError::WorkflowRunNotResumable,
@@ -328,7 +332,12 @@ fn resume_node_files_restores_recorded_paths_and_keeps_manual_edits() {
 fn rollback_attempts_at_the_same_time_have_distinct_checkpoints() {
     with_trace_logging(|| {
         let fixture = fail_c_after_checkpoint(U5_GRAPH);
-        let plan = plan_rollback(&fixture.pool, &fixture.run_id).unwrap();
+        let plan = plan_rollback(
+            &fixture.pool,
+            &fixture.run_id,
+            Some(&fixture.workspace_root),
+        )
+        .unwrap();
         let first = apply_rollback(
             &fixture.workspace_root,
             &plan,
@@ -415,7 +424,7 @@ fn resume_checkpoint_rejects_when_siblings_ran_after() {
             response.checkpoint_unavailable_reason.as_deref(),
             Some("siblings_ran_after_checkpoint")
         );
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         let error = apply_rollback(
             &workspace_root,
             &plan,
@@ -523,7 +532,7 @@ fn resume_checkpoint_rejects_when_same_wave_sibling_finished_after() {
             response.checkpoint_unavailable_reason.as_deref(),
             Some("siblings_ran_after_checkpoint")
         );
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         let error = apply_rollback(
             &workspace_root,
             &plan,
@@ -584,7 +593,7 @@ fn resume_checkpoint_allows_sibling_that_finished_before_unit_started() {
         assert!(response.resumable);
         assert!(response.checkpoint_available);
         assert_eq!(response.checkpoint_unavailable_reason, None);
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         apply_rollback(
             &workspace_root,
             &plan,

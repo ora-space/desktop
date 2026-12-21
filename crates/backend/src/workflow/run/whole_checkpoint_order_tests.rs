@@ -126,6 +126,47 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
                 }), 70).unwrap();
             }
             super::recovery::sweep_one_run(&repository, &run, 80).unwrap();
+            // A previously confirmed restore must be rejected if only its ordering proof is lost.
+            // The selected earliest checkpoint and worktree bytes remain identical in the staggered case.
+            let db = rusqlite::Connection::open(temp.path().join("ora.sqlite3")).unwrap();
+            let settled = repository.list_node_runs(&run).unwrap();
+            let later_start = settled
+                .iter()
+                .find(|row| row.id == blocked[0].id)
+                .unwrap()
+                .started_at;
+            let early_end = settled
+                .iter()
+                .find(|row| row.id == blocked[1].id)
+                .unwrap()
+                .finished_at;
+            db.execute(
+                "UPDATE workflow_node_runs SET started_at=60 WHERE id=?1",
+                [blocked[0].id.as_ref()],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE workflow_node_runs SET finished_at=50 WHERE id=?1",
+                [blocked[1].id.as_ref()],
+            )
+            .unwrap();
+            let confirmed = runs
+                .preview_resume(PreviewWorkflowRunResumeRequest {
+                    run_id: run.to_string(),
+                })
+                .unwrap();
+            assert!(confirmed.checkpoint_available, "{confirmed:?}");
+            let confirmation = confirmed.checkpoint_confirmation.unwrap().confirmation;
+            db.execute(
+                "UPDATE workflow_node_runs SET started_at=?2 WHERE id=?1",
+                rusqlite::params![blocked[0].id.as_ref(), later_start],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE workflow_node_runs SET finished_at=?2 WHERE id=?1",
+                rusqlite::params![blocked[1].id.as_ref(), early_end],
+            )
+            .unwrap();
             let preview = runs
                 .preview_resume(PreviewWorkflowRunResumeRequest {
                     run_id: run.to_string(),
@@ -151,7 +192,7 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
                 ["README.md", "other.txt"].map(|path| std::fs::read(root.join(path)).unwrap());
             let error = runs
                 .resume_from_failure(ResumeWorkflowRunRequest {
-                    rollback_confirmation: None,
+                    rollback_confirmation: Some(confirmation),
                     run_id: run.to_string(),
                     rollback: Some(ResumeRollbackMode::Checkpoint),
                     snapshot_id: None,

@@ -154,6 +154,8 @@ Start 输入把表单控件与变量池类型分开：文本、段落和下拉�
 | `node_files` | 只恢复失败节点改动的路径                | `no_file_changes`；恢复单位是容器时为 `composite_region`                                        |
 | `checkpoint` | 把整个 Workspace 恢复到恢复单位的检查点 | `no_checkpoint`、`siblings_ran_after_checkpoint`、`ambiguous_checkpoint_order`、`not_resumable` |
 
+整体回滚要求所选检查点与各参与执行的检查点具有相同 Git tree，或能够证明其捕获时间更早。已开始执行但无检查点的节点也须证明所选检查点更早。重试链用首个尝试的结束时间界定检查点捕获的时间上界。
+
 被自动重试替代的节点与它重试链上的每次尝试（`payload.retry_chain`）作为一个单位回滚。按需的 AI 诊断写入 `payload.ai_diagnosis`，标注为推测，调度、恢复、回滚和快照切换从不读取它。
 
 续跑外部导入或来源未知的工作流时，Desktop 核对所选快照中仍可能派发的脚本。已保留完成结果的节点无需旧入口文件。选择 `keep` 时核对当前文件；选择 `node_files` 或 `checkpoint` 时核对回滚将恢复的入口正文，未受影响的路径核对当前正文。入口缺失或无法完整预览会阻止续跑。确认绑定目标快照、回滚计划及脚本指纹，变更时须在回滚前重新核对。实际派发时继续独立校验入口字节。如果回滚还会改变入口的 Git 属性规则或上级路径，致使恢复后的字节无法准确预览，请选择其他回滚方式。

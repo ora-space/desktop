@@ -79,6 +79,7 @@ pub(super) struct FailedNodeCheckpoint {
     pub node_id: String,
     pub node_run_id: String,
     pub started_at: Option<i64>,
+    pub checkpoint_attempt_finished_at: Option<i64>,
     pub checkpoint: Option<String>,
     pub checkpoint_error: Option<String>,
     pub node_file_changes: Vec<FileChange>,
@@ -127,6 +128,7 @@ impl RollbackPlan {
 pub(super) fn plan_rollback(
     pool: &RepositoryPool,
     run_id: &WorkflowRunId,
+    workspace_root: Option<&Path>,
 ) -> Result<RollbackPlan, BackendError> {
     let repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
     let context = repository
@@ -167,6 +169,7 @@ pub(super) fn plan_rollback(
                 node_id: node_run.node_id.clone(),
                 node_run_id: node_run.id.to_string(),
                 started_at: baseline.started_at,
+                checkpoint_attempt_finished_at: baseline.checkpoint_attempt_finished_at,
                 checkpoint: baseline.checkpoint,
                 checkpoint_error: baseline.checkpoint_error,
                 node_file_changes: baseline.file_changes,
@@ -275,10 +278,9 @@ pub(super) fn plan_rollback(
         (false, Some("no_checkpoint"))
     } else if siblings_ran_after || another_run_ran_after {
         (false, Some("siblings_ran_after_checkpoint"))
-    } else if unit_checkpoint
-        .as_deref()
-        .is_some_and(|oid| ordering::ambiguous_whole_checkpoint_order(&failed, &node_runs, oid))
-    {
+    } else if unit_checkpoint.as_deref().is_some_and(|oid| {
+        ordering::ambiguous_whole_checkpoint_order(&failed, &node_runs, oid, workspace_root)
+    }) {
         (false, Some("ambiguous_checkpoint_order"))
     } else {
         (true, None)
@@ -339,7 +341,7 @@ pub(super) fn preview(
     workspace_root: &Path,
     run_id: &WorkflowRunId,
 ) -> Result<PreviewWorkflowRunResumeResponse, BackendError> {
-    let plan = plan_rollback(pool, run_id)?;
+    let plan = plan_rollback(pool, run_id, Some(workspace_root))?;
     let failed_nodes = plan
         .failed
         .iter()
@@ -563,15 +565,15 @@ pub(super) fn resume_from_failure(
     let pool = dependencies.pool;
     // Re-plan from live rows for every mode, including Keep, so a concurrent or stale
     // resume cannot bypass availability (a running sibling, already-resumed run, etc.).
-    let plan = plan_rollback(pool, &run_id)?;
-    if !plan.resumable() {
-        return Err(not_resumable());
-    }
     let workspace_root = (mode != ResumeRollbackMode::Keep)
         .then(|| {
             load_workspace_id(pool, &run_id).and_then(|id| Ok(agent_runtime.workspace_cwd(&id)?))
         })
         .transpose()?;
+    let plan = plan_rollback(pool, &run_id, workspace_root.as_deref())?;
+    if !plan.resumable() {
+        return Err(not_resumable());
+    }
     let rollback = prepare_rollback(workspace_root.as_deref(), &plan, mode)?;
     let prepared = super::snapshot_switch::prepare_resume(
         pool,

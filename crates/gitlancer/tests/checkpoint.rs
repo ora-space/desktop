@@ -427,3 +427,26 @@ fn checkpoint_round_trips_large_utf8_metadata_without_touching_index() {
     );
     assert_real_index_untouched(&scaffold);
 }
+
+/// Tree identity is read from the immutable checkpoint, never from a moving ref.
+#[test]
+fn checkpoint_tree_oid_resolves_only_existing_objects() {
+    let scaffold = TestScaffold::new("checkpoint-tree-identity").expect("create scaffold");
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "tree-identity",
+            message: "checkpoint tree identity",
+        })
+        .unwrap();
+    assert_eq!(
+        git.checkpoint_tree_oid(&worktree, &checkpoint.commit_oid)
+            .unwrap(),
+        checkpoint.tree_oid
+    );
+    assert!(git.checkpoint_tree_oid(&worktree, "HEAD").is_err());
+    assert!(git.checkpoint_tree_oid(&worktree, &"0".repeat(40)).is_err());
+    assert_real_index_untouched(&scaffold);
+}

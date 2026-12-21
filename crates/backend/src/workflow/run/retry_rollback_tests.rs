@@ -153,7 +153,7 @@ fn orphan_restart_preserves_blocked_agent_candidate_files_for_rollback() {
         Harness::error_detail(&interrupted)["kind"],
         "interrupted_by_restart"
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     apply_rollback(
         &root,
         &plan,
@@ -231,7 +231,7 @@ fn overlapping_blocked_checkpoints_refuse_ambiguous_node_file_rollback() {
         let before_rows = repository.list_node_runs(&h.run_id).unwrap();
         let before_run = h.run();
         let before_dispatches = h.dispatches();
-        let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+        let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
         let preview = preview(&h.pool, &root, &h.run_id).unwrap();
         assert_eq!(plan.node_files_available(), !overlap);
         assert_eq!(preview.node_files_available, !overlap);
@@ -348,7 +348,7 @@ fn whole_checkpoint_accepts_shared_or_provably_earliest_snapshot() {
                 )
                 .unwrap();
         }
-        let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+        let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
         assert_eq!(plan.failed.len(), 2);
         assert_eq!(plan.checkpoint_oid.as_deref(), Some(original.as_str()));
         assert!(
@@ -366,6 +366,163 @@ fn whole_checkpoint_accepts_shared_or_provably_earliest_snapshot() {
         .unwrap();
         assert_eq!(read(&root, "f1.txt"), "f1 orig\n");
     }
+}
+
+/// Separate real captures with identical tree contents must allow whole rollback.
+#[test]
+fn whole_checkpoint_accepts_distinct_commits_with_identical_trees() {
+    for blocked in [false, true] {
+        let mut config = retry(false, 0, 0);
+        if blocked {
+            config["schemaVersion"] = serde_json::json!(5);
+            config["failureBlock"] = serde_json::json!({"criteria":"checks pass"});
+        }
+        let h = Harness::start(&siblings(config.clone(), config));
+        let root = seeded_workspace(&h);
+        let a = h.running("a");
+        let b = h.running("b");
+        let a_oid = checkpoint(&h, &root, &a);
+        let b_oid = checkpoint(&h, &root, &b);
+        assert_ne!(a_oid, b_oid);
+        let tree = |oid: &str| {
+            let output = Command::new("git")
+                .current_dir(&root)
+                .args(["rev-parse", &format!("{oid}^{{tree}}")])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        assert_eq!(tree(&a_oid), tree(&b_oid));
+        write(&root, "f1.txt", "changed\n");
+        write(&root, "f2.txt", "also changed\n");
+        if blocked {
+            for row in [&a, &b] {
+                h.repository().park_node_run(&row.id, &serde_json::json!({
+                    "taskVerdict":{"status":"failed"},
+                    "blockedOutcome":{"outputContractSatisfied":true,"stopReason":"end_turn",
+                        "fileChanges":[{"path":"f1.txt","additions":1,"deletions":1}]}
+                }), 50).unwrap();
+            }
+        }
+        h.set_now(60);
+        assert_eq!(
+            h.engine.cancel(&h.run_id).unwrap(),
+            ora_application::CancelWorkflowRunResult::Cancelled
+        );
+        let preview = preview(&h.pool, &root, &h.run_id).unwrap();
+        assert!(preview.checkpoint_available, "{preview:?}");
+        let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+        assert_eq!(plan.failed.len(), 2);
+        apply_rollback(
+            &root,
+            &plan,
+            ResumeRollbackMode::Checkpoint,
+            &h.run_id,
+            PRE_ROLLBACK_NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            (read(&root, "f1.txt"), read(&root, "f2.txt")),
+            ("f1 orig\n".to_string(), "f2 orig\n".to_string())
+        );
+    }
+}
+
+/// A started candidate without a snapshot may have changed files before the chosen checkpoint.
+#[test]
+fn whole_checkpoint_refuses_unordered_started_candidate_without_checkpoint() {
+    let h = Harness::start(&siblings(retry(false, 0, 0), retry(false, 0, 0)));
+    let root = seeded_workspace(&h);
+    let a = h.running("a");
+    let b = h.running("b");
+    h.engine
+        .record_node_checkpoint(
+            &a.id,
+            "snapshot-1",
+            /*checkpoint*/ None,
+            Some("capture failed"),
+        )
+        .unwrap();
+    write(&root, "f1.txt", "intermediate\n");
+    checkpoint(&h, &root, &b);
+    write(&root, "f1.txt", "final\n");
+    h.set_now(60);
+    assert_eq!(
+        h.engine.cancel(&h.run_id).unwrap(),
+        ora_application::CancelWorkflowRunResult::Cancelled
+    );
+    let response = preview(&h.pool, &root, &h.run_id).unwrap();
+    assert_eq!(
+        response.checkpoint_unavailable_reason.as_deref(),
+        Some("ambiguous_checkpoint_order")
+    );
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+    assert!(
+        apply_rollback(
+            &root,
+            &plan,
+            ResumeRollbackMode::Checkpoint,
+            &h.run_id,
+            PRE_ROLLBACK_NOW
+        )
+        .is_err()
+    );
+    assert_eq!(read(&root, "f1.txt"), "final\n");
+}
+
+/// A later overlapping retry cannot change when its original checkpoint was captured.
+#[test]
+fn whole_checkpoint_uses_the_first_attempt_end_to_prove_order() {
+    let h = Harness::start(&siblings(retry(true, 1, 0), retry(false, 0, 0)));
+    let root = seeded_workspace(&h);
+    let first = h.running("a");
+    let b = h.running("b");
+    let original = checkpoint(&h, &root, &first);
+    write(&root, "f1.txt", "first attempt\n");
+    h.fail_with(
+        &first.id,
+        session_failure("first attempt failed", "f1.txt"),
+        1_000,
+    );
+    let second = h.running("a");
+    h.wake(&second.id, 1_000);
+    checkpoint(&h, &root, &second);
+    let later = checkpoint(&h, &root, &b);
+    assert_ne!(original, later);
+    write(&root, "f2.txt", "overlapping retry\n");
+    h.set_now(2_000);
+    assert_eq!(
+        h.engine.cancel(&h.run_id).unwrap(),
+        ora_application::CancelWorkflowRunResult::Cancelled
+    );
+    let connection = rusqlite::Connection::open(h.temp.path().join("repository.sqlite3")).unwrap();
+    connection
+        .execute(
+            "UPDATE workflow_node_runs SET started_at=1500 WHERE id=?1",
+            [b.id.as_ref()],
+        )
+        .unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
+    assert_eq!(plan.failed.len(), 2);
+    assert_eq!(plan.checkpoint_oid.as_deref(), Some(original.as_str()));
+    assert!(
+        preview(&h.pool, &root, &h.run_id)
+            .unwrap()
+            .checkpoint_available
+    );
+    apply_rollback(
+        &root,
+        &plan,
+        ResumeRollbackMode::Checkpoint,
+        &h.run_id,
+        PRE_ROLLBACK_NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        (read(&root, "f1.txt"), read(&root, "f2.txt")),
+        ("f1 orig\n".to_string(), "f2 orig\n".to_string())
+    );
 }
 
 /// A run with only a parked task is still user-owned after restart; no false failure is created.
@@ -457,7 +614,7 @@ fn assert_settled_blocked_agent_keeps_sibling(settle: impl FnOnce(&Harness, &Wor
         ),
         (true, false, Some("ambiguous_parallel_file_changes"), false)
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     for mode in [
         ResumeRollbackMode::NodeFiles,
         ResumeRollbackMode::Checkpoint,
@@ -531,7 +688,7 @@ fn orphan_restart_cannot_roll_back_another_run_in_shared_workspace() {
         ),
         (true, false, Some("ambiguous_parallel_file_changes"), false)
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     for mode in [
         ResumeRollbackMode::NodeFiles,
         ResumeRollbackMode::Checkpoint,
@@ -556,7 +713,7 @@ fn orphan_restart_cannot_roll_back_another_run_in_shared_workspace() {
         ),
         (true, false, Some("ambiguous_parallel_file_changes"), false)
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     for mode in [
         ResumeRollbackMode::NodeFiles,
         ResumeRollbackMode::Checkpoint,
@@ -639,7 +796,7 @@ fn node_files_rollback_after_exhausted_retries_restores_the_files_of_every_attem
     since.sort();
     assert_eq!(since, vec!["f1.txt".to_string(), "f2.txt".to_string()]);
 
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     apply_rollback(
         &root,
         &plan,
@@ -666,7 +823,7 @@ fn checkpoint_rollback_after_exhausted_retries_restores_the_worktree_before_the_
     let (root, first_checkpoint) = exhausted_chain(&h);
     write(&root, "late.txt", "written after the chain\n");
 
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     assert_eq!(
         (plan.checkpoint_available, plan.checkpoint_oid.as_deref()),
         (true, Some(first_checkpoint.as_str()))
@@ -723,7 +880,7 @@ fn a_sibling_active_after_the_first_attempt_blocks_checkpoint_rollback_of_the_ch
         ),
         (true, false, Some("siblings_ran_after_checkpoint"), true)
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     assert!(
         apply_rollback(
             &root,
@@ -777,7 +934,7 @@ fn an_abandoned_wait_rolls_back_the_attempt_it_replaced() {
         ]
     );
     assert!(preview.node_files_available, "{preview:?}");
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     apply_rollback(
         &root,
         &plan,
@@ -870,7 +1027,7 @@ fn a_resume_starts_a_new_chain_and_an_unretried_failure_is_a_chain_of_one() {
             vec!["f2.txt".to_string()]
         )]
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     assert_eq!(plan.checkpoint_oid, Some(third_checkpoint));
     apply_rollback(
         &root,
@@ -936,7 +1093,7 @@ fn a_cancel_during_the_wait_keeps_both_rollback_modes_for_the_replaced_attempt()
             ),
             "{mode:?}"
         );
-        let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+        let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
         apply_rollback(&root, &plan, mode, &h.run_id, PRE_ROLLBACK_NOW).unwrap();
         assert_eq!(
             (read(&root, "f1.txt"), root.join("added.txt").exists()),
@@ -990,7 +1147,7 @@ fn cancelling_blocked_agent_preserves_candidate_files_for_rollback() {
         ora_application::CancelWorkflowRunResult::NotActive
     );
 
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     apply_rollback(
         &root,
         &plan,
@@ -1086,7 +1243,7 @@ fn cancelled_blocked_agent_cannot_roll_back_successful_sibling_files() {
         ),
         (true, false, Some("ambiguous_parallel_file_changes"), false)
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     assert!(
         apply_rollback(
             &root,
@@ -1173,7 +1330,7 @@ fn cancelled_blocked_agent_cannot_roll_back_another_run_in_shared_workspace() {
         ),
         (true, false, Some("ambiguous_parallel_file_changes"), false)
     );
-    let plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     for mode in [
         ResumeRollbackMode::NodeFiles,
         ResumeRollbackMode::Checkpoint,
@@ -1200,7 +1357,7 @@ fn cancelled_blocked_agent_cannot_roll_back_another_run_in_shared_workspace() {
         ),
         (false, Some("ambiguous_parallel_file_changes"), false)
     );
-    let refreshed_plan = plan_rollback(&h.pool, &h.run_id).unwrap();
+    let refreshed_plan = plan_rollback(&h.pool, &h.run_id, Some(&root)).unwrap();
     for mode in [
         ResumeRollbackMode::NodeFiles,
         ResumeRollbackMode::Checkpoint,

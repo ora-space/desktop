@@ -60,7 +60,7 @@ fn prepare(
     run_id: &WorkflowRunId,
     checkpoint: &str,
 ) -> Result<RecoveryPlan, BackendError> {
-    let plan = plan_rollback(pool, run_id)?;
+    let plan = plan_rollback(pool, run_id, /*workspace_root*/ None)?;
     if !plan.resumable()
         || SqliteWorkflowRunRepository::new(pool.clone())
             .has_active_worktree_users(run_id)

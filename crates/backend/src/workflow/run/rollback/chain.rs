@@ -16,6 +16,8 @@ use std::collections::HashMap;
 pub(super) struct ChainBaseline {
     /// Start of the chain's first attempt.
     pub started_at: Option<i64>,
+    /// End of the attempt whose checkpoint anchors the chain, if known.
+    pub checkpoint_attempt_finished_at: Option<i64>,
     /// Pre-node checkpoint of the chain's first attempt.
     pub checkpoint: Option<String>,
     /// First checkpoint error recorded anywhere in the chain.
@@ -44,6 +46,7 @@ pub(super) fn chain_baseline(
     if chain.is_empty() {
         return ChainBaseline {
             started_at: live.started_at,
+            checkpoint_attempt_finished_at: live.finished_at,
             file_changes_complete: own.checkpoint.is_some(),
             checkpoint: own.checkpoint,
             checkpoint_error: own.checkpoint_error,
@@ -57,6 +60,7 @@ pub(super) fn chain_baseline(
     else {
         return ChainBaseline {
             started_at: live.started_at,
+            checkpoint_attempt_finished_at: None,
             checkpoint: None,
             checkpoint_error: own.checkpoint_error,
             file_changes: own.file_changes,
@@ -95,6 +99,7 @@ pub(super) fn chain_baseline(
     }
     ChainBaseline {
         started_at: first.started_at,
+        checkpoint_attempt_finished_at: first.finished_at,
         checkpoint,
         checkpoint_error,
         file_changes,

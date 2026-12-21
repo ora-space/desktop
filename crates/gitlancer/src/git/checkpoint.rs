@@ -231,6 +231,34 @@ impl<R: GitRunner> Git<R> {
         Ok(output.stdout)
     }
 
+    /// Resolves the tree stored in an immutable checkpoint commit.
+    pub fn checkpoint_tree_oid(
+        &self,
+        worktree: &WorktreeHandle,
+        oid: &str,
+    ) -> Result<String, GitlancerError> {
+        // Only full object IDs are accepted; refs could change between preview and execution.
+        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "invalid checkpoint object ID",
+            )
+            .into());
+        }
+        let output = self.runner().run(&GitCommand::new(
+            worktree_cwd(worktree),
+            vec![
+                "rev-parse".into(),
+                "--verify".into(),
+                "--end-of-options".into(),
+                format!("{oid}^{{tree}}"),
+            ],
+            GitEnv::default(),
+            GitIntent::ReadOnly,
+        ))?;
+        trim_oid(&output.stdout)
+    }
+
     /// Checks whether a checkpoint contains a regular file at the literal path.
     /// Rejects symlinks, submodules and trees rather than restoring an unsupported object.
     pub fn checkpoint_regular_file(

@@ -67,6 +67,7 @@ fn rollback_script_sources_follow_restore_order_and_unchanged_paths() {
         node_id: node.into(),
         node_run_id: node.into(),
         started_at: Some(started_at),
+        checkpoint_attempt_finished_at: None,
         checkpoint: Some(checkpoint),
         checkpoint_error: None,
         node_file_changes: ["entry.js", "created.js"]
@@ -194,7 +195,7 @@ fn non_git_workspace_records_checkpoint_error_and_refuses_file_rollback() {
             response.checkpoint_unavailable_reason.as_deref(),
             Some("no_checkpoint")
         );
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         for mode in [
             ResumeRollbackMode::Checkpoint,
             ResumeRollbackMode::NodeFiles,
@@ -394,7 +395,7 @@ fn node_files_rollback_restores_add_modify_delete_and_special_names() {
                     .with_file_changes(content_changes()),
             )
             .unwrap();
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         apply_rollback(
             &workspace_root,
             &plan,
@@ -458,7 +459,7 @@ fn checkpoint_rollback_restores_the_whole_worktree_byte_for_byte() {
                     .with_file_changes(content_changes()),
             )
             .unwrap();
-        let plan = plan_rollback(&pool, &run_id).unwrap();
+        let plan = plan_rollback(&pool, &run_id, Some(&workspace_root)).unwrap();
         apply_rollback(
             &workspace_root,
             &plan,
