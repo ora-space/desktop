@@ -7,6 +7,8 @@ mod api;
 pub(crate) mod attention;
 mod checkpoint;
 mod completion_snapshot;
+#[cfg(test)]
+mod control_checkpoint_tests;
 mod debug;
 #[cfg(test)]
 mod debug_tests;
