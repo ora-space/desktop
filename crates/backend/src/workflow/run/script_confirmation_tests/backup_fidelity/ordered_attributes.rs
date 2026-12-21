@@ -18,10 +18,10 @@ async fn two_failed_scripts() -> Fixture {
     let mut graph: serde_json::Value = serde_json::from_str(&inline_script_graph(
         "javascript",
         "async function main() { await new Promise(resolve => setTimeout(resolve, 100)); throw new Error('failed'); }",
-        None,
+        /*working_dir*/ None,
         json!({}),
-        60000,
-        false,
+        /*timeout_ms*/ 60000,
+        /*retry_enabled*/ false,
     )).unwrap();
     let mut second = graph["nodes"][1].clone();
     second["id"] = json!("s2");
