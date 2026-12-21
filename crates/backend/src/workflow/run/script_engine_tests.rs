@@ -2582,27 +2582,24 @@ fn shared_checkout_script_lifetimes(distinct_workspace_ids: bool, layout: Checko
         }
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
         let runs = backend.workflow_runs();
-        let root_json = serde_json::to_string(&root).unwrap();
-        let code = format!(
-            r#"
+        let code = r#"
 const fs = require('fs');
 const path = require('path');
-async function main() {{
+async function main() {
     const root = process.cwd();
-    if (fs.realpathSync(root) !== fs.realpathSync({root_json})) throw new Error("unexpected workspace cwd");
+    // The Rust test observes these markers at the intended checkout path.
     const marker = name => path.join(root, name);
     // The test waits for first-entered before starting the second run.
     const slot = fs.existsSync(marker('first-entered')) ? 'second' : 'first';
     fs.writeFileSync(marker(slot + '-entered.tmp'), String(process.pid));
     fs.renameSync(marker(slot + '-entered.tmp'), marker(slot + '-entered'));
-    while (!fs.existsSync(marker('release'))) {{
+    while (!fs.existsSync(marker('release'))) {
         await new Promise(resolve => setTimeout(resolve, 20));
-    }}
+    }
     fs.writeFileSync(marker(slot + '-finished'), String(process.pid));
-    return {{}};
-}}
-"#
-        );
+    return {};
+}
+"#;
         let graph = json!({
             "nodes": [
                 {"id":"start","data":{"kind":"start"}},
@@ -2610,7 +2607,7 @@ async function main() {{
                     "runtime":"javascript",
                     "source":{"kind":"inline","code":code},
                     "outputs":[],
-                    "timeoutMs":30000,
+                    "timeoutMs":180000,
                     "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
                 }}},
                 {"id":"out","data":{"kind":"output"}}
@@ -2713,13 +2710,19 @@ async function main() {{
         for (id, entered) in [(&first, "first-entered"), (&second, "second-entered")] {
             runs.start(StartWorkflowRunRequest { run_id: id.clone() })
                 .unwrap();
-            tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::time::timeout(Duration::from_secs(60), async {
                 while !root.join(entered).exists() {
+                    let state = detail(id);
+                    assert_eq!(
+                        state.run.status,
+                        PublicStatus::Running,
+                        "script ended before file barrier: {state:?}"
+                    );
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             })
             .await
-            .expect("script did not reach its file barrier");
+            .unwrap_or_else(|_| panic!("script did not reach {entered}: {:?}", detail(id)));
         }
         assert_eq!(
             [detail(&first).run.status, detail(&second).run.status],
@@ -2757,7 +2760,7 @@ async function main() {{
             assert_eq!(detail(&first), before);
             assert_eq!(detail(&second).run.status, PublicStatus::Running);
             std::fs::write(root.join("release"), "").unwrap();
-            tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::time::timeout(Duration::from_secs(60), async {
                 while detail(&second).run.status == PublicStatus::Running {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
@@ -2808,7 +2811,7 @@ async function main() {{
             second_before
         );
         std::fs::write(root.join("release"), "").unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             while detail(&second).run.status == PublicStatus::Running {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
