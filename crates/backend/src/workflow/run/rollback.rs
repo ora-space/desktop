@@ -8,8 +8,9 @@ use gitlancer::git::checkpoint_confirmation::ConfirmedRestorePath;
 use gitlancer::git::worktree::FindWorktreeRequest;
 use gitlancer::{CliGitRunner, Git, GitlancerError, RepoRoot, SnapshotWorktreeRequest};
 use ora_application::{
-    ApplicationError, FileChange, NodeType, WorkflowGraph, WorkflowRunEngineRepository,
-    WorkflowRunRepository, resume_unit_member_ids, resume_unit_owner_id, running_row_blocks_resume,
+    ApplicationError, BlockedTaskVerdict, FileChange, NodeType, WorkflowGraph,
+    WorkflowRunEngineRepository, WorkflowRunRepository, resume_unit_member_ids,
+    resume_unit_owner_id, running_row_blocks_resume,
 };
 use ora_contracts::{
     PreviewWorkflowRunResumeRequest, PreviewWorkflowRunResumeResponse, PublicError,
@@ -137,6 +138,11 @@ pub(super) fn plan_rollback(
             )
         })
         .collect();
+    let cancelled_blocked_agent = failed_rows.iter().any(|row| {
+        row.status == WorkflowNodeStatus::Cancelled
+            && row.node_type == "agent"
+            && BlockedTaskVerdict::from_payload(row.payload.as_deref()).is_some()
+    });
     let earlier_attempts = load_earlier_attempts(pool, run_id, &failed_rows)?;
     let mut failed: Vec<FailedNodeCheckpoint> = failed_rows
         .into_iter()
@@ -200,6 +206,18 @@ pub(super) fn plan_rollback(
             !unit_ids.contains(&node_run.node_id) && sibling_was_active_after(node_run, earliest)
         })
     });
+    // A parked verdict's diff can also contain changes from a different run sharing the same
+    // workspace. Finished runs must count: their output is still present in the worktree.
+    let another_run_ran_after =
+        if let (true, Some(earliest)) = (cancelled_blocked_agent, unit_started_at) {
+            SqliteWorkflowRunRepository::new(pool.clone())
+                .other_run_ran_since(&context.workspace.id, run_id, earliest)
+                .map_err(|error| {
+                    BackendError::internal("failed to check shared workflow rollback", error)
+                })?
+        } else {
+            false
+        };
     let unit_checkpoint =
         failed
             .iter()
@@ -215,6 +233,10 @@ pub(super) fn plan_rollback(
         None
     } else if composite_unit {
         Some("composite_region")
+    } else if cancelled_blocked_agent && (siblings_ran_after || another_run_ran_after) {
+        // The blocked candidate is a shared-worktree diff. A successfully completed sibling
+        // can have contributed paths to it, and resume will not rerun that sibling.
+        Some("ambiguous_parallel_file_changes")
     } else if failed.iter().any(|node| !node.node_file_changes_complete) {
         Some("no_file_changes")
     } else {
@@ -224,7 +246,7 @@ pub(super) fn plan_rollback(
         (false, Some("not_resumable"))
     } else if unit_checkpoint.is_none() {
         (false, Some("no_checkpoint"))
-    } else if siblings_ran_after {
+    } else if siblings_ran_after || another_run_ran_after {
         (false, Some("siblings_ran_after_checkpoint"))
     } else {
         (true, None)

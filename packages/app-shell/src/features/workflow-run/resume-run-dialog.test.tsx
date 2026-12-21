@@ -242,6 +242,23 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
+  it("disables node-file rollback when a parked candidate may contain a sibling's work", async () => {
+    const { runtime } = renderDialog({
+      ...PREVIEW,
+      nodeFilesAvailable: false,
+      nodeFilesUnavailableReason: "ambiguous_parallel_file_changes",
+    });
+    expect(
+      await screen.findByText(
+        "阻塞节点的文件改动可能包含并行节点或其他运行的成果，无法安全地按节点回滚",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("radio", { name: /只回滚失败节点改过的文件/ }),
+    ).toHaveAttribute("aria-disabled", "true");
+    runtime.dispose();
+  });
+
   it("submits node_files when that option is chosen", async () => {
     const user = userEvent.setup();
     const { resumeFromFailure, onResumed, runtime } = renderDialog(PREVIEW);
