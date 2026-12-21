@@ -110,6 +110,7 @@ impl WorkflowSessionTurns {
         let mut handoff_handle: Option<HandoffAttempt> = None;
         let mut handoff_meta: Option<(String, String, u32, bool)> = None;
         let mut attempt_id = None;
+        let mut setup_error: Option<BackendError> = None;
         if let HumanTurnAdmission::Workflow {
             node_run_id,
             handoff,
@@ -130,22 +131,39 @@ impl WorkflowSessionTurns {
                 );
             }
             if *handoff && let Some(turn) = turn.as_ref() {
-                let supported = agent_runtime
-                    .connection_http_mcp_supported(agent_cli)
-                    .map_err(BackendError::from)?;
-                if supported {
-                    let handle = self.agent_signals.handoffs.begin(
-                        run_id,
-                        node_run_id.as_ref(),
-                        turn,
-                        *locale,
-                    );
-                    instructions.push(handle.instruction());
-                    handoff_handle = Some(handle);
+                match agent_runtime.connection_http_mcp_supported(agent_cli) {
+                    Ok(supported) => {
+                        if supported {
+                            let handle = self.agent_signals.handoffs.begin(
+                                run_id,
+                                node_run_id.as_ref(),
+                                turn,
+                                *locale,
+                            );
+                            instructions.push(handle.instruction());
+                            handoff_handle = Some(handle);
+                        }
+                        handoff_meta = Some((turn.clone(), agent_cli.clone(), 1, supported));
+                    }
+                    Err(error) => {
+                        setup_error = Some(error.into());
+                    }
                 }
-                handoff_meta = Some((turn.clone(), agent_cli.clone(), 1, supported));
             }
             attempt_id = turn;
+        }
+        if let Some(error) = setup_error {
+            // Admission already flipped the node to Running; capability lookup failure must put
+            // it back at Pending and release any attempt token before returning.
+            restore_admitted_turn(
+                &self.transitions,
+                &admission,
+                attempt_id.as_deref(),
+                &self.agent_signals,
+                handoff_handle.as_ref(),
+            )
+            .await?;
+            return Err(error);
         }
         let instruction =
             crate::workflow::run::executor::compose_attempt_instructions(instructions);
@@ -158,13 +176,14 @@ impl WorkflowSessionTurns {
             Err(error) => {
                 // The turn never started; put the awaiting node back where it was without
                 // overwriting the snapshot of the turn that previously settled.
-                if let HumanTurnAdmission::Workflow { node_run_id, .. } = &admission {
-                    if let Some(attempt) = attempt_id.as_deref() {
-                        self.agent_signals
-                            .revoke_attempt(&format!("{node_run_id}"), attempt);
-                    }
-                    restore_human_turn(&self.transitions, node_run_id).await?;
-                }
+                restore_admitted_turn(
+                    &self.transitions,
+                    &admission,
+                    attempt_id.as_deref(),
+                    &self.agent_signals,
+                    handoff_handle.as_ref(),
+                )
+                .await?;
                 return Err(error.into());
             }
         };
@@ -172,22 +191,6 @@ impl WorkflowSessionTurns {
             return Ok(stream);
         };
         let end_report = stream.end_report();
-        let handoff_submission = handoff_handle.as_ref().and_then(HandoffAttempt::seal);
-        let handoff_record =
-            handoff_meta
-                .as_ref()
-                .map(|(attempt_id, agent_cli, attempt, supported)| {
-                    if *supported {
-                        handoff_submission
-                            .as_ref()
-                            .map(|submission| submission.to_record(agent_cli, *attempt, attempt_id))
-                            .unwrap_or_else(|| {
-                                HandoffRecord::missing(agent_cli, *attempt, attempt_id)
-                            })
-                    } else {
-                        HandoffRecord::unsupported(agent_cli, *attempt, attempt_id)
-                    }
-                });
         let pool = self.pool.clone();
         let sessions_root = self.sessions_root.clone();
         let baselines_root = self.baselines_root.clone();
@@ -195,6 +198,26 @@ impl WorkflowSessionTurns {
         let agent_signals = self.agent_signals.clone();
         let auto_completer = self.auto_completer.clone();
         Ok(stream.attach_cleanup(move || async move {
+            // Seal only when the turn actually ends: an attempt token minted for this physical
+            // send must stay callable while the agent is still working on the turn.
+            let handoff_submission = handoff_handle.as_ref().and_then(HandoffAttempt::seal);
+            let handoff_record =
+                handoff_meta
+                    .as_ref()
+                    .map(|(attempt_id, agent_cli, attempt, supported)| {
+                        if *supported {
+                            handoff_submission
+                                .as_ref()
+                                .map(|submission| {
+                                    submission.to_record(agent_cli, *attempt, attempt_id)
+                                })
+                                .unwrap_or_else(|| {
+                                    HandoffRecord::missing(agent_cli, *attempt, attempt_id)
+                                })
+                        } else {
+                            HandoffRecord::unsupported(agent_cli, *attempt, attempt_id)
+                        }
+                    });
             // Auto-accept may complete the node as soon as it parks; its fact then waits for the
             // attempt's outcome, so a node that completes on its own is never announced.
             let (auto_completer, attention) =
@@ -247,6 +270,26 @@ impl WorkflowSessionTurns {
             Ok(())
         }))
     }
+}
+
+/// Rolls an admitted human turn back to Pending and revokes every attempt capability.
+pub(crate) async fn restore_admitted_turn(
+    transitions: &Arc<WorkflowRunTransitions>,
+    admission: &HumanTurnAdmission,
+    attempt_id: Option<&str>,
+    agent_signals: &AgentSignalStore,
+    handoff_handle: Option<&HandoffAttempt>,
+) -> Result<(), BackendError> {
+    if let HumanTurnAdmission::Workflow { node_run_id, .. } = admission {
+        if let Some(attempt) = attempt_id {
+            agent_signals.revoke_attempt(&format!("{node_run_id}"), attempt);
+        }
+        if let Some(handle) = handoff_handle {
+            handle.seal();
+        }
+        restore_human_turn(transitions, node_run_id).await?;
+    }
+    Ok(())
 }
 
 /// Parks one workflow-owned turn with the cause the runtime reported for it.

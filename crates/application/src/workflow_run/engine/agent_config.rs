@@ -425,7 +425,7 @@ where
 
 /// Validates the optional `agentConfig.schemaVersion` against the versions this Desktop reads.
 ///
-/// A missing version stays the legacy shape. Versions below 3 or above 5 are refused instead of
+/// A missing version stays the legacy shape. Versions below 3 or above 6 are refused instead of
 /// being treated as the nearest known shape: a declaration must never run under semantics it was
 /// not written for.
 fn parse_schema_version(
@@ -446,7 +446,7 @@ fn parse_schema_version(
     if !(3..=6).contains(&version) {
         return Err(GraphError::InvalidNode {
             reason: format!(
-                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 5"
+                "node {node_id} has unsupported agentConfig.schemaVersion {version}; supported versions are 3 through 6"
             ),
         });
     }

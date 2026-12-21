@@ -114,3 +114,48 @@ fn a_workflow_turn_records_the_reported_end_cause_in_its_parked_snapshot() {
         }
     });
 }
+
+/// A failed admitted turn restores Pending and revokes the completion attempt capability.
+#[test]
+fn restoring_an_admitted_turn_returns_the_node_to_pending_and_revokes_attempts() {
+    run_test(async {
+        let (temp, pool) = bootstrap();
+        let (_run_id, node_runs) = started_run(&temp, &pool, INTERACTIVE_AGENT_GRAPH);
+        let agent = node_runs
+            .iter()
+            .find(|node| node.node_id == "agent")
+            .unwrap();
+        let (session_id, node_run_id) = bind_and_park(&pool, agent);
+        let (run_locks, completing) = locks();
+        let (transitions, _recording) = recording_transitions(&pool);
+        let admission = begin_human_turn(
+            &pool,
+            &run_locks,
+            &completing,
+            &transitions,
+            session_id.as_ref(),
+        )
+        .await
+        .unwrap();
+        let signals = std::sync::Arc::new(super::AgentSignalStore::new());
+        let token = signals.issue(node_run_id.as_ref(), "attempt-1");
+        assert!(signals.accept(&token, 1).is_ok());
+        super::turns::restore_admitted_turn(
+            &transitions,
+            &admission,
+            Some("attempt-1"),
+            &signals,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            parked_node(&pool, &_run_id, "agent").status,
+            WorkflowNodeStatus::Pending
+        );
+        assert!(
+            signals.accept(&token, 2).is_err(),
+            "attempt capability must be revoked"
+        );
+    });
+}

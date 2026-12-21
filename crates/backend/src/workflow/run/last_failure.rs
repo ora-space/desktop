@@ -107,6 +107,18 @@ pub(crate) fn previous_handoff_for_injection(
     })
 }
 
+/// Dispatch-time gate: a node that disabled handoff never receives old retry handoff text.
+pub(crate) fn previous_handoff_for_dispatch(
+    handoff_enabled: bool,
+    inject: bool,
+    previous: Option<&WorkflowNodeRun>,
+) -> Option<PreviousHandoff> {
+    if !handoff_enabled {
+        return None;
+    }
+    previous_handoff_for_injection(inject, previous)
+}
+
 /// Reads `error_detail` the way rollback parses node payloads: unparsable blobs become `None`.
 fn parse_error_detail(payload: Option<&str>) -> Option<ErrorDetailView> {
     let payload = payload?;
@@ -305,5 +317,27 @@ mod tests {
             previous.payload = Some(payload.to_string());
             assert!(previous_handoff_for_injection(true, Some(&previous)).is_none());
         }
+    }
+
+    /// A disabled node ignores handoff observations left by an earlier snapshot.
+    #[test]
+    fn previous_handoff_for_dispatch_requires_current_node_handoff() {
+        use super::previous_handoff_for_dispatch;
+        let payload = serde_json::json!({
+            "handoff": {
+                "status": "submitted",
+                "agentCli": "claude_code",
+                "attempt": 1,
+                "attemptId": "attempt-1",
+                "sections": {
+                    "decisions": "d", "verified": "v", "deadEnds": "tried", "assumptions": "assume"
+                }
+            }
+        })
+        .to_string();
+        let mut previous = failed_node(NodeFailureKind::Session, "crashed", 1, None);
+        previous.payload = Some(payload);
+        assert!(previous_handoff_for_dispatch(true, true, Some(&previous)).is_some());
+        assert!(previous_handoff_for_dispatch(false, true, Some(&previous)).is_none());
     }
 }

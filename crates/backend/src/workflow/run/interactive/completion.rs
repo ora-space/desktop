@@ -11,6 +11,7 @@ use super::super::completion_snapshot::{
     has_precise_stop_blocker, parse_completion_snapshot, trailing_assistant_text,
     unknown_completion_snapshot, with_file_check_warning,
 };
+mod repairs;
 use super::super::executor::apply_output_contract;
 use super::super::worktree::worktree_baseline_available;
 use super::CompletingNodeRuns;
@@ -19,8 +20,7 @@ use super::completion_files::declared_file_blockers;
 use crate::error::{BackendError, ErrorClassification};
 use crate::git_cleanup::KeyedResourceLocks;
 use ora_application::{
-    ApplicationError, BlockedTaskVerdict, Clock, FileChange, WorkflowGraph,
-    WorkflowRunEngineRepository,
+    ApplicationError, BlockedTaskVerdict, FileChange, WorkflowGraph, WorkflowRunEngineRepository,
 };
 use ora_contracts::{
     EmptyErrorParams, NodeCompletionRequester, PublicError, WorkflowNodeCompletionBlocker,
@@ -33,7 +33,10 @@ use ora_domain::{
     SessionId, WorkflowNodeRunId, WorkflowNodeStatus, WorkflowRunId, WorkflowRunStatus,
 };
 use ora_history::read_session_history;
-use ora_logging::ora_warn;
+use repairs::{
+    payload_has_completion_policy, persist_completion_policy, persist_file_warnings,
+    settle_snapshot,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -657,116 +660,6 @@ fn completion_payload_patch(
         patch.extend(audit);
     }
     (!patch.is_empty()).then_some(serde_json::Value::Object(patch))
-}
-
-/// Returns the snapshot the gate must apply, repairing or materializing it first when needed.
-///
-/// Two upgrade paths write the derived snapshot back as a payload-only guarded `Pending` update:
-/// a provisional snapshot written before the actor settled, and a node that parked before
-/// snapshots existed (no `payload.completion` at all). Both are re-derived only while the stored
-/// snapshot still lacks a turn identity, and a repair is only accepted when it describes the same
-/// user message, so a later turn can never be substituted for the one the user acted on.
-fn settle_snapshot(
-    repository: &SqliteWorkflowRunEngineRepository,
-    node_run_id: &WorkflowNodeRunId,
-    stored: Option<&CompletionSnapshot>,
-    derived: CompletionSnapshot,
-) -> CompletionSnapshot {
-    let Some(stored) = stored else {
-        // Upgrade path: the node parked before snapshots existed. Materialize once so the
-        // blockers gate below applies to it exactly as it does to a new node.
-        return persist_derived_snapshot(repository, node_run_id, derived);
-    };
-    if derived.turn_key.is_none() {
-        // Nothing settled yet, so there is nothing to repair with; keep the stored snapshot.
-        return stored.clone();
-    }
-    let same_user_message = match (stored.user_seq, derived.user_seq) {
-        // A snapshot with no `userSeq` could not read history at park time, so there is no
-        // identity to contradict and the repaired turn is the best available description.
-        (None, _) | (_, None) => true,
-        (Some(stored_seq), Some(derived_seq)) => stored_seq == derived_seq,
-    };
-    // A snapshot that already has a turn identity is not provisional in practice: it settled.
-    if !same_user_message || (stored.turn_key.is_some() && !stored.provisional) {
-        return stored.clone();
-    }
-    persist_derived_snapshot(repository, node_run_id, derived)
-}
-
-/// Adds baseline/file-check warnings to an already stored snapshot and persists any new ones.
-///
-/// The write is payload-only and guarded by `Pending`, like the other completion repairs; a failed
-/// write keeps the in-memory warning for this completion and only logs the stale projection.
-fn persist_file_warnings(
-    repository: &SqliteWorkflowRunEngineRepository,
-    node_run_id: &WorkflowNodeRunId,
-    snapshot: CompletionSnapshot,
-    completion: Option<&ora_application::AgentCompletion>,
-    baseline_available: bool,
-    extra_warnings: &[String],
-) -> CompletionSnapshot {
-    let original_warnings = snapshot.warnings.len();
-    let mut warned = with_file_check_warning(snapshot, completion, baseline_available);
-    for warning in extra_warnings {
-        if !warned.warnings.iter().any(|existing| existing == warning) {
-            warned.warnings.push(warning.clone());
-        }
-    }
-    if warned.warnings.len() != original_warnings {
-        persist_derived_snapshot(repository, node_run_id, warned.clone());
-    }
-    warned
-}
-
-/// Writes the derived snapshot back and returns it, logging instead of failing on a lost guard.
-///
-/// The `Pending` guard is what keeps this safe outside the per-run gate: a completion or cancel
-/// that already committed leaves the row outside `Pending`, so the stale snapshot is dropped.
-fn persist_derived_snapshot(
-    repository: &SqliteWorkflowRunEngineRepository,
-    node_run_id: &WorkflowNodeRunId,
-    derived: CompletionSnapshot,
-) -> CompletionSnapshot {
-    let patch = completion_payload(&derived);
-    persist_patch(repository, node_run_id, &patch);
-    derived
-}
-
-/// Writes the frozen completion policy onto a payload that predates the field.
-fn persist_completion_policy(
-    repository: &SqliteWorkflowRunEngineRepository,
-    node_run_id: &WorkflowNodeRunId,
-    policy: CompletionPolicy,
-) {
-    let patch = serde_json::json!({ "completionPolicy": policy });
-    persist_patch(repository, node_run_id, &patch);
-}
-
-/// Applies one payload-only guarded repair, logging instead of failing on a lost guard.
-fn persist_patch(
-    repository: &SqliteWorkflowRunEngineRepository,
-    node_run_id: &WorkflowNodeRunId,
-    patch: &serde_json::Value,
-) {
-    if let Err(error) = repository.repair_node_payload(
-        node_run_id,
-        patch,
-        crate::clock::SystemClock.now_timestamp_millis(),
-    ) {
-        ora_warn!(
-            node_run_id = %node_run_id,
-            error = %error,
-            "failed to persist a completion snapshot while preparing a completion"
-        );
-    }
-}
-
-/// Returns whether a payload already names its completion policy.
-fn payload_has_completion_policy(payload: Option<&str>) -> bool {
-    payload
-        .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
-        .is_some_and(|payload| payload.get("completionPolicy").is_some())
 }
 
 /// Maps one persisted blocker onto the contract shape carried by the rejection.

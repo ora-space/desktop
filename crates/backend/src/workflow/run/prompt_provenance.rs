@@ -150,6 +150,12 @@ fn attempt_number_from_payload(row: &WorkflowNodeRun) -> Option<u32> {
                 .and_then(|handoff| handoff.get("attempt"))
         })
         .and_then(Value::as_u64)
+        .or_else(|| {
+            payload
+                .get("retry_chain")
+                .and_then(Value::as_array)
+                .map(|chain| chain.len() as u64 + 1)
+        })
         .and_then(|attempt| u32::try_from(attempt).ok())
 }
 
@@ -612,5 +618,45 @@ mod tests {
         )
         .unwrap();
         assert!(rendered.contains("workflow_node_content") || rendered.contains("〔from node"));
+    }
+
+    /// A Loop body prompt resolves container and outer-predecessor owners via the root graph.
+    #[test]
+    fn loop_body_resolves_outer_and_container_owners_against_the_root_graph() {
+        let graph_json = r#"{"schemaVersion":2,"nodes":[
+            {"id":"start","data":{"kind":"start"}},
+            {"id":"plan","data":{"kind":"agent","title":"Plan","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"p"}}},
+            {"id":"loop","data":{"kind":"loop","title":"Loop","loopConfig":{
+                "maxIterations":2,
+                "variables":[{"name":"draft","valueType":"string","initial":{"kind":"constant","value":""},"feedback":["writer","output"]}],
+                "until":{"logic":"and","conditions":[{"variableSelector":["writer","output"],"operator":"equals","value":"done"}]},
+                "outputs":[{"name":"answer","variableSelector":["writer","output"]}]
+            }}},
+            {"id":"entry","parentId":"loop","data":{"kind":"start","containerId":"loop"}},
+            {"id":"writer","data":{"kind":"agent","containerId":"loop","title":"Writer","agentConfig":{"executor":{"agentCli":"c","modelId":"m"},"prompt":"plan={{#plan.output#}} draft={{#loop.draft#}}"}}}
+        ],"edges":[
+            {"source":"start","target":"plan"},
+            {"source":"plan","target":"loop"},
+            {"source":"entry","target":"writer"}
+        ]}"#;
+        let graph = WorkflowGraph::parse(graph_json).unwrap();
+        let mut pool = WorkflowVariablePool::from_graph(&graph);
+        pool.declare("plan.output", "string", "plan");
+        pool.declare("loop.draft", "string", "loop");
+        pool.set("plan.output", "plan", json!("plan-out")).unwrap();
+        pool.set("loop.draft", "loop", json!("draft-out")).unwrap();
+        let rendered = render_prompt_with_provenance(
+            "plan={{#plan.output#}} draft={{#loop.draft#}}",
+            &pool,
+            &graph,
+            "writer",
+            &[],
+            WorkflowRunLocale::EnUs,
+        )
+        .unwrap();
+        assert!(rendered.contains("from node \"Plan\" (plan)"), "{rendered}");
+        assert!(rendered.contains(": plan-out〕"), "{rendered}");
+        assert!(rendered.contains("from node \"Loop\" (loop)"), "{rendered}");
+        assert!(rendered.contains(": draft-out〕"), "{rendered}");
     }
 }

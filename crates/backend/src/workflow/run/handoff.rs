@@ -496,10 +496,24 @@ pub(crate) fn u1_summary(pool: &RepositoryPool) -> U1Summary {
 /// Deletes spilled handoff files that no live run's persisted payload references any more.
 pub(crate) fn prune_orphaned_handoff_files(pool: &RepositoryPool, sessions_root: &Path) {
     let root = handoffs_root(sessions_root);
-    let Ok(entries) = std::fs::read_dir(&root) else {
+    let Some(referenced) = referenced_handoff_paths(pool) else {
+        ora_logging::ora_warn!(
+            "skipping handoff orphan cleanup because live references could not be read"
+        );
         return;
     };
-    let referenced = referenced_handoff_paths(pool);
+    prune_handoff_root(&root, Some(&referenced));
+}
+
+/// Deletes unreferenced spill files below `root`; `None` means references were unreadable and
+/// the sweep must fail closed without deleting anything.
+fn prune_handoff_root(root: &Path, referenced: Option<&[String]>) {
+    let Some(referenced) = referenced else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
     let mut run_dirs = Vec::new();
     for run_entry in entries.flatten() {
         let run_path = run_entry.path();
@@ -549,21 +563,32 @@ pub(crate) fn prune_orphaned_handoff_files(pool: &RepositoryPool, sessions_root:
 }
 
 /// Collects every path string referenced by live runs' node or run payloads.
-fn referenced_handoff_paths(pool: &RepositoryPool) -> Vec<String> {
-    let mut references = Vec::new();
+///
+/// Any database error or unparsable payload returns `None` so cleanup fails closed.
+fn referenced_handoff_paths(pool: &RepositoryPool) -> Option<Vec<String>> {
     let payloads = SqliteWorkflowRunEngineRepository::new(pool.clone())
         .list_live_handoff_reference_payloads()
-        .unwrap_or_default();
+        .ok()?;
+    collect_referenced_handoff_paths(payloads)
+}
+
+/// Extracts referenced spill paths from every payload; malformed JSON fails the whole sweep.
+fn collect_referenced_handoff_paths(
+    payloads: impl IntoIterator<Item = String>,
+) -> Option<Vec<String>> {
+    let mut references = Vec::new();
     for payload in payloads {
-        collect_json_strings(&payload, &mut references);
+        if !collect_json_strings(&payload, &mut references) {
+            return None;
+        }
     }
-    references
+    Some(references)
 }
 
 /// Collects every string anywhere in one JSON document that looks like a managed path.
-fn collect_json_strings(raw: &str, out: &mut Vec<String>) {
+fn collect_json_strings(raw: &str, out: &mut Vec<String>) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
-        return;
+        return false;
     };
     fn walk(value: &Value, out: &mut Vec<String>) {
         match value {
@@ -581,6 +606,7 @@ fn collect_json_strings(raw: &str, out: &mut Vec<String>) {
         }
     }
     walk(&value, out);
+    true
 }
 
 /// Removes one run's spilled handoff directory after the run is deleted.
@@ -1181,5 +1207,28 @@ mod tests {
         let bucket = &summary["claude_code"];
         assert_eq!((bucket.submitted, bucket.missing), (1, 1));
         assert_eq!(bucket.compliance_rate(), Some(0.5));
+    }
+
+    /// Reference extraction fails closed on malformed payloads and preserves files when skipped.
+    #[test]
+    fn orphan_cleanup_fails_closed_when_references_are_unreadable() {
+        let valid = json!({"handoff": {"spillPath": "/data/node-handoffs/run-1/node-1/kept.md"}})
+            .to_string();
+        let refs = collect_referenced_handoff_paths(vec![valid]).unwrap();
+        assert!(refs.contains(&"/data/node-handoffs/run-1/node-1/kept.md".to_string()));
+        assert!(collect_referenced_handoff_paths(vec!["not-json".to_string()]).is_none());
+
+        let temp = TempDir::new().unwrap();
+        let root = handoffs_root(temp.path());
+        let kept = root.join("run-1").join("node-1").join("kept.md");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "kept").unwrap();
+        prune_handoff_root(&root, None);
+        assert!(kept.exists(), "unreadable references must skip deletion");
+        prune_handoff_root(&root, Some(&refs));
+        assert!(
+            !kept.exists(),
+            "malformed-path fixture is unreferenced and pruned"
+        );
     }
 }

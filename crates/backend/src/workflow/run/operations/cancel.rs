@@ -122,6 +122,9 @@ impl WorkflowRuns {
         for (node_run, attempts) in node_runs {
             // The run is cancelled, so no token from any of its nodes may stay callable.
             self.agent_signals.revoke_node(node_run.id.as_ref());
+            self.agent_signals
+                .handoffs
+                .revoke_node(node_run.id.as_ref());
             for attempt in attempts {
                 if let Err(failure) = attempt.stop().await {
                     ora_warn!(
