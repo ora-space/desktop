@@ -58,7 +58,7 @@ mod tests {
     use super::*;
     use crate::workflow::run::test_fixture::{AGENT_GRAPH, bootstrap, started_run};
     use ora_application::{
-        BlockedTaskVerdict, NodeFailure, NodeFailureKind, NodeRetryToSchedule,
+        BlockedTaskVerdict, NodeAutoRetry, NodeFailure, NodeFailureKind, NodeRetryToSchedule,
         ScheduleNodeRetryResult, WorkflowRetryRepository, WorkflowRunEngineRepository,
         retry_chain_from_payload,
     };
@@ -78,6 +78,7 @@ mod tests {
         let blocked = rows.iter().find(|row| row.node_id == "agent").unwrap();
         let repository = SqliteWorkflowRunEngineRepository::new(pool);
         repository.park_node_run(&blocked.id, &json!({
+            "auto_retry": {"retry":2,"max_retries":2},
             "taskVerdict": {"status":"failed", "reason":"checks failed"},
             "blockedOutcome": {
                 "output":"candidate", "outputContractSatisfied":true, "stopReason":"end_turn",
@@ -89,6 +90,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(parked.status, WorkflowNodeStatus::Pending);
+        assert_eq!(
+            NodeAutoRetry::from_payload(parked.payload.as_deref()),
+            Some(NodeAutoRetry {
+                retry: 2,
+                max_retries: 2
+            })
+        );
         assert!(matches!(
             BlockedTaskVerdict::from_payload(parked.payload.as_deref()),
             Some(BlockedTaskVerdict::Failed)
@@ -99,6 +107,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(replacement.status, WorkflowNodeStatus::Running);
+        assert_eq!(
+            NodeAutoRetry::from_payload(replacement.payload.as_deref()),
+            None
+        );
         assert_eq!(
             retry_chain_from_payload(replacement.payload.as_deref()),
             vec![blocked.id.to_string()]

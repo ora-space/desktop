@@ -69,6 +69,16 @@ fn start_run_graph(
     workspace_id: &str,
     graph: Value,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    start_run_graph_with_failure_injection(backend, workspace_id, graph, None)
+}
+
+/// Publishes a graph using the requested run-local failure injection policy.
+fn start_run_graph_with_failure_injection(
+    backend: &Backend,
+    workspace_id: &str,
+    graph: Value,
+    inject_last_failure: Option<bool>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let workflow = backend
         .workflows()
         .create(CreateWorkflowRequest {
@@ -84,7 +94,7 @@ fn start_run_graph(
     let run = backend
         .workflow_runs()
         .create(CreateWorkflowRunRequest {
-            inject_last_failure: None,
+            inject_last_failure,
             workspace_id: workspace_id.to_string(),
             workflow_id: workflow.id,
             locale: WorkflowRunLocale::EnUs,

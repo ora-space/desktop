@@ -345,6 +345,63 @@ impl Fixture {
     }
 }
 
+/// Revising a parked verdict's criteria replaces the row without recording a task failure.
+#[test]
+fn task_verdict_debug_recompute_retires_park_without_failure_history() {
+    run_test(async {
+        let mut graph: serde_json::Value = serde_json::from_str(GRAPH).unwrap();
+        graph["nodes"][1]["data"]["agentConfig"]["schemaVersion"] = json!(5);
+        graph["nodes"][1]["data"]["agentConfig"]["failureBlock"] = json!({"criteria":"old"});
+        let f = Fixture::with_graph(Arc::new(NoSessions), &graph.to_string());
+        let old = f.row("x");
+        let repository = SqliteWorkflowRunEngineRepository::new(f.pool.clone());
+        repository.park_node_run(&old.id, &json!({
+            "taskVerdict":{"status":"failed","reason":"criteria failed"},
+            "blockedOutcome":{"output":"candidate","outputContractSatisfied":true,"stopReason":"end_turn","fileChanges":[]}
+        }), 50).unwrap();
+        let preview = f.coordinator.preview(serde_json::from_value(json!({
+            "runId": f.run_id.as_ref(), "nodeRunId": old.id.as_ref(), "baseRevision": 0,
+            "patch": [{"op":"replace","path":"/agentConfig/failureBlock/criteria","value":"new"}]
+        })).unwrap()).unwrap();
+        assert_eq!(
+            f.coordinator
+                .commit(f.commit_request(&preview, "gate-debug"))
+                .await
+                .unwrap()
+                .phase,
+            WorkflowDebugPhase::Applied { revision: 1 }
+        );
+        let replacement = f.row("x");
+        assert_ne!(replacement.id, old.id);
+        assert_eq!(replacement.status, WorkflowNodeStatus::Running);
+        assert_eq!(dispatched(&f.executor, "x"), 2);
+        assert_eq!(dispatched(&f.executor, "s"), 1);
+        assert!(repository.find_node_run_by_id(&old.id).unwrap().is_none());
+        assert!(
+            repository
+                .find_last_failed_attempt(&f.run_id, "x", None)
+                .unwrap()
+                .is_none()
+        );
+        let revised = f
+            .store
+            .revised_graph(f.run_id.as_ref(), replacement.id.as_ref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            revised
+                .execution_node("x")
+                .unwrap()
+                .agent_config
+                .as_ref()
+                .unwrap()
+                .failure_block_criteria
+                .as_deref(),
+            Some("new")
+        );
+    });
+}
+
 #[test]
 fn edit_third_round_member_preserves_feedback_and_dispatches_new_prompt() {
     for continue_after_edit in [false, true] {

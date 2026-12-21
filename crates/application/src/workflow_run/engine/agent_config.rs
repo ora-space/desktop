@@ -740,6 +740,36 @@ mod tests {
             config.failure_block_criteria.as_deref(),
             Some("checks pass")
         );
+        assert_eq!(
+            config.completion_signal,
+            super::AgentCompletionSignal::EndTurn
+        );
+
+        // A version-five interactive configuration without a task gate must still
+        // interpret the version-four completion policies and file declarations.
+        let graph = parse_config(json!({
+            "schemaVersion": 5,
+            "interactive": true,
+            "completionSignal": "agent",
+            "autoAcceptAgentCompletion": true,
+            "completion": { "files": [{ "path": "report.md", "mustChange": true }] }
+        }))
+        .unwrap();
+        let config = graph.node("agent").unwrap().agent_config.as_ref().unwrap();
+        assert_eq!(
+            config.completion_signal,
+            super::AgentCompletionSignal::Agent
+        );
+        assert!(config.auto_accept_agent_completion);
+        assert!(config.interactive);
+        assert_eq!(
+            config.completion.as_ref().unwrap().files,
+            vec![super::CompletionFile {
+                glob: ora_utils::path::RelativeGlob::parse("report.md").unwrap(),
+                must_change: true,
+            }]
+        );
+        assert_eq!(config.failure_block_criteria, None);
 
         let graph = parse_config(json!({ "schemaVersion": 3, "failureBlock": null })).unwrap();
         assert_eq!(

@@ -56,16 +56,31 @@ impl NodeExecutor for PolicyDispatches {
 /// Core case: specs/test-cases/desktop/core/workflow/prompt-inactivity.md#every-workflow-turn-uses-the-frozen-inactivity-policy
 #[test]
 fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries() {
+    assert_unavailable_start_retries(None);
+}
+
+/// Missing the host MCP service must fail before prompting, and consume ordinary technical retries.
+#[test]
+fn task_verdict_missing_host_mcp_fails_fast_instead_of_parking() {
+    assert_unavailable_start_retries(Some("Checks pass"));
+}
+
+/// Drives the actual startup and retry machinery with the indicated optional gate.
+fn assert_unavailable_start_retries(criteria: Option<&str>) {
     run_test(async {
-        let frozen = json!({"nodes":[
+        let mut graph = json!({"nodes":[
             {"id":"start","data":{"kind":"start"}},
             {"id":"agent","data":{"kind":"agent","agentConfig":{
                 "executor":{"agentCli":"official/unavailable","modelId":"m"},
                 "prompt":"do", "promptInactivity":"wait",
                 "retry":{"enabled":true,"maxRetries":2,"initialDelaySeconds":0}
             }}}
-        ],"edges":[{"source":"start","target":"agent"}]})
-        .to_string();
+        ],"edges":[{"source":"start","target":"agent"}]});
+        if let Some(criteria) = criteria {
+            graph["nodes"][1]["data"]["agentConfig"]["schemaVersion"] = json!(5);
+            graph["nodes"][1]["data"]["agentConfig"]["failureBlock"] = json!({"criteria":criteria});
+        }
+        let frozen = graph.to_string();
         let (temp, pool) = bootstrap();
         let run_id = seeded_pending_run(&temp, &pool, &frozen);
         let mut draft: serde_json::Value = serde_json::from_str(&frozen).unwrap();
@@ -156,6 +171,12 @@ fn wait_policy_preserves_real_session_failures_and_frozen_policy_across_retries(
                 error.public_error(),
                 &PublicError::AgentRuntimeUnavailable(EmptyErrorParams {})
             );
+            if criteria.is_some() {
+                assert_eq!(
+                    error.to_string(),
+                    "workflow task verdict MCP server is unavailable"
+                );
+            }
             let failure = NodeExecutionError::Session(error).into_failure_report();
             assert_eq!(failure.kind, NodeFailureKind::Session);
             engine.fail_node(&run_id, &node_run.id, failure).unwrap();
