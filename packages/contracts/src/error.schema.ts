@@ -82,6 +82,12 @@ export const scriptInvalidConfigParamsSchema = z.object({
     keys: z.array(z.string())
 });
 
+export const recoveryGitUnsupportedParamsSchema = z.object({
+    gitVersion: z.string(),
+    minimumVersion: z.string(),
+    path: z.string().optional()
+});
+
 export const workflowSnapshotIncompatibleWithResumeParamsSchema = z.object({
     reason: z.string(),
     preRollbackCheckpoint: z.string().optional()
@@ -701,6 +707,9 @@ export const publicErrorSchema = z.union([z.object({
         "code": z.literal("workflow_run_not_resumable"),
         "params": recoveryCheckpointParamsSchema
     }), z.object({
+        "code": z.literal("workflow_recovery_git_unsupported"),
+        "params": recoveryGitUnsupportedParamsSchema
+    }), z.object({
         "code": z.literal("workflow_snapshot_incompatible_with_resume"),
         "params": workflowSnapshotIncompatibleWithResumeParamsSchema
     }), z.object({
@@ -1214,6 +1223,9 @@ export const contractErrorSchema = z.object({
     }), z.object({
         "code": z.literal("workflow_run_not_resumable"),
         "params": recoveryCheckpointParamsSchema
+    }), z.object({
+        "code": z.literal("workflow_recovery_git_unsupported"),
+        "params": recoveryGitUnsupportedParamsSchema
     }), z.object({
         "code": z.literal("workflow_snapshot_incompatible_with_resume"),
         "params": workflowSnapshotIncompatibleWithResumeParamsSchema

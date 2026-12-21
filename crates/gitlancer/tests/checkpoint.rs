@@ -33,6 +33,122 @@ fn runtime_worktree(scaffold: &TestScaffold) -> (Git<CliGitRunner>, gitlancer::W
     (git, worktree)
 }
 
+/// Recovery refs live in the common repository, even when the plan owns a linked worktree.
+/// An intermediate symbolic ref must never be accepted on either native or older Git.
+#[test]
+fn checkpoint_alias_proof_uses_the_common_direct_ref_and_rejects_chains() {
+    let scaffold = TestScaffold::new("recovery-direct-alias").unwrap();
+    seed_repository(&scaffold);
+    let (git, main) = runtime_worktree(&scaffold);
+    let linked_root = scaffold
+        .create_linked_worktree("recovery-linked", "recovery-linked")
+        .unwrap();
+    let repo = git
+        .discover_repository(RepoRoot::new(&linked_root))
+        .unwrap();
+    let linked = git
+        .find_worktree(FindWorktreeRequest {
+            repository: &repo,
+            candidate_path: &linked_root,
+        })
+        .unwrap();
+    let snapshot = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &linked,
+            name: "recovery-target",
+            message: "direct recovery",
+        })
+        .unwrap();
+    git.verify_checkpoint_alias(&linked, "recovery-target")
+        .unwrap();
+    assert_eq!(
+        scaffold
+            .run_git([
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/ora/checkpoints/recovery-probe-*"
+            ])
+            .unwrap(),
+        ""
+    );
+    git.set_checkpoint_alias(&linked, "latest", "recovery-target")
+        .unwrap();
+    for worktree in [&main, &linked] {
+        assert_eq!(
+            git.checkpoint_alias_target(worktree, "latest").unwrap(),
+            "recovery-target"
+        );
+        assert_eq!(
+            git.read_checkpoint_ref(worktree, "recovery-target")
+                .unwrap(),
+            snapshot.commit_oid
+        );
+    }
+    scaffold
+        .run_git([
+            "symbolic-ref",
+            "refs/ora/checkpoints/intermediate",
+            "refs/ora/checkpoints/recovery-target",
+        ])
+        .unwrap();
+    git.set_checkpoint_alias(&linked, "latest", "intermediate")
+        .unwrap();
+    assert!(git.checkpoint_alias_target(&linked, "latest").is_err());
+    assert!(git.checkpoint_alias_target(&main, "latest").is_err());
+}
+
+/// Only the native backend can interpret filesystem symlinks as Git refs; the legacy
+/// compatibility reader must fail closed and explain the missing direct-ref capability.
+#[cfg(unix)]
+#[test]
+fn checkpoint_alias_proof_refuses_legacy_symlink_and_malformed_refs() {
+    let scaffold = TestScaffold::new("legacy-recovery-alias").unwrap();
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    git.snapshot_worktree(SnapshotWorktreeRequest {
+        worktree: &worktree,
+        name: "target",
+        message: "direct target",
+    })
+    .unwrap();
+    let directory = scaffold.repo_path().join(".git/refs/ora/checkpoints");
+    let alias = directory.join("legacy-alias");
+    assert!(
+        git.checkpoint_alias_target(&worktree, "legacy-alias")
+            .is_err()
+    );
+    if scaffold
+        .run_git(["symbolic-ref", "--no-recurse", "HEAD"])
+        .is_ok()
+    {
+        return;
+    }
+    std::fs::write(
+        &alias,
+        b"ref: refs/ora/checkpoints/target\nref: refs/ora/checkpoints/other\n",
+    )
+    .unwrap();
+    assert!(
+        git.checkpoint_alias_target(&worktree, "legacy-alias")
+            .is_err()
+    );
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(directory.join("target"), &alias).unwrap();
+    assert!(matches!(
+        git.checkpoint_alias_target(&worktree, "legacy-alias"),
+        Err(gitlancer::GitlancerError::RecoveryCapabilityUnavailable {
+            minimum_version: "2.39",
+            ..
+        })
+    ));
+    assert!(
+        std::fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
 /// Reads the current HEAD commit, or `None` when the branch is still unborn.
 fn head_commit(scaffold: &TestScaffold) -> Option<String> {
     scaffold

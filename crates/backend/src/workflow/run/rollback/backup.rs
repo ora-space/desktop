@@ -1,10 +1,12 @@
 //! Creates a byte-verified pre-rollback checkpoint before publishing it as a recovery source.
 
 use super::{OpenGit, git_failure, not_resumable};
-use crate::error::BackendError;
-use gitlancer::SnapshotWorktreeRequest;
+use crate::error::{BackendError, ErrorClassification};
 use gitlancer::git::checkpoint_confirmation::{RestorePathState, is_recovery_attribute_path};
-use ora_contracts::RollbackBackupFailureReason as Reason;
+use gitlancer::{GitlancerError, SnapshotWorktreeRequest};
+use ora_contracts::{
+    PublicError, RecoveryGitUnsupportedParams, RollbackBackupFailureReason as Reason,
+};
 use ora_domain::WorkflowRunId;
 use std::collections::{BTreeMap, HashMap};
 
@@ -111,6 +113,11 @@ pub(super) fn candidate(
         .iter()
         .map(|(target, attributes)| (*target, attributes.as_slice()))
         .collect::<Vec<_>>();
+    // Even a currently absent attribute file can require a future recovery to remove the
+    // newly-created rule. Do not take a destructive plan on a Git that cannot prove that context.
+    if let Some(attribute) = attributes.first() {
+        require_attribute_source(git, &oid, attribute)?;
+    }
     for (path, state) in ordered {
         verify_path(git, &oid, &targets, path, state)?;
     }
@@ -120,7 +127,53 @@ pub(super) fn candidate(
             "checkpoint recovery scope could not be verified".into(),
         ));
     }
+    git.git
+        .verify_checkpoint_alias(&git.worktree, &name)
+        .map_err(|error| {
+            recovery_capability_error(&error, None).unwrap_or_else(|| {
+                git_failure(format!(
+                    "cannot verify recovery source readability: {error}"
+                ))
+            })
+        })?;
     Ok((name, oid))
+}
+
+/// A changed attribute plan needs Git's actual tree-attribute capability before it may write.
+pub(super) fn require_attribute_source(
+    git: &OpenGit,
+    tree: &str,
+    attribute: &str,
+) -> Result<(), BackendError> {
+    git.git
+        .require_checkpoint_attribute_source(&git.worktree, tree)
+        .map_err(|error| {
+            recovery_capability_error(&error, Some(attribute))
+                .unwrap_or_else(|| unbacked(attribute, Reason::AttributeContext, error))
+        })
+}
+
+/// Keeps unsupported Git distinct from missing, stale, or corrupted recovery sources.
+pub(super) fn recovery_capability_error(
+    error: &GitlancerError,
+    path: Option<&str>,
+) -> Option<BackendError> {
+    let GitlancerError::RecoveryCapabilityUnavailable {
+        version,
+        minimum_version,
+    } = error
+    else {
+        return None;
+    };
+    Some(BackendError::new(
+        ErrorClassification::Conflict,
+        PublicError::WorkflowRecoveryGitUnsupported(RecoveryGitUnsupportedParams {
+            git_version: version.clone(),
+            minimum_version: (*minimum_version).to_owned(),
+            path: path.map(str::to_owned),
+        }),
+        error.to_string(),
+    ))
 }
 
 /// Verifies the snapshot for a file, using the same Git attribute and byte checks for both

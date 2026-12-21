@@ -261,6 +261,10 @@ export type ContractError =
       "params": RecoveryCheckpointParams;
     }
     | {
+      "code": "workflow_recovery_git_unsupported";
+      "params": RecoveryGitUnsupportedParams;
+    }
+    | {
       "code": "workflow_snapshot_incompatible_with_resume";
       "params": WorkflowSnapshotIncompatibleWithResumeParams;
     }
@@ -599,6 +603,10 @@ export type PublicError =
   | { "code": "workflow_run_not_restartable"; "params": EmptyErrorParams }
   | { "code": "workflow_run_not_resumable"; "params": RecoveryCheckpointParams }
   | {
+    "code": "workflow_recovery_git_unsupported";
+    "params": RecoveryGitUnsupportedParams;
+  }
+  | {
     "code": "workflow_snapshot_incompatible_with_resume";
     "params": WorkflowSnapshotIncompatibleWithResumeParams;
   }
@@ -649,6 +657,15 @@ export type RecoveryCheckpointParams = {
   unbackedReason?: RollbackBackupFailureReason;
   preRestoreCheckpoint?: string;
   preRollbackCheckpoint?: string;
+};
+
+/**
+ * The system Git cannot safely verify the required recovery operation.
+ */
+export type RecoveryGitUnsupportedParams = {
+  gitVersion: string;
+  minimumVersion: string;
+  path?: string;
 };
 
 /**

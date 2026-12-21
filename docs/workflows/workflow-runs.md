@@ -375,6 +375,14 @@ the latest rollback of the same execution generation and worktree, including for
 runs. Any changed file state requires a new preview. Before writing, recovery saves a separate
 `pre-restore` checkpoint and verifies that it can reproduce the confirmed file contents. When the recovery changes Git attributes, it first checks that both checkpoint trees represent the actual ancestor attribute files and that the restore cannot pass through an unverified combination of changing attributes (including a Git index fallback). It then checks the backup against both trees. Recovery refuses all writes if Git ignores a file, an attribute context cannot be verified, or checkout filters cannot reproduce the confirmed bytes. Files with multiple hard links and ambiguous Windows directory-entry or attribute spellings are also refused, because the confirmed path may not identify an independent file. Recovery never schedules execution.
 
+Desktop checks the system Git's recovery capabilities before changing files. Git 2.34.1 can
+roll back and explicitly recover ordinary files when the direct checkpoint alias can be verified.
+A rollback or explicit recovery that creates, replaces, or deletes Git attribute files requires
+Git's tree-attribute capability, introduced in Git 2.41. If the required capability is unavailable,
+Desktop reports the installed and required Git versions before writing any files or replacing a
+previous recovery source. The existing source remains available for retry after upgrading Git;
+`keep` remains available when resuming.
+
 | Mode         | Effect                                                      | Unavailable when                                                                                |
 | ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `keep`       | Leave the Workspace as is                                   | Never                                                                                           |

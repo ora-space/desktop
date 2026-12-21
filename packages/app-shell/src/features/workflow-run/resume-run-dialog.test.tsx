@@ -362,6 +362,45 @@ describe("ResumeRunDialog", () => {
     runtime.dispose();
   });
 
+  it("explains the Git recovery capability and preserves the Keep action", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn().mockRejectedValueOnce(
+      new RemoteContractError({
+        requestId: "old-git",
+        code: "workflow_recovery_git_unsupported",
+        params: {
+          gitVersion: "2.34.1",
+          minimumVersion: "2.41",
+          path: ".gitattributes",
+        },
+      }, "resumeWorkflowRunFromFailure"),
+    ).mockResolvedValueOnce({ preRollbackCheckpoint: null });
+    const { onResumed, runtime } = renderDialog(PREVIEW, resume);
+    await screen.findByText(/节点 c：/);
+    await user.click(
+      screen.getByRole("radio", { name: /只回滚失败节点改过的文件/ }),
+    );
+    const dialog = screen.getByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "从失败处继续" }),
+    );
+    expect(
+      await screen.findByText(/Git（2\.34\.1）.*Git 2\.41.*\.gitattributes/),
+    ).toBeInTheDocument();
+    expect(onResumed).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("radio", { name: /保留现状/ }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "从失败处继续" }),
+    );
+    await waitFor(() => expect(resume).toHaveBeenCalledTimes(2));
+    expect(resume.mock.calls[1]?.[0]).toEqual({
+      runId: "run-1",
+      rollback: "keep",
+    });
+    expect(onResumed).toHaveBeenCalledTimes(1);
+    runtime.dispose();
+  });
+
   it("submits keep by default", async () => {
     const user = userEvent.setup();
     const { resumeFromFailure, runtime } = renderDialog(PREVIEW);

@@ -14,6 +14,43 @@ use ora_domain::WorkflowRunId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+/// Validates the actual legacy-attribute capability rejection on old Git and the exact deeper
+/// byte/context refusal on modern Git, while the caller checks that no files were written.
+fn assert_attribute_recovery_refused(
+    workspace: &std::path::Path,
+    error: &crate::error::BackendError,
+    expected_path: &str,
+) {
+    let capability = std::process::Command::new("git")
+        .args(["--attr-source=HEAD", "--version"])
+        .current_dir(workspace)
+        .output()
+        .unwrap();
+    if capability.status.success() {
+        assert!(
+            matches!(error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(expected_path) && params.pre_restore_checkpoint.is_none()),
+            "{error:?}"
+        );
+    } else {
+        let version = std::process::Command::new("git")
+            .arg("--version")
+            .current_dir(workspace)
+            .output()
+            .unwrap();
+        let version = String::from_utf8(version.stdout).unwrap();
+        assert_eq!(
+            error.public_error(),
+            &PublicError::WorkflowRecoveryGitUnsupported(
+                ora_contracts::RecoveryGitUnsupportedParams {
+                    git_version: version.trim().strip_prefix("git version ").unwrap().into(),
+                    minimum_version: "2.41".into(),
+                    path: Some(".gitattributes".into()),
+                }
+            )
+        );
+    }
+}
+
 /// Converts the current source to the pre-v2 on-disk alias format, so the legacy recovery
 /// contract remains exercised after new checkpoints start restricting the affected paths.
 fn legacy_source(root: &std::path::Path, run: &str, oid: &str) {
@@ -420,10 +457,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 confirmation: filtered_preview.confirmation,
             })
             .unwrap_err();
-        assert!(
-            matches!(filtered_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some("README.md") && params.pre_restore_checkpoint.is_none()),
-            "{filtered_error:?}"
-        );
+        assert_attribute_recovery_refused(&workspace, &filtered_error, "README.md");
         assert_eq!(std::fs::read(&file).unwrap(), local_edit);
         assert!(!intermediate.exists());
         git_config(&["config", "--remove-section", "filter.lossy"]);
@@ -462,10 +496,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 confirmation: attribute_preview.confirmation,
             })
             .unwrap_err();
-        assert!(
-            matches!(attribute_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(".env") && params.pre_restore_checkpoint.is_none()),
-            "{attribute_error:?}"
-        );
+        assert_attribute_recovery_refused(&workspace, &attribute_error, ".env");
         assert_eq!(std::fs::read(&encoded_file).unwrap(), encoded);
         assert_eq!(
             std::fs::read_to_string(&attrs).unwrap(),
@@ -523,10 +554,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
                 confirmation: mixed_preview.confirmation,
             })
             .unwrap_err();
-        assert!(
-            matches!(mixed_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some(".env-dir/settings.env") && params.pre_restore_checkpoint.is_none()),
-            "{mixed_error:?}"
-        );
+        assert_attribute_recovery_refused(&workspace, &mixed_error, ".env-dir/settings.env");
         assert_eq!(std::fs::read(&settings).unwrap(), settings_before);
         assert_eq!(std::fs::read_to_string(&attrs).unwrap(), "# no macro\n");
         assert_eq!(
@@ -539,6 +567,15 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         std::fs::remove_file(&attrs).unwrap();
         git_config(&["config", "--remove-section", "filter.local-profile"]);
         std::fs::write(&exclude, "AAA.txt\n").unwrap();
+        // Isolate the ignored-file gate from the independent tree-attribute capability gate.
+        // Reproduce the source's actual attributes so this restore changes only ordinary files.
+        let source_attrs = std::process::Command::new("git")
+            .current_dir(&workspace)
+            .args(["show", &format!("{partial_checkpoint}:.gitattributes")])
+            .output()
+            .unwrap();
+        assert!(source_attrs.status.success());
+        std::fs::write(&attrs, source_attrs.stdout).unwrap();
         std::fs::write(&intermediate, "ignored manual edit\n").unwrap();
         std::fs::write(&file, "another confirmed manual edit\n").unwrap();
         let ignored_preview = runs
@@ -563,7 +600,8 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
             })
             .unwrap_err();
         assert!(
-            matches!(ignored_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some("AAA.txt") && params.pre_restore_checkpoint.is_none())
+            matches!(ignored_error.public_error(), PublicError::InternalError(params) if params.unbacked_path.as_deref() == Some("AAA.txt") && params.pre_restore_checkpoint.is_none()),
+            "{ignored_error:?}"
         );
         assert_eq!(
             std::fs::read_to_string(&intermediate).unwrap(),
@@ -572,6 +610,7 @@ fn recovery_rejects_stale_checkpoint_and_confirmation_and_allows_archive() {
         assert_eq!(std::fs::read(&file).unwrap(), other_before);
         std::fs::write(exclude, previous_exclude).unwrap();
         std::fs::remove_file(&intermediate).unwrap();
+        std::fs::remove_file(&attrs).unwrap();
         assert!(
             runs.preview_rollback_recovery(PreviewRollbackRecoveryRequest {
                 run_id: run_id.clone(),

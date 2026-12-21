@@ -13,6 +13,18 @@ pub enum RollbackBackupFailureReason {
     VerificationFailed,
 }
 
+/// The system Git cannot safely verify the required recovery operation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct RecoveryGitUnsupportedParams {
+    pub git_version: String,
+    pub minimum_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
 /// Errors that may expose a saved checkpoint from an interrupted run recovery.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

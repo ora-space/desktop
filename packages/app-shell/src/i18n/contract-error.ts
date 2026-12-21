@@ -85,6 +85,20 @@ export function localizeContractError(error: unknown, t: TFunction): string {
       const runtime = payload.params.runtime;
       params.runtime = SCRIPT_RUNTIME_LABELS[runtime] ?? runtime;
     }
+    if (payload.code === "workflow_recovery_git_unsupported") {
+      const message = t("errors.workflow_recovery_git_unsupported", {
+        ...params,
+        lng,
+      });
+      return payload.params.path
+        ? `${message} ${
+          t("workflowRun.recovery.gitUnsupportedPath", {
+            path: payload.params.path,
+            lng,
+          })
+        }`
+        : message;
+    }
     if (
       payload.code === "workflow_run_workflow_deleted" &&
       payload.params.preRollbackCheckpoint

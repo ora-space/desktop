@@ -11,6 +11,8 @@ use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod recovery_alias;
+
 static TEMPORARY_INDEX_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Carries the worktree and the ref name used to store one checkpoint commit.
@@ -387,56 +389,6 @@ impl<R: GitRunner> Git<R> {
             GitIntent::ReadOnly,
         ))?;
         Ok(Some(digest))
-    }
-
-    /// Records an alias to a specific checkpoint ref. A deleted target cannot be resolved.
-    pub fn set_checkpoint_alias(
-        &self,
-        worktree: &WorktreeHandle,
-        name: &str,
-        target: &str,
-    ) -> Result<(), GitlancerError> {
-        self.runner().run(&GitCommand::new(
-            worktree_cwd(worktree),
-            vec![
-                "symbolic-ref".into(),
-                checkpoint_ref(name),
-                checkpoint_ref(target),
-            ],
-            GitEnv::default(),
-            GitIntent::Mutating,
-        ))?;
-        Ok(())
-    }
-
-    /// Reads the exact target of a checkpoint alias. Only checkpoint refs are accepted.
-    pub fn checkpoint_alias_target(
-        &self,
-        worktree: &WorktreeHandle,
-        name: &str,
-    ) -> Result<String, GitlancerError> {
-        let output = self.runner().run(&GitCommand::new(
-            worktree_cwd(worktree),
-            vec![
-                "symbolic-ref".into(),
-                "--no-recurse".into(),
-                checkpoint_ref(name),
-            ],
-            GitEnv::default(),
-            GitIntent::ReadOnly,
-        ))?;
-        output
-            .stdout
-            .trim()
-            .strip_prefix("refs/ora/checkpoints/")
-            .map(str::to_string)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "checkpoint alias has an invalid target",
-                )
-                .into()
-            })
     }
 
     /// Resolves an exact checkpoint reference, failing closed if it no longer exists.
