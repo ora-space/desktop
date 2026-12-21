@@ -50,6 +50,19 @@ fn attempt_history(db: &rusqlite::Connection, run: &str) -> Vec<Vec<rusqlite::ty
         .unwrap()
 }
 
+/// Includes every persisted run column, even those omitted by the public projection.
+fn persisted_run(db: &rusqlite::Connection, run: &str) -> Vec<rusqlite::types::Value> {
+    let mut statement = db
+        .prepare("SELECT * FROM workflow_runs WHERE id=?1")
+        .unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_row([run], |row| {
+            (0..columns).map(|index| row.get(index)).collect()
+        })
+        .unwrap()
+}
+
 /// The public entry must reject whole rollback for both overlapping and disjoint file changes.
 #[test]
 fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
@@ -66,6 +79,7 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
             std::fs::write(root.join("other.txt"), b"other original\n").unwrap();
             git(&root, &["add", "other.txt"]);
             run_git(&root, &["commit", "-m", "other tracked file"]);
+            git(&root, &["tag", "rollback-evidence-tag", "HEAD"]);
             let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
             let runs = backend.workflow_runs();
             let pool = runs.pool_for_test();
@@ -254,9 +268,11 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
                 run_id: run.to_string(),
             };
             let before = runs.get(request.clone()).unwrap();
+            let before_run_row = persisted_run(&db, run.as_ref());
             let before_rows = repository.list_node_runs(&run).unwrap();
             let history = attempt_history(&db, run.as_ref());
-            let refs = git(&root, &["for-each-ref", "refs/ora/checkpoints/"]);
+            let refs = git(&root, &["for-each-ref"]);
+            assert!(String::from_utf8_lossy(&refs).contains("refs/tags/rollback-evidence-tag"));
             let index = git(&root, &["ls-files", "--stage"]);
             let before_files =
                 ["README.md", "other.txt"].map(|path| std::fs::read(root.join(path)).unwrap());
@@ -290,9 +306,10 @@ fn unordered_parallel_checkpoints_refuse_public_whole_rollback() {
                 assert_eq!(take_test_dispatch_count(), 0);
             }
             assert_eq!(runs.get(request).unwrap(), before);
+            assert_eq!(persisted_run(&db, run.as_ref()), before_run_row);
             assert_eq!(repository.list_node_runs(&run).unwrap(), before_rows);
             assert_eq!(attempt_history(&db, run.as_ref()), history);
-            assert_eq!(git(&root, &["for-each-ref", "refs/ora/checkpoints/"]), refs);
+            assert_eq!(git(&root, &["for-each-ref"]), refs);
             assert_eq!(git(&root, &["ls-files", "--stage"]), index);
             assert_eq!(
                 ["README.md", "other.txt"].map(|path| std::fs::read(root.join(path)).unwrap()),
