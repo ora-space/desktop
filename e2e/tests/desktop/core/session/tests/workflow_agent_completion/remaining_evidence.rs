@@ -112,11 +112,16 @@ fn force_publishes_candidate_variables_status_and_audit_atomically() -> TestResu
             run_id: run_id.clone(), node_id: "agent".into(), node_run_id: Some(parked.id.clone()),
             force: true, confirm_initial_turn: None, confirm_agent_completion: None, requester: None,
         };
-        // Abort each of the two durable writes independently. A split commit in either order
-        // would leave a partially published node or variable pool after one of these failures.
+        // Abort each published field independently so a separate commit cannot hide behind
+        // a successful final snapshot.
         for (trigger, condition) in [
             ("workflow_runs", "NEW.payload <> OLD.payload"),
             ("workflow_node_runs", "NEW.status <> OLD.status"),
+            ("workflow_node_runs", "NEW.output IS NOT OLD.output"),
+            (
+                "workflow_node_runs",
+                "json_extract(NEW.payload, '$.completion_forced') IS NOT json_extract(OLD.payload, '$.completion_forced')",
+            ),
         ] {
             db.execute_batch(&format!("CREATE TRIGGER abort_force_write BEFORE UPDATE ON {trigger}
                 WHEN {condition} BEGIN SELECT RAISE(ABORT, 'injected force write failure'); END;"))?;
@@ -161,11 +166,49 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
     current_thread_runtime()?.block_on(async {
         let setup = DesktopTestSetup::new()?;
         let package = install_fake_opencode_plugin(&setup.backend_paths().home_directory)?;
-        let backend = super::super::abnormal_support::open_abnormal_backend(&setup)?;
+        let backend = super::super::open_ready_backend_with(&setup, |paths| {
+            use std::time::Duration;
+            // Give the second physical send an explicit observation window for real MCP reports.
+            const WINDOWS: &[Duration] = &[
+                Duration::from_millis(500),
+                Duration::from_secs(8),
+                Duration::from_millis(500),
+                Duration::from_millis(500),
+            ];
+            Backend::open_with_test_prompt_inactivity_windows(paths, WINDOWS).map_err(Into::into)
+        })?;
         let workspace = seeded_workspace(&setup, &backend)?;
         let mut graph = super::task_verdict::task_graph("[fake-agent-silent]", false)?;
         graph["nodes"][1]["data"]["agentConfig"]["promptInactivity"] = json!("timeout");
         let run_id = start_run_graph(&backend, &workspace, graph)?;
+        let second_send = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let journal =
+                    std::fs::read_to_string(package.join("acp_prompts.jsonl")).unwrap_or_default();
+                let prompts = journal
+                    .lines()
+                    .map(serde_json::from_str::<Value>)
+                    .collect::<Result<Vec<_>, _>>();
+                if let Ok(prompts) = prompts
+                    && prompts.len() >= 2
+                {
+                    break prompts;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert_eq!(second_send.len(), 2);
+        let first_token = physical_token(&second_send[0])?;
+        let active_token = physical_token(&second_send[1])?;
+        assert_ne!(first_token, active_token);
+        let endpoint = std::fs::read_to_string(package.join("verdict_endpoint.txt"))?;
+        let stale = late_verdict(&endpoint, first_token).await?;
+        assert_eq!(stale["result"]["isError"], true);
+        assert_eq!(stale["result"]["content"][0]["text"], "stale_attempt");
+        // A successful report against the second token proves the rejection happened in-flight.
+        let live = late_verdict(&endpoint, active_token).await?;
+        assert_eq!(live["result"]["isError"], false);
         let finished = wait_for_run_end(&backend, &run_id).await?;
         assert_eq!(finished.run.status, WorkflowRunStatus::Failed);
         let agent = finished
@@ -174,6 +217,10 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
             .find(|node| node.node_id == "agent")
             .ok_or("missing failed agent")?;
         assert_eq!(agent.status, WorkflowNodeStatus::Failed);
+        assert_eq!(
+            payload(agent)["error_detail"]["message"],
+            "session failed: agent prompt made no progress"
+        );
         assert!(payload(agent).get("taskVerdict").is_none());
         let journal = std::fs::read_to_string(package.join("acp_prompts.jsonl"))?;
         let prompts = journal
@@ -183,17 +230,7 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
         assert_eq!(prompts.len(), 4);
         let tokens = prompts
             .iter()
-            .map(|entry| {
-                entry["prompt"]
-                    .as_str()
-                    .ok_or("missing prompt journal text")?
-                    .lines()
-                    .find_map(|line| {
-                        line.split_once("this exact attemptToken: ")
-                            .map(|(_, token)| token.trim())
-                    })
-                    .ok_or("missing physical attempt token")
-            })
+            .map(physical_token)
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(
             tokens
@@ -219,6 +256,18 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
     })
 }
 
+/// Extracts the host-only capability from one actually delivered physical prompt.
+fn physical_token(entry: &Value) -> Result<&str, &'static str> {
+    entry["prompt"]
+        .as_str()
+        .ok_or("missing prompt journal text")?
+        .lines()
+        .find_map(|line| {
+            line.split_once("this exact attemptToken: ")
+                .map(|(_, token)| token.trim())
+        })
+        .ok_or("missing physical attempt token")
+}
 /// Sends a valid report over the host's actual loopback MCP wire endpoint.
 async fn late_verdict(endpoint: &str, token: &str) -> Result<Value, Box<dyn std::error::Error>> {
     // The host bounds its request handling window. Retry transport failures only, so a busy
@@ -256,7 +305,9 @@ async fn late_verdict_once(
     let response = async {
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        reader.read_line(&mut line).await?;
+        if reader.read_line(&mut line).await? == 0 {
+            return Err(io::Error::other("missing response status line"));
+        }
         assert!(line.starts_with("HTTP/1.1 200 "), "{line}");
         let mut length = None;
         loop {
