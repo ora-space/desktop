@@ -28,9 +28,12 @@ stay in the backend and contract crates. Crate-level details are in
 
 `ora-reaper` is a sidecar built from the same source revision. Every process created through the
 production `TokioProcessSpawner` is registered with it over a private parent-liveness pipe. Normal
-shutdown first releases process owners, then asks the reaper to force-kill survivors and waits for
-acknowledgement; if Desktop crashes, the closed pipe triggers the same cleanup. Process trees are a
-Unix process group or a Windows Job Object. See [`crates/process/README.md`](../../crates/process/README.md).
+shutdown first releases process owners, then asks the reaper to force-kill survivors and waits up to
+five seconds for cleanup confirmation. If Desktop exits or crashes before confirmation, the independent
+reaper continues cleanup and retains its generation lock until registered process trees have stopped.
+A restarted Desktop can start ordinary work while destructive worktree operations remain blocked by
+the older generation lock. Process trees are a Unix process group or a Windows Job Object. See
+[`crates/process/README.md`](../../crates/process/README.md).
 
 ## Command layer
 

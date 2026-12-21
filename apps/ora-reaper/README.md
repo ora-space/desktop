@@ -12,6 +12,9 @@ blocked by that lock. If Ora crashes or exits before acknowledgement, closing th
 pipe preserves the same cleanup responsibility. On Unix, SIGTERM, SIGINT and SIGHUP run it too
 before the sidecar exits, so the sidecar can be stopped safely with SIGTERM; see
 [`ora-process`](../../crates/process/README.md#lifecycle-guarantees).
+Force-killing the reaper itself with SIGKILL on Unix can release the generation lock while
+registered process groups remain alive. Those unobservable survivors are treated as external
+processes.
 
 `ora-node` starts the same sidecar for the Git commands it runs, so that Git does not outlive a
 killed Node; its Agent session processes stay out of it. A Node that cannot start the sidecar does
