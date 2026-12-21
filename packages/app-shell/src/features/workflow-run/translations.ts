@@ -208,7 +208,7 @@ export const workflowRunTranslations = {
     "workflowRun.resume.rollbackUnavailable.no_file_changes":
       "失败节点没有记录可回滚的文件改动",
     "workflowRun.resume.rollbackUnavailable.ambiguous_parallel_file_changes":
-      "阻塞节点的文件改动可能包含并行节点的成果，无法安全地按节点回滚",
+      "阻塞节点的文件改动可能包含并行节点或其他运行的成果，无法安全地按节点回滚",
     "workflowRun.resume.compositeRestart":
       "迭代节点「{{name}}」将从第一轮重新开始",
     "workflowRun.resume.safetyNote": "回滚前会自动再存一个检查点，可以反悔。",
@@ -1000,7 +1000,7 @@ export const workflowRunTranslations = {
     "workflowRun.resume.rollbackUnavailable.no_file_changes":
       "The failed node did not record file changes that can be rolled back",
     "workflowRun.resume.rollbackUnavailable.ambiguous_parallel_file_changes":
-      "The blocked node's recorded changes may include work from parallel nodes, so node-file rollback is unsafe",
+      "The blocked node's recorded changes may include work from parallel nodes or other runs, so node-file rollback is unsafe",
     "workflowRun.resume.compositeRestart":
       'Iteration node "{{name}}" will restart from its first round',
     "workflowRun.resume.safetyNote":

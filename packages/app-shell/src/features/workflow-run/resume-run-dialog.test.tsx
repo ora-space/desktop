@@ -236,7 +236,7 @@ describe("ResumeRunDialog", () => {
     });
     expect(
       await screen.findByText(
-        "阻塞节点的文件改动可能包含并行节点的成果，无法安全地按节点回滚",
+        "阻塞节点的文件改动可能包含并行节点或其他运行的成果，无法安全地按节点回滚",
       ),
     ).toBeInTheDocument();
     expect(

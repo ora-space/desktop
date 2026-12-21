@@ -181,6 +181,27 @@ pub(super) fn plan_rollback(
             !unit_ids.contains(&node_run.node_id) && sibling_was_active_after(node_run, earliest)
         })
     });
+    // A parked verdict's diff can also contain changes from a different run sharing the same
+    // workspace. Finished runs must count: their output is still present in the worktree.
+    let another_run_ran_after =
+        if let (true, Some(earliest)) = (cancelled_blocked_agent, unit_started_at) {
+            SqliteWorkflowRunRepository::new(pool.clone())
+                .list_runs_by_project(&context.workspace.project_id)
+                .map_err(|error| {
+                    BackendError::internal("failed to check shared workflow rollback", error)
+                })?
+                .iter()
+                .any(|other| {
+                    other.id != *run_id
+                        && other.workspace_id == context.workspace.id
+                        && other.started_at.is_some()
+                        && other
+                            .finished_at
+                            .is_none_or(|finished_at| finished_at >= earliest)
+                })
+        } else {
+            false
+        };
     let unit_checkpoint =
         failed
             .iter()
@@ -196,7 +217,7 @@ pub(super) fn plan_rollback(
         None
     } else if composite_unit {
         Some("composite_region")
-    } else if cancelled_blocked_agent && siblings_ran_after {
+    } else if cancelled_blocked_agent && (siblings_ran_after || another_run_ran_after) {
         // The blocked candidate is a shared-worktree diff. A successfully completed sibling
         // can have contributed paths to it, and resume will not rerun that sibling.
         Some("ambiguous_parallel_file_changes")
@@ -209,7 +230,7 @@ pub(super) fn plan_rollback(
         (false, Some("not_resumable"))
     } else if unit_checkpoint.is_none() {
         (false, Some("no_checkpoint"))
-    } else if siblings_ran_after {
+    } else if siblings_ran_after || another_run_ran_after {
         (false, Some("siblings_ran_after_checkpoint"))
     } else {
         (true, None)
