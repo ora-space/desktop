@@ -29,6 +29,7 @@ import {
   createTestQueryClient,
 } from "../../test/hook-harness";
 import { createStubPlatform } from "../../test/stub-platform";
+import { refreshNativeSessions } from "../../state/data/native-sessions";
 import { NativeSessionsPane } from "./native-sessions-pane";
 import { NativeSessionsSidebar } from "./native-sessions-sidebar";
 import { useNativeSessionsStore } from "./native-sessions-store";
@@ -81,6 +82,7 @@ function makeContractError(
   code:
     | "invalid_request"
     | "native_session_not_found"
+    | "native_session_unsupported_layout"
     | "native_session_store_too_large"
     | "native_session_unprocessable",
 ) {
@@ -186,21 +188,21 @@ describe("nativeTranscriptUrlTransform security", () => {
         "href",
         anchorNode,
       ),
-    ).toBe("");
+    ).toBeUndefined();
     expect(
       nativeTranscriptUrlTransform(
         "data:text/html,<script>alert(1)</script>",
         "src",
         imgNode,
       ),
-    ).toBe("");
+    ).toBeUndefined();
     expect(
       nativeTranscriptUrlTransform(
         "data:text/html,<script>alert(1)</script>",
         "href",
         anchorNode,
       ),
-    ).toBe("");
+    ).toBeUndefined();
   });
 
   it("allows only http, https, and mailto on link href and blocks external img src and dangerous schemes", () => {
@@ -215,16 +217,16 @@ describe("nativeTranscriptUrlTransform security", () => {
     ).toBe("mailto:dev@ora.space");
     expect(
       nativeTranscriptUrlTransform("javascript:alert(1)", "href", anchorNode),
-    ).toBe("");
+    ).toBeUndefined();
     expect(
       nativeTranscriptUrlTransform("file:///etc/passwd", "href", anchorNode),
-    ).toBe("");
+    ).toBeUndefined();
     expect(
       nativeTranscriptUrlTransform("https://example.com/a.png", "src", imgNode),
-    ).toBe("");
+    ).toBeUndefined();
     expect(
       nativeTranscriptUrlTransform("javascript:alert(1)", "src", imgNode),
-    ).toBe("");
+    ).toBeUndefined();
   });
 });
 
@@ -367,24 +369,21 @@ describe("native sessions formatting and layout", () => {
             displayName: "Pi Agent",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
           {
             id: "opencode",
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
           {
             id: "claude_code",
             displayName: "Claude Code",
             sessionCount: 0,
             status: "not_installed",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -471,8 +470,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "Pi Agent",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -554,8 +552,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -599,7 +596,6 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 2000,
             status: "available",
-            truncated: true,
             truncationReason: "session_cap",
           },
           {
@@ -607,7 +603,6 @@ describe("native sessions formatting and layout", () => {
             displayName: "Claude Code",
             sessionCount: 50,
             status: "available",
-            truncated: true,
             truncationReason: "scan_budget",
           },
           {
@@ -615,7 +610,6 @@ describe("native sessions formatting and layout", () => {
             displayName: "Pi Agent",
             sessionCount: 20,
             status: "available",
-            truncated: true,
             truncationReason: "scan_budget",
           },
         ],
@@ -646,32 +640,28 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
           {
             id: "claude_code",
             displayName: "Claude Code",
             sessionCount: 0,
             status: "read_failed",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
           {
             id: "pi",
             displayName: "Pi Agent",
             sessionCount: 0,
             status: "unsupported_layout",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
           {
             id: "codex",
             displayName: "Codex",
             sessionCount: 0,
             status: "not_installed",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -689,7 +679,7 @@ describe("native sessions formatting and layout", () => {
     expect(screen.queryByText(/Codex/)).toBeNull();
   });
 
-  it("displays readable transcript error messages for StoreTooLarge, unprocessable, and not_found", async () => {
+  it("displays readable transcript error messages for StoreTooLarge, unprocessable, unsupported layout, and not_found", async () => {
     const user = userEvent.setup();
     const cases = [
       {
@@ -699,6 +689,10 @@ describe("native sessions formatting and layout", () => {
       {
         code: "native_session_unprocessable" as const,
         expected: /changed while reading or contains unparseable data/i,
+      },
+      {
+        code: "native_session_unsupported_layout" as const,
+        expected: /uses an unsupported layout/i,
       },
       {
         code: "native_session_not_found" as const,
@@ -724,8 +718,7 @@ describe("native sessions formatting and layout", () => {
               displayName: "OpenCode",
               sessionCount: 1,
               status: "available",
-              truncated: false,
-              truncationReason: null,
+              truncationReason: "none",
             },
           ],
         },
@@ -756,8 +749,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "CodeAgentCLI",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -839,8 +831,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -887,8 +878,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -944,8 +934,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -987,11 +976,29 @@ describe("native sessions formatting and layout", () => {
     for (const image of images) {
       expect(image.getAttribute("src")).toBe("data:image/png;base64,AAAA");
     }
-    // `data:` links must be stripped from anchor href while https links remain intact.
+    // Every blocked external image placeholder keeps its original URL as its title.
+    const blockedTitles = screen
+      .getAllByText(/external image not loaded/i)
+      .map((placeholder) => placeholder.getAttribute("title"));
+    const expectedTitles = [
+      "https://example.com/a.png",
+      "http://example.com/b.png",
+      "https://example.com/ref.png",
+      "C:/Users/me/pictures/c.png",
+      "/home/me/pictures/d.png",
+      "file:///E:/pictures/e.png",
+    ];
+    expect(blockedTitles.sort()).toEqual(
+      [...expectedTitles, ...expectedTitles].sort(),
+    );
+    // Rejected links omit `href` entirely (`href=""` would navigate to the current page);
+    // permitted https links keep their destination.
     const anchors = Array.from(container.querySelectorAll("a"));
+    expect(anchors.every((a) => a.getAttribute("href") !== "")).toBe(true);
     expect(
       anchors.some((a) => (a.getAttribute("href") ?? "").startsWith("data:")),
     ).toBe(false);
+    expect(anchors.some((a) => !a.hasAttribute("href"))).toBe(true);
     expect(
       anchors.some(
         (a) => a.getAttribute("href") === "https://example.com/docs",
@@ -1010,8 +1017,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1065,8 +1071,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1143,8 +1148,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1227,6 +1231,135 @@ describe("native sessions formatting and layout", () => {
     expect(transcriptOffsets).toEqual([0, 1, 0]);
   });
 
+  it("does not replay the drift notice when a drifted session is reopened later", async () => {
+    const user = userEvent.setup();
+    let phase: "initial" | "drifted" = "initial";
+
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({ title: "Live updating session" }),
+          makeSession({
+            nativeSessionId: "ses_other",
+            title: "Other session",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 2,
+            status: "available",
+            truncationReason: "none",
+          },
+        ],
+      },
+      transcriptHandler: async (request) => {
+        if (request.nativeSessionId === "ses_other") {
+          return {
+            entries: [
+              {
+                role: "assistant",
+                timestamp: null,
+                model: null,
+                subagentOf: null,
+                subagentLabel: null,
+                parts: [{ kind: "text", text: "Other session content" }],
+              },
+            ],
+            usage: EMPTY_USAGE,
+            nextOffset: null,
+            truncated: false,
+            generation: "gen-other",
+          };
+        }
+        if (request.offsetEntries === 0 && phase === "initial") {
+          return {
+            entries: [
+              {
+                role: "user",
+                timestamp: null,
+                model: null,
+                subagentOf: null,
+                subagentLabel: null,
+                parts: [{ kind: "text", text: "Old page 1 entry" }],
+              },
+            ],
+            usage: EMPTY_USAGE,
+            nextOffset: 1,
+            truncated: false,
+            generation: "gen-1",
+          };
+        }
+        if (request.offsetEntries === 1) {
+          phase = "drifted";
+          return {
+            entries: [
+              {
+                role: "assistant",
+                timestamp: null,
+                model: null,
+                subagentOf: null,
+                subagentLabel: null,
+                parts: [{ kind: "text", text: "Mismatched page 2 entry" }],
+              },
+            ],
+            usage: EMPTY_USAGE,
+            nextOffset: null,
+            truncated: false,
+            generation: "gen-2",
+          };
+        }
+        return {
+          entries: [
+            {
+              role: "user",
+              timestamp: null,
+              model: null,
+              subagentOf: null,
+              subagentLabel: null,
+              parts: [{ kind: "text", text: "Fresh reloaded page 1 entry" }],
+            },
+          ],
+          usage: EMPTY_USAGE,
+          nextOffset: null,
+          truncated: false,
+          generation: "gen-2",
+        };
+      },
+    });
+
+    await user.click(await screen.findByText("Live updating session"));
+    expect(await screen.findByText("Old page 1 entry")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Load more messages" }),
+    );
+    expect(
+      await screen.findByText("Fresh reloaded page 1 entry"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Session updated while paging; reloaded from the latest view/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Switching to another session and coming back is a fresh open of the reloaded view;
+    // no drift happened on this open, so the notice must not appear again.
+    await user.click(screen.getByText("Other session"));
+    expect(
+      await screen.findByText("Other session content"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByText("Live updating session"));
+    expect(
+      await screen.findByText("Fresh reloaded page 1 entry"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /Session updated while paging; reloaded from the latest view/i,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   it("evicts all shell resume caches on refresh, does not retry rejections, and disables both resume buttons", async () => {
     const user = userEvent.setup();
     let refuse = false;
@@ -1264,8 +1397,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1324,6 +1456,111 @@ describe("native sessions formatting and layout", () => {
     });
   });
 
+  it("evicts the inactive shell's resume cache on refresh so switching back refetches", async () => {
+    const user = userEvent.setup();
+    const resumeCalls: Array<{ shell: string }> = [];
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Shell cache session" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncationReason: "none",
+          },
+        ],
+      },
+      resumeHandler: (request) => {
+        resumeCalls.push({ shell: request.shell });
+        const generation = resumeCalls.length <= 2 ? "old" : "new";
+        return Promise.resolve({
+          command:
+            request.shell === "power_shell"
+              ? `${generation}:power_shell`
+              : `${generation}:posix`,
+        });
+      },
+    });
+
+    await user.click(await screen.findByText("Shell cache session"));
+    const previewBtn = screen.getByRole("button", {
+      name: "Preview command & switch shell",
+    });
+    await user.click(previewBtn);
+    expect(await screen.findByText("old:posix")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "PowerShell" }));
+    expect(await screen.findByText("old:power_shell")).toBeInTheDocument();
+    expect(resumeCalls.map((call) => call.shell)).toEqual([
+      "posix",
+      "power_shell",
+    ]);
+
+    // Close the preview so both shell queries are inactive, then refresh.
+    await user.click(previewBtn);
+    await user.click(screen.getByRole("button", { name: "Refresh list" }));
+
+    // The current shell is refetched on opening the preview again...
+    await user.click(previewBtn);
+    expect(await screen.findByText("new:power_shell")).toBeInTheDocument();
+    // ...and switching back to the non-active POSIX shell refetches too instead of
+    // reusing the pre-refresh cache.
+    await user.click(screen.getByRole("button", { name: "Bash / Zsh" }));
+    expect(await screen.findByText("new:posix")).toBeInTheDocument();
+    expect(screen.queryByText("old:posix")).not.toBeInTheDocument();
+    expect(resumeCalls.map((call) => call.shell)).toEqual([
+      "posix",
+      "power_shell",
+      "power_shell",
+      "posix",
+    ]);
+  });
+
+  it("resets an active shell's resume cache on refresh", async () => {
+    const user = userEvent.setup();
+    let phase: "old" | "new" = "old";
+    const resumeCalls: string[] = [];
+    const queryClient = createTestQueryClient();
+    renderWithClient({
+      list: {
+        sessions: [makeSession({ title: "Active shell cache session" })],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 1,
+            status: "available",
+            truncationReason: "none",
+          },
+        ],
+      },
+      resumeHandler: (request) => {
+        resumeCalls.push(request.shell);
+        return Promise.resolve({
+          command: `${phase}:${request.shell}`,
+        });
+      },
+      queryClient,
+    });
+
+    await user.click(await screen.findByText("Active shell cache session"));
+    await user.click(
+      screen.getByRole("button", { name: "Preview command & switch shell" }),
+    );
+    expect(await screen.findByText("old:posix")).toBeInTheDocument();
+
+    // Refresh while the preview keeps the POSIX resume query active: the active cache
+    // must be reset and refetched, not kept as stale data.
+    phase = "new";
+    await act(async () => {
+      refreshNativeSessions(queryClient);
+    });
+    expect(await screen.findByText("new:posix")).toBeInTheDocument();
+    expect(screen.queryByText("old:posix")).not.toBeInTheDocument();
+    expect(resumeCalls).toEqual(["posix", "posix"]);
+  });
+
   it("shows a readable not-found rejection reason when a session disappears before resume", async () => {
     const user = userEvent.setup();
     renderWithClient({
@@ -1335,8 +1572,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1398,16 +1634,14 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
           {
             id: "pi",
             displayName: "Pi Agent",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1478,8 +1712,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "Claude Code",
             sessionCount: 2,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1540,6 +1773,81 @@ describe("native sessions formatting and layout", () => {
     expect(screen.queryByText("Alpha transcript content")).toBeNull();
   });
 
+  it("keeps resume commands scoped to the selected session when switching rapidly", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    let resolveAlpha!: (value: { command: string }) => void;
+    let resolveBeta!: (value: { command: string }) => void;
+    const calls: Array<{ nativeSessionId: string; shell: string }> = [];
+    renderWithClient({
+      list: {
+        sessions: [
+          makeSession({
+            nativeSessionId: "ses_alpha",
+            title: "Resume Alpha",
+          }),
+          makeSession({
+            nativeSessionId: "ses_beta",
+            title: "Resume Beta",
+          }),
+        ],
+        harnesses: [
+          {
+            id: "opencode",
+            displayName: "OpenCode",
+            sessionCount: 2,
+            status: "available",
+            truncationReason: "none",
+          },
+        ],
+      },
+      resumeHandler: (request) => {
+        calls.push({
+          nativeSessionId: request.nativeSessionId,
+          shell: request.shell,
+        });
+        return new Promise<{ command: string }>((resolve) => {
+          if (request.nativeSessionId === "ses_alpha") resolveAlpha = resolve;
+          else resolveBeta = resolve;
+        });
+      },
+    });
+
+    await user.click(await screen.findByText("Resume Alpha"));
+    await user.click(
+      screen.getByRole("button", { name: /copy resume command/i }),
+    );
+    expect(calls).toEqual([{ nativeSessionId: "ses_alpha", shell: "posix" }]);
+
+    // Switch to Beta before Alpha's request settles and copy Beta's command first.
+    await user.click(screen.getByText("Resume Beta"));
+    await user.click(
+      screen.getByRole("button", { name: /copy resume command/i }),
+    );
+    await act(async () => {
+      resolveBeta({ command: "beta-command" });
+    });
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("beta-command");
+    });
+
+    // Alpha's late response must neither be shown for Beta nor copied over it.
+    await act(async () => {
+      resolveAlpha({ command: "alpha-command" });
+    });
+    expect(screen.queryByText("alpha-command")).not.toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).not.toHaveBeenCalledWith("alpha-command");
+    expect(calls).toEqual([
+      { nativeSessionId: "ses_alpha", shell: "posix" },
+      { nativeSessionId: "ses_beta", shell: "posix" },
+    ]);
+  });
+
   it("shows no ownership guidance for an external session", async () => {
     const user = userEvent.setup();
     const resumeSpy =
@@ -1553,8 +1861,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },
@@ -1592,8 +1899,7 @@ describe("native sessions formatting and layout", () => {
             displayName: "OpenCode",
             sessionCount: 1,
             status: "available",
-            truncated: false,
-            truncationReason: null,
+            truncationReason: "none",
           },
         ],
       },

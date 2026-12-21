@@ -4,8 +4,12 @@ import { useUiStore } from "./ui-store";
  * The mounted workflow editor's own save-then-close flow. Shared state never closes a
  * mounted editor by itself: a store-only close unmounts the editor and leaves an unsaved
  * draft to a best-effort write on unmount, which loses the draft when that write fails.
+ *
+ * `isCurrent` reports whether the registration that started this leave still owns the
+ * mounted editor. It is checked after the draft flush, before closing the editor, so a late
+ * save from an unmounted editor cannot close a reopened one.
  */
-export type WorkflowEditorLeave = () => Promise<void>;
+export type WorkflowEditorLeave = (isCurrent: () => boolean) => Promise<void>;
 
 /**
  * One mounted editor's claim on draft flushing. Identity is per registration, so a reopened
@@ -19,17 +23,28 @@ let mounted: Registration | null = null;
 let inFlight: { registration: Registration; promise: Promise<boolean> } | null =
   null;
 
-/** Records which mounted editor owns draft flushing, or clears it when the editor unmounts. */
+/**
+ * Records which mounted editor owns draft flushing, or clears it when the editor unmounts.
+ *
+ * Returns a predicate that reports whether this registration is still the mounted one, so the
+ * editor's own Back controls share the identity check the shared leave guard uses.
+ */
 export function registerWorkflowEditorLeave(
   leave: WorkflowEditorLeave | null,
-): void {
-  mounted = leave === null ? null : { leave };
+): () => boolean {
+  if (leave === null) {
+    mounted = null;
+    return () => false;
+  }
+  const registration: Registration = { leave };
+  mounted = registration;
+  return () => mounted === registration;
 }
 
 /** Runs one leave flow and reports whether navigation may proceed. */
 async function runLeave(registration: Registration): Promise<boolean> {
   try {
-    await registration.leave();
+    await registration.leave(() => mounted === registration);
   } catch {
     // The editor still holds the draft; keep it mounted rather than navigate blind.
     return false;

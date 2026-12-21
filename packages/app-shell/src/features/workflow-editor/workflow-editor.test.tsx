@@ -4332,6 +4332,141 @@ describe("WorkflowEditor", () => {
     expect(screen.getByLabelText("工作流名称")).toBeInTheDocument();
   });
 
+  it("keeps a reopened editor open when a stale leave finishes flushing successfully", async () => {
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    const save = deferred();
+    renderEditor(<EditorHost />, createFixtureState(), (handlers) => {
+      const original = handlers.updateDraft;
+      if (original === undefined) {
+        throw new Error("fixture handlers must expose updateDraft");
+      }
+      let delayed = false;
+      handlers.updateDraft = async (request) => {
+        if (!delayed) {
+          delayed = true;
+          await save.promise;
+        }
+        return original(request);
+      };
+    });
+
+    await screen.findByLabelText("工作流名称");
+    let pending: Promise<boolean> | undefined;
+    await act(async () => {
+      pending = leaveWorkflowEditor();
+    });
+
+    // Another pane closes the editor and the user reopens it while the first save is writing.
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: false });
+    });
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: true });
+    });
+    await screen.findByLabelText("工作流名称");
+
+    // The old editor's flush succeeds after the reopen: its leave flow must not close the
+    // flag that now belongs to the newly mounted editor.
+    await act(async () => {
+      save.resolve();
+      await expect(pending).resolves.toBe(false);
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+    expect(screen.getByLabelText("工作流名称")).toBeInTheDocument();
+  });
+
+  it("keeps a reopened editor open when the Back button's stale flush finishes", async () => {
+    const user = userEvent.setup();
+    useUiStore.setState({ sidebarCollapsed: true, workflowEditorOpen: true });
+    const save = deferred();
+    renderEditor(<EditorHost />, createFixtureState(), (handlers) => {
+      const original = handlers.updateDraft;
+      if (original === undefined) {
+        throw new Error("fixture handlers must expose updateDraft");
+      }
+      let delayed = false;
+      handlers.updateDraft = async (request) => {
+        if (!delayed) {
+          delayed = true;
+          await save.promise;
+        }
+        return original(request);
+      };
+    });
+
+    await screen.findByLabelText("工作流名称");
+    await user.click(screen.getByRole("button", { name: /返回|Back/ }));
+
+    // Another pane closes the editor and the user reopens it while the first save is writing.
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: false });
+    });
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: true });
+    });
+    await screen.findByLabelText("工作流名称");
+
+    // The old editor's flush succeeds after the reopen: its leave flow must not close the
+    // flag that now belongs to the newly mounted editor.
+    await act(async () => {
+      save.resolve();
+      // Drain the old editor's flush and leave continuation before asserting the new editor.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+    expect(screen.getByLabelText("工作流名称")).toBeInTheDocument();
+  });
+
+  it("keeps a reopened editor open when the sidebar's stale leave finishes", async () => {
+    useUiStore.setState({ workflowEditorOpen: true });
+    const save = deferred();
+    renderEditor(<EditorHost />, createFixtureState(), (handlers) => {
+      const original = handlers.updateDraft;
+      if (original === undefined) {
+        throw new Error("fixture handlers must expose updateDraft");
+      }
+      let delayed = false;
+      handlers.updateDraft = async (request) => {
+        if (!delayed) {
+          delayed = true;
+          await save.promise;
+        }
+        return original(request);
+      };
+    });
+
+    await screen.findByLabelText("工作流名称");
+    const actions = useWorkflowEditorStore.getState().actions;
+    expect(actions).not.toBeNull();
+    let pending: Promise<void> | undefined;
+    await act(async () => {
+      pending = actions!.leave();
+    });
+
+    // Another pane closes the editor and the user reopens it while the first save is writing.
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: false });
+    });
+    await act(async () => {
+      useUiStore.setState({ workflowEditorOpen: true });
+    });
+    await screen.findByLabelText("工作流名称");
+
+    // The old editor's flush succeeds after the reopen: its leave flow must not close the
+    // flag that now belongs to the newly mounted editor.
+    await act(async () => {
+      save.resolve();
+      await pending;
+    });
+
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+    expect(screen.getByLabelText("工作流名称")).toBeInTheDocument();
+  });
+
   it("shows the empty-library action only after the library loads with no workflows", async () => {
     renderEditor(undefined, createFixtureState(), undefined, false);
 

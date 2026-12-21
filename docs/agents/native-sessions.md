@@ -33,8 +33,8 @@ Each agent owns its store. Ora resolves the same locations the agent's CLI uses:
 A store is discovered on every request rather than cached, so an agent installed while Desktop
 is running appears without a restart. The list response returns `harnesses[]` descriptors with
 each agent's display name, returned session count, availability status (`available`,
-`not_installed`, `unsupported_layout`, `read_failed`), a `truncated` flag, and a
-`truncationReason` (`session_cap` when the row cap dropped older sessions, `scan_budget` when
+`not_installed`, `unsupported_layout`, `read_failed`), and `truncationReason` (`none` when the
+list is complete, `session_cap` when the row cap dropped older sessions, `scan_budget` when
 the per-query scan budget dropped the remaining files), so the filter
 menu stays dynamic and never crowds the header as more agents are added.
 
@@ -90,9 +90,9 @@ without bound:
 
 | Resource                          | Limit                           | Degradation                                                                                                                                                  |
 | --------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncated: true`; sidebar notice                                                                                             |
+| List rows per harness             | 2000, newest activity first     | Older rows dropped; descriptor `truncationReason: "session_cap"`; sidebar notice                                                                             |
 | List metadata scan per JSONL file | 8 MiB (4 MiB head + 4 MiB tail) | Identity from the head (`cwd` may fall back to the tail), last activity from the tail; counts/usage are lower bounds (`statsTruncated`, shown as "at least") |
-| Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncated: true`; sidebar notice                                                                                        |
+| Total list scan per harness query | 256 MiB, newest files first     | Remaining files dropped; descriptor `truncationReason: "scan_budget"`; sidebar notice                                                                        |
 | Bytes read per JSONL transcript   | 64 MiB tail window              | Window starts at the first complete line; response `truncated: true`; reader notice                                                                          |
 | SQLite snapshot copy (main + WAL) | 256 MiB combined                | Nothing copied or opened; harness status `read_failed`                                                                                                       |
 | Transcript entries per page       | 500 (default 200)               | Larger requests rejected                                                                                                                                     |
@@ -122,7 +122,9 @@ was dropped: dropped rows and unscanned files are readable only in the owning ag
   the `.meta.json` description when present, falling back to that stem when the sidecar is
   missing or unreadable. Only images
   embedded in the session record render (with click-to-preview); any other image source shows
-  a placeholder and is never requested, because the main WebView has no CSP.
+  a placeholder whose title keeps the original URL and is never requested, because the main
+  WebView has no CSP. Links open only `http:`, `https:`, or `mailto:` destinations; a rejected
+  destination renders without an `href` instead of falling back to the current page.
 - **Bounded diffs and tool output**: file edits render through the same `DiffView` Ora's own
   chat uses. Before running the synchronous line diff it caps the input at 800 lines and
   100,000 characters and shows an explicit "diff too large" notice instead of freezing the
@@ -130,14 +132,16 @@ was dropped: dropped rows and unscanned files are readable only in the owning ag
   sessions. Above the cap the view still shows what was written: each side renders a bounded
   raw preview (first 200 lines and 20,000 characters, sliced without splitting the whole
   string) plus a copy control that hands over that side's complete content, so an oversized
-  write never degrades into a notice with nothing to read. Tool and shell output is folded
-  behind a bounded block (first 400 lines and 64,000 characters) with an explicit control to
-  show the full output.
+  write never degrades into a notice with nothing to read. Tool and shell output, and an
+  ordinary tool's raw input, are folded behind a bounded block (first 400 lines and 64,000
+  characters) with an explicit control to show the full output.
 - **Paging with a generation token**: transcripts load page by page, and every page carries a
   `generation` token (Claude Code and CodeAgentCLI main and subagent file stamps, Pi file
   stamps plus the active leaf id, OpenCode's session-level fingerprint). When a later page
   reports a different generation than the first one, the reader drops the pages read so far,
-  resets to page 1, and shows a notice that the session was updated while paging.
+  resets to page 1, and shows a notice that the session was updated while paging. That notice
+  belongs to the drift that triggered the reset; switching away or reopening the session later
+  does not replay it.
 
 ## Resuming in the agent
 
@@ -168,6 +172,7 @@ The resume command is fetched on demand — when the preview is opened, when the
 switched, or when copy is clicked — never merely because a session is selected, and a refused
 request is never retried. When the backend refuses (`invalid_request` for a session Ora
 created, one with unverified ownership, or one whose recorded working directory is unusable;
+`native_session_unsupported_layout` when the agent's store layout is not supported;
 `native_session_not_found` when the agent's store no longer holds it; any other typed error),
 the reader shows the reason in place and disables both copy and preview. Sessions Ora created
 and sessions whose ownership is unverified never request a command at all.

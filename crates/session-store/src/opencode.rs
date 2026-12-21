@@ -1284,6 +1284,50 @@ mod tests {
         assert!(!read.has_more);
     }
 
+    /// The 1.x generation token is non-empty, stable across pages and repeat reads of one
+    /// session, and changes when the session gains a new message.
+    #[test]
+    fn v1_transcript_generation_is_stable_and_tracks_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        v1_database(&path);
+        let second = T0 + 10_000;
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO message VALUES ('m2', 'ses_old', {second},
+                    '{{\"role\":\"user\",\"time\":{{\"created\":{second}}}}}');
+                 INSERT INTO part VALUES ('p3', 'm2', {second},
+                    '{{\"type\":\"text\",\"text\":\"second message\"}}');"
+            ))
+            .unwrap();
+
+        let page1 = read_transcript(&path, "ses_old", 0, 1).unwrap();
+        let page2 = read_transcript(&path, "ses_old", 1, 1).unwrap();
+        assert!(page1.generation.starts_with("opencode:v1:"));
+        assert_eq!(page1.generation, page2.generation);
+        assert!(page1.has_more);
+        assert_eq!(page1.next_offset, Some(1));
+        assert_eq!(
+            page1.generation,
+            read_transcript(&path, "ses_old", 0, 50).unwrap().generation
+        );
+
+        let third = T0 + 20_000;
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO message VALUES ('m3', 'ses_old', {third},
+                    '{{\"role\":\"assistant\",\"time\":{{\"created\":{third}}}}}');
+                 INSERT INTO part VALUES ('p4', 'm3', {third},
+                    '{{\"type\":\"text\",\"text\":\"third message\"}}');"
+            ))
+            .unwrap();
+        let after_append = read_transcript(&path, "ses_old", 0, 50).unwrap();
+        assert_ne!(page1.generation, after_append.generation);
+        assert_eq!(after_append.transcript.entries.len(), 3);
+    }
+
     /// Looking up one session queries only its row: the summary matches the listed one and an
     /// unknown id yields `None`. A child session is hidden from the list, and it is hidden from
     /// the lookup too, so an Ora-owned parent's child can never obtain a resume command by id.

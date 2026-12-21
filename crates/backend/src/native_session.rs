@@ -120,12 +120,7 @@ impl NativeSessions {
                 let mut found_sessions = Vec::new();
                 let mut outcomes: HashMap<
                     &'static str,
-                    (
-                        usize,
-                        &'static str,
-                        bool,
-                        Option<NativeListTruncationReason>,
-                    ),
+                    (usize, &'static str, NativeListTruncationReason),
                 > = HashMap::new();
                 for store in &stores {
                     match store.list_sessions() {
@@ -137,15 +132,18 @@ impl NativeSessions {
                                 (
                                     count,
                                     "available",
-                                    found.truncated,
-                                    found.truncation_reason.map(truncation_reason_dto),
+                                    list_truncation_reason_dto(found.truncation_reason),
                                 ),
                             );
                         }
                         Err(error) => {
                             outcomes.insert(
                                 store.harness_id(),
-                                (0, unavailable_reason(&error), false, None),
+                                (
+                                    0,
+                                    unavailable_reason(&error),
+                                    NativeListTruncationReason::None,
+                                ),
                             );
                         }
                     }
@@ -196,16 +194,15 @@ impl NativeSessions {
                 let harnesses = known_harnesses()
                     .iter()
                     .map(|descriptor| {
-                        let (session_count, status, truncated, truncation_reason) = outcomes
+                        let (session_count, status, truncation_reason) = outcomes
                             .get(descriptor.id)
                             .copied()
-                            .unwrap_or((0, "not_installed", false, None));
+                            .unwrap_or((0, "not_installed", NativeListTruncationReason::None));
                         NativeHarnessDescriptor {
                             id: descriptor.id.to_owned(),
                             display_name: descriptor.display_name.to_owned(),
                             session_count,
                             status: status.to_owned(),
-                            truncated,
                             truncation_reason,
                         }
                     })
@@ -569,6 +566,11 @@ fn truncation_reason_dto(reason: ListTruncationReason) -> NativeListTruncationRe
     }
 }
 
+/// Projects a store's optional list truncation reason onto the descriptor's closed enum.
+fn list_truncation_reason_dto(reason: Option<ListTruncationReason>) -> NativeListTruncationReason {
+    reason.map_or(NativeListTruncationReason::None, truncation_reason_dto)
+}
+
 /// Converts one transcript page into the contract response.
 fn transcript_dto(read: TranscriptRead) -> GetNativeTranscriptResponse {
     GetNativeTranscriptResponse {
@@ -632,6 +634,8 @@ fn unavailable_reason(error: &ora_session_store::SessionStoreError) -> &'static 
     use ora_session_store::SessionStoreError;
     match error {
         SessionStoreError::UnsupportedLayout { .. } => "unsupported_layout",
+        // The list endpoints never look up one session; this only keeps the closed status set total.
+        SessionStoreError::SessionNotFound { .. } => "read_failed",
         SessionStoreError::Io { .. }
         | SessionStoreError::Sqlite { .. }
         | SessionStoreError::Parse { .. }
@@ -644,7 +648,8 @@ fn unavailable_reason(error: &ora_session_store::SessionStoreError) -> &'static 
 fn error_classification(error: &ora_session_store::SessionStoreError) -> ErrorClassification {
     use ora_session_store::SessionStoreError;
     match error {
-        SessionStoreError::UnsupportedLayout { .. } => ErrorClassification::NotFound,
+        SessionStoreError::UnsupportedLayout { .. } => ErrorClassification::Unprocessable,
+        SessionStoreError::SessionNotFound { .. } => ErrorClassification::NotFound,
         SessionStoreError::Parse { .. }
         | SessionStoreError::StoreTooLarge { .. }
         | SessionStoreError::SnapshotInconsistent { .. } => ErrorClassification::Unprocessable,
@@ -660,6 +665,9 @@ fn store_public_error(error: &ora_session_store::SessionStoreError) -> PublicErr
     use ora_session_store::SessionStoreError;
     match error {
         SessionStoreError::UnsupportedLayout { .. } => {
+            PublicError::NativeSessionUnsupportedLayout(EmptyErrorParams {})
+        }
+        SessionStoreError::SessionNotFound { .. } => {
             PublicError::NativeSessionNotFound(EmptyErrorParams {})
         }
         SessionStoreError::StoreTooLarge { .. } => {
@@ -730,8 +738,9 @@ fn powershell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        NativeSessions, RegisteredHarness, harness_fails_closed, is_safe_token, registered_harness,
-        render_resume_command, store_public_error, unavailable_reason,
+        NativeSessions, RegisteredHarness, error_classification, harness_fails_closed,
+        is_safe_token, list_truncation_reason_dto, registered_harness, render_resume_command,
+        store_public_error, truncation_reason_dto, unavailable_reason,
     };
     use crate::error::ErrorClassification;
     use crate::test_backend::backend_paths;
@@ -1367,6 +1376,10 @@ mod tests {
                 ErrorClassification::InvalidRequest,
                 "{id}"
             );
+            assert_eq!(
+                error.public_error(),
+                &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+            );
         }
         assert!(!is_safe_token("a b") && !is_safe_token("$(x)") && is_safe_token("a.b_c-1"));
 
@@ -1381,6 +1394,10 @@ mod tests {
             unknown.classification(),
             ErrorClassification::InvalidRequest
         );
+        assert_eq!(
+            unknown.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
     }
 
     /// An empty id is an invalid request; a session whose record carries no usable directory
@@ -1393,6 +1410,10 @@ mod tests {
             .resume(resume_request("opencode", "  ", NativeResumeShell::Posix))
             .expect_err("must reject");
         assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
 
         fixture.write_claude_session("no-cwd", "");
         fixture.write_claude_session("bell-cwd", "D:/work\u{7}");
@@ -1417,6 +1438,10 @@ mod tests {
                     ErrorClassification::InvalidRequest,
                     "{id}"
                 );
+                assert_eq!(
+                    error.public_error(),
+                    &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+                );
             }
         }
         // Cover every Unicode bidi range directly.
@@ -1427,6 +1452,10 @@ mod tests {
             let error = super::resume_directory(&format!("/tmp/a{bidi}b"))
                 .expect_err("bidi character must be rejected");
             assert_eq!(error.classification(), ErrorClassification::InvalidRequest);
+            assert_eq!(
+                error.public_error(),
+                &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+            );
         }
     }
 
@@ -1443,6 +1472,10 @@ mod tests {
             ))
             .expect_err("no Claude store yet");
         assert_eq!(missing.classification(), ErrorClassification::NotFound);
+        assert_eq!(
+            missing.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
 
         fixture.write_claude_session("present", "/tmp");
         let present = fixture
@@ -1461,12 +1494,20 @@ mod tests {
             ))
             .expect_err("store holds no such session");
         assert_eq!(other_id.classification(), ErrorClassification::NotFound);
+        assert_eq!(
+            other_id.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
+        );
         let other_harness = fixture
             .resume(resume_request("pi", "present", NativeResumeShell::Posix))
             .expect_err("no Pi store");
         assert_eq!(
             other_harness.classification(),
             ErrorClassification::NotFound
+        );
+        assert_eq!(
+            other_harness.public_error(),
+            &ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
         );
     }
 
@@ -1504,12 +1545,89 @@ mod tests {
             )
         );
         assert_eq!(
+            error_classification(&unsupported),
+            ErrorClassification::Unprocessable
+        );
+        assert_eq!(
             store_public_error(&unsupported),
+            ora_contracts::PublicError::NativeSessionUnsupportedLayout(
+                ora_contracts::EmptyErrorParams {}
+            )
+        );
+        let missing = SessionStoreError::SessionNotFound {
+            path: PathBuf::from("/x"),
+        };
+        assert_eq!(unavailable_reason(&missing), "read_failed");
+        assert_eq!(
+            error_classification(&missing),
+            ErrorClassification::NotFound
+        );
+        assert_eq!(
+            store_public_error(&missing),
             ora_contracts::PublicError::NativeSessionNotFound(ora_contracts::EmptyErrorParams {})
         );
         assert_eq!(
             store_public_error(&io),
             ora_contracts::PublicError::InternalError(Box::default())
+        );
+    }
+
+    /// List truncation reasons project onto the descriptor's closed enum, including the
+    /// no-truncation variant when the store reports no reason.
+    #[test]
+    fn projects_list_truncation_reason_to_descriptor_enum() {
+        assert_eq!(
+            truncation_reason_dto(ora_session_store::ListTruncationReason::SessionCap),
+            ora_contracts::NativeListTruncationReason::SessionCap
+        );
+        assert_eq!(
+            truncation_reason_dto(ora_session_store::ListTruncationReason::ScanBudget),
+            ora_contracts::NativeListTruncationReason::ScanBudget
+        );
+        assert_eq!(
+            list_truncation_reason_dto(None),
+            ora_contracts::NativeListTruncationReason::None
+        );
+        assert_eq!(
+            list_truncation_reason_dto(Some(ora_session_store::ListTruncationReason::SessionCap)),
+            ora_contracts::NativeListTruncationReason::SessionCap
+        );
+        assert_eq!(
+            list_truncation_reason_dto(Some(ora_session_store::ListTruncationReason::ScanBudget)),
+            ora_contracts::NativeListTruncationReason::ScanBudget
+        );
+    }
+
+    /// An unsupported store layout surfaces on the transcript endpoint as its own typed
+    /// public error instead of claiming the session was not found.
+    #[test]
+    fn transcript_unsupported_layout_returns_typed_public_error() {
+        let fixture = Fixture::new();
+        let directory = fixture.temporary.path().join("data").join("opencode");
+        std::fs::create_dir_all(&directory).unwrap();
+        rusqlite::Connection::open(directory.join("opencode.db"))
+            .unwrap()
+            .execute_batch("CREATE TABLE foreign_table (x)")
+            .unwrap();
+
+        let error =
+            fixture
+                .runtime
+                .block_on(fixture.native().get_transcript(
+                    ora_contracts::GetNativeTranscriptRequest {
+                        harness: "opencode".to_owned(),
+                        native_session_id: "ses_1".to_owned(),
+                        offset_entries: 0,
+                        max_entries: 10,
+                    },
+                ))
+                .expect_err("unsupported layout must fail");
+        assert_eq!(error.classification(), ErrorClassification::Unprocessable);
+        assert_eq!(
+            error.public_error(),
+            &ora_contracts::PublicError::NativeSessionUnsupportedLayout(
+                ora_contracts::EmptyErrorParams {}
+            )
         );
     }
 
@@ -1596,7 +1714,7 @@ mod tests {
             256 * 1024 * 1024
         );
         let fixture = Fixture::new();
-        // Claude hits the list cap (2001 sessions -> truncated = true, status = available).
+        // Claude hits the list cap (2001 sessions -> truncationReason = session_cap, available).
         for index in 0..=ora_session_store::MAX_LIST_SESSIONS {
             fixture.write_claude_session(&format!("c-{index}"), "/tmp/claude");
         }
@@ -1633,17 +1751,26 @@ mod tests {
         };
         let claude = harness("claude_code");
         assert_eq!(claude.status, "available");
-        assert!(claude.truncated);
+        assert_eq!(
+            claude.truncation_reason,
+            ora_contracts::NativeListTruncationReason::SessionCap
+        );
         assert_eq!(claude.session_count, ora_session_store::MAX_LIST_SESSIONS);
 
         let opencode = harness("opencode");
         assert_eq!(opencode.status, "read_failed");
-        assert!(!opencode.truncated);
+        assert_eq!(
+            opencode.truncation_reason,
+            ora_contracts::NativeListTruncationReason::None
+        );
         assert_eq!(opencode.session_count, 0);
 
         let pi = harness("pi");
         assert_eq!(pi.status, "available");
-        assert!(!pi.truncated);
+        assert_eq!(
+            pi.truncation_reason,
+            ora_contracts::NativeListTruncationReason::None
+        );
         assert_eq!(pi.session_count, 1);
 
         // Remaining healthy harnesses stay readable for transcripts and resume commands.
@@ -1794,6 +1921,10 @@ mod tests {
             refused.classification(),
             ErrorClassification::InvalidRequest
         );
+        assert_eq!(
+            refused.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
 
         let allowed = fixture
             .resume(GetNativeResumeCommandRequest {
@@ -1877,6 +2008,10 @@ mod tests {
             refused.classification(),
             ErrorClassification::InvalidRequest
         );
+        assert_eq!(
+            refused.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
     }
 
     /// When the ownership projection cannot be read, resume generation fails closed instead of
@@ -1915,6 +2050,10 @@ mod tests {
         assert_eq!(
             refused.classification(),
             ErrorClassification::HostUnavailable
+        );
+        assert_eq!(
+            refused.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
         );
     }
 
@@ -1961,6 +2100,10 @@ mod tests {
         assert_eq!(
             refused.classification(),
             ErrorClassification::HostUnavailable
+        );
+        assert_eq!(
+            refused.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
         );
 
         let allowed = fixture
@@ -2072,6 +2215,10 @@ mod tests {
             refused.classification(),
             ErrorClassification::HostUnavailable
         );
+        assert_eq!(
+            refused.public_error(),
+            &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
+        );
     }
 
     /// A rebound Ora session whose history file was truncated to zero bytes has lost the only
@@ -2178,6 +2325,10 @@ mod tests {
             assert_eq!(
                 refused.classification(),
                 ErrorClassification::HostUnavailable
+            );
+            assert_eq!(
+                refused.public_error(),
+                &ora_contracts::PublicError::InvalidRequest(ora_contracts::EmptyErrorParams {})
             );
         }
     }

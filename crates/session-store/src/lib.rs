@@ -122,6 +122,9 @@ pub enum SessionStoreError {
     /// The on-disk layout does not match any layout this crate understands.
     #[error("unsupported native session store layout at {path:?}")]
     UnsupportedLayout { path: PathBuf },
+    /// The requested session id is not present in this store (it may have been removed).
+    #[error("native session not found at {path:?}")]
+    SessionNotFound { path: PathBuf },
     /// A JSONL line or SQLite row could not be parsed; the rest of the store stays usable.
     #[error("failed to parse a record in {path:?}")]
     Parse {

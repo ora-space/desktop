@@ -408,7 +408,7 @@ fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, Se
             path.file_stem()
                 .is_some_and(|stem| stem == native_session_id)
         })
-        .ok_or(SessionStoreError::UnsupportedLayout {
+        .ok_or(SessionStoreError::SessionNotFound {
             path: root.join(native_session_id),
         })
 }
@@ -861,7 +861,7 @@ mod tests {
         assert_eq!(sessions[0].subagent_count, 1);
     }
 
-    /// Asking for an unknown session reports an unsupported layout instead of panicking.
+    /// Asking for an unknown session reports it as not found instead of panicking.
     #[test]
     fn unknown_session_is_reported() {
         let root = tempfile::tempdir().unwrap();

@@ -477,19 +477,45 @@ export function normalizeTranscript(
 }
 
 /**
+ * Hast property that carries a blocked image's original URL from the URL transform to the
+ * placeholder renderer. It is only ever shown as the placeholder's `title` text.
+ */
+const BLOCKED_IMAGE_URL_PROPERTY = "dataNativeBlockedSrc";
+
+/** Reads the original URL of an image whose `src` the transcript URL transform blocked. */
+export function blockedTranscriptImageUrl(
+  node:
+    | {
+        properties?: object;
+      }
+    | undefined,
+): string | undefined {
+  const value = (node?.properties as Record<string, unknown> | undefined)?.[
+    BLOCKED_IMAGE_URL_PROPERTY
+  ];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
  * Restricts `data:image/*` strictly to `<img src>` and permits only `http:`, `https:`, and
  * `mailto:` on `<a href>`. Every other scheme (`data:` links, `javascript:`, `file:`, etc.)
- * is stripped before reaching any component (root ADR D4).
+ * is dropped by returning `undefined` so no empty `href=""`/`src=""` attribute renders
+ * (root ADR D4). A blocked image keeps its original URL on the node for the placeholder title.
  */
 export const nativeTranscriptUrlTransform: UrlTransform = (url, key, node) => {
   const trimmed = url.trim();
   if (key === "src" && (!node || node.tagName === "img")) {
-    return /^data:image\//i.test(trimmed) ? trimmed : "";
+    if (/^data:image\//i.test(trimmed)) return trimmed;
+    if (node) {
+      (node.properties as Record<string, unknown>)[BLOCKED_IMAGE_URL_PROPERTY] =
+        trimmed;
+    }
+    return undefined;
   }
   if (key === "href") {
-    return /^(https?:|mailto:)/i.test(trimmed) ? trimmed : "";
+    return /^(https?:|mailto:)/i.test(trimmed) ? trimmed : undefined;
   }
-  return "";
+  return undefined;
 };
 
 /** Structural equality for normalized blocks so memoized turns skip re-rendering across page loads. */

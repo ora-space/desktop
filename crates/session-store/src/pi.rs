@@ -569,7 +569,7 @@ fn find_session_file(root: &Path, native_session_id: &str) -> Result<PathBuf, Se
             return Ok(path);
         }
     }
-    Err(SessionStoreError::UnsupportedLayout {
+    Err(SessionStoreError::SessionNotFound {
         path: root.join(format!("{native_session_id}.jsonl")),
     })
 }
@@ -582,7 +582,7 @@ pub(super) fn session_summary(
 ) -> Result<Option<NativeSessionSummary>, SessionStoreError> {
     let path = match find_session_file(root, native_session_id) {
         Ok(path) => path,
-        Err(SessionStoreError::UnsupportedLayout { .. }) => return Ok(None),
+        Err(SessionStoreError::SessionNotFound { .. }) => return Ok(None),
         Err(error) => return Err(error),
     };
     Ok(summarize(&path)?.filter(|summary| summary.native_session_id == native_session_id))
