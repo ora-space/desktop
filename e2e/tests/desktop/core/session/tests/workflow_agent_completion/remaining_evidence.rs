@@ -174,20 +174,20 @@ fn timed_out_task_verdict_tokens_reject_late_mcp_calls() -> TestResult {
             .map(serde_json::from_str::<Value>)
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(prompts.len(), 4);
-        let tokens: Vec<_> = prompts
+        let tokens = prompts
             .iter()
             .map(|entry| {
                 entry["prompt"]
                     .as_str()
-                    .unwrap()
+                    .ok_or("missing prompt journal text")?
                     .lines()
                     .find_map(|line| {
                         line.split_once("this exact attemptToken: ")
                             .map(|(_, token)| token.trim())
                     })
-                    .unwrap()
+                    .ok_or("missing physical attempt token")
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(
             tokens
                 .iter()
