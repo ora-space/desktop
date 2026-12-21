@@ -2,6 +2,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use ora_logging::ora_trace;
 use ora_utils::fs::{ExclusiveFileLock, ExclusiveLockError};
@@ -175,6 +176,28 @@ pub fn shutdown_reaper() -> io::Result<()> {
             ora_trace!("process reaper shutdown requested but no client is running");
             Ok(())
         }
+    }
+}
+
+/// Gives the host a bounded exit grace period while the independent sidecar continues cleanup.
+/// This is only for a host about to exit: on timeout the sidecar's generation lock is still
+/// owned by the sidecar, and parent EOF will complete the same cleanup path.
+pub fn shutdown_reaper_within(grace_period: Duration) -> io::Result<()> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("reaper-shutdown".into())
+        .spawn(move || {
+            let _ = sender.send(shutdown_reaper());
+        })?;
+    match receiver.recv_timeout(grace_period) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "host shutdown grace period expired; reaper cleanup continues independently",
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(
+            "reaper shutdown worker stopped unexpectedly",
+        )),
     }
 }
 
@@ -443,7 +466,15 @@ fn serve_requests(
                 format!("unknown process reaper operation {operation}"),
             )),
         };
-        write_response(&mut writer, operation, process_id, &result)?;
+        if let Err(error) = write_response(&mut writer, operation, process_id, &result) {
+            // A host that exhausted its shutdown grace period may already have closed its pipe.
+            // Cleanup itself has still succeeded, so this is an ordinary final shutdown.
+            if operation == SHUTDOWN && result.is_ok() && error.kind() == io::ErrorKind::BrokenPipe
+            {
+                return Ok(());
+            }
+            return Err(error);
+        }
         ora_trace!(
             direction = "send",
             operation = operation_name(operation),
@@ -570,6 +601,37 @@ mod tests {
         ]
         .concat();
         assert_eq!(output, expected);
+    }
+
+    /// A host that closes its pipe after sending SHUTDOWN cannot turn successful cleanup into a
+    /// sidecar failure, while losing the initial readiness response still fails startup.
+    #[test]
+    fn shutdown_cleanup_succeeds_if_host_closes_response_pipe() {
+        use std::io::{self, Write};
+
+        struct CloseAfterReady {
+            output: Vec<u8>,
+        }
+
+        impl Write for CloseAfterReady {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.output.len() >= READY_FRAME.len() {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.output.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = CloseAfterReady { output: Vec::new() };
+        assert!(run_reaper_io(&targets(), request(SHUTDOWN, 0).as_slice(), &mut writer).is_ok());
+        assert_eq!(writer.output.as_slice(), READY_FRAME);
+        let error =
+            run_reaper_io(&targets(), request(SHUTDOWN, 0).as_slice(), &mut writer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     /// Verifies the identifiers whose process-group signal would reach the reaper's own group,

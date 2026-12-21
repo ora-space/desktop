@@ -33,6 +33,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 /// Expands the shared command registry (`app_commands.rs`) into the Tauri invoke handler.
@@ -172,12 +173,17 @@ pub fn run() {
             requested_exit_code.get().unwrap_or(runtime_exit_code)
         });
     // Tauri has released managed backend state at this point, so process owners already had an
-    // opportunity to shut down gracefully. The reaper now forcefully clears any survivors.
-    if let Err(error) = ora_process::shutdown_reaper() {
-        ora_error!(
-            message = "process reaper failed during Desktop shutdown",
-            error = %error,
-        );
+    // opportunity to shut down gracefully. Give the independent reaper a bounded additional
+    // wait; an old generation's lock still excludes destructive admission until it is stopped.
+    if let Err(error) = ora_process::shutdown_reaper_within(Duration::from_secs(5)) {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            ora_warn!(error = %error, "Desktop exiting while reaper cleanup remains outstanding");
+        } else {
+            ora_error!(
+                message = "process reaper failed during Desktop shutdown",
+                error = %error,
+            );
+        }
     }
     std::process::exit(run_result.expect("error while running tauri application"));
 }
