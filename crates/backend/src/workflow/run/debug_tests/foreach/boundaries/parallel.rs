@@ -389,6 +389,20 @@ fn shortened_source_keeps_current_foreach_script_in_run_wave() {
                 vec![],
             )
             .unwrap();
+        // A settled script in this sole remaining item has no further dispatch obligation.
+        let db = rusqlite::Connection::open(f._temp.path().join("repository.sqlite3")).unwrap();
+        db.execute(
+            "DELETE FROM workflow_script_confirmations WHERE node_id='script'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        assert!(
+            f.store
+                .effective_scripts_for_run_wave(f.run_id.as_ref())
+                .unwrap()
+                .is_empty()
+        );
         for (node, output) in [("tail", "second"), ("sibling", "ok")] {
             engine
                 .complete_node(

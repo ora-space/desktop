@@ -635,21 +635,23 @@ fn enumerate_live_run_scripts_with_payload(
             if let Some(owner) = top_graph.region_owner(&node.id) {
                 if let Some(container_id) = live_containers.get(owner).map(String::as_str) {
                     let mut breakpoints = BTreeSet::new();
-                    let (start_index, end_index) = if let Some(&bounds) = foreach_bounds.get(owner)
-                    {
-                        bounds
-                    } else {
-                        let bounds = foreach_bounds::live_foreach_item_bounds(
-                            db,
-                            run_id,
-                            &root_scope_id,
-                            &top_graph,
-                            payload,
-                            owner,
-                        )?;
-                        foreach_bounds.insert(owner, bounds);
-                        bounds
+                    let bounds = match foreach_bounds.entry(owner) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(foreach_bounds::live_foreach_item_bounds(
+                                db,
+                                run_id,
+                                &root_scope_id,
+                                &top_graph,
+                                payload,
+                                owner,
+                            )?)
+                        }
                     };
+                    if bounds.settled_at_start.contains(&node.id) {
+                        continue;
+                    }
+                    let (start_index, end_index) = (bounds.start_index, bounds.end_index);
                     if end_index.is_some_and(|end| start_index as usize >= end) {
                         continue;
                     }

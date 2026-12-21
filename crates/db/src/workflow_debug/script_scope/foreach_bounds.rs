@@ -3,6 +3,13 @@
 use super::*;
 use ora_application::WorkflowRunPayload;
 
+/// Bounds and already-settled members of the sole retained out-of-bounds item.
+pub(super) struct ForeachWaveBounds {
+    pub(super) start_index: u32,
+    pub(super) end_index: Option<usize>,
+    pub(super) settled_at_start: BTreeSet<String>,
+}
+
 /// The ledger settles the retained prefix and the current array limits new items. An existing
 /// item outside that array must still finish through the scheduler's highest live region rows.
 pub(super) fn live_foreach_item_bounds(
@@ -12,7 +19,7 @@ pub(super) fn live_foreach_item_bounds(
     graph: &WorkflowGraph,
     payload: &WorkflowRunPayload,
     owner: &str,
-) -> Result<(u32, Option<usize>), DatabaseError> {
+) -> Result<ForeachWaveBounds, DatabaseError> {
     let mut start_index = payload
         .iteration_ledger(owner)
         .and_then(|ledger| ledger.last_key_value())
@@ -29,6 +36,7 @@ pub(super) fn live_foreach_item_bounds(
         })
         .and_then(Value::as_array)
         .map(Vec::len);
+    let mut settled_at_start = BTreeSet::new();
     // Seek within each region member's live scope/node index only beyond the source and
     // settled-prefix bounds; the normal wave never scans unrelated owners or old item payloads.
     if let Some(end) = end_index
@@ -54,7 +62,13 @@ pub(super) fn live_foreach_item_bounds(
             // source is shorter, then stops rather than opening other out-of-bounds items.
             start_index = current;
             end_index = Some((current as usize).saturating_add(1));
+            settled_at_start =
+                settled_script_positions(db, run_id, root_scope_id, Some(current), &[])?;
         }
     }
-    Ok((start_index, end_index))
+    Ok(ForeachWaveBounds {
+        start_index,
+        end_index,
+        settled_at_start,
+    })
 }
