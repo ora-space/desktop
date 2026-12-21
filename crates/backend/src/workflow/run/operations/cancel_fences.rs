@@ -327,6 +327,13 @@ mod tests {
         fences.mark_stopping("run");
         let replacement = generation(&fences, "run");
         assert_ne!(replacement, old);
+        let (_new_tx, new_rx) = tokio::sync::watch::channel(false);
+        fences.finish(
+            "run",
+            replacement,
+            vec![ScriptStopFailure::new("new timeout".into(), Some(new_rx))],
+            &locks,
+        );
         drop(gate);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while Arc::strong_count(&fences.states) != 1 {
@@ -338,7 +345,7 @@ mod tests {
         assert_eq!(generation(&fences, "run"), replacement);
         assert_eq!(
             fences.projected_state("run"),
-            Some(ora_contracts::WorkflowRunCancelTeardown::Stopping)
+            Some(ora_contracts::WorkflowRunCancelTeardown::StopUnconfirmed)
         );
     }
 
