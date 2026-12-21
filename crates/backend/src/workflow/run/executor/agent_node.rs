@@ -218,7 +218,11 @@ pub(crate) async fn drive_agent_node(
             .as_ref()
             .map(|handoff| render_handoff_retry_injection(handoff, node, run_payload.locale));
         let node_runs = repository.list_node_runs_in_scope(scope_id)?;
-        let node_run_history = repository.list_node_run_history_in_scope(scope_id)?;
+        // Objective facts read every attempt that can touch this run's worktree: all scopes of this
+        // run plus other runs of the same workspace, so a predecessor running beside a container
+        // member or a concurrent run still reports that its window was shared (ADR D4.3).
+        let node_run_history =
+            repository.list_shared_worktree_attempts(&context.workspace.id, &context.run.id)?;
         // Provenance resolves owners, titles and attempt metadata against the root execution
         // graph; a Loop body receives only its subgraph for scheduling and would otherwise lose
         // shells around loop-carried and outer predecessor variables.

@@ -2899,3 +2899,153 @@ fn existing_workspace_path(temp_dir: &TempDir) -> std::path::PathBuf {
     std::fs::create_dir_all(&path).expect("create workspace directory");
     path
 }
+
+/// System-observed facts see every scope of the run plus the Agent and Script attempts of other
+/// runs sharing its workspace, and never another workspace's runs.
+#[test]
+fn shared_worktree_attempts_span_the_workspace_and_exclude_other_workspaces() {
+    let (temp_dir, pool) = bootstrapped_pool();
+    let engine_repository = SqliteWorkflowRunEngineRepository::new(pool.clone());
+    let run_repository = SqliteWorkflowRunRepository::new(pool.clone());
+    let workspace_repository = SqliteWorkspaceRepository::new(pool.clone());
+    let run_id = seed_pending_run(&temp_dir, &pool);
+    let workspace = workspace_repository
+        .find_main_workspace(&ProjectId::new("project-1"))
+        .unwrap()
+        .unwrap();
+
+    let start_node = |run: &WorkflowRunId, id: &str| NodeRunToStart {
+        id: WorkflowNodeRunId::new(id),
+        scope_id: ora_domain::WorkflowScopeId::new(format!("root:{run}")),
+        node_id: "start".to_string(),
+        node_type: "start".to_string(),
+        input: None,
+        iteration: None,
+    };
+    engine_repository
+        .start_run(&run_id, &start_node(&run_id, "nr-start"), 100)
+        .unwrap();
+    engine_repository
+        .start_ready_nodes(
+            &run_id,
+            &[NodeRunToStart {
+                id: WorkflowNodeRunId::new("nr-a"),
+                scope_id: ora_domain::WorkflowScopeId::new("root:run-1"),
+                node_id: "a".to_string(),
+                node_type: "agent".to_string(),
+                input: None,
+                iteration: None,
+            }],
+            110,
+        )
+        .unwrap();
+
+    // A second run of the same workspace shares the worktree.
+    let other_run = WorkflowRunId::new("run-2");
+    run_repository
+        .create_run(WorkflowRun::new(
+            other_run.clone(),
+            workspace.id.clone(),
+            WorkflowId::new("workflow-1"),
+            WorkflowSnapshotId::new("snapshot-1"),
+            "Concurrent run",
+            WorkflowRunStatus::Pending,
+            Some(r#"{"current_nodes":[]}"#.to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            AuditFields::new(20, 20, false),
+        ))
+        .unwrap();
+    engine_repository
+        .start_run(&other_run, &start_node(&other_run, "nr-start-2"), 120)
+        .unwrap();
+    engine_repository
+        .start_ready_nodes(
+            &other_run,
+            &[NodeRunToStart {
+                id: WorkflowNodeRunId::new("nr-b"),
+                scope_id: ora_domain::WorkflowScopeId::new("root:run-2"),
+                node_id: "b".to_string(),
+                node_type: "script".to_string(),
+                input: None,
+                iteration: None,
+            }],
+            130,
+        )
+        .unwrap();
+
+    // A run of another workspace never shares this worktree.
+    let other_project_path = temp_dir.path().join("other-project");
+    std::fs::create_dir_all(&other_project_path).unwrap();
+    SqliteProjectRepository::new(pool.clone())
+        .create_project(
+            Project::new(
+                ProjectId::new("project-2"),
+                "Other",
+                AuditFields::new(10, 10, false),
+            ),
+            WorkspaceLocation::local_filesystem(other_project_path.to_string_lossy()),
+        )
+        .unwrap();
+    let other_workspace = workspace_repository
+        .find_main_workspace(&ProjectId::new("project-2"))
+        .unwrap()
+        .unwrap();
+    let elsewhere_run = WorkflowRunId::new("run-3");
+    run_repository
+        .create_run(WorkflowRun::new(
+            elsewhere_run.clone(),
+            other_workspace.id.clone(),
+            WorkflowId::new("workflow-1"),
+            WorkflowSnapshotId::new("snapshot-1"),
+            "Elsewhere run",
+            WorkflowRunStatus::Pending,
+            Some(r#"{"current_nodes":[]}"#.to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            AuditFields::new(20, 20, false),
+        ))
+        .unwrap();
+    engine_repository
+        .start_run(
+            &elsewhere_run,
+            &start_node(&elsewhere_run, "nr-start-3"),
+            120,
+        )
+        .unwrap();
+    engine_repository
+        .start_ready_nodes(
+            &elsewhere_run,
+            &[NodeRunToStart {
+                id: WorkflowNodeRunId::new("nr-elsewhere"),
+                scope_id: ora_domain::WorkflowScopeId::new("root:run-3"),
+                node_id: "c".to_string(),
+                node_type: "agent".to_string(),
+                input: None,
+                iteration: None,
+            }],
+            130,
+        )
+        .unwrap();
+
+    let ids: Vec<String> = engine_repository
+        .list_shared_worktree_attempts(&workspace.id, &run_id)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id.to_string())
+        .collect();
+    assert!(ids.contains(&"nr-a".to_string()), "{ids:?}");
+    assert!(ids.contains(&"nr-b".to_string()), "{ids:?}");
+    assert!(
+        !ids.contains(&"nr-elsewhere".to_string()),
+        "another workspace's run must stay out: {ids:?}"
+    );
+}

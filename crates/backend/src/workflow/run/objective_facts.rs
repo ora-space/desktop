@@ -59,6 +59,10 @@ pub(crate) fn fact_predecessor_ids(
 }
 
 /// Returns the fact suffix for one panorama line, or `None` when the node carries no facts.
+///
+/// `history` holds every attempt that can touch this run's worktree — all scopes of this run
+/// (including soft-deleted earlier attempts that retry chains reference) plus other runs of the
+/// same workspace — so retry-chain aggregation and the parallel-window hint both see them.
 pub(crate) fn predecessor_fact_suffix(
     graph: &WorkflowGraph,
     current: &WorkflowGraphNode,
@@ -271,6 +275,12 @@ fn collect_facts(
 }
 
 /// Reports whether another file-writing node attempt overlapped the predecessor's window.
+///
+/// `history` carries every attempt that can touch this run's worktree: all scopes of this run plus
+/// the Agent and Script attempts of other runs in the same workspace (a run works in its
+/// workspace's directory, and worktree admission is shared rather than exclusive, so a concurrent
+/// run can change files inside this predecessor's window). Rows of another run resolve their type
+/// from the persisted `node_type`, never from this run's frozen graph.
 fn has_parallel_window(
     graph: &WorkflowGraph,
     live: &WorkflowNodeRun,
@@ -288,9 +298,14 @@ fn has_parallel_window(
         if own.contains(other.id.as_ref()) {
             return false;
         }
-        let is_file_writer = match graph.node(&other.node_id) {
-            Some(node) => matches!(node.node_type, NodeType::Agent | NodeType::Script),
-            None => matches!(other.node_type.as_str(), "agent" | "script"),
+        let persisted_writer = matches!(other.node_type.as_str(), "agent" | "script");
+        let is_file_writer = if other.run_id == live.run_id {
+            match graph.node(&other.node_id) {
+                Some(node) => matches!(node.node_type, NodeType::Agent | NodeType::Script),
+                None => persisted_writer,
+            }
+        } else {
+            persisted_writer
         };
         if !is_file_writer {
             return false;
@@ -803,5 +818,86 @@ mod tests {
         )
         .unwrap();
         assert!(fact.contains("可能包含其他执行的改动"));
+    }
+
+    /// Attempts of another scope and of another run in the same workspace also add the hint, while
+    /// windows that do not overlap and non-writing rows do not.
+    #[test]
+    fn other_scope_and_other_run_attempts_add_the_hint_only_when_they_overlap() {
+        let graph = published_graph();
+        let current = graph.node("review").unwrap();
+        let research = row(
+            "nr-1",
+            "research",
+            WorkflowNodeStatus::Succeeded,
+            json!({
+                "file_changes_status":"recorded",
+                "file_changes":[{"path":"a.rs","additions":1,"deletions":0}],
+                "checkpoint":"abcdef123456"
+            }),
+            10,
+            Some(20),
+        );
+        // A Loop/foreach member of this run, in its own round scope, running inside the window.
+        let mut member = row(
+            "nr-member",
+            "writer",
+            WorkflowNodeStatus::Succeeded,
+            json!({}),
+            12,
+            Some(14),
+        );
+        member.scope_id = ora_domain::WorkflowScopeId::new("round:loop-1:1");
+        // Another run of the same workspace sharing the worktree during the window.
+        let mut other_run = row(
+            "nr-other",
+            "other-agent",
+            WorkflowNodeStatus::Succeeded,
+            json!({}),
+            15,
+            Some(18),
+        );
+        other_run.run_id = WorkflowRunId::new("run-2");
+        // A container row performs no worktree write of its own.
+        let mut container = row(
+            "nr-loop",
+            "loop",
+            WorkflowNodeStatus::Succeeded,
+            json!({}),
+            12,
+            Some(14),
+        );
+        container.node_type = "loop".to_string();
+        // An attempt that ended before this predecessor started.
+        let mut earlier = row(
+            "nr-earlier",
+            "writer",
+            WorkflowNodeStatus::Succeeded,
+            json!({}),
+            1,
+            Some(5),
+        );
+        earlier.scope_id = ora_domain::WorkflowScopeId::new("round:loop-1:0");
+
+        let fact_with = |extra: WorkflowNodeRun| {
+            let history = vec![research.clone(), extra];
+            let live: HashMap<&str, &WorkflowNodeRun> = history
+                .iter()
+                .map(|row| (row.node_id.as_str(), row))
+                .collect();
+            predecessor_fact_suffix(
+                &graph,
+                current,
+                graph.node("research").unwrap(),
+                &live,
+                &history,
+                WorkflowRunLocale::ZhCn,
+            )
+            .unwrap()
+        };
+        assert!(fact_with(member).contains("可能包含其他执行的改动"));
+        assert!(fact_with(other_run).contains("可能包含其他执行的改动"));
+        assert!(!fact_with(container).contains("可能包含其他执行的改动"));
+        assert!(!fact_with(earlier).contains("可能包含其他执行的改动"));
     }
 }

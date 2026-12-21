@@ -10,7 +10,7 @@ use ora_application::{
 use ora_domain::WorkflowSnapshotId;
 use ora_domain::{
     SessionId, SessionStatus, WorkflowNodeRun, WorkflowNodeRunId, WorkflowNodeStatus,
-    WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus,
+    WorkflowRunId, WorkflowRunStatus, WorkflowScopeId, WorkflowScopeStatus, WorkspaceId,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -135,6 +135,28 @@ impl SqliteWorkflowRunEngineRepository {
                     }
                 }
                 Ok(payloads)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
+    /// Lists every node attempt that may share this run's worktree.
+    ///
+    /// System-observed predecessor facts read this to decide whether another execution changed the
+    /// same files during a predecessor's window: a run works in its workspace's directory and
+    /// worktree admission is shared, so the answer spans every scope of this run and the Agent or
+    /// Script attempts of other live runs in the same workspace whose window overlaps this run's.
+    pub fn list_shared_worktree_attempts(
+        &self,
+        workspace_id: &WorkspaceId,
+        run_id: &WorkflowRunId,
+    ) -> Result<Vec<WorkflowNodeRun>, RepositoryError> {
+        self.pool
+            .with_connection(|connection| {
+                super::workflow_run::list_shared_worktree_attempts(
+                    connection,
+                    workspace_id.as_ref(),
+                    run_id,
+                )
             })
             .map_err(engine_repository_error_from_database)
     }

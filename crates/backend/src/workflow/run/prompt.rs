@@ -25,7 +25,8 @@ pub(crate) struct WorkflowPromptRequest<'a> {
     pub(crate) graph_json: &'a str,
     pub(crate) run_input: Option<&'a str>,
     pub(crate) node_runs: &'a [WorkflowNodeRun],
-    /// All node runs in scope, including soft-deleted earlier attempts for retry-chain facts.
+    /// Every attempt that can touch this run's worktree: all scopes of this run, including
+    /// soft-deleted earlier attempts for retry-chain facts, plus other runs of the same workspace.
     pub(crate) node_run_history: &'a [WorkflowNodeRun],
     pub(crate) required_skills: &'a [RequiredWorkflowSkill],
     pub(crate) locale: WorkflowRunLocale,
