@@ -9,6 +9,8 @@
 mod http;
 mod protocol;
 mod stdio;
+#[cfg(windows)]
+mod windows_job;
 
 #[cfg(test)]
 mod tests;

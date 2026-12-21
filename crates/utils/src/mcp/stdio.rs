@@ -5,6 +5,8 @@ use super::protocol::{
     ProbeFailure, ProbeOperation, ProbePhase, accept_result, decode_line, encode_line,
     initialize_request, initialized_notification, tools_list_request,
 };
+#[cfg(windows)]
+use super::windows_job::ProbeProcessJob;
 use crate::process::hide_console_window;
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
@@ -155,6 +157,14 @@ pub async fn probe_stdio_with_diagnostics(
         }),
     })?;
 
+    // Best-effort containment: on Windows descendants inherit the job so teardown can close
+    // stderr write ends they inherited from the launcher. Failing to enroll must not turn an
+    // otherwise-working probe into a spawn failure; the direct-child kill path still applies.
+    #[cfg(windows)]
+    let process_job = child
+        .id()
+        .and_then(|pid| ProbeProcessJob::assign_child(pid).ok());
+
     let mut stdin = child.stdin.take().ok_or_else(missing_stdio_failure)?;
     let stdout = child.stdout.take().ok_or_else(missing_stdio_failure)?;
     let stderr = child.stderr.take().ok_or_else(missing_stdio_failure)?;
@@ -208,9 +218,23 @@ pub async fn probe_stdio_with_diagnostics(
         )
         .await;
 
+        // Killing the probe's job closes stderr write ends inherited by descendants that outlived
+        // the launcher, so the blocking Windows pipe reader can return instead of pinning its
+        // thread and read handle until the descendant eventually exits.
+        #[cfg(windows)]
+        if let Some(job) = &process_job {
+            let _ = job.terminate();
+        }
+
         // Finish draining any trailing bytes flushed right before exit, bounded against inherited
-        // handles from grandchildren.
-        if failure.is_some() && !stderr_done {
+        // handles from grandchildren. On Windows the job termination above normally unblocks the
+        // drain immediately; a failed job enrollment keeps the previous failure-only grace bound
+        // so a successful probe is not delayed by an uncontained descendant.
+        #[cfg(windows)]
+        let finish_drain = failure.is_some() || process_job.is_some();
+        #[cfg(not(windows))]
+        let finish_drain = failure.is_some();
+        if finish_drain && !stderr_done {
             let _ = timeout(STDERR_DRAIN_GRACE, stderr_drain.as_mut()).await;
         }
 
