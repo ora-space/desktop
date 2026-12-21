@@ -165,6 +165,18 @@ impl Fixture {
         inputs: std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Self {
         let (temp, pool) = bootstrap();
+        Self::with_storage(stopper, graph, inputs, temp, pool)
+    }
+
+    /// Shares a real backend database for public preview/confirmation tests while retaining
+    /// explicit control over the scheduler that builds the historical attempts.
+    fn with_storage(
+        stopper: Arc<dyn DebugSessionStopper>,
+        graph: &str,
+        inputs: std::collections::BTreeMap<String, serde_json::Value>,
+        temp: tempfile::TempDir,
+        pool: RepositoryPool,
+    ) -> Self {
         let run_id = seeded_pending_run(&temp, &pool, graph);
         if !inputs.is_empty() {
             SqliteWorkflowRunEngineRepository::new(pool.clone())

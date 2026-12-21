@@ -42,6 +42,22 @@ impl fmt::Display for RequestId {
 #[ts(export_to = "error.ts")]
 pub struct EmptyErrorParams {}
 
+/// Errors that may expose a saved checkpoint from an interrupted run recovery.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "error.ts")]
+pub struct RecoveryCheckpointParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unbacked_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pre_restore_checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pre_rollback_checkpoint: Option<String>,
+}
+
 /// Lists the finite Desktop targets that can fail to open.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +106,9 @@ pub struct WorkflowRunWorkflowDeletedParams {
 #[ts(export_to = "error.ts")]
 pub struct WorkflowSnapshotIncompatibleWithResumeParams {
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pre_rollback_checkpoint: Option<String>,
 }
 
 /// Names the field of a run-local debug patch that the server refused, and why.
@@ -394,7 +413,7 @@ pub struct SessionMcpSetupFailedParams {
 #[serde(tag = "code", content = "params", rename_all = "snake_case")]
 #[ts(export_to = "error.ts")]
 pub enum PublicError {
-    InternalError(EmptyErrorParams),
+    InternalError(Box<RecoveryCheckpointParams>),
     InvalidRequest(EmptyErrorParams),
     SkillNameBlank(EmptyErrorParams),
     SkillNameInvalid(EmptyErrorParams),
@@ -543,7 +562,7 @@ pub enum PublicError {
     WorkflowRunCancelTeardownPending(EmptyErrorParams),
     WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
-    WorkflowRunNotResumable(EmptyErrorParams),
+    WorkflowRunNotResumable(Box<RecoveryCheckpointParams>),
     WorkflowSnapshotIncompatibleWithResume(WorkflowSnapshotIncompatibleWithResumeParams),
     WorkflowRunNotEditable(EmptyErrorParams),
     WorkflowNodeNotFound(EmptyErrorParams),
@@ -556,7 +575,7 @@ pub enum PublicError {
     /// The run moved on since the preview was taken; the page previews again.
     WorkflowDebugStalePreview(EmptyErrorParams),
     /// A confirmation for this run is stopping or holds an unreleased fence.
-    WorkflowDebugOperationActive(EmptyErrorParams),
+    WorkflowDebugOperationActive(Box<RecoveryCheckpointParams>),
     /// The request key already names another preview of the same run.
     WorkflowDebugRequestConflict(EmptyErrorParams),
     WorkflowDebugPatchInvalid(WorkflowDebugPatchInvalidParams),
@@ -771,6 +790,7 @@ pub struct ContractError {
 pub(crate) fn export(config: &Config) -> Result<(), ExportError> {
     RequestId::export_all(config)?;
     EmptyErrorParams::export_all(config)?;
+    RecoveryCheckpointParams::export_all(config)?;
     OpenLocationTarget::export_all(config)?;
     OpenLocationFailedParams::export_all(config)?;
     SkillFolderConflictParams::export_all(config)?;
@@ -838,7 +858,7 @@ mod tests {
     fn public_error_samples() -> Vec<PublicError> {
         let empty = EmptyErrorParams {};
         let samples = vec![
-            PublicError::InternalError(empty),
+            PublicError::InternalError(Box::default()),
             PublicError::InvalidRequest(empty),
             PublicError::SkillNameBlank(empty),
             PublicError::SkillNameInvalid(empty),
@@ -1015,10 +1035,11 @@ mod tests {
             PublicError::WorkflowRunWorkflowDeleted(WorkflowRunWorkflowDeletedParams {
                 pre_rollback_checkpoint: None,
             }),
-            PublicError::WorkflowRunNotResumable(empty),
+            PublicError::WorkflowRunNotResumable(Box::default()),
             PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
                     reason: "node_missing:b".to_string(),
+                    pre_rollback_checkpoint: None,
                 },
             ),
             PublicError::WorkflowRunInputInvalid(WorkflowRunInputInvalidParams {
@@ -1081,7 +1102,7 @@ mod tests {
                 actual: Some("signal-2".to_string()),
             })),
             PublicError::WorkflowDebugStalePreview(EmptyErrorParams {}),
-            PublicError::WorkflowDebugOperationActive(EmptyErrorParams {}),
+            PublicError::WorkflowDebugOperationActive(Box::default()),
             PublicError::WorkflowDebugRequestConflict(EmptyErrorParams {}),
             PublicError::WorkflowDebugPatchInvalid(WorkflowDebugPatchInvalidParams {
                 detail: None,
@@ -1329,6 +1350,7 @@ mod tests {
         let error = PublicError::WorkflowSnapshotIncompatibleWithResume(
             WorkflowSnapshotIncompatibleWithResumeParams {
                 reason: "node_missing:b".to_string(),
+                pre_rollback_checkpoint: None,
             },
         );
         let serialized = serde_json::to_value(&error).unwrap();

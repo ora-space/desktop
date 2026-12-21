@@ -359,7 +359,14 @@ start a new run.
 Each node records a Git checkpoint under `refs/ora/checkpoints/<node_run_id>` before it runs (see
 [Gitlancer](../workspaces/gitlancer.md)), with `checkpoint`, `checkpoint_error` and `file_changes` on
 its payload. Resume offers three rollback modes; before rolling back, the Workspace is snapshotted as
-`pre-rollback-<run>-<ts>` so the operator can undo.
+`pre-rollback-<run>-<ts>-<attempt>` so every rollback retains a distinct recovery point.
+
+If rollback completes only partially or the resume transaction refuses the run, the original error
+can carry `preRollbackCheckpoint`. The run workspace offers an explicit recovery preview: review
+which paths will be restored or deleted, then confirm. The backend validates the checkpoint against
+the latest rollback of the same execution generation and worktree, including for retained archived
+runs. Any changed file state requires a new preview. Before writing, recovery saves a separate
+`pre-restore` checkpoint and verifies that it can reproduce the confirmed file contents. When the recovery changes Git attributes, it first checks that both checkpoint trees represent the actual ancestor attribute files and that the restore cannot pass through an unverified combination of changing attributes (including a Git index fallback). It then checks the backup against both trees. Recovery refuses all writes if Git ignores a file, an attribute context cannot be verified, or checkout filters cannot reproduce the confirmed bytes. Files with multiple hard links and ambiguous Windows directory-entry or attribute spellings are also refused, because the confirmed path may not identify an independent file. Recovery never schedules execution.
 
 | Mode         | Effect                                                      | Unavailable when                                                  |
 | ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------- |

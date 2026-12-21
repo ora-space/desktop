@@ -9,6 +9,9 @@ use url::Url;
 /// Default hard timeout for one probe. Must stay well below a typical 30s session-setup budget.
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Maximum stderr bytes retained from a stdio probe child process.
+pub const MAX_STDERR_BYTES: usize = 8 * 1024;
+
 /// Maximum response bytes retained by HTTP or read across one stdio handshake.
 pub(super) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -54,6 +57,98 @@ pub enum ProbeError {
     HttpUnauthorized,
     /// Other HTTP 4xx or 5xx.
     HttpServerError,
+}
+
+/// Handshake stage at which a stdio probe failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbePhase {
+    Spawn,
+    Initialize,
+    InitializedNotification,
+    ToolsList,
+}
+
+impl ProbePhase {
+    /// Stable token suitable for structured operator logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spawn => "spawn",
+            Self::Initialize => "initialize",
+            Self::InitializedNotification => "notifications/initialized",
+            Self::ToolsList => "tools/list",
+        }
+    }
+}
+
+/// Low-level I/O or protocol operation that failed during a stdio probe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeOperation {
+    Spawn,
+    Write,
+    Flush,
+    Read,
+    Eof,
+    Decode,
+    Timeout,
+}
+
+impl ProbeOperation {
+    /// Stable token suitable for structured operator logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spawn => "spawn",
+            Self::Write => "write",
+            Self::Flush => "flush",
+            Self::Read => "read",
+            Self::Eof => "eof",
+            Self::Decode => "decode",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Transport-level diagnostics captured alongside a failed stdio probe.
+///
+/// These fields are intended strictly for operator logs (after caller-side redaction of any known
+/// secrets) and must never enter public DTOs, events, or UI state.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProbeDiagnostics {
+    pub phase: Option<ProbePhase>,
+    pub operation: Option<ProbeOperation>,
+    pub io_error_kind: Option<std::io::ErrorKind>,
+    /// Result of non-blocking `try_wait()` immediately when the handshake failed, before teardown.
+    pub process_exited: Option<bool>,
+    /// Final process exit code observed at failure or after reclamation.
+    pub exit_code: Option<i32>,
+    /// Whether teardown had to kill the child after the deadline elapsed.
+    pub killed_by_host: Option<bool>,
+    /// Bounded tail of child stderr (at most `MAX_STDERR_BYTES`), unredacted.
+    pub stderr_tail: Option<String>,
+    /// Whether child stderr exceeded `MAX_STDERR_BYTES` and older bytes were discarded.
+    pub stderr_truncated: bool,
+}
+
+impl ProbeDiagnostics {
+    /// Formats a non-zero Windows exit code (such as an NTSTATUS crash code) in hexadecimal.
+    pub fn exit_code_hex(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            self.exit_code
+                .filter(|&code| code != 0)
+                .map(|code| format!("0x{:08X}", code as u32))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
+/// Stable probe failure classification paired with optional transport diagnostics.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProbeFailure {
+    pub error: ProbeError,
+    pub diagnostics: Option<ProbeDiagnostics>,
 }
 
 /// Builds the JSON-RPC `initialize` request body.

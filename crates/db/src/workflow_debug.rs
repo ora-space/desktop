@@ -203,6 +203,13 @@ impl WorkflowDebugStore {
             }
             potential_dispatch_nodes.retain(|id| input.candidate.execution_node(id).is_some());
             input.read_nodes.extend(potential_dispatch_nodes.iter().cloned());
+            let root_scope: String = tx.query_row(
+                "SELECT scope_id FROM workflow_run_root_scopes WHERE run_id=?1",
+                [&request.run_id], |row| row.get(0),
+            )?;
+            let foreach_item_counts = foreach_replay::proven_item_counts(
+                &mut input, &root_scope, &potential_dispatch_nodes, &impact.invalidate,
+            );
             let nodes = serde_json::to_string(&input.read_nodes)?;
             let facts = read_set::facts(&tx, &request.run_id, &nodes)?;
             let kind = input.candidate.execution_node(&input.target.node_id).ok_or(DebugRejection::InvalidTarget)?.node_type.as_str();
@@ -219,6 +226,7 @@ impl WorkflowDebugStore {
             let mut stored = serde_json::to_value(&preview)?;
             stored["fenceNodes"] = serde_json::to_value(fence_nodes)?;
             stored["potentialDispatchNodes"] = serde_json::to_value(potential_dispatch_nodes)?;
+            stored["foreachItemCounts"] = serde_json::to_value(foreach_item_counts)?;
             tx.execute(
                 "INSERT INTO workflow_debug_previews(id,run_id,base_revision,patch,plan,snapshot_id,root_scope,node_type,read_nodes,read_facts)
                  SELECT ?1,r.id,?3,?4,?5,r.snapshot_id,root.scope_id,?6,?7,?8 FROM workflow_runs r

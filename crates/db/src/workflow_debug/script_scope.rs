@@ -59,8 +59,12 @@ impl WorkflowDebugStore {
                 patch: candidate_patch,
             });
             let base_json = parse_and_normalize_graph(&raw_graph)?;
-            let nodes = operations::potential_dispatch_nodes(&tx, preview_id)?;
-            let scope = nodes.iter().map(String::as_str).collect();
+            let dispatch = operations::potential_dispatch_scope(&tx, preview_id)?;
+            let scope = dispatch
+                .potential_dispatch_nodes
+                .iter()
+                .map(String::as_str)
+                .collect();
             let parked = parked_script_positions(&tx, run_id, &preview.impact.invalidate)?;
             let kept = settled_script_positions(
                 &tx,
@@ -69,7 +73,15 @@ impl WorkflowDebugStore {
                 preview.target.index,
                 &preview.impact.invalidate,
             )?;
-            enumerate_preview_scope(&base_json, &ops, &preview.target, &scope, &parked, &kept)
+            enumerate_preview_scope(
+                &base_json,
+                &ops,
+                &preview.target,
+                &scope,
+                &parked,
+                &kept,
+                &dispatch.foreach_item_counts,
+            )
         })
     }
 
@@ -337,6 +349,7 @@ fn enumerate_preview_scope(
     schedule: &BTreeSet<&str>,
     parked: &BTreeMap<String, ParkedScriptPosition>,
     kept: &BTreeSet<String>,
+    foreach_item_counts: &BTreeMap<String, u32>,
 ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
     let top_graph = replay_in_memory(normalized_base, ops, None, None, None)?;
     let mut entries = Vec::new();
@@ -370,22 +383,30 @@ fn enumerate_preview_scope(
                 && top_graph.region_owner(&target.node_id) == Some(owner)
                 && target.container_node_run_id.is_some();
             let position = if continuing_same_region {
-                target.container_node_run_id.as_deref().zip(
-                    target
-                        .index
-                        .map(|index| index.saturating_add(u32::from(kept.contains(&node_id)))),
-                )
+                target
+                    .container_node_run_id
+                    .as_deref()
+                    .zip(target.index)
+                    .map(|(container_id, index)| (container_id, index, kept.contains(&node_id)))
             } else {
                 parked.get(owner).map(|position| {
                     (
                         position.container_id.as_str(),
-                        position.start.saturating_add(u32::from(
-                            position.settled_at_start.contains(&node_id),
-                        )),
+                        position.start,
+                        position.settled_at_start.contains(&node_id),
                     )
                 })
             };
-            if let Some((container_id, start_index)) = position {
+            if let Some((container_id, replay_index, settled)) = position {
+                // The runtime can finish an existing, unsettled item even after the source
+                // array shrinks. Its retained prefix still needs no confirmation.
+                let count = foreach_item_counts
+                    .get(owner)
+                    .map(|end| (*end).max(replay_index.saturating_add(1)));
+                let start_index = replay_index.saturating_add(u32::from(settled));
+                if count.is_some_and(|end| start_index >= end) {
+                    continue;
+                }
                 let container_id = Some(container_id);
                 let mut breakpoints = BTreeSet::new();
                 breakpoints.insert(start_index);
@@ -394,6 +415,7 @@ fn enumerate_preview_scope(
                         && op.container_node_run_id.as_deref() == container_id
                         && let Some(idx) = op.index
                         && idx >= start_index
+                        && count.is_none_or(|end| idx < end)
                     {
                         breakpoints.insert(idx);
                     }
@@ -402,8 +424,11 @@ fn enumerate_preview_scope(
                 for (pos, &bp) in bps.iter().enumerate() {
                     let g = replay_in_memory(normalized_base, ops, container_id, Some(bp), None)?;
                     if let Some(node) = g.execution_node(&node_id).cloned() {
-                        let scope_label =
-                            format_breakpoint_label("item", bp, bps.get(pos + 1).copied());
+                        let scope_label = format_breakpoint_label(
+                            "item",
+                            bp,
+                            bps.get(pos + 1).copied().or(count),
+                        );
                         entries.push(EffectiveScriptEntry {
                             node,
                             applicable_scope: Some(scope_label),
@@ -871,6 +896,7 @@ mod tests {
             &BTreeSet::from(["script"]),
             &BTreeMap::new(),
             &BTreeSet::new(),
+            &BTreeMap::new(),
         )
         .unwrap();
         // An independent edit that reactivates the parked owner must enumerate the
@@ -894,6 +920,7 @@ mod tests {
             &BTreeSet::from(["script"]),
             &parked,
             &BTreeSet::new(),
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(reactivated, entries);
@@ -905,9 +932,91 @@ mod tests {
             &BTreeSet::from(["script"]),
             &BTreeMap::new(),
             &kept,
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(suffix, entries[1..]);
+
+        let last_item = BTreeMap::from([("iter".into(), 3)]);
+        let bounded = enumerate_preview_scope(
+            &base,
+            &ops,
+            &target,
+            &BTreeSet::from(["script"]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &last_item,
+        )
+        .unwrap();
+        assert_eq!(bounded, entries[..1]);
+        let shortened_source = BTreeMap::from([("iter".into(), 1)]);
+        let existing_item = enumerate_preview_scope(
+            &base,
+            &ops,
+            &target,
+            &BTreeSet::from(["script"]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &shortened_source,
+        )
+        .unwrap();
+        assert_eq!(existing_item, bounded);
+        let parked_item = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked,
+            &BTreeSet::new(),
+            &shortened_source,
+        )
+        .unwrap();
+        assert_eq!(parked_item, bounded);
+        let mut parked_last = parked;
+        parked_last
+            .get_mut("iter")
+            .unwrap()
+            .settled_at_start
+            .insert("script".into());
+        let no_future = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked_last,
+            &BTreeSet::new(),
+            &last_item,
+        )
+        .unwrap();
+        assert!(no_future.is_empty());
+        let kept_after_shrink = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked_last,
+            &BTreeSet::new(),
+            &shortened_source,
+        )
+        .unwrap();
+        assert!(kept_after_shrink.is_empty());
+        let later_item = BTreeMap::from([("iter".into(), 4)]);
+        let future = enumerate_preview_scope(
+            &base,
+            &ops,
+            &sibling_target,
+            &BTreeSet::from(["script"]),
+            &parked_last,
+            &BTreeSet::new(),
+            &later_item,
+        )
+        .unwrap();
+        assert_eq!(future.len(), 1);
+        assert_eq!(future[0].applicable_scope.as_deref(), Some("item 3"));
+        assert_eq!(
+            future[0].node.script_config.as_ref().unwrap().timeout_ms,
+            35_000
+        );
         let actual = entries
             .into_iter()
             .map(|entry| {

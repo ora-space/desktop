@@ -94,6 +94,16 @@ pub(super) const BINDINGS: &[Binding] = &[
         permission: Permission::MainWebview,
     },
     Binding::Unary {
+        operation: "previewRollbackRecovery",
+        handler: "commands::workflow_run::preview_rollback_recovery",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
+        operation: "restoreRollbackRecovery",
+        handler: "commands::workflow_run::restore_rollback_recovery",
+        permission: Permission::MainWebview,
+    },
+    Binding::Unary {
         operation: "previewWorkflowRunScriptConfirmation",
         handler: "commands::workflow_run::preview_workflow_run_script_confirmation",
         permission: Permission::MainWebview,
