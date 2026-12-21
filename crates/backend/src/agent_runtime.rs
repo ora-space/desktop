@@ -71,6 +71,11 @@ impl AgentRuntime {
         self.inner.skill_revision()
     }
 
+    /// Observes shared model discovery attempts before workspace or provider I/O.
+    #[cfg(feature = "test-support")]
+    pub fn discovery_attempt_count(&self) -> u64 {
+        self.inner.discovery_attempt_count()
+    }
     /// Reports whether each application-scoped CLI runtime is ready, starting, or unavailable.
     pub fn status(
         &self,

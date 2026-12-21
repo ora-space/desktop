@@ -43,6 +43,8 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 unpublished_workflow_sessions: RwLock::new(HashSet::new()),
                 lifecycle: tokio::sync::Mutex::new(()),
                 next_operation_id: AtomicU64::new(1),
+                #[cfg(feature = "test-support")]
+                discovery_attempt_count: AtomicU64::new(0),
                 connections,
                 sessions_root,
                 session_mcp,
