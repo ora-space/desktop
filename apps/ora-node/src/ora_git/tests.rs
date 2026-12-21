@@ -622,7 +622,7 @@ async fn closing_waits_for_the_request_in_flight() {
 
 /// A reply frees the session's slot before the reply finishes being written: while writing a
 /// reply stalls on a client that leaves it unread, another connection's request already succeeds
-/// instead of being refused as `busy`.
+/// instead of being refused as `busy`, and closing still waits for that stalled reply.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reply_frees_the_slot_before_its_write_completes() {
     let mut fixture = Fixture::new();
@@ -669,6 +669,14 @@ async fn a_reply_frees_the_slot_before_its_write_completes() {
             other => panic!("the unwritten reply still held the slot: {other:?}"),
         }
     }
+    // Closing must wait for the stalled reply even though its slot is already free.
+    let closing = socket.close();
+    tokio::pin!(closing);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(/*millis*/ 100), &mut closing)
+            .await
+            .is_err()
+    );
     // The stalled reply is still delivered intact once its client reads it.
     let mut response = String::new();
     BufReader::new(&mut blocked)
@@ -680,8 +688,9 @@ async fn a_reply_frees_the_slot_before_its_write_completes() {
     };
     assert!(output.contains(workspace));
     assert!(output.len() >= BLOCKED_REPLY_TITLE_BYTES);
-    drop(blocked);
-    socket.close().await;
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), closing)
+        .await
+        .unwrap();
 }
 
 /// `fetch upstream` maps the binding's upstream heads to `refs/remotes/ora/upstream/`; with none
