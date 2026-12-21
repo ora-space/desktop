@@ -120,15 +120,25 @@ interface StreamingRevealSpanProps extends ComponentPropsWithoutRef<"span"> {
 function createMarkdownComponents(density: MarkdownDensity): Components {
   const compact = density === "compact";
   return {
-    a: ({ children, href, ...props }) => (
-      <ChatExternalLink
-        className="font-medium text-primary underline decoration-primary/45 underline-offset-4 transition-colors hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        href={href ?? ""}
-        {...props}
-      >
-        {children}
-      </ChatExternalLink>
-    ),
+    a: ({ children, href, ...props }) =>
+      href === undefined ? (
+        // A URL transform can reject a destination and omit `href`; keep the anchor
+        // attribute-less instead of turning it into `href=""` (the current page).
+        <a
+          className="font-medium text-primary underline decoration-primary/45 underline-offset-4 transition-colors hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          {...props}
+        >
+          {children}
+        </a>
+      ) : (
+        <ChatExternalLink
+          className="font-medium text-primary underline decoration-primary/45 underline-offset-4 transition-colors hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          href={href}
+          {...props}
+        >
+          {children}
+        </ChatExternalLink>
+      ),
     blockquote: ({ children, ...props }) => (
       <blockquote
         className={

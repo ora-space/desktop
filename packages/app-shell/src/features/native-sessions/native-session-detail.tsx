@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
+import type { ExtraProps } from "react-markdown";
 import {
   RemoteContractError,
   type NativeResumeShell,
@@ -53,6 +54,7 @@ import { HarnessBadge } from "./harness-badge";
 import { NativeActivityGroup } from "./native-session-activity";
 import {
   areNormalizedBlocksEqual,
+  blockedTranscriptImageUrl,
   compactTokens,
   nativeSessionKey,
   nativeTranscriptUrlTransform,
@@ -201,7 +203,11 @@ function ImageThumbnail({
  * only embedded data:image/* images render; any other source shows a placeholder without
  * issuing a request (root ADR D4).
  */
-function NativeTranscriptImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
+function NativeTranscriptImage({
+  src,
+  alt,
+  node,
+}: ComponentPropsWithoutRef<"img"> & ExtraProps) {
   const { t } = useTranslation();
   if (typeof src === "string" && /^data:image\//i.test(src)) {
     return (
@@ -212,10 +218,11 @@ function NativeTranscriptImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
       />
     );
   }
+  const blockedSrc = blockedTranscriptImageUrl(node);
   return (
     <span
       className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/30 px-2 py-0.5 text-[11px] text-muted-foreground"
-      title={typeof src === "string" && src.length > 0 ? src : undefined}
+      title={blockedSrc}
     >
       <IconPhotoOff className="size-3.5" />
       {t("nativeSessions.detail.externalImageBlocked")}
@@ -684,6 +691,12 @@ export function NativeSessionDetail({
   );
 
   const sessionKey = session ? nativeSessionKey(session) : null;
+  // A drift notice belongs to the session that drifted. Drop a marker left by another session
+  // while rendering the new one, so reopening the drifted session later does not replay a
+  // stale notice without an effect-driven cascading render.
+  if (driftedSessionKey !== null && driftedSessionKey !== sessionKey) {
+    setDriftedSessionKey(null);
+  }
   const transcriptQuery = useNativeTranscript(
     session?.harness ?? null,
     session?.nativeSessionId ?? null,
