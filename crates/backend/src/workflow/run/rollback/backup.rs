@@ -167,11 +167,11 @@ pub(super) fn recovery_capability_error(
     };
     Some(BackendError::new(
         ErrorClassification::Conflict,
-        PublicError::WorkflowRecoveryGitUnsupported(RecoveryGitUnsupportedParams {
+        PublicError::WorkflowRecoveryGitUnsupported(Box::new(RecoveryGitUnsupportedParams {
             git_version: version.clone(),
             minimum_version: (*minimum_version).to_owned(),
             path: path.map(str::to_owned),
-        }),
+        })),
         error.to_string(),
     ))
 }

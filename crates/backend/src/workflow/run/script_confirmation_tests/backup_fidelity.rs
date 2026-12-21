@@ -159,13 +159,13 @@ impl Fixture {
         let error = self.resume(mode).unwrap_err();
         assert_eq!(
             error.public_error(),
-            &PublicError::WorkflowRecoveryGitUnsupported(
+            &PublicError::WorkflowRecoveryGitUnsupported(Box::new(
                 ora_contracts::RecoveryGitUnsupportedParams {
                     git_version: version.trim().strip_prefix("git version ").unwrap().into(),
                     minimum_version: "2.41".into(),
                     path: Some(attribute.to_owned()),
                 }
-            )
+            ))
         );
         assert_eq!(capture(), files);
         assert_eq!(std::fs::read(self.root.join(".git/index")).unwrap(), index);

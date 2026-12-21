@@ -572,7 +572,7 @@ pub enum PublicError {
     WorkflowRunCancelTeardownUnconfirmed(EmptyErrorParams),
     WorkflowRunNotRestartable(EmptyErrorParams),
     WorkflowRunNotResumable(Box<RecoveryCheckpointParams>),
-    WorkflowRecoveryGitUnsupported(RecoveryGitUnsupportedParams),
+    WorkflowRecoveryGitUnsupported(Box<RecoveryGitUnsupportedParams>),
     WorkflowSnapshotIncompatibleWithResume(WorkflowSnapshotIncompatibleWithResumeParams),
     WorkflowRunNotEditable(EmptyErrorParams),
     WorkflowNodeNotFound(EmptyErrorParams),
@@ -1062,11 +1062,11 @@ mod tests {
                 pre_rollback_checkpoint: None,
             }),
             PublicError::WorkflowRunNotResumable(Box::default()),
-            PublicError::WorkflowRecoveryGitUnsupported(RecoveryGitUnsupportedParams {
+            PublicError::WorkflowRecoveryGitUnsupported(Box::new(RecoveryGitUnsupportedParams {
                 git_version: "2.34.1".into(),
                 minimum_version: "2.41".into(),
                 path: Some(".gitattributes".into()),
-            }),
+            })),
             PublicError::WorkflowSnapshotIncompatibleWithResume(
                 WorkflowSnapshotIncompatibleWithResumeParams {
                     reason: "node_missing:b".to_string(),

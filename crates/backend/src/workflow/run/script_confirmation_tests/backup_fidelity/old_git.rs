@@ -185,16 +185,18 @@ fn historical_attribute_recovery_gates_writes_without_losing_its_source() {
             let error = runs.restore_rollback_recovery(request).unwrap_err();
             assert_eq!(
                 error.public_error(),
-                &PublicError::WorkflowRecoveryGitUnsupported(RecoveryGitUnsupportedParams {
-                    git_version: f
-                        .git(&["--version"])
-                        .trim()
-                        .strip_prefix("git version ")
-                        .unwrap()
-                        .into(),
-                    minimum_version: "2.41".into(),
-                    path: Some(".gitattributes".into()),
-                })
+                &PublicError::WorkflowRecoveryGitUnsupported(Box::new(
+                    RecoveryGitUnsupportedParams {
+                        git_version: f
+                            .git(&["--version"])
+                            .trim()
+                            .strip_prefix("git version ")
+                            .unwrap()
+                            .into(),
+                        minimum_version: "2.41".into(),
+                        path: Some(".gitattributes".into()),
+                    }
+                ))
             );
             assert!(!attrs.exists());
             assert_eq!(std::fs::read(&file).unwrap(), b"current user bytes\n");
