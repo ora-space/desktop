@@ -797,7 +797,8 @@ mod tests {
         ListWorkflowRunsRequest, ListWorkflowRunsResponse, NodeCompletionRequester,
         ResumeRollbackMode, ResumeWorkflowRunRequest, WorkflowExecutionScope,
         WorkflowExecutionScopeStatus, WorkflowNodeAiDiagnosis, WorkflowNodeRun, WorkflowNodeStatus,
-        WorkflowRun, WorkflowRunLocale, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunVariable,
+        WorkflowRun, WorkflowRunCancelTeardown, WorkflowRunLocale, WorkflowRunStatus,
+        WorkflowRunSummary, WorkflowRunVariable,
     };
     use pretty_assertions::assert_eq;
     use serde::Serialize;
