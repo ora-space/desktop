@@ -168,6 +168,16 @@ impl RunCancelFences {
             .insert(run_id.to_string(), CancelFence::new());
     }
 
+    #[cfg(test)]
+    /// Observes the live generation without mutating the fence or its waiter.
+    pub(in crate::workflow::run) fn generation_for_test(&self, run_id: &str) -> Option<Uuid> {
+        self.states
+            .lock()
+            .unwrap()
+            .get(run_id)
+            .map(CancelFence::generation)
+    }
+
     /// Projects the in-memory runtime fence without changing persisted business status.
     pub(super) fn projected_state(
         &self,

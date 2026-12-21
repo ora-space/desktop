@@ -1,5 +1,7 @@
 //! Public cancellation admission against a controlled, real process tree.
 
+mod combinations;
+
 use super::operations::WorkflowRuns;
 use super::script::{
     RawProcessOutput, ScriptBackendError, ScriptBackendRequest, ScriptExecutionBackend,
@@ -25,14 +27,14 @@ use tokio_util::sync::CancellationToken;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-struct ControlledAttempt {
+pub(crate) struct ControlledAttempt {
     report: oneshot::Sender<()>,
     terminate: oneshot::Sender<()>,
     exited: watch::Receiver<bool>,
 }
 
 #[derive(Clone, Copy)]
-enum EvidenceDelivery {
+pub(crate) enum EvidenceDelivery {
     Available,
     Closed,
 }
@@ -111,6 +113,38 @@ setInterval(()=>{},1000);
     }
 }
 
+/// Builds a real local script graph usable by both workflow and Agent admission fixtures.
+pub(crate) fn script_graph(count: usize) -> String {
+    let mut nodes = vec![serde_json::json!({"id":"start","data":{"kind":"start"}})];
+    let mut edges = Vec::new();
+    for index in 0..count {
+        let id = format!("s{index}");
+        nodes.push(serde_json::json!({"id":id,"data":{"kind":"script","scriptConfig":{
+            "runtime":"javascript", "source":{"kind":"inline","code":"function main(){return {}; }"},
+            "outputs":[], "timeoutMs":15000,
+            "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
+        }}}));
+        edges.push(serde_json::json!({"source":"start","target":id}));
+        edges.push(serde_json::json!({"source":id,"target":"out"}));
+    }
+    nodes.push(serde_json::json!({"id":"out","data":{"kind":"output","outputs":[]}}));
+    serde_json::json!({"nodes":nodes,"edges":edges}).to_string()
+}
+
+/// Installs the controlled stop deadline while retaining the real managed process tree.
+pub(crate) fn install_late_tree_backend(
+    runs: &WorkflowRuns,
+    delivery: EvidenceDelivery,
+) -> mpsc::UnboundedReceiver<ControlledAttempt> {
+    let (sender, entered) = mpsc::unbounded_channel();
+    runs.script_attempts_for_test()
+        .set_backend_override(Some(Arc::new(LateTreeBackend {
+            entered: sender,
+            delivery,
+        })));
+    entered
+}
+
 struct Fixture {
     temp: tempfile::TempDir,
     backend: Backend,
@@ -131,28 +165,10 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = init_git_workspace(&temp);
         let backend = Backend::open(backend_paths(temp.path(), temp.path())).unwrap();
-        let mut nodes = vec![serde_json::json!({"id":"start","data":{"kind":"start"}})];
-        let mut edges = Vec::new();
-        for index in 0..count {
-            let id = format!("s{index}");
-            nodes.push(serde_json::json!({"id":id,"data":{"kind":"script","scriptConfig":{
-                "runtime":"javascript", "source":{"kind":"inline","code":"function main(){return {}; }"},
-                "outputs":[], "timeoutMs":15000,
-                "retry":{"enabled":false,"maxRetries":0,"initialDelaySeconds":1}
-            }}}));
-            edges.push(serde_json::json!({"source":"start","target":id}));
-            edges.push(serde_json::json!({"source":id,"target":"out"}));
-        }
-        nodes.push(serde_json::json!({"id":"out","data":{"kind":"output","outputs":[]}}));
-        let graph = serde_json::json!({"nodes":nodes,"edges":edges}).to_string();
+        let graph = script_graph(count);
         let runs = backend.workflow_runs();
         let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph);
-        let (sender, entered) = mpsc::unbounded_channel();
-        runs.script_attempts_for_test()
-            .set_backend_override(Some(Arc::new(LateTreeBackend {
-                entered: sender,
-                delivery,
-            })));
+        let entered = install_late_tree_backend(&runs, delivery);
         Self {
             temp,
             backend,
@@ -203,7 +219,7 @@ fn detail(runs: &WorkflowRuns, run: &str) -> GetWorkflowRunResponse {
 }
 
 /// Wait on the actual detail projection rather than inferring settlement from the process exit.
-async fn wait_open(runs: &WorkflowRuns, run: &str) {
+pub(crate) async fn wait_open(runs: &WorkflowRuns, run: &str) {
     tokio::time::timeout(TIMEOUT, async {
         while detail(runs, run).cancel_teardown.is_some() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -215,14 +231,14 @@ async fn wait_open(runs: &WorkflowRuns, run: &str) {
 
 impl ControlledAttempt {
     /// Let the script driver report the failed initial stop while the tree stays alive.
-    fn report(self) -> (oneshot::Sender<()>, watch::Receiver<bool>) {
+    pub(crate) fn report(self) -> (oneshot::Sender<()>, watch::Receiver<bool>) {
         self.report.send(()).unwrap();
         (self.terminate, self.exited)
     }
 }
 
 /// Request cleanup and wait until the actual managed process reports a tree exit.
-async fn terminate((release, mut exited): (oneshot::Sender<()>, watch::Receiver<bool>)) {
+pub(crate) async fn terminate((release, mut exited): (oneshot::Sender<()>, watch::Receiver<bool>)) {
     release.send(()).unwrap();
     tokio::time::timeout(TIMEOUT, exited.wait_for(|stopped| *stopped))
         .await
@@ -231,7 +247,7 @@ async fn terminate((release, mut exited): (oneshot::Sender<()>, watch::Receiver<
 }
 
 /// Record checkpoint refs to detect unintended recovery or dispatch work during settlement.
-fn git_refs(root: &std::path::Path) -> Vec<u8> {
+pub(crate) fn git_refs(root: &std::path::Path) -> Vec<u8> {
     let output = std::process::Command::new("git")
         .current_dir(root)
         .args(["for-each-ref", "--format=%(refname) %(objectname)"])
@@ -415,80 +431,111 @@ fn tree_exit_before_first_cancel_cleanup_finishes_is_not_lost() {
         report.send(()).unwrap();
         cancel.await.unwrap();
         wait_open(&runs, &run).await;
-        // Wait for the independent physical lease to settle and exercise an actual recovery.
-        let gate = runs.worktree_admission_for_test();
-        let region = crate::worktree_admission::WorktreeRegion::resolve(&fixture.root).unwrap();
-        let probe = crate::worktree_admission::Holder {
-            kind: "run",
-            id: "probe".into(),
-            name: "probe".into(),
-            status: "recovering",
-        };
-        tokio::time::timeout(TIMEOUT, async {
-            while gate.try_exclusive(region.clone(), probe.clone()).is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let db = fixture.temp.path().join("ora.sqlite3");
-        let origin = super::checkpoint::take_checkpoint(
-            &fixture.root,
-            &ora_domain::WorkflowRunId::new(&run),
-            "s0",
-            &ora_domain::WorkflowNodeRunId::new("late-cancel-recovery-origin"),
-        )
-        .commit_oid
-        .unwrap();
-        assert_eq!(rusqlite::Connection::open(&db).unwrap().execute(
-            "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='s0' AND is_deleted=0",
-            rusqlite::params![run, origin],
-        ).unwrap(),1);
-        let file = fixture.root.join("README.md");
-        std::fs::write(&file, b"manual original\n").unwrap();
-        let preview = runs
-            .preview_resume(ora_contracts::PreviewWorkflowRunResumeRequest {
-                run_id: run.clone(),
-            })
-            .unwrap();
-        let confirmation = preview
-            .checkpoint_confirmation
-            .clone()
-            .unwrap_or_else(|| panic!("{preview:?}"))
-            .confirmation;
-        let id = run.clone();
-        let result = super::rollback::with_after_rollback_for_test(move || {
-            rusqlite::Connection::open(db).unwrap().execute(
-                "UPDATE workflow_runs SET payload=json_set(COALESCE(payload,'{}'),'$.lateCancelRace',1) WHERE id=?1",
-                [&id],
-            ).unwrap();
-        },|| runs.resume_from_failure(ResumeWorkflowRunRequest {
-            run_id:run.clone(),rollback:Some(ResumeRollbackMode::Checkpoint),snapshot_id:None,
-            script_confirmation_fingerprint:None,rollback_confirmation:Some(confirmation),
-        })).unwrap_err();
-        let PublicError::WorkflowSnapshotIncompatibleWithResume(params) = result.public_error()
-        else {
-            panic!("{result:?}");
-        };
-        let checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"seed\n");
-        let preview = runs
-            .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
-                run_id: run.clone(),
-                checkpoint: checkpoint.clone(),
-            })
-            .unwrap();
-        runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
-            run_id: run.clone(),
-            checkpoint,
-            confirmation: preview.confirmation,
-        })
-        .unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), b"manual original\n");
+        recover_cancelled_files(&fixture, &runs, &run).await;
         runs.script_attempts_for_test().set_backend_override(None);
         runs.restart(RestartWorkflowRunRequest { run_id: run })
             .unwrap();
     });
+}
+
+/// Exercise actual checkpoint rollback followed by public recovery while retaining the cancelled run.
+async fn recover_cancelled_files(fixture: &Fixture, runs: &WorkflowRuns, run: &str) {
+    // Wait for the independent physical lease to settle and exercise an actual recovery.
+    let gate = runs.worktree_admission_for_test();
+    let region = crate::worktree_admission::WorktreeRegion::resolve(&fixture.root).unwrap();
+    let probe = crate::worktree_admission::Holder {
+        kind: "run",
+        id: "probe".into(),
+        name: "probe".into(),
+        status: "recovering",
+    };
+    tokio::time::timeout(TIMEOUT, async {
+        while gate.try_exclusive(region.clone(), probe.clone()).is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let db = fixture.temp.path().join("ora.sqlite3");
+    let request = prepare_cancelled_recovery(&fixture.root, &db, runs, run);
+    rollback_and_restore(&fixture.root, &db, runs, request);
+}
+
+/// Prepare a real Git checkpoint and the public confirmation without taking exclusive admission.
+pub(crate) fn prepare_cancelled_recovery(
+    root: &std::path::Path,
+    db: &std::path::Path,
+    runs: &WorkflowRuns,
+    run: &str,
+) -> ResumeWorkflowRunRequest {
+    let origin = super::checkpoint::take_checkpoint(
+        root,
+        &ora_domain::WorkflowRunId::new(run),
+        "s0",
+        &ora_domain::WorkflowNodeRunId::new("late-cancel-recovery-origin"),
+    )
+    .commit_oid
+    .unwrap();
+    assert_eq!(rusqlite::Connection::open(db).unwrap().execute(
+        "UPDATE workflow_node_runs SET payload=json_set(COALESCE(payload,'{}'),'$.checkpoint',?2) WHERE run_id=?1 AND node_id='s0' AND is_deleted=0",
+        rusqlite::params![run, origin],
+    ).unwrap(),1);
+    let file = root.join("README.md");
+    std::fs::write(&file, b"manual original\n").unwrap();
+    let preview = runs
+        .preview_resume(ora_contracts::PreviewWorkflowRunResumeRequest {
+            run_id: run.to_owned(),
+        })
+        .unwrap();
+    let confirmation = preview
+        .checkpoint_confirmation
+        .clone()
+        .unwrap_or_else(|| panic!("{preview:?}"))
+        .confirmation;
+    ResumeWorkflowRunRequest {
+        run_id: run.to_owned(),
+        rollback: Some(ResumeRollbackMode::Checkpoint),
+        snapshot_id: None,
+        script_confirmation_fingerprint: None,
+        rollback_confirmation: Some(confirmation),
+    }
+}
+
+/// Cause the real public rollback to fail before commit, then explicitly restore its source.
+pub(crate) fn rollback_and_restore(
+    root: &std::path::Path,
+    db: &std::path::Path,
+    runs: &WorkflowRuns,
+    request: ResumeWorkflowRunRequest,
+) {
+    let run = request.run_id.clone();
+    let id = run.clone();
+    let db = db.to_owned();
+    let file = root.join("README.md");
+    let result = super::rollback::with_after_rollback_for_test(move || {
+        rusqlite::Connection::open(db).unwrap().execute(
+            "UPDATE workflow_runs SET payload=json_set(COALESCE(payload,'{}'),'$.lateCancelRace',1) WHERE id=?1",
+            [&id],
+        ).unwrap();
+    }, || runs.resume_from_failure(request)).unwrap_err();
+    let PublicError::WorkflowSnapshotIncompatibleWithResume(params) = result.public_error() else {
+        panic!("{result:?}");
+    };
+    let checkpoint = params.pre_rollback_checkpoint.clone().unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"seed\n");
+    let preview = runs
+        .preview_rollback_recovery(PreviewRollbackRecoveryRequest {
+            run_id: run.to_owned(),
+            checkpoint: checkpoint.clone(),
+        })
+        .unwrap();
+    runs.restore_rollback_recovery(RestoreRollbackRecoveryRequest {
+        run_id: run.to_owned(),
+        checkpoint,
+        confirmation: preview.confirmation,
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"manual original\n");
 }
 
 /// The common one-script case releases promptly on late evidence and permits an explicit delete.
