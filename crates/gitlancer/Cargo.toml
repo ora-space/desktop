@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 ora-utils = { workspace = true }
 thiserror = { workspace = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
 ora-test-support = { workspace = true }

@@ -124,14 +124,21 @@ export function ResumeRunDialog({
     : rollback === "checkpoint"
     ? previewData?.checkpointConfirmation
     : undefined;
-  const checkpointReason = rollbackUnavailableReasonText(
-    previewData?.checkpointUnavailableReason,
-    t,
-  );
-  const nodeFilesReason = rollbackUnavailableReasonText(
-    previewData?.nodeFilesUnavailableReason,
-    t,
-  );
+  const checkpointReason = previewData?.checkpointUnbackedPath
+    ? t("workflowRun.resume.backupFailure", {
+      path: previewData.checkpointUnbackedPath,
+      reason: t("workflowRun.resume.backupReason.unsupported_path"),
+    })
+    : rollbackUnavailableReasonText(
+      previewData?.checkpointUnavailableReason,
+      t,
+    );
+  const nodeFilesReason = previewData?.nodeFilesUnbackedPath
+    ? t("workflowRun.resume.backupFailure", {
+      path: previewData.nodeFilesUnbackedPath,
+      reason: t("workflowRun.resume.backupReason.unsupported_path"),
+    })
+    : rollbackUnavailableReasonText(previewData?.nodeFilesUnavailableReason, t);
 
   /** Submits the chosen rollback mode and closes only after the run actually resumes. */
   async function confirm(
@@ -236,6 +243,20 @@ export function ResumeRunDialog({
         cause.payload.params.reason.startsWith("failure_route_removed:")
       ) {
         setError(snapshotReasonText(cause.payload.params.reason, t));
+        return;
+      }
+      if (
+        cause instanceof RemoteContractError &&
+        cause.payload.code === "internal_error" &&
+        cause.payload.params.unbackedPath
+      ) {
+        const reason = cause.payload.params.unbackedReason ??
+          "verification_failed";
+        setError(t("workflowRun.resume.backupFailure", {
+          path: cause.payload.params.unbackedPath,
+          reason: t(`workflowRun.resume.backupReason.${reason}`),
+        }));
+        setScriptConfirmOpen(false);
         return;
       }
       setError(localizeContractError(cause, t));

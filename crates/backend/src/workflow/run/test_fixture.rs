@@ -159,6 +159,8 @@ pub(crate) fn init_git_workspace(temp: &TempDir) -> PathBuf {
     let root = temp.path().join("fixture-project");
     std::fs::create_dir_all(&root).unwrap();
     run_git(&root, &["init", "--initial-branch=main"]);
+    // Workflow tests write exact LF bytes. Tests for checkout conversion explicitly opt in.
+    run_git(&root, &["config", "core.autocrlf", "false"]);
     std::fs::write(root.join("README.md"), "seed\n").unwrap();
     run_git(&root, &["add", "README.md"]);
     run_git(&root, &["commit", "-m", "seed"]);

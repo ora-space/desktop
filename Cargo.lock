@@ -2117,6 +2117,7 @@ dependencies = [
  "ora-test-support",
  "ora-utils",
  "pretty_assertions",
+ "tempfile",
  "thiserror 2.0.20",
 ]
 

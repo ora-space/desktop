@@ -211,6 +211,18 @@ export const workflowRunTranslations = {
       "阻塞节点的文件改动可能包含并行节点或其他运行的成果，无法安全地按节点回滚",
     "workflowRun.resume.compositeRestart":
       "迭代节点「{{name}}」将从第一轮重新开始",
+    "workflowRun.resume.backupFailure":
+      "回滚前无法完整备份 {{path}}（{{reason}}）。未执行回滚，你仍可选择保留现状续跑。",
+    "workflowRun.resume.backupReason.unsupported_path":
+      "文件路径或链接无法安全处理",
+    "workflowRun.resume.backupReason.missing_from_checkpoint":
+      "检查点遗漏文件或存在状态不一致（请检查 Git 忽略规则）",
+    "workflowRun.resume.backupReason.transformed_bytes":
+      "Git 过滤器、编码或换行转换改变了原始字节",
+    "workflowRun.resume.backupReason.attribute_context":
+      "Git 属性的变化使恢复字节无法确认",
+    "workflowRun.resume.backupReason.verification_failed":
+      "无法验证 Git 检查点的原始字节",
     "workflowRun.recovery.unbackedPath":
       "恢复前无法完整备份 {{path}}。请先妥善保存文件，并检查相关 .gitattributes、Git 忽略规则、过滤器或换行转换设置，再重新预览。",
     "workflowRun.recovery.close": "关闭",
@@ -1023,6 +1035,18 @@ export const workflowRunTranslations = {
       "The blocked node's recorded changes may include work from parallel nodes or other runs, so node-file rollback is unsafe",
     "workflowRun.resume.compositeRestart":
       'Iteration node "{{name}}" will restart from its first round',
+    "workflowRun.resume.backupFailure":
+      "Cannot fully back up {{path}} before rollback ({{reason}}). No rollback was performed. You can still choose Keep and resume.",
+    "workflowRun.resume.backupReason.unsupported_path":
+      "the path or link cannot be handled safely",
+    "workflowRun.resume.backupReason.missing_from_checkpoint":
+      "the checkpoint omits the file or does not preserve its existence; check Git ignore rules",
+    "workflowRun.resume.backupReason.transformed_bytes":
+      "Git filters, encoding or line-ending conversions change the original bytes",
+    "workflowRun.resume.backupReason.attribute_context":
+      "changing Git attributes make the original bytes unverifiable",
+    "workflowRun.resume.backupReason.verification_failed":
+      "the original bytes could not be verified from the Git checkpoint",
     "workflowRun.recovery.unbackedPath":
       "The recovery snapshot could not back up {{path}} without losing content. Save the file somewhere safe and check the relevant .gitattributes, Git ignore, filter or line-ending settings, then preview again.",
     "workflowRun.recovery.close": "Close",

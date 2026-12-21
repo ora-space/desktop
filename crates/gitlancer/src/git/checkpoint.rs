@@ -7,7 +7,7 @@ use crate::git::Git;
 use crate::parse::checkpoint::{
     combine_name_status_and_numstat, parse_name_status_z, parse_numstat_z,
 };
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -165,11 +165,18 @@ impl<R: GitRunner> Git<R> {
             ))?;
         }
         let tree_oid = self.write_worktree_tree(&cwd, index_env)?;
+        // A recovery checkpoint may carry a large fixed path set. Pass the message through a file
+        // so it cannot exceed Windows command-line limits.
+        let mut message = tempfile::NamedTempFile::new()?;
+        message.write_all(request.message.as_bytes())?;
+        let message_path = message.into_temp_path();
         let mut commit_args = vec![
+            "-c".to_string(),
+            "i18n.commitEncoding=UTF-8".to_string(),
             "commit-tree".to_string(),
             tree_oid.clone(),
-            "-m".to_string(),
-            request.message.to_string(),
+            "-F".to_string(),
+            message_path.to_string_lossy().into_owned(),
         ];
         if has_head {
             commit_args.push("-p".to_string());
@@ -196,6 +203,32 @@ impl<R: GitRunner> Git<R> {
             commit_oid,
             tree_oid,
         })
+    }
+
+    /// Reads the full commit message, including versioned recovery metadata.
+    pub fn checkpoint_message(
+        &self,
+        worktree: &WorktreeHandle,
+        oid: &str,
+    ) -> Result<String, GitlancerError> {
+        let output = self.runner().run_strict_utf8_bounded(
+            &GitCommand::new(
+                worktree_cwd(worktree),
+                vec![
+                    "show".into(),
+                    "-s".into(),
+                    "--format=%B".into(),
+                    "--encoding=UTF-8".into(),
+                    oid.into(),
+                    "--".into(),
+                ],
+                GitEnv::default(),
+                GitIntent::ReadOnly,
+            ),
+            usize::MAX,
+            usize::MAX,
+        )?;
+        Ok(output.stdout)
     }
 
     /// Checks whether a checkpoint contains a regular file at the literal path.

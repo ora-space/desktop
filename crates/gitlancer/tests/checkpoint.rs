@@ -404,3 +404,26 @@ fn dirty_after_checkpoint(
     std::fs::remove_file(scaffold.repo_path().join("gone.txt")).expect("delete file");
     (scaffold, git, worktree, snapshot.commit_oid)
 }
+
+/// Recovery scopes can exceed the Windows process command-line limit, even for small files.
+#[test]
+fn checkpoint_round_trips_large_utf8_metadata_without_touching_index() {
+    let scaffold = TestScaffold::new("checkpoint-large-metadata").expect("create scaffold");
+    seed_repository(&scaffold);
+    let (git, worktree) = runtime_worktree(&scaffold);
+    let message = format!("ora recovery scope\n\n{}", "目录/文件路径-".repeat(12000));
+    let checkpoint = git
+        .snapshot_worktree(SnapshotWorktreeRequest {
+            worktree: &worktree,
+            name: "large-metadata",
+            message: &message,
+        })
+        .expect("write checkpoint");
+    assert_eq!(
+        git.checkpoint_message(&worktree, &checkpoint.commit_oid)
+            .unwrap()
+            .trim_end(),
+        message
+    );
+    assert_real_index_untouched(&scaffold);
+}
