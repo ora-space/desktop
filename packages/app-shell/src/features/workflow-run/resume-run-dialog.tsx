@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
-  RemoteContractError,
   type PreviewWorkflowRunResumeResponse,
+  RemoteContractError,
   type ResumeRollbackMode,
 } from "@ora/contracts";
 import {
@@ -39,7 +39,12 @@ interface ResumeRunDialogProps {
   runId: string;
   workflowId: string;
   onOpenChange: (open: boolean) => void;
-  onResumed: () => void;
+  onResumed: (activePrompt: boolean) => void;
+  onRecoveryAvailable?: (
+    checkpoint: string,
+    error: string,
+    openPrompt: boolean,
+  ) => void;
 }
 
 const SNAPSHOT_REASON_KEYS = {
@@ -66,6 +71,7 @@ export function ResumeRunDialog({
   workflowId,
   onOpenChange,
   onResumed,
+  onRecoveryAvailable,
 }: ResumeRunDialogProps) {
   const { t } = useTranslation();
   const client = useContractsClient();
@@ -142,10 +148,35 @@ export function ResumeRunDialog({
           ? { snapshotId: previewData.publishedSnapshotId }
           : {}),
       });
+      onResumed(!controller.signal.aborted);
       if (controller.signal.aborted) return;
-      onResumed();
       onOpenChange(false);
     } catch (cause) {
+      if (
+        cause instanceof RemoteContractError &&
+        "preRollbackCheckpoint" in cause.payload.params &&
+        typeof cause.payload.params.preRollbackCheckpoint === "string" &&
+        onRecoveryAvailable
+      ) {
+        // A response can arrive after the user has closed or left the dialog. Preserve
+        // the recovery notice for that run without opening a prompt on the new surface.
+        const openPrompt = !controller.signal.aborted;
+        const refusal =
+          cause.payload.code === "workflow_snapshot_incompatible_with_resume"
+            ? (snapshotReasonText(cause.payload.params.reason, t) ??
+              localizeContractError(cause, t))
+            : localizeContractError(cause, t);
+        onRecoveryAvailable(
+          cause.payload.params.preRollbackCheckpoint,
+          refusal,
+          openPrompt,
+        );
+        if (openPrompt) {
+          setScriptConfirmOpen(false);
+          onOpenChange(false);
+        }
+        return;
+      }
       if (controller.signal.aborted) return;
       if (
         cause instanceof RemoteContractError &&

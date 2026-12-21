@@ -460,6 +460,57 @@ pub struct PreviewWorkflowRunResumeRequest {
     pub run_id: String,
 }
 
+/// Requests a preview for the checkpoint received in a failed resume response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct PreviewRollbackRecoveryRequest {
+    pub run_id: String,
+    pub checkpoint: String,
+}
+
+/// One user-visible worktree mutation in a recovery preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct RollbackRecoveryChange {
+    pub path: String,
+    pub operation: RollbackRecoveryOperation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub enum RollbackRecoveryOperation {
+    Restore,
+    Delete,
+}
+
+/// Binds the displayed operation list to the exact current file states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct PreviewRollbackRecoveryResponse {
+    pub changes: Vec<RollbackRecoveryChange>,
+    pub confirmation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct RestoreRollbackRecoveryRequest {
+    pub run_id: String,
+    pub checkpoint: String,
+    pub confirmation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "workflow-run.ts")]
+pub struct RestoreRollbackRecoveryResponse {
+    pub pre_restore_checkpoint: String,
+}
+
 /// One file's incremental change, matching the node payload `file_changes` shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -758,6 +809,12 @@ pub(crate) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     ResumeWorkflowRunRequest::export(config)?;
     ResumeWorkflowRunResponse::export(config)?;
     PreviewWorkflowRunResumeRequest::export(config)?;
+    PreviewRollbackRecoveryRequest::export(config)?;
+    RollbackRecoveryOperation::export(config)?;
+    RollbackRecoveryChange::export(config)?;
+    PreviewRollbackRecoveryResponse::export(config)?;
+    RestoreRollbackRecoveryRequest::export(config)?;
+    RestoreRollbackRecoveryResponse::export(config)?;
     WorkflowFileChange::export(config)?;
     ResumeFailedNodePreview::export(config)?;
     PreviewWorkflowRunResumeResponse::export(config)?;

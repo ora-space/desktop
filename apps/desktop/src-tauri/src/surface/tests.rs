@@ -199,7 +199,7 @@ impl DownloadActionHost for FakeActionHost {
             .map_err(|reason| {
                 ora_backend::BackendError::new(
                     ora_backend::ErrorClassification::Internal,
-                    ora_contracts::PublicError::InternalError(ora_contracts::EmptyErrorParams {}),
+                    ora_contracts::PublicError::InternalError(Box::default()),
                     reason,
                 )
             })

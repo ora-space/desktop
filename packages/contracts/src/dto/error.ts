@@ -6,7 +6,7 @@
 export type ContractError =
   & { requestId: RequestId }
   & (
-    | { "code": "internal_error"; "params": EmptyErrorParams }
+    | { "code": "internal_error"; "params": RecoveryCheckpointParams }
     | { "code": "invalid_request"; "params": EmptyErrorParams }
     | { "code": "skill_name_blank"; "params": EmptyErrorParams }
     | { "code": "skill_name_invalid"; "params": EmptyErrorParams }
@@ -254,7 +254,10 @@ export type ContractError =
       "params": EmptyErrorParams;
     }
     | { "code": "workflow_run_not_restartable"; "params": EmptyErrorParams }
-    | { "code": "workflow_run_not_resumable"; "params": EmptyErrorParams }
+    | {
+      "code": "workflow_run_not_resumable";
+      "params": RecoveryCheckpointParams;
+    }
     | {
       "code": "workflow_snapshot_incompatible_with_resume";
       "params": WorkflowSnapshotIncompatibleWithResumeParams;
@@ -280,7 +283,10 @@ export type ContractError =
       "params": WorkflowNodeSignalChangedParams;
     }
     | { "code": "workflow_debug_stale_preview"; "params": EmptyErrorParams }
-    | { "code": "workflow_debug_operation_active"; "params": EmptyErrorParams }
+    | {
+      "code": "workflow_debug_operation_active";
+      "params": RecoveryCheckpointParams;
+    }
     | { "code": "workflow_debug_request_conflict"; "params": EmptyErrorParams }
     | {
       "code": "workflow_debug_patch_invalid";
@@ -353,7 +359,7 @@ export type PluginPackageInvalidParams = { field: string; message: string };
  * Enumerates every user-visible Ora failure and its exact interpolation parameters.
  */
 export type PublicError =
-  | { "code": "internal_error"; "params": EmptyErrorParams }
+  | { "code": "internal_error"; "params": RecoveryCheckpointParams }
   | { "code": "invalid_request"; "params": EmptyErrorParams }
   | { "code": "skill_name_blank"; "params": EmptyErrorParams }
   | { "code": "skill_name_invalid"; "params": EmptyErrorParams }
@@ -583,7 +589,7 @@ export type PublicError =
     "params": EmptyErrorParams;
   }
   | { "code": "workflow_run_not_restartable"; "params": EmptyErrorParams }
-  | { "code": "workflow_run_not_resumable"; "params": EmptyErrorParams }
+  | { "code": "workflow_run_not_resumable"; "params": RecoveryCheckpointParams }
   | {
     "code": "workflow_snapshot_incompatible_with_resume";
     "params": WorkflowSnapshotIncompatibleWithResumeParams;
@@ -609,7 +615,10 @@ export type PublicError =
     "params": WorkflowNodeSignalChangedParams;
   }
   | { "code": "workflow_debug_stale_preview"; "params": EmptyErrorParams }
-  | { "code": "workflow_debug_operation_active"; "params": EmptyErrorParams }
+  | {
+    "code": "workflow_debug_operation_active";
+    "params": RecoveryCheckpointParams;
+  }
   | { "code": "workflow_debug_request_conflict"; "params": EmptyErrorParams }
   | {
     "code": "workflow_debug_patch_invalid";
@@ -622,6 +631,15 @@ export type PublicError =
   | { "code": "native_session_not_found"; "params": EmptyErrorParams }
   | { "code": "native_session_store_too_large"; "params": EmptyErrorParams }
   | { "code": "native_session_unprocessable"; "params": EmptyErrorParams };
+
+/**
+ * Errors that may expose a saved checkpoint from an interrupted run recovery.
+ */
+export type RecoveryCheckpointParams = {
+  unbackedPath?: string;
+  preRestoreCheckpoint?: string;
+  preRollbackCheckpoint?: string;
+};
 
 /**
  * Identifies one Ora request across adapters, spans, responses, and completion events.
@@ -917,4 +935,7 @@ export type WorkflowSkillNotFoundParams = {
 /**
  * Explains why a published snapshot cannot take over an existing run on resume.
  */
-export type WorkflowSnapshotIncompatibleWithResumeParams = { reason: string };
+export type WorkflowSnapshotIncompatibleWithResumeParams = {
+  reason: string;
+  preRollbackCheckpoint?: string;
+};

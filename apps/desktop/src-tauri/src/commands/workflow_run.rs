@@ -129,6 +129,20 @@ backend_command!(
     "Previews rollback options before resuming a failed workflow run through the shared Backend."
 );
 backend_command!(
+    preview_rollback_recovery,
+    PreviewRollbackRecoveryRequest,
+    PreviewRollbackRecoveryResponse,
+    workflow_runs.preview_rollback_recovery,
+    "Previews file recovery from a rejected workflow resume."
+);
+backend_command!(
+    restore_rollback_recovery,
+    RestoreRollbackRecoveryRequest,
+    RestoreRollbackRecoveryResponse,
+    workflow_runs.restore_rollback_recovery,
+    "Restores the confirmed files after verifying the run and checkpoint."
+);
+backend_command!(
     preview_workflow_run_script_confirmation,
     PreviewWorkflowRunScriptConfirmationRequest,
     PreviewWorkflowRunScriptConfirmationResponse,

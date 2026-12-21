@@ -346,6 +346,22 @@ export type PendingWorkflowDebugTarget = {
   index?: number;
 };
 
+/**
+ * Requests a preview for the checkpoint received in a failed resume response.
+ */
+export type PreviewRollbackRecoveryRequest = {
+  runId: string;
+  checkpoint: string;
+};
+
+/**
+ * Binds the displayed operation list to the exact current file states.
+ */
+export type PreviewRollbackRecoveryResponse = {
+  changes: Array<RollbackRecoveryChange>;
+  confirmation: string;
+};
+
 export type PreviewWorkflowDebugRequest = {
   runId: string;
   baseRevision: number;
@@ -449,6 +465,14 @@ export type RestartWorkflowRunRequest = { runId: string };
  */
 export type RestartWorkflowRunResponse = { run: WorkflowRun };
 
+export type RestoreRollbackRecoveryRequest = {
+  runId: string;
+  checkpoint: string;
+  confirmation: string;
+};
+
+export type RestoreRollbackRecoveryResponse = { preRestoreCheckpoint: string };
+
 /**
  * Preview of one failed or cancelled node that would be re-run.
  *
@@ -523,6 +547,16 @@ export type RetryBlockedWorkflowNodeRequest = {
  * Identifies the new attempt that replaced the blocked one.
  */
 export type RetryBlockedWorkflowNodeResponse = { nodeRunId: string };
+
+/**
+ * One user-visible worktree mutation in a recovery preview.
+ */
+export type RollbackRecoveryChange = {
+  path: string;
+  operation: RollbackRecoveryOperation;
+};
+
+export type RollbackRecoveryOperation = "restore" | "delete";
 
 /**
  * Per-field Schema comparison status between declared outputs and `ORA_OUTPUT_FILE`.

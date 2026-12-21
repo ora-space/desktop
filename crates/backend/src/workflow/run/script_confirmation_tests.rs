@@ -2,6 +2,7 @@
 //! invalidation across content/config mutations, restart persistence, and non-script external
 //! workflow passthrough (ADR `20261208-script-execution-node.md` D4 / Invariant 3, #1869).
 
+mod recovery;
 mod resume;
 
 use super::script::{
