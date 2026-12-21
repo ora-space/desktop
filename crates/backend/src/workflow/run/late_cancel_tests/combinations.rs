@@ -161,7 +161,57 @@ fn public_debug_commit_is_rejected_until_late_script_exit() {
                 .code(),
             "workflow_run_cancel_teardown_unconfirmed"
         );
+        let admission = runs.worktree_admission_for_test();
+        let region = crate::worktree_admission::WorktreeRegion::resolve(&fixture.root).unwrap();
+        let observer = crate::worktree_admission::Holder {
+            kind: "run",
+            id: "probe".into(),
+            name: "Recovery".into(),
+            status: "recovering",
+        };
+        let busy = admission
+            .try_exclusive(region.clone(), observer.clone())
+            .err()
+            .expect("the real script tree still holds the checkout");
+        assert!(
+            busy.holders
+                .iter()
+                .any(|holder| { holder.id == run && holder.status == "stop_unconfirmed" })
+        );
+        let before = detail(&runs, &run);
+        let refs = git_refs(&fixture.root);
+        let bytes = std::fs::read(fixture.root.join("README.md")).unwrap();
+
+        // The physical watcher can release the actual script reservation independently of
+        // the fence waiter, whose final identity check still needs this run gate.
+        let run_gate = runs.run_locks_for_test().acquire_exclusive(run.clone());
         terminate(stopped).await;
+        let exclusive = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                if let Ok(ticket) = admission.try_exclusive(region.clone(), observer.clone()) {
+                    break ticket;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(exclusive);
+        assert_eq!(detail(&runs, &run), before);
+        assert_eq!(
+            runs.debug_preview(script_debug_request(&runs, &run))
+                .unwrap_err()
+                .public_error()
+                .code(),
+            "workflow_run_cancel_teardown_unconfirmed"
+        );
+        assert_eq!(detail(&runs, &run), before);
+        assert_eq!(git_refs(&fixture.root), refs);
+        assert_eq!(
+            std::fs::read(fixture.root.join("README.md")).unwrap(),
+            bytes
+        );
+        drop(run_gate);
         wait_open(&runs, &run).await;
         runs.script_attempts_for_test().set_backend_override(None);
         // Cancelling the running attempt changes its preview basis. The old request is now
