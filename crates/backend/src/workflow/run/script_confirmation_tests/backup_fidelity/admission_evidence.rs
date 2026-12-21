@@ -349,3 +349,115 @@ fn reopened_backend_preserves_old_reaper_generation_gate() {
         );
     });
 }
+
+/// A nested checkout created after the source checkpoint is outside its recovery ownership,
+/// whether it appears before preview or between preview and a previously valid confirmation.
+#[test]
+fn new_nested_checkout_is_refused_at_both_public_rollback_boundaries() {
+    run_test(async {
+        for create_before_preview in [true, false] {
+            for recorded_path in ["nested", "nested/inside.txt"] {
+                for mode in [
+                    ResumeRollbackMode::NodeFiles,
+                    ResumeRollbackMode::Checkpoint,
+                ] {
+                    let f = Fixture::new().await;
+                    std::fs::write(f.root.join("README.md"), b"preserve outer bytes\n").unwrap();
+                    f.record_changes(&["README.md", recorded_path]);
+                    let runs = f.backend.workflow_runs();
+                    let confirmation = if create_before_preview {
+                        None
+                    } else {
+                        Some(
+                            runs.confirm_resume_for_test(&f.id, mode)
+                                .expect("valid confirmation before nested checkout exists"),
+                        )
+                    };
+
+                    let nested = f.root.join("nested");
+                    std::fs::create_dir(&nested).unwrap();
+                    std::fs::write(nested.join("inside.txt"), b"nested committed bytes\n").unwrap();
+                    f.git(&["-C", "nested", "init", "--initial-branch=main"]);
+                    f.git(&["-C", "nested", "add", "inside.txt"]);
+                    f.git(&[
+                        "-C",
+                        "nested",
+                        "-c",
+                        "user.name=Nested Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "commit",
+                        "-m",
+                        "nested baseline",
+                    ]);
+                    std::fs::write(nested.join("inside.txt"), b"nested uncommitted bytes\n")
+                        .unwrap();
+
+                    let before = f.detail();
+                    let outer_refs = f.git(&["show-ref"]);
+                    let nested_refs = f.git(&["-C", "nested", "show-ref"]);
+                    let outer_index = std::fs::read(f.root.join(".git/index")).unwrap();
+                    let nested_index = std::fs::read(nested.join(".git/index")).unwrap();
+                    let expected = match mode {
+                        ResumeRollbackMode::NodeFiles => recorded_path,
+                        ResumeRollbackMode::Checkpoint => "nested",
+                        ResumeRollbackMode::Keep => unreachable!(),
+                    };
+                    let preview = runs
+                        .preview_resume(ora_contracts::PreviewWorkflowRunResumeRequest {
+                            run_id: f.id.clone(),
+                        })
+                        .unwrap();
+                    match mode {
+                        ResumeRollbackMode::NodeFiles => {
+                            assert!(!preview.node_files_available);
+                            assert_eq!(preview.node_files_unbacked_path.as_deref(), Some(expected));
+                            assert!(preview.node_files_confirmation.is_none());
+                        }
+                        ResumeRollbackMode::Checkpoint => {
+                            assert!(!preview.checkpoint_available);
+                            assert_eq!(preview.checkpoint_unbacked_path.as_deref(), Some(expected));
+                            assert!(preview.checkpoint_confirmation.is_none());
+                        }
+                        ResumeRollbackMode::Keep => unreachable!(),
+                    }
+                    let error = runs
+                        .resume_from_failure(ResumeWorkflowRunRequest {
+                            run_id: f.id.clone(),
+                            rollback: Some(mode),
+                            rollback_confirmation: confirmation,
+                            snapshot_id: None,
+                            script_confirmation_fingerprint: None,
+                        })
+                        .unwrap_err();
+                    assert!(
+                        matches!(error.public_error(), PublicError::InternalError(params)
+                        if params.unbacked_path.as_deref() == Some(expected)
+                        && params.unbacked_reason == Some(ora_contracts::RollbackBackupFailureReason::UnsupportedPath)
+                        && params.pre_rollback_checkpoint.is_none()),
+                        "{mode:?}, {recorded_path}, before_preview={create_before_preview}: {error:?}"
+                    );
+                    assert_eq!(f.detail(), before);
+                    assert_eq!(
+                        std::fs::read(f.root.join("README.md")).unwrap(),
+                        b"preserve outer bytes\n"
+                    );
+                    assert_eq!(
+                        std::fs::read(nested.join("inside.txt")).unwrap(),
+                        b"nested uncommitted bytes\n"
+                    );
+                    assert_eq!(
+                        std::fs::read(f.root.join(".git/index")).unwrap(),
+                        outer_index
+                    );
+                    assert_eq!(
+                        std::fs::read(nested.join(".git/index")).unwrap(),
+                        nested_index
+                    );
+                    assert_eq!(f.git(&["show-ref"]), outer_refs);
+                    assert_eq!(f.git(&["-C", "nested", "show-ref"]), nested_refs);
+                }
+            }
+        }
+    });
+}

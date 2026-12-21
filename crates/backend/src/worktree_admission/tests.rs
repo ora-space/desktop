@@ -277,9 +277,62 @@ fn damaged_git_metadata_allows_shared_but_blocks_destructive_admission() {
             .try_exclusive(other.clone(), holder("restore"))
             .is_err()
     );
-    drop((shared, independent));
+    // Remove the unrelated checkout's own shared holder, leaving the damaged checkout as the
+    // sole cause of the cross-worktree exclusive rejection.
+    drop(independent);
+    assert_eq!(
+        admission
+            .try_exclusive(other.clone(), holder("restore"))
+            .unwrap_err()
+            .holders,
+        vec![holder("damaged")]
+    );
+    drop(shared);
     let exclusive = admission.try_exclusive(other, holder("restore")).unwrap();
     assert!(admission.try_shared(uncertain, holder("damaged")).is_err());
+    drop(exclusive);
+}
+
+/// A real core.worktree override can reach a sibling of the cwd's nearest .git marker. A
+/// subsequent identity failure cannot safely use that marker as the maximum conflict scope.
+#[test]
+fn unknown_git_identity_cannot_assume_nearest_metadata_marker_bounds_access() {
+    let temp = plain_tempdir();
+    let root = temp.path().join("root");
+    let cwd = root.join("nested");
+    let sibling = root.join("sibling");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    git(&cwd, &["init"]);
+    git(&cwd, &["config", "core.worktree", "../.."]);
+    let actual = WorktreeRegion::resolve(&cwd).unwrap();
+    assert_eq!(actual.root, PhysicalDirectory::open(&root).unwrap());
+    let sibling = WorktreeRegion::directory(&sibling).unwrap();
+    assert!(actual.overlaps(&sibling));
+
+    std::fs::write(cwd.join(".git/config"), b"invalid git configuration\n").unwrap();
+    assert!(WorktreeRegion::resolve(&cwd).is_err());
+    let uncertain = WorktreeRegion::resolve_shared(&cwd).unwrap();
+    let admission = WorktreeAdmission::default();
+    let shared = admission
+        .try_shared(uncertain.clone(), holder("unknown"))
+        .unwrap();
+    assert_eq!(
+        admission
+            .try_exclusive(sibling.clone(), holder("restore"))
+            .unwrap_err()
+            .holders,
+        vec![holder("unknown")]
+    );
+    drop(shared);
+    let exclusive = admission.try_exclusive(sibling, holder("restore")).unwrap();
+    assert_eq!(
+        admission
+            .try_shared(uncertain, holder("unknown"))
+            .unwrap_err()
+            .holders,
+        vec![holder("restore")]
+    );
     drop(exclusive);
 }
 
