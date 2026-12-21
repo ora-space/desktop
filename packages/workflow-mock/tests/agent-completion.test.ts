@@ -9,7 +9,11 @@ import {
 import { createMockWorkflow } from "../src/fixtures";
 import { normalizeWorkflowAgentConfig } from "../src/normalize-agent-config";
 import type { WorkflowAgentConfig } from "../src/node-data";
-import { isDemoWorkflow } from "../src/validation";
+import {
+  isDemoWorkflow,
+  workflowAgentConfigVersion,
+  workflowAgentFailureBlockIssue,
+} from "../src/validation";
 
 /** Rebuilds the mock workflow around one Agent configuration under test. */
 function workflowWithAgentConfig(config: unknown) {
@@ -220,6 +224,34 @@ describe("agent completion declarations", () => {
     // A legacy config without completion stays without the field.
     const legacy = normalizeWorkflowAgentConfig(firstAgentConfig());
     expect(legacy).not.toHaveProperty("completion");
+  });
+
+  it("preserves the v4 declarations in v5 and selects v4 when the gate is removed", () => {
+    const config: WorkflowAgentConfig = {
+      ...firstAgentConfig(),
+      schemaVersion: 5,
+      interactive: false,
+      completionSignal: "agent",
+      autoAcceptAgentCompletion: true,
+      completion: { files: [{ path: "report.md", mustChange: true }] },
+      failureBlock: { criteria: "All checks pass" },
+    };
+    expect(isDemoWorkflow(workflowWithAgentConfig(config))).toBe(true);
+    expect(normalizeWorkflowAgentConfig(config)).toMatchObject({
+      schemaVersion: 5,
+      completionSignal: "agent",
+      autoAcceptAgentCompletion: true,
+      completion: config.completion,
+      failureBlock: config.failureBlock,
+    });
+    const disabled = { ...config, failureBlock: undefined };
+    expect(workflowAgentConfigVersion(disabled)).toBe(4);
+    expect(JSON.parse(JSON.stringify(disabled))).not.toHaveProperty(
+      "failureBlock",
+    );
+    expect(
+      workflowAgentFailureBlockIssue(config, /* inContainer */ true),
+    ).toContain("outside containers");
   });
 
   it("does not throw when a malformed completion is normalized for display", () => {

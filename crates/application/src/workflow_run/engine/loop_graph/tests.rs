@@ -27,6 +27,33 @@ fn snapshot() -> Value {
     })
 }
 
+/// Automatic task verdict gates are rejected inside both round and foreach containers.
+#[test]
+fn task_verdict_rejects_gate_in_loop_and_foreach_members() {
+    let mut loop_graph = snapshot();
+    let agent = &mut loop_graph["nodes"][3]["data"]["agentConfig"];
+    agent["schemaVersion"] = json!(5);
+    agent["failureBlock"] = json!({"criteria":"checks pass"});
+    let foreach_graph = json!({
+        "nodes": [
+            {"id":"start","data":{"kind":"start","inputVariables":[{"name":"prs","valueType":"array[object]"}]}},
+            {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","prs"],"collectSelector":["fix","output"]}}},
+            {"id":"fix","parentId":"iter","data":{"kind":"agent","agentConfig":{"schemaVersion":5,"executor":{"agentCli":"c","modelId":"m"},"prompt":"fix","failureBlock":{"criteria":"checks pass"}}}},
+            {"id":"out","data":{"kind":"output"}}
+        ],
+        "edges":[{"source":"start","target":"iter"},{"source":"iter","target":"fix"},{"source":"iter","target":"out"}]
+    });
+    for graph in [loop_graph, foreach_graph] {
+        let error = WorkflowGraph::parse(&graph.to_string()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failureBlock is only supported outside containers"),
+            "{error}"
+        );
+    }
+}
+
 /// Scope queries cannot expose child nodes as independently schedulable outer nodes.
 #[test]
 fn partitions_round_topology() {
