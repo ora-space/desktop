@@ -529,14 +529,15 @@ pub(crate) fn prepare_completion(
 
     if requires_verdict {
         effective_blockers.retain(|blocker| !blocker.kind.is_task_verdict());
-        if signal_matches && snapshot.stop_reason.as_deref() == Some("end_turn") {
-            if let Some(kind) = interactive_verdict_blocker(
+        if signal_matches
+            && snapshot.stop_reason.as_deref() == Some("end_turn")
+            && let Some(kind) = interactive_verdict_blocker(
                 node_run.payload.as_deref(),
                 &snapshot,
                 file_check.declared_file_digests.as_ref(),
-            ) {
-                effective_blockers.push(CompletionBlocker::new(kind));
-            }
+            )
+        {
+            effective_blockers.push(CompletionBlocker::new(kind));
         }
     }
 

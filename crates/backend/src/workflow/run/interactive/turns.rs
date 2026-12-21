@@ -190,9 +190,20 @@ impl WorkflowSessionTurns {
                 let pool = self.pool.clone();
                 let store = self.agent_signals.task_verdicts.clone();
                 let id = node_run_id.clone();
-                let verdict_attempt_id = attempt_id
-                    .clone()
-                    .expect("interactive verdict requires agent completion");
+                let Some(verdict_attempt_id) = attempt_id.clone() else {
+                    restore_admitted_turn(
+                        &self.transitions,
+                        &admission,
+                        attempt_id.as_deref(),
+                        &self.agent_signals,
+                        handoff_handle.as_ref(),
+                    )
+                    .await?;
+                    return Err(BackendError::internal(
+                        "could not register task verdict attempt",
+                        std::io::Error::other("interactive verdict requires agent completion"),
+                    ));
+                };
                 let registered = tokio::task::spawn_blocking(move || {
                     let repository = SqliteWorkflowRunEngineRepository::new(pool);
                     store.begin(id.as_ref(), &verdict_attempt_id, || {
