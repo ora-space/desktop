@@ -824,8 +824,9 @@ fn live_debug_condition_predictions(
                  ))
            )
            AND NOT EXISTS (
-               SELECT 1 FROM workflow_node_runs n
-               WHERE n.run_id=d.run_id AND n.is_deleted=0 AND n.node_type IN ('iteration','loop')
+               SELECT 1 FROM workflow_node_runs n INDEXED BY idx_workflow_node_runs_iteration
+               WHERE n.run_id=d.run_id AND n.iteration IS NULL
+                 AND n.is_deleted=0 AND n.node_type IN ('iteration','loop')
                  AND n.payload IS NOT NULL AND CASE WHEN json_valid(n.payload) THEN
                      json_type(n.payload, '$.debugForeachReplay') IS NOT NULL
                      OR json_type(n.payload, '$.debugWhileReplays') IS NOT NULL
