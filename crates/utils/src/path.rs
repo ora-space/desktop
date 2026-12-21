@@ -10,6 +10,7 @@ mod containment;
 #[cfg(unix)]
 mod identity;
 mod lexical;
+mod physical_directory;
 mod portable;
 mod strict;
 #[cfg(unix)]
@@ -26,6 +27,7 @@ pub use glob::{RelativeGlob, RelativeGlobError};
 pub use identity::DirectoryIdentity;
 pub use lexical::{canonicalize_longest_existing_prefix, normalize_absolute, normalize_relative};
 pub use links::has_multiple_hard_links;
+pub use physical_directory::PhysicalDirectory;
 pub use portable::{PortableRelativePath, PortableRelativePathError};
 pub use strict::{RelativePathLimits, StrictRelativePath, StrictRelativePathError};
 #[cfg(unix)]
