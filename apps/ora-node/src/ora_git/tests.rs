@@ -527,6 +527,9 @@ async fn dropping_the_service_from_an_async_task_retires_managed_runtimes() {
 /// A push of the current branch through the session socket.
 const PUSH: &[u8] = b"{\"verb\":\"push\"}\n";
 
+/// Reply title length large enough that the reply outgrows any Unix socket buffer.
+const BLOCKED_REPLY_TITLE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Once the session is asked to end, requests fail as `no_session` before reaching the Git
 /// Server, even though the socket is still open.
 #[tokio::test(flavor = "multi_thread")]
@@ -617,37 +620,67 @@ async fn closing_waits_for_the_request_in_flight() {
     );
 }
 
-/// A reply frees the session's slot before its connection closes: a sequential request sent as
-/// soon as a reply is read succeeds, even while the connection that read the reply stays open.
-/// `busy` therefore means only that another request's Git is genuinely running at the same time;
-/// a caller that received a reply never has to retry `busy` for its next sequential request.
+/// A reply frees the session's slot before the reply finishes being written: while writing a
+/// reply stalls on a client that leaves it unread, another connection's request already succeeds
+/// instead of being refused as `busy`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reply_frees_the_slot_before_its_connection_closes() {
-    let fixture = Fixture::new();
-    fixture.commit("work");
+async fn a_reply_frees_the_slot_before_its_write_completes() {
+    let mut fixture = Fixture::new();
+    let commit = fixture.commit("work");
+    let workspace = "1a2b3c4d-5e6f-4708-9a0b-1c2d3e4f5a6b";
+    let reference = WorkspaceRef::of(workspace, "main").unwrap();
+    fixture.publish(&commit, reference.as_str());
+    // A title this large makes `list`'s reply outgrow the socket buffers, so its write cannot
+    // finish while the client leaves the reply unread.
+    fixture.session.directory = vec![WorkspaceListing {
+        workspace_id: workspace.to_owned(),
+        kind: "run".into(),
+        issue_id: Some("issue".into()),
+        issue_title: Some("t".repeat(BLOCKED_REPLY_TITLE_BYTES)),
+        issue_run_id: Some("run".into()),
+        run_status: Some("running".into()),
+    }];
+    let served = fixture.server.served().len();
     let socket = fixture.service.open(fixture.session.clone()).unwrap();
-    let mut answered = Vec::new();
-    for _ in 0..8 {
-        let mut stream = UnixStream::connect(socket.path()).await.unwrap();
-        stream.write_all(PUSH).await.unwrap();
-        let mut response = String::new();
-        BufReader::new(&mut stream)
-            .read_line(&mut response)
-            .await
-            .unwrap();
-        let push = serde_json::from_str::<Reply>(&response).unwrap();
-        assert!(matches!(push, Reply::Done { .. }), "{push:?}");
-        // Keep this connection open: the slot is already free once the reply is read.
-        answered.push(stream);
-        let fetch = request(
-            socket.path(),
-            format!("{{\"verb\":\"fetch_workspace\",\"workspace_id\":\"{WORKSPACE}\"}}\n")
-                .as_bytes(),
-        )
-        .await;
-        assert!(matches!(fetch, Reply::Done { .. }), "{fetch:?}");
+    let path = socket.path().to_owned();
+    // Send `list` and leave its reply unread while probing, so the server's write stalls.
+    let mut blocked = UnixStream::connect(&path).await.unwrap();
+    blocked.write_all(b"{\"verb\":\"list\"}\n").await.unwrap();
+    // `list` reaching the Git Server proves the first request already holds the session slot.
+    tokio::time::timeout(Duration::from_secs(/*secs*/ 30), async {
+        while fixture.server.served().len() == served {
+            tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The second connection must get the slot while the first reply is still being written; an
+    // implementation that releases the slot only after the write keeps answering `busy` here.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(/*secs*/ 10);
+    loop {
+        match request(&path, b"{\"verb\":\"info\"}\n").await {
+            Reply::Done { .. } => break,
+            Reply::Failed {
+                code: ErrorCode::Busy,
+                ..
+            } if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
+            }
+            other => panic!("the unwritten reply still held the slot: {other:?}"),
+        }
     }
-    drop(answered);
+    // The stalled reply is still delivered intact once its client reads it.
+    let mut response = String::new();
+    BufReader::new(&mut blocked)
+        .read_line(&mut response)
+        .await
+        .unwrap();
+    let Reply::Done { output } = serde_json::from_str::<Reply>(&response).unwrap() else {
+        panic!("the stalled list reply failed")
+    };
+    assert!(output.contains(workspace));
+    assert!(output.len() >= BLOCKED_REPLY_TITLE_BYTES);
+    drop(blocked);
     socket.close().await;
 }
 
