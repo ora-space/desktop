@@ -3196,7 +3196,9 @@ function WorkflowEditorContent({
   }
 
   /** Flushes the open draft, then returns to the parked workspace surface. */
-  async function leaveEditor(): Promise<void> {
+  async function leaveEditor(
+    isCurrent: () => boolean = () => true,
+  ): Promise<void> {
     const saved = await autosave.flush({ force: true });
     if (!saved) {
       toast.error(
@@ -3205,6 +3207,9 @@ function WorkflowEditorContent({
       );
       return;
     }
+    // The flush can finish after the user reopened the editor; the stale editor must not
+    // close the pane flag that now belongs to the newer mount.
+    if (!isCurrent()) return;
     setManagerError(null);
     setWorkflowEditorOpen(false);
   }
@@ -3242,7 +3247,8 @@ function WorkflowEditorContent({
       saveDraft: (workflowId) =>
         libraryActionsRef.current?.saveDraft(workflowId) ??
         Promise.resolve(true),
-      leave: () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
+      leave: (isCurrent) =>
+        libraryActionsRef.current?.leave(isCurrent) ?? Promise.resolve(),
     });
     return () => {
       registerActions(null);
@@ -3254,7 +3260,8 @@ function WorkflowEditorContent({
   // best-effort save.
   useLayoutEffect(() => {
     registerWorkflowEditorLeave(
-      () => libraryActionsRef.current?.leave() ?? Promise.resolve(),
+      (isCurrent) =>
+        libraryActionsRef.current?.leave(isCurrent) ?? Promise.resolve(),
     );
     return () => {
       registerWorkflowEditorLeave(null);

@@ -19,7 +19,12 @@ export interface WorkflowEditorLibraryActions {
    * stored draft is complete. An untouched draft is not written again.
    */
   saveDraft: (workflowId: string) => Promise<boolean>;
-  leave: () => Promise<void>;
+  /**
+   * Flushes the open draft and closes the editor. `isCurrent` reports whether the registration
+   * that started this leave still owns the mounted editor; after the flush it is checked before
+   * closing the pane flag so a late save from an unmounted editor cannot close a reopened one.
+   */
+  leave: (isCurrent?: () => boolean) => Promise<void>;
 }
 
 export interface WorkflowNodeFocusRequest {

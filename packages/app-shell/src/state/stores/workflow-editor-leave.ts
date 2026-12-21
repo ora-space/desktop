@@ -4,8 +4,12 @@ import { useUiStore } from "./ui-store";
  * The mounted workflow editor's own save-then-close flow. Shared state never closes a
  * mounted editor by itself: a store-only close unmounts the editor and leaves an unsaved
  * draft to a best-effort write on unmount, which loses the draft when that write fails.
+ *
+ * `isCurrent` reports whether the registration that started this leave still owns the
+ * mounted editor. It is checked after the draft flush, before closing the editor, so a late
+ * save from an unmounted editor cannot close a reopened one.
  */
-export type WorkflowEditorLeave = () => Promise<void>;
+export type WorkflowEditorLeave = (isCurrent: () => boolean) => Promise<void>;
 
 /**
  * One mounted editor's claim on draft flushing. Identity is per registration, so a reopened
@@ -29,7 +33,7 @@ export function registerWorkflowEditorLeave(
 /** Runs one leave flow and reports whether navigation may proceed. */
 async function runLeave(registration: Registration): Promise<boolean> {
   try {
-    await registration.leave();
+    await registration.leave(() => mounted === registration);
   } catch {
     // The editor still holds the draft; keep it mounted rather than navigate blind.
     return false;

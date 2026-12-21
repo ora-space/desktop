@@ -232,6 +232,35 @@ describe("workflow editor leave guard", () => {
     expect(reopened.host.mounted).toBe(true);
   });
 
+  it("tells the leave flow whether its registration is still the mounted one", async () => {
+    useUiStore.setState({ workflowEditorOpen: true });
+    const { gate, release } = deferred();
+    let currentBefore = false;
+    let currentAfter = true;
+    const leave = vi.fn(async (isCurrent: () => boolean) => {
+      currentBefore = isCurrent();
+      await gate;
+      currentAfter = isCurrent();
+      if (isCurrent()) {
+        useUiStore.getState().setWorkflowEditorOpen(false);
+      }
+    });
+    registerWorkflowEditorLeave(leave);
+    const pending = leaveWorkflowEditor();
+
+    // The user reopens the editor while the first save is still writing.
+    const reopened = vi.fn(async () => {});
+    registerWorkflowEditorLeave(reopened);
+    release();
+
+    await expect(pending).resolves.toBe(false);
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(reopened).not.toHaveBeenCalled();
+    expect(currentBefore).toBe(true);
+    expect(currentAfter).toBe(false);
+    expect(useUiStore.getState().workflowEditorOpen).toBe(true);
+  });
+
   it("starts a fresh leave after the previous one settled", async () => {
     useUiStore.setState({ workflowEditorOpen: true });
     const leave = vi.fn(async () => {
